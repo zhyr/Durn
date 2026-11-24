@@ -1,1 +1,101 @@
-# Durn
+# Durn / 启椟
+
+本地优先的 macOS 个性化输入法。本仓库是第一阶段的工程骨架与可验证实现，包含：
+
+- InputMethodKit 输入法目标（`Durn.app`）
+- 输入会话状态机（组合文本、候选、选择、上屏、横向详情、中英切换、重复提交防护）
+- 内置中文全拼引擎、英文补全引擎与真实 librime 1.8.5 会话（不可用时回退全拼）
+- 统一 Candidate Object 协议与 JSON Schema 校验
+- SQLite + FTS5 数据层、导入、事务式部署与回滚
+- Unix Domain Socket IPC、Core Service、Data CLI
+- 仿真输入日志重放框架（Input Replay）
+- 开发构建、单元测试、集成测试、打包与安装脚本
+
+产品与技术设计见 `docs/启椟 durn 产品技术设计.md`，工程规范见 `docs/Agent.md`。
+本轮实际构建/测试结果与阻塞点见 `reports/`。
+
+## 环境要求（当前已验证环境）
+
+- macOS 12.7.6 (x86_64)
+- Apple Swift 5.7.2
+- Command Line Tools（`/Library/Developer/CommandLineTools`）
+
+> 本机没有完整 Xcode，且 CLT 未提供 `XCTest` 与 SwiftPM 的 `PackageDescription.swiftmodule`。
+> 因此 `swift build` / `swift test` 在本机不可用；实际验证路径是 `scripts/` 下由 `swiftc` 驱动的构建与测试。
+> `Package.swift` 仅保留给具备 Xcode 的环境，当前未被验证。安装完整 Xcode 后可直接使用 SwiftPM。
+
+## 快速开始
+
+```bash
+# 1. 开发构建（库模块 + 4 个可执行文件）
+./scripts/build-dev.sh
+
+# 2. 全量验证（构建 + 单元 + 集成 + 重放）
+./scripts/test-all.sh
+
+# 3. 组装 Durn.app（ad-hoc 签名）
+./scripts/build-app.sh
+
+# 4. 安装到当前用户的输入法目录（之后必须人工启用）
+./scripts/install-dev.sh
+```
+
+安装后必须由人工完成：
+
+1. 注销并重新登录 macOS。
+2. 打开「系统设置 → 键盘 → 输入法 → 编辑」，添加「简体中文 → 启椟 Durn」。
+3. 切换到 Durn，在文本框中输入 `nihao`，确认候选面板与上屏。
+
+## 验证命令
+
+```bash
+./scripts/test-unit.sh           # 单元测试（可加 --filter）
+./scripts/test-integration.sh    # 部署/回滚 + UDS + 真实 core service 子进程
+./scripts/test-replay.sh         # 8 个仿真输入用例
+./scripts/bench.sh 200           # 性能基准，写入 dist/bench-report.json
+```
+
+## 打包
+
+```bash
+./scripts/package.sh    # dist/Durn-<version>-macos-<arch>.zip + .sha256（未签名）
+./scripts/build-pkg.sh  # dist/Durn-<version>-unsigned.pkg（未签名）
+```
+
+正式分发还需要 Developer ID 签名与公证；当前只完成 ad-hoc 签名与本机校验。
+
+## 目录结构
+
+```text
+Sources/
+  DurnProtocol/        候选协议、IPC 信封、按键/重放模型、Schema 校验
+  DurnRimeC/           官方 rime_api.h 的稳定 C 边界（dlopen + 版本校验）
+  DurnEngines/         引擎协议、全拼引擎、英文引擎、Rime 会话
+  DurnCore/            候选提供者、合并排序、Intent 匹配、Action 分发
+  DurnSession/         输入会话状态机（IMK 与 Replay 共用）
+  DurnStorage/         SQLite/FTS5、仓储、导入、部署/回滚
+  DurnIPC/             UDS 帧协议、客户端、服务端
+  DurnRuntime/         组合根（存储 → Core 适配）
+  DurnInputService/    InputMethodKit 控制器、候选面板、按键映射
+  DurnIMK/             输入法可执行入口
+  DurnCoreService/     Core Service 进程
+  DurnDataCLI/         数据导入/部署命令行
+  DurnReplayCLI/       重放与性能基准
+vendor/rime/           librime 1.8.5 官方 rime_api.h
+packaging/             Info.plist
+scripts/               构建、测试、打包、安装
+tests/Unit|Integration 测试与最小测试运行器
+tests/replay/cases/    仿真输入用例
+reports/               评估、追踪矩阵、测试与发布报告
+```
+
+## 当前明确未完成 / 阻塞
+
+- **输入法人工启用**：需要注销重登并在系统设置中添加输入源；自动化环境无法完成。
+- **真实多应用兼容性**：需要在 TextEdit、Safari、Xcode 等应用中人工回归。
+- **Rime 版本绑定**：仅支持本机 Squirrel 自带的 librime 1.8.5；其他版本会拒绝会话并回退全拼。
+- **个人词库/Prompt/Settings UI**：数据层与命令行已具备，管理界面未实现。
+- **FTS5 中文分词**：`unicode61` 把连续中文片段当作单个 token，中文子串检索受限。
+- **分发签名**：仅有 ad-hoc 签名，未做 Developer ID 签名与公证。
+
+详细证据与影响见 `reports/KNOWN_ISSUES.md` 与 `reports/RELEASE_READINESS.md`。
