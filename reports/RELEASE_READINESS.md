@@ -2,7 +2,7 @@
 
 - 日期：2026-11-24
 - 版本：0.1.0（工程骨架，非正式发布）
-- 结论：**逻辑链路与 Rime 会话已具备可复现证据；“安装后系统看不到输入法”的根因已定位并修复，等待用户重新安装复验；Phase 0 尚未完成验收。**
+- 结论：**逻辑链路与 Rime 会话已具备可复现证据；“安装后系统看不到输入法”上一轮的根因结论已撤回（复验失败）；本轮证实安装脚本的 TIS 探针会误报、TIS 列表是登录时快照；最终可见性待用户“安装 → 重登 → `--verify`”确认，Phase 0 未通过。**
 
 ## A. 实际完成情况
 
@@ -43,7 +43,7 @@
 | Rime 会话 | `nihao→你好`、`zhongguo→中国`，空格上屏 `你好` |
 | 性能 | 兜底会话 11 字符 P95 6.011ms；Rime 会话 P95 17.650ms；候选查询 P95 0.694ms |
 | 多应用兼容 | 未执行（BLOCKED，需用户启用） |
-| 系统识别检查（2026-11-25） | app 已安装且 bundle/签名/架构正常；TIS 259 源中无 `com.durn.inputmethod.zh`，根因为顶层与 mode 级 `TISInputSourceID` 重复，已修复 |
+| 系统识别检查（2026-11-25） | app 已安装且 bundle/签名/架构正常；TIS 259 源中无 `com.durn.inputmethod.zh`；已证实安装脚本的 TIS 探测会误报、TIS 列表为登录时快照、当前安装（05:30）晚于本次登录（05:27），尚未被扫描 |
 | IMK 启动 | 可执行文件存活 3s，`controller=DurnInputController`，IMKServer 创建成功 |
 | 稳定性 | 重复提交/过期结果防护；导入/部署失败不触碰 active |
 | 安全 | 无网络/剪贴板/密钥；IPC 0600 + 同 uid；ad-hoc 签名 |
@@ -59,11 +59,12 @@
 | 无中英切换 | Option+Space + `KeyEventMapper` | 2 项单元测试；映射覆盖 11 个特殊键 | 保留 |
 | 提交后状态不一致（上轮） | `finishCommit` 先置 idle | 单元回归通过 | 保留 |
 | 回滚可能选中安全备份（上轮） | 过滤 `-pre-rollback/-pre-restore` | 集成回滚通过 | 保留 |
-| 系统输入法列表看不到 Durn | 删除与 mode ID 重复的顶层 `TISInputSourceID`；安装脚本加 ID 唯一性自检与 TIS 注册/探测 | 本机 20 个已安装 IME 均无重复 ID；`dist` 构建通过，旧安装可被自检检出 | 保留 |
+| 系统输入法列表看不到 Durn | 删除与 mode ID 重复的顶层 `TISInputSourceID`（保留，非根因） | 删键后用户复验仍失败；对照组证明 TIS 探针会误报 | 保留（无害） |
+| 安装脚本误报 + 不识别登录时机 | 去掉 TIS 探针判定；加安装时间戳 vs `kern.boottime`；新增 `--verify`；清理重复 LS 记录 | 对照组（Squirrel 改 ID）同样 `NOT_FOUND`；当前安装晚于登录 3 分钟 | 保留 |
 
 ## D. 剩余风险
 
-- 根因修复后尚未在真实系统复验安装可见性；真实应用中的核心交互仍未被人工验证（K-001）。
+- 修复后的 bundle 尚未经过任何一次登录扫描，可见性没有确定结论（K-001）；真实应用中的核心交互仍未被人工验证（K-001/K-006）。
 - 未在多个应用验证 marked text/焦点/面板定位（K-006）。
 - Rime 仅支持本机 1.8.5 与 `rime_ice`；版本或方案变化会回退全拼（K-016）。
 - 沙箱内 Rime 用户库不可写，用户词频不持久化（K-015）；真实 app 待确认。
@@ -75,7 +76,7 @@
 
 | 验收项 | 状态 | 证据 / 缺口 |
 |---|---|---|
-| macOS 输入法正常安装、启用和切换 | ⚠️ | app/pkg 已生成；输入源 ID 冲突已修复，等待用户重装复验并启用（K-001） |
+| macOS 输入法正常安装、启用和切换 | ⚠️ | app/pkg 已生成；上一轮根因结论已撤回，待用户“安装 → 重登 → `--verify`”给出确定结论（K-001） |
 | 中文全拼输入正常 | ✅（引擎层） | Rime 真实会话 `nihao→你好`；兜底 replay 通过；真实 IMK 待人工 |
 | 英文输入正常 | ✅ | replay `english_completion`、`mode_switch` |
 | 个人词库可管理 | ⚠️ | 数据层/召回通过；无 UI |
@@ -107,7 +108,7 @@
 
 ## 下一项最有价值的任务
 
-1. 用户重新执行 `./scripts/build-app.sh && ./scripts/install-dev.sh`，确认脚本输出 `found id=com.durn.inputmethod.zh` 后在系统设置添加输入法（K-001）。
+1. 用户执行 `./scripts/install-dev.sh` → 注销重登 → `./scripts/install-dev.sh --verify`，以 `--verify` 的 PASS/FAIL 为唯一判定（K-001）。
 2. 按 E 节清单做 TextEdit/Safari 双应用回归，重点看焦点、marked text、面板定位、Option+Space。
 3. 用真实 app 检查 `~/Library/Rime/rime_ice.userdb` 可写性与用户词频持久化（K-015）。
 4. 补词库/Prompt/Settings 管理 UI 与卸载脚本。

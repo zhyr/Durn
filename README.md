@@ -36,14 +36,21 @@
 # 3. 组装 Durn.app（ad-hoc 签名）
 ./scripts/build-app.sh
 
-# 4. 安装到当前用户的输入法目录，并尝试让系统立即识别（之后人工启用）
+# 4. 安装到当前用户的输入法目录
 ./scripts/install-dev.sh
 ```
 
-`install-dev.sh` 会校验 bundle、签名和输入源 ID 唯一性，然后调用 `TISRegisterInputSource` 并查询系统是否已能看到该输入源：
+系统输入源列表在**登录时**构建，因此安装后必须注销重登（或重启），再用验证子命令获得确定结论：
 
-- 输出 `found id=com.durn.inputmethod.zh ...`：无需注销，直接到「系统设置 → 键盘 → 输入法 → 编辑」添加「简体中文 → 启椟 Durn」。
-- 输出 `NOT_FOUND`：注销并重新登录，再执行一次本脚本，直到出现 `found` 后再到系统设置添加。
+```bash
+./scripts/install-dev.sh --verify
+```
+
+- `--verify` 输出 `PASS`：到「系统设置 → 键盘 → 输入法 → 编辑」添加「简体中文 → 启椟 Durn」。
+- 输出 `INCONCLUSIVE`：说明本次登录早于安装，先注销重登再验证。
+- 输出 `FAIL`：把整段输出反馈给开发者。
+
+注意：`TISRegisterInputSource` 返回 0 并不代表成功，安装脚本不再用它判定成败。
 
 添加后在文本框中输入 `nihao`，确认候选面板与上屏。首次加载时系统可能要求确认，按提示操作即可。
 
@@ -92,7 +99,7 @@ reports/               评估、追踪矩阵、测试与发布报告
 
 ## 当前明确未完成 / 阻塞
 
-- **输入法人工启用**：安装脚本已能触发 TIS 注册并查询可见性，但在系统设置中添加输入源仍需人工；若脚本报 `NOT_FOUND` 需注销重登。自动化环境无法完成。
+- **输入法人工启用**：系统输入源列表在登录时构建，必须在安装后注销重登，再用 `./scripts/install-dev.sh --verify` 判定；在系统设置中添加输入源仍需人工。
 - **真实多应用兼容性**：需要在 TextEdit、Safari、Xcode 等应用中人工回归。
 - **Rime 版本绑定**：仅支持本机 Squirrel 自带的 librime 1.8.5；其他版本会拒绝会话并回退全拼。
 - **个人词库/Prompt/Settings UI**：数据层与命令行已具备，管理界面未实现。
