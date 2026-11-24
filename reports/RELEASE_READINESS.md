@@ -43,6 +43,7 @@
 | Rime 会话 | `nihao→你好`、`zhongguo→中国`，空格上屏 `你好` |
 | 性能 | 兜底会话 11 字符 P95 6.011ms；Rime 会话 P95 17.650ms；候选查询 P95 0.694ms |
 | 多应用兼容 | 未执行（BLOCKED，需用户启用） |
+| IMK 启动 | 可执行文件存活 3s，`controller=DurnInputController`，IMKServer 创建成功 |
 | 稳定性 | 重复提交/过期结果防护；导入/部署失败不触碰 active |
 | 安全 | 无网络/剪贴板/密钥；IPC 0600 + 同 uid；ad-hoc 签名 |
 

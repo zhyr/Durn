@@ -78,6 +78,9 @@ dist/Durn.app: satisfies its Designated Requirement
 ```
 
 - `nm dist/Durn.app/Contents/MacOS/Durn`：`durn_rime_open` 1 个、`DurnInputController` 6 个符号。
+- 启动冒烟：直接运行 `dist/Durn.app/Contents/MacOS/Durn`，进程存活 3 秒，stderr 输出
+  `[durn-imk] controller=DurnInputController`，未出现 `failed to create IMKServer`；
+  说明 `IMKServer(name:bundleIdentifier:)` 初始化成功、控制器类可解析。未注册输入源，真实按键仍未验证。
 - `Package.swift` 已新增 `DurnRimeC` C target 与依赖，但本机仍无法执行 `swift build`（CLT 缺 `PackageDescription.swiftmodule`），**未计入通过项**。
 - 未执行：真实 IMK 启用/切换、多应用输入回归、焦点切换、卸载/升级、Developer ID 签名与公证。
 

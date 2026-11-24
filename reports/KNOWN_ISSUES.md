@@ -16,6 +16,9 @@
   3. 注销并重新登录 macOS
   4. 「系统设置 → 键盘 → 输入法 → 编辑 → + → 简体中文 → 启椟 Durn」
   5. 在 TextEdit 输入 `nihao`，确认候选与上屏
+- **已完成的非侵入验证**：直接启动 `dist/Durn.app/Contents/MacOS/Durn`，进程存活 3 秒，stderr 输出
+  `[durn-imk] controller=DurnInputController`，未出现 `failed to create IMKServer`；说明可执行文件与
+  `IMKServer` 初始化正常，控制器类可解析。系统注册、按键与面板仍未验证。
 - **验收证据需补充**：系统截图、控制台日志、TextEdit/Safari/Xcode 行为记录。
 - **状态**：BLOCKED（等待用户操作），不伪造为通过。
 
