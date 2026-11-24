@@ -1,0 +1,49 @@
+{
+  "case_id": "chinese_abbreviation",
+  "description": "快捷码 aif 命中「人工智能转型」",
+  "mode": "chinese",
+  "events": [
+    {
+      "event_id": "e1",
+      "sequence": 1,
+      "timestamp_ms": 10,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "a"
+    },
+    {
+      "event_id": "e2",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ai"
+    },
+    {
+      "event_id": "e3",
+      "sequence": 3,
+      "timestamp_ms": 70,
+      "event_type": "key_down",
+      "key": "f",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "aif",
+      "expected_candidates": ["人工智能转型"]
+    },
+    {
+      "event_id": "e4",
+      "sequence": 4,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "人工智能转型"
+    }
+  ]
+}

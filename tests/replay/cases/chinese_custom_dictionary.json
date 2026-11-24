@@ -1,0 +1,67 @@
+{
+  "case_id": "chinese_custom_dictionary",
+  "description": "个人词库注入后，qidu 精确命中「启椟」并上屏",
+  "mode": "chinese",
+  "dictionary": [
+    {
+      "word": "启椟",
+      "reading": "qidu",
+      "abbreviation": "qd",
+      "weight": 1.0
+    }
+  ],
+  "events": [
+    {
+      "event_id": "e1",
+      "sequence": 1,
+      "timestamp_ms": 10,
+      "event_type": "key_down",
+      "key": "q",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "q"
+    },
+    {
+      "event_id": "e2",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "qi"
+    },
+    {
+      "event_id": "e3",
+      "sequence": 3,
+      "timestamp_ms": 70,
+      "event_type": "key_down",
+      "key": "d",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "qid"
+    },
+    {
+      "event_id": "e4",
+      "sequence": 4,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "qidu",
+      "expected_candidates": ["启椟"]
+    },
+    {
+      "event_id": "e5",
+      "sequence": 5,
+      "timestamp_ms": 130,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "启椟"
+    }
+  ]
+}

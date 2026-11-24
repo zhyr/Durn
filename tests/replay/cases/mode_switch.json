@@ -1,0 +1,70 @@
+{
+  "case_id": "mode_switch",
+  "description": "中文组合中切换到英文模式，组合文本重置后继续补全",
+  "mode": "chinese",
+  "events": [
+    {
+      "event_id": "e1",
+      "sequence": 1,
+      "timestamp_ms": 10,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "n"
+    },
+    {
+      "event_id": "e2",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "e3",
+      "sequence": 3,
+      "timestamp_ms": 70,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "english",
+      "composition_after": "h",
+      "expected_candidates": ["hello", "help", "here"]
+    },
+    {
+      "event_id": "e4",
+      "sequence": 4,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "e",
+      "modifiers": [],
+      "input_mode": "english",
+      "composition_after": "he"
+    },
+    {
+      "event_id": "e5",
+      "sequence": 5,
+      "timestamp_ms": 130,
+      "event_type": "key_down",
+      "key": "l",
+      "modifiers": [],
+      "input_mode": "english",
+      "composition_after": "hel",
+      "expected_candidates": ["hello", "help"]
+    },
+    {
+      "event_id": "e6",
+      "sequence": 6,
+      "timestamp_ms": 160,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "english",
+      "composition_after": "",
+      "expected_commit": "hello"
+    }
+  ]
+}

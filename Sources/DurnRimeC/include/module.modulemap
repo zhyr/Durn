@@ -1,0 +1,5 @@
+module DurnRimeC {
+  header "DurnRimeC.h"
+  link "DurnRimeC"
+  export *
+}

@@ -1,0 +1,409 @@
+import Foundation
+import DurnEngines
+import DurnProtocol
+import DurnRuntime
+import DurnSession
+import DurnStorage
+
+/// durn-replay：仿真输入日志重放 + 性能基准。
+/// 用法：
+///   durn-replay [--cases <dir>] [--filter <substr>] [--json <path>]
+///   durn-replay --bench <iterations> [--json <path>]
+
+struct EventResult: Codable {
+    var caseID: String
+    var eventID: String
+    var sequence: Int
+    var key: String
+    var handled: Bool
+    var composition: String
+    var candidates: [String]
+    var committedText: String?
+    var durationMs: Double
+    var failures: [String]
+}
+
+struct CaseResult: Codable {
+    var caseID: String
+    var description: String
+    var passed: Bool
+    var events: [EventResult]
+    var failures: [String]
+}
+
+struct ReplayReport: Codable {
+    var cases: [CaseResult]
+    var totalCases: Int
+    var passedCases: Int
+    var totalEvents: Int
+    var failedEvents: Int
+    var p50Ms: Double
+    var p95Ms: Double
+    var p99Ms: Double
+    var maxMs: Double
+}
+
+struct BenchScenario: Codable {
+    var name: String
+    var iterations: Int
+    var p50Ms: Double
+    var p95Ms: Double
+    var p99Ms: Double
+    var maxMs: Double
+    var averageMs: Double
+}
+
+struct BenchReport: Codable {
+    var scenarios: [BenchScenario]
+    var generatedAt: String
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(("[durn-replay] " + message + "\n").data(using: .utf8) ?? Data())
+    exit(2)
+}
+
+func argumentValue(_ name: String) -> String? {
+    guard let index = CommandLine.arguments.firstIndex(of: name), index + 1 < CommandLine.arguments.count else {
+        return nil
+    }
+    return CommandLine.arguments[index + 1]
+}
+
+func percentile(_ sorted: [Double], _ fraction: Double) -> Double {
+    guard !sorted.isEmpty else { return 0 }
+    let index = Int((Double(sorted.count - 1) * fraction).rounded(.up))
+    return sorted[min(max(index, 0), sorted.count - 1)]
+}
+
+func statistics(_ values: [Double]) -> (p50: Double, p95: Double, p99: Double, max: Double, avg: Double) {
+    guard !values.isEmpty else { return (0, 0, 0, 0, 0) }
+    let sorted = values.sorted()
+    let sum = sorted.reduce(0, +)
+    return (
+        percentile(sorted, 0.50),
+        percentile(sorted, 0.95),
+        percentile(sorted, 0.99),
+        sorted.last ?? 0,
+        sum / Double(sorted.count)
+    )
+}
+
+func writeJSON<T: Encodable>(_ value: T, to path: String?) {
+    guard let path = path else { return }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    do {
+        let data = try encoder.encode(value)
+        let url = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(
+            atPath: (path as NSString).deletingLastPathComponent,
+            withIntermediateDirectories: true
+        )
+        try data.write(to: url)
+        print("[durn-replay] report written to \(path)")
+    } catch {
+        fail("failed to write json report: \(error)")
+    }
+}
+
+func makeTemporaryRuntime() -> (DurnRuntime, String) {
+    let root = NSTemporaryDirectory() + "/durn-replay-" + UUID().uuidString
+    do {
+        let runtime = try DurnRuntime(paths: DurnPaths(root: root))
+        return (runtime, root)
+    } catch {
+        fail("cannot create test runtime: \(error)")
+    }
+}
+
+func cleanup(_ root: String) {
+    try? FileManager.default.removeItem(atPath: root)
+}
+
+// MARK: - Bench
+
+if let benchRaw = argumentValue("--bench") {
+    guard let iterations = Int(benchRaw), iterations > 0 else {
+        fail("--bench requires a positive iteration count")
+    }
+    let (runtime, root) = makeTemporaryRuntime()
+    defer { cleanup(root) }
+    do {
+        // 预置 200 条个人词库记录，测真实 SQLite + 索引路径。
+        let letters = Array("abcdefghijklmnopqrstuvwxyz")
+        for index in 0..<200 {
+            let suffix = String(letters[index % 26]) + String(letters[(index / 26) % 26])
+            let entry = DictionaryEntry(
+                id: "bench_\(index)",
+                word: "测试词\(index)",
+                reading: "ceshi" + suffix,
+                abbreviation: "c" + suffix,
+                frequency: index
+            )
+            try runtime.dictionaryRepository.upsert(entry)
+            try runtime.searchIndex.upsert(kind: .dictionary, docID: entry.id, title: entry.word, body: entry.word + " " + entry.reading)
+        }
+    } catch {
+        fail("bench seeding failed: \(error)")
+    }
+
+    var scenarios: [BenchScenario] = []
+
+    func measure(_ name: String, _ count: Int, _ body: () -> Void) {
+        // 预热，避免首次磁盘/索引开销污染统计。
+        for _ in 0..<min(50, count) { body() }
+        var durations: [Double] = []
+        durations.reserveCapacity(count)
+        for _ in 0..<count {
+            let start = DispatchTime.now().uptimeNanoseconds
+            body()
+            durations.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+        }
+        let stats = statistics(durations)
+        scenarios.append(BenchScenario(
+            name: name,
+            iterations: count,
+            p50Ms: stats.p50,
+            p95Ms: stats.p95,
+            p99Ms: stats.p99,
+            maxMs: stats.max,
+            averageMs: stats.avg
+        ))
+    }
+
+    let engine = PinyinEngine()
+    let request = MatchRequest(sessionID: "bench", input: "ceshi")
+    measure("pinyin_engine_query_cold_path", iterations) {
+        _ = engine.candidates(for: request, limit: 9)
+    }
+    let managerRequest = MatchRequest(sessionID: "bench", input: "ceshi")
+    measure("candidate_manager_sqlite_lookup", iterations) {
+        _ = runtime.query(managerRequest, limit: 9)
+    }
+    measure("fts5_search", iterations) {
+        _ = try? runtime.searchIndex.search("测试词1", limit: 10)
+    }
+
+    let session = runtime.makeSession(mode: .chinese)
+    let typing = "rengongzhineng"
+    measure("session_full_pinyin_11_chars_commit", max(iterations / 5, 20)) {
+        session.reset()
+        for character in typing {
+            _ = session.handle(KeyInput(key: String(character)))
+        }
+        _ = session.handle(KeyInput(key: "space"))
+    }
+
+    let report = BenchReport(scenarios: scenarios, generatedAt: DurnClock.now())
+    print("== durn-replay bench ==")
+    for scenario in scenarios {
+        print("\(scenario.name) n=\(scenario.iterations) p50=\(String(format: "%.3f", scenario.p50Ms))ms p95=\(String(format: "%.3f", scenario.p95Ms))ms p99=\(String(format: "%.3f", scenario.p99Ms))ms max=\(String(format: "%.3f", scenario.maxMs))ms")
+    }
+    if let rime = rimeBenchmark(iterations: iterations) {
+        for scenario in rime {
+            print("\(scenario.name) n=\(scenario.iterations) p50=\(String(format: "%.3f", scenario.p50Ms))ms p95=\(String(format: "%.3f", scenario.p95Ms))ms p99=\(String(format: "%.3f", scenario.p99Ms))ms max=\(String(format: "%.3f", scenario.maxMs))ms")
+        }
+    } else {
+        print("rime_engine_bench skipped: librime unavailable")
+    }
+    writeJSON(report, to: argumentValue("--json"))
+    runtime.close()
+    exit(0)
+}
+
+/// 真实 librime 基准：单独进程内建立会话后测量查询与整句上屏。
+/// 返回 nil 表示本机没有可用的 librime。
+func rimeBenchmark(iterations: Int) -> [BenchScenario]? {
+    let engine = RimeInputEngine(fallback: nil)
+    guard engine.isAvailable else { return nil }
+    defer { engine.deactivate() }
+
+    var scenarios: [BenchScenario] = []
+    func measure(_ name: String, _ count: Int, _ body: () -> Void) {
+        var durations: [Double] = []
+        durations.reserveCapacity(count)
+        for _ in 0..<count {
+            let start = DispatchTime.now().uptimeNanoseconds
+            body()
+            durations.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+        }
+        let stats = statistics(durations)
+        scenarios.append(BenchScenario(
+            name: name,
+            iterations: count,
+            p50Ms: stats.p50,
+            p95Ms: stats.p95,
+            p99Ms: stats.p99,
+            maxMs: stats.max,
+            averageMs: stats.avg
+        ))
+    }
+
+    let request = MatchRequest(sessionID: "bench-rime", input: "ceshi")
+    measure("rime_engine_query_ceshi", iterations) {
+        _ = engine.candidates(for: request, limit: 9)
+    }
+
+    let session = InputSession(
+        configuration: SessionConfiguration(sessionID: "bench-rime-session", mode: .chinese),
+        chineseEngine: engine,
+        englishEngine: EnglishEngine()
+    )
+    let typing = "rengongzhineng"
+    measure("rime_session_full_pinyin_11_chars_commit", max(iterations / 5, 20)) {
+        session.reset()
+        for character in typing {
+            _ = session.handle(KeyInput(key: String(character)))
+        }
+        _ = session.handle(KeyInput(key: "space"))
+    }
+    return scenarios
+}
+
+// MARK: - Replay
+
+let casesDirectory = argumentValue("--cases") ?? (FileManager.default.currentDirectoryPath + "/tests/replay/cases")
+let filter = argumentValue("--filter")
+let jsonOutput = argumentValue("--json")
+
+let fileManager = FileManager.default
+let caseFiles: [String]
+do {
+    caseFiles = try fileManager.contentsOfDirectory(atPath: casesDirectory)
+        .filter { $0.hasSuffix(".json") }
+        .sorted()
+} catch {
+    fail("cannot read cases directory \(casesDirectory): \(error)")
+}
+
+var caseResults: [CaseResult] = []
+var allDurations: [Double] = []
+var totalEvents = 0
+var failedEvents = 0
+
+for file in caseFiles {
+    guard let data = fileManager.contents(atPath: casesDirectory + "/" + file) else {
+        fail("cannot read case file \(file)")
+    }
+    let replayCase: ReplayCase
+    do {
+        replayCase = try JSONDecoder().decode(ReplayCase.self, from: data)
+    } catch {
+        fail("cannot decode case \(file): \(error)")
+    }
+    if let filter = filter, !replayCase.caseID.contains(filter) {
+        continue
+    }
+
+    let (runtime, root) = makeTemporaryRuntime()
+    defer { cleanup(root) }
+
+    do {
+        if let dictionary = replayCase.dictionary {
+            for (index, entry) in dictionary.enumerated() {
+                let record = DictionaryEntry(
+                    id: "replay_\(replayCase.caseID)_\(index)",
+                    word: entry.word,
+                    reading: entry.reading,
+                    abbreviation: entry.abbreviation,
+                    frequency: 100,
+                    weight: entry.weight ?? 1.0
+                )
+                try runtime.dictionaryRepository.upsert(record)
+                try runtime.searchIndex.upsert(kind: .dictionary, docID: record.id, title: record.word, body: record.word + " " + record.reading)
+            }
+        }
+    } catch {
+        fail("cannot seed dictionary for \(replayCase.caseID): \(error)")
+    }
+
+    let session = runtime.makeSession(mode: replayCase.mode, sessionID: "replay_" + replayCase.caseID)
+    var eventResults: [EventResult] = []
+    var caseFailures: [String] = []
+
+    for event in replayCase.events.sorted(by: { $0.sequence < $1.sequence }) {
+        if session.configuration.mode != event.inputMode {
+            session.setMode(event.inputMode)
+        }
+
+        let start = DispatchTime.now().uptimeNanoseconds
+        let output = session.handle(event.keyInput)
+        let duration = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        allDurations.append(duration)
+        totalEvents += 1
+
+        var failures: [String] = []
+        if let expectedComposition = event.compositionAfter, expectedComposition != output.composition {
+            failures.append("composition expected \"\(expectedComposition)\" got \"\(output.composition)\"")
+        }
+        if let expectedCandidates = event.expectedCandidates {
+            let actual = output.candidates.prefix(expectedCandidates.count).map { $0.content.primary }
+            if Array(actual) != expectedCandidates {
+                failures.append("candidates expected \(expectedCandidates) got \(actual)")
+            }
+        }
+        if let expectedCommit = event.expectedCommit {
+            let actual = output.committedText ?? ""
+            if actual != expectedCommit {
+                failures.append("commit expected \"\(expectedCommit)\" got \"\(actual)\"")
+            }
+        }
+        if let expectedHandled = event.expectedHandled, expectedHandled != output.handled {
+            failures.append("handled expected \(expectedHandled) got \(output.handled)")
+        }
+
+        if !failures.isEmpty {
+            failedEvents += 1
+            caseFailures.append("event \(event.eventID): " + failures.joined(separator: "; "))
+        }
+
+        eventResults.append(EventResult(
+            caseID: replayCase.caseID,
+            eventID: event.eventID,
+            sequence: event.sequence,
+            key: event.key,
+            handled: output.handled,
+            composition: output.composition,
+            candidates: output.candidates.map { $0.content.primary },
+            committedText: output.committedText,
+            durationMs: duration,
+            failures: failures
+        ))
+    }
+
+    caseResults.append(CaseResult(
+        caseID: replayCase.caseID,
+        description: replayCase.description,
+        passed: caseFailures.isEmpty,
+        events: eventResults,
+        failures: caseFailures
+    ))
+}
+
+let stats = statistics(allDurations)
+let report = ReplayReport(
+    cases: caseResults,
+    totalCases: caseResults.count,
+    passedCases: caseResults.filter { $0.passed }.count,
+    totalEvents: totalEvents,
+    failedEvents: failedEvents,
+    p50Ms: stats.p50,
+    p95Ms: stats.p95,
+    p99Ms: stats.p99,
+    maxMs: stats.max
+)
+
+print("== durn-replay ==")
+for result in caseResults {
+    print("\(result.passed ? "PASS" : "FAIL")  \(result.caseID) - \(result.description)")
+    for failure in result.failures {
+        print("      \(failure)")
+    }
+}
+print(String(format: "cases: %d/%d passed, events: %d, failed: %d", report.passedCases, report.totalCases, totalEvents, failedEvents))
+print(String(format: "latency: p50=%.3fms p95=%.3fms p99=%.3fms max=%.3fms", report.p50Ms, report.p95Ms, report.p99Ms, report.maxMs))
+
+writeJSON(report, to: jsonOutput)
+
+exit(failedEvents == 0 && report.totalCases > 0 ? 0 : 1)

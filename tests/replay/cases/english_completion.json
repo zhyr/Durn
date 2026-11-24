@@ -1,0 +1,49 @@
+{
+  "case_id": "english_completion",
+  "description": "英文模式前缀补全 hel → hello，空格上屏",
+  "mode": "english",
+  "events": [
+    {
+      "event_id": "e1",
+      "sequence": 1,
+      "timestamp_ms": 10,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "english",
+      "composition_after": "h"
+    },
+    {
+      "event_id": "e2",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "e",
+      "modifiers": [],
+      "input_mode": "english",
+      "composition_after": "he"
+    },
+    {
+      "event_id": "e3",
+      "sequence": 3,
+      "timestamp_ms": 70,
+      "event_type": "key_down",
+      "key": "l",
+      "modifiers": [],
+      "input_mode": "english",
+      "composition_after": "hel",
+      "expected_candidates": ["hello", "help"]
+    },
+    {
+      "event_id": "e4",
+      "sequence": 4,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "english",
+      "composition_after": "",
+      "expected_commit": "hello"
+    }
+  ]
+}

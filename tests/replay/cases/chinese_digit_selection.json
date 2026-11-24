@@ -1,0 +1,39 @@
+{
+  "case_id": "chinese_digit_selection",
+  "description": "数字键选择第 2 候选：ni → 2 → 你好",
+  "mode": "chinese",
+  "events": [
+    {
+      "event_id": "e1",
+      "sequence": 1,
+      "timestamp_ms": 10,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "n"
+    },
+    {
+      "event_id": "e2",
+      "sequence": 2,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni",
+      "expected_candidates": ["你", "你好"]
+    },
+    {
+      "event_id": "e3",
+      "sequence": 3,
+      "timestamp_ms": 110,
+      "event_type": "key_down",
+      "key": "2",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "你好"
+    }
+  ]
+}

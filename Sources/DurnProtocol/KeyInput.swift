@@ -1,0 +1,139 @@
+import Foundation
+
+public enum KeyModifier: String, Codable, CaseIterable, Hashable {
+    case shift, control, option, command, function, capsLock
+}
+
+public enum KeyEventType: String, Codable {
+    case keyDown = "key_down"
+    case keyUp = "key_up"
+}
+
+/// 输入法核心只认识的抽象按键。AppKit / Replay 分别负责把 NSEvent、JSON 日志映射为 KeyInput。
+public struct KeyInput: Codable, Equatable {
+    public var key: String
+    public var modifiers: Set<KeyModifier>
+    public var eventType: KeyEventType
+
+    public init(key: String, modifiers: Set<KeyModifier> = [], eventType: KeyEventType = .keyDown) {
+        self.key = key
+        self.modifiers = modifiers
+        self.eventType = eventType
+    }
+
+    public var isCharacter: Bool {
+        key.count == 1 && key.rangeOfCharacter(from: .letters) != nil
+    }
+
+    public var isDigit: Bool {
+        key.count == 1 && key.rangeOfCharacter(from: .decimalDigits) != nil
+    }
+}
+
+/// 仿真日志重放的单条事件。
+public struct ReplayEvent: Codable, Equatable {
+    public var eventID: String
+    public var sequence: Int
+    public var timestampMs: Int
+    public var eventType: KeyEventType
+    public var key: String
+    public var modifiers: [KeyModifier]
+    public var inputMode: InputMode
+    public var compositionBefore: String?
+    public var compositionAfter: String?
+    public var expectedCandidates: [String]?
+    public var expectedCommit: String?
+    public var expectedHandled: Bool?
+    public var note: String?
+
+    public init(
+        eventID: String,
+        sequence: Int,
+        timestampMs: Int,
+        eventType: KeyEventType = .keyDown,
+        key: String,
+        modifiers: [KeyModifier] = [],
+        inputMode: InputMode = .chinese,
+        compositionBefore: String? = nil,
+        compositionAfter: String? = nil,
+        expectedCandidates: [String]? = nil,
+        expectedCommit: String? = nil,
+        expectedHandled: Bool? = nil,
+        note: String? = nil
+    ) {
+        self.eventID = eventID
+        self.sequence = sequence
+        self.timestampMs = timestampMs
+        self.eventType = eventType
+        self.key = key
+        self.modifiers = modifiers
+        self.inputMode = inputMode
+        self.compositionBefore = compositionBefore
+        self.compositionAfter = compositionAfter
+        self.expectedCandidates = expectedCandidates
+        self.expectedCommit = expectedCommit
+        self.expectedHandled = expectedHandled
+        self.note = note
+    }
+
+    public var keyInput: KeyInput {
+        KeyInput(key: key, modifiers: Set(modifiers), eventType: eventType)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case eventID = "event_id"
+        case sequence
+        case timestampMs = "timestamp_ms"
+        case eventType = "event_type"
+        case key
+        case modifiers
+        case inputMode = "input_mode"
+        case compositionBefore = "composition_before"
+        case compositionAfter = "composition_after"
+        case expectedCandidates = "expected_candidates"
+        case expectedCommit = "expected_commit"
+        case expectedHandled = "expected_handled"
+        case note
+    }
+}
+
+public struct ReplayCase: Codable, Equatable {
+    public var caseID: String
+    public var description: String
+    public var mode: InputMode
+    public var dictionary: [ReplayDictionaryEntry]?
+    public var events: [ReplayEvent]
+
+    public init(
+        caseID: String,
+        description: String,
+        mode: InputMode = .chinese,
+        dictionary: [ReplayDictionaryEntry]? = nil,
+        events: [ReplayEvent]
+    ) {
+        self.caseID = caseID
+        self.description = description
+        self.mode = mode
+        self.dictionary = dictionary
+        self.events = events
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case caseID = "case_id"
+        case description, mode, dictionary, events
+    }
+}
+
+public struct ReplayDictionaryEntry: Codable, Equatable {
+    public var word: String
+    public var reading: String
+    public var abbreviation: String?
+    public var weight: Double?
+
+    public init(word: String, reading: String, abbreviation: String? = nil, weight: Double? = nil) {
+        self.word = word
+        self.reading = reading
+        self.abbreviation = abbreviation
+        self.weight = weight
+    }
+}

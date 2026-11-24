@@ -1,0 +1,89 @@
+import Foundation
+import DurnCore
+import DurnEngines
+import DurnProtocol
+import DurnSession
+import DurnStorage
+
+public final class StorageErrorLog {
+    private let lock = NSLock()
+    private var values: [String] = []
+
+    public init() {}
+
+    public var messages: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
+    }
+
+    public func record(_ message: String) {
+        lock.lock()
+        if values.count > 200 {
+            values.removeFirst(50)
+        }
+        values.append(message)
+        lock.unlock()
+        FileHandle.standardError.write(("[durn] " + message + "\n").data(using: .utf8) ?? Data())
+    }
+}
+
+/// 组合根：把 SQLite 数据层接入统一的 Candidate 链路。
+/// Input Service、Core Service 与 Replay CLI 共享同一组合方式，避免多套接线逻辑。
+public final class DurnRuntime {
+    public let paths: DurnPaths
+    public let database: DurnDatabase
+    public let dictionaryRepository: DictionaryRepository
+    public let phraseRepository: PhraseRepository
+    public let promptRepository: PromptRepository
+    public let searchIndex: SearchIndex
+    public let preferences: PreferenceRepository
+    public let feedback: FeedbackRepository
+    public let candidateManager: CandidateManager
+    public let errorLog: StorageErrorLog
+
+    public var storageErrors: [String] { errorLog.messages }
+
+    public init(paths: DurnPaths = .applicationSupport()) throws {
+        self.paths = paths
+        try paths.createDirectories()
+        self.database = try DurnDatabase(path: paths.activeDatabasePath)
+        try SchemaMigrator.migrate(database)
+        self.dictionaryRepository = DictionaryRepository(database: database)
+        self.phraseRepository = PhraseRepository(database: database)
+        self.promptRepository = PromptRepository(database: database)
+        self.searchIndex = SearchIndex(database: database)
+        self.preferences = PreferenceRepository(database: database)
+        self.feedback = FeedbackRepository(database: database)
+
+        let log = StorageErrorLog()
+        self.errorLog = log
+        let dictionaryProvider = DictionaryCandidateProvider(
+            lookup: DictionaryStorageLookup(repository: dictionaryRepository, onError: { log.record($0) })
+        )
+        let phraseProvider = PhraseCandidateProvider(
+            lookup: PhraseStorageLookup(repository: phraseRepository, onError: { log.record($0) })
+        )
+        let promptProvider = PromptCandidateProvider(
+            matcher: IntentMatcher(lookup: PromptStorageLookup(repository: promptRepository, onError: { log.record($0) }))
+        )
+        self.candidateManager = CandidateManager(providers: [dictionaryProvider, phraseProvider, promptProvider])
+    }
+
+    public func makeSession(mode: InputMode = .chinese, sessionID: String = "session_" + UUID().uuidString) -> InputSession {
+        InputSession(
+            configuration: SessionConfiguration(sessionID: sessionID, mode: mode),
+            chineseEngine: PinyinEngine(),
+            englishEngine: EnglishEngine(),
+            candidateManager: candidateManager
+        )
+    }
+
+    public func query(_ request: MatchRequest, limit: Int = 20) -> CandidateResult {
+        candidateManager.query(request, limit: limit)
+    }
+
+    public func close() {
+        database.close()
+    }
+}

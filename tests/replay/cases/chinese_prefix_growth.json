@@ -1,0 +1,102 @@
+{
+  "case_id": "chinese_prefix_growth",
+  "description": "前缀增长 zhong → zhongguo，候选收敛后上屏",
+  "mode": "chinese",
+  "events": [
+    {
+      "event_id": "e1",
+      "sequence": 1,
+      "timestamp_ms": 10,
+      "event_type": "key_down",
+      "key": "z",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "z"
+    },
+    {
+      "event_id": "e2",
+      "sequence": 2,
+      "timestamp_ms": 50,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zh"
+    },
+    {
+      "event_id": "e3",
+      "sequence": 3,
+      "timestamp_ms": 90,
+      "event_type": "key_down",
+      "key": "o",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zho"
+    },
+    {
+      "event_id": "e4",
+      "sequence": 4,
+      "timestamp_ms": 130,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhon"
+    },
+    {
+      "event_id": "e5",
+      "sequence": 5,
+      "timestamp_ms": 170,
+      "event_type": "key_down",
+      "key": "g",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhong",
+      "expected_candidates": ["中", "中国", "中文"]
+    },
+    {
+      "event_id": "e6",
+      "sequence": 6,
+      "timestamp_ms": 210,
+      "event_type": "key_down",
+      "key": "g",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhongg",
+      "expected_candidates": ["中国"]
+    },
+    {
+      "event_id": "e7",
+      "sequence": 7,
+      "timestamp_ms": 250,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhonggu",
+      "expected_candidates": ["中国"]
+    },
+    {
+      "event_id": "e8",
+      "sequence": 8,
+      "timestamp_ms": 290,
+      "event_type": "key_down",
+      "key": "o",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhongguo",
+      "expected_candidates": ["中国"]
+    },
+    {
+      "event_id": "e9",
+      "sequence": 9,
+      "timestamp_ms": 330,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "中国"
+    }
+  ]
+}

@@ -1,0 +1,122 @@
+{
+  "case_id": "chinese_backspace_cancel",
+  "description": "退格缩短组合、Esc 放弃、随后重新输入「好」并上屏",
+  "mode": "chinese",
+  "events": [
+    {
+      "event_id": "e1",
+      "sequence": 1,
+      "timestamp_ms": 10,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "n"
+    },
+    {
+      "event_id": "e2",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "e3",
+      "sequence": 3,
+      "timestamp_ms": 70,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "nih"
+    },
+    {
+      "event_id": "e4",
+      "sequence": 4,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "niha"
+    },
+    {
+      "event_id": "e5",
+      "sequence": 5,
+      "timestamp_ms": 130,
+      "event_type": "key_down",
+      "key": "o",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "nihao",
+      "expected_candidates": ["你好"]
+    },
+    {
+      "event_id": "e6",
+      "sequence": 6,
+      "timestamp_ms": 160,
+      "event_type": "key_down",
+      "key": "backspace",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "niha",
+      "expected_candidates": ["你好"]
+    },
+    {
+      "event_id": "e7",
+      "sequence": 7,
+      "timestamp_ms": 190,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_handled": true
+    },
+    {
+      "event_id": "e8",
+      "sequence": 8,
+      "timestamp_ms": 220,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "h"
+    },
+    {
+      "event_id": "e9",
+      "sequence": 9,
+      "timestamp_ms": 250,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ha"
+    },
+    {
+      "event_id": "e10",
+      "sequence": 10,
+      "timestamp_ms": 280,
+      "event_type": "key_down",
+      "key": "o",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "hao",
+      "expected_candidates": ["好"]
+    },
+    {
+      "event_id": "e11",
+      "sequence": 11,
+      "timestamp_ms": 310,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "好"
+    }
+  ]
+}
