@@ -6,20 +6,23 @@
 
 ## P0 阻塞项
 
-### K-001 输入法尚未在系统中启用（需要用户操作）
+### K-001 输入法尚未在系统中注册（需要用户操作）
 
-- **现象**：`dist/Durn.app` 已构建、ad-hoc 签名并通过 `codesign --verify`；但系统输入源注册必须由用户在系统设置中完成，自动化环境无法代替。
-- **影响**：真实按键、marked text、焦点切换、候选面板显示与多应用行为仍无法自动验证。
+- **现象**：`dist/Durn.app` 已构建、ad-hoc 签名并通过 `codesign --verify`；但 2026-11-25 复查发现本机未安装、未注册：
+  - `~/Library/Input Methods` 仅含 `.localized`，无 `Durn.app`；
+  - `/Library/Input Methods` 仅 Squirrel.app、WeType.app；
+  - Carbon TIS 枚举 259 个输入源，`com.durn.inputmethod` 为 `NOT_FOUND`；
+  - `AppleEnabledInputSources` 不含 Durn；无 Durn 进程；`pkgutil` 无安装回执。
+- **影响**：真实按键、marked text、焦点切换、候选面板显示与多应用行为无法验证。
+- **风险提示**：本轮执行 `scripts/install-dev.sh` 时，脚本先删除目标再复制；目标删除被沙箱转入回收站，随后 `ditto` 因沙箱写权限被拒。若此前确已安装，需重新安装（沙箱自动恢复不可用）。
 - **最小必要操作**：
-  1. `./scripts/build-app.sh`
-  2. `./scripts/install-dev.sh`
-  3. 注销并重新登录 macOS
-  4. 「系统设置 → 键盘 → 输入法 → 编辑 → + → 简体中文 → 启椟 Durn」
-  5. 在 TextEdit 输入 `nihao`，确认候选与上屏
+  1. 在自己的终端执行 `./scripts/build-app.sh && ./scripts/install-dev.sh`（不要在 Trae 沙箱内执行安装）
+  2. 注销并重新登录 macOS
+  3. 「系统设置 → 键盘 → 输入法 → 编辑 → + → 简体中文 → 启椟 Durn」
+  4. 在 TextEdit 输入 `nihao`，确认候选与上屏
+- **备选**：在 Trae「Settings → Permission & Approval → Custom Configuration」给 `~/Library/Input Methods` 与 `~/Library/Rime` 增加读写授权，由代理完成安装。
 - **已完成的非侵入验证**：直接启动 `dist/Durn.app/Contents/MacOS/Durn`，进程存活 3 秒，stderr 输出
-  `[durn-imk] controller=DurnInputController`，未出现 `failed to create IMKServer`；说明可执行文件与
-  `IMKServer` 初始化正常，控制器类可解析。系统注册、按键与面板仍未验证。
-- **验收证据需补充**：系统截图、控制台日志、TextEdit/Safari/Xcode 行为记录。
+  `[durn-imk] controller=DurnInputController`，未出现 `failed to create IMKServer`。
 - **状态**：BLOCKED（等待用户操作），不伪造为通过。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
@@ -129,6 +132,15 @@
 - `RimeLibraryInspector` 在 dlopen 前读取 `LC_ID_DYLIB`，版本不等于 1.8.5 时拒绝建立会话并回退全拼。
 - 影响：可避免 ABI 崩溃，但升级 Squirrel/librime 后需同步更新 `vendor/rime/rime_api.h`。
 - 最小操作：升级时同时替换头文件、更新 `RimeInputEngine.supportedAPIVersion`，跑 Rime 单元测试与 bench。
+
+### K-017 自动化输入注入缺辅助功能权限
+
+- **证据**（2026-11-25）：
+  - `AXIsProcessTrusted() = false`，`CGPreflightPostEventAccess() = false`；
+  - `osascript` 经 System Events 发送按键被拒：`“osascript”不允许发送按键 (1002)`；
+  - `screencapture` 可用（可截图取证），但无法合成键盘事件。
+- **影响**：无法自动完成 TextEdit/Safari 的按键回归；TIS 注册检查与截图仍可自动完成。
+- **最小操作**：在「系统设置 → 隐私与安全性 → 辅助功能」为 Trae（或执行脚本的终端）授权；否则由用户人工执行按键回归并反馈结果。
 
 ## 当前不构成阻塞但需记录
 

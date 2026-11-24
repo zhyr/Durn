@@ -84,7 +84,25 @@ dist/Durn.app: satisfies its Designated Requirement
 - `Package.swift` 已新增 `DurnRimeC` C target 与依赖，但本机仍无法执行 `swift build`（CLT 缺 `PackageDescription.swiftmodule`），**未计入通过项**。
 - 未执行：真实 IMK 启用/切换、多应用输入回归、焦点切换、卸载/升级、Developer ID 签名与公证。
 
-## 6. 测试结论
+## 6. 2026-11-25 系统级验收尝试（阻塞）
+
+| 检查 | 方式 | 实际结果 |
+|---|---|---|
+| 用户级安装目录 | `ls ~/Library/Input Methods` | 仅 `.localized`，无 `Durn.app` |
+| 系统级安装目录 | `ls /Library/Input Methods` | 仅 `Squirrel.app`、`WeType.app` |
+| 输入源注册 | Carbon `TISCreateInputSourceList(nil, true)` | 259 个输入源，`com.durn.inputmethod` = `NOT_FOUND` |
+| 已启用输入源 | `defaults read com.apple.HIToolbox AppleEnabledInputSources` | 无 Durn |
+| 运行进程 | `pgrep -fl Durn` | 无 |
+| 安装回执 | `pkgutil --pkgs`、`/var/db/receipts` | 无 |
+| 仓库产物 | `dist/Durn.app` | 存在，签名校验通过，但未安装 |
+| 输入注入权限 | `AXIsProcessTrusted()` / `CGPreflightPostEventAccess()` | 均为 false；System Events 拒绝发送按键 (1002) |
+
+结论：本机当前未安装/未注册 Durn，无法执行真实按键、焦点、面板与多应用回归。
+`install-dev.sh` 在沙箱内执行时删除目标成功、复制失败，若此前已安装需重新安装。
+Rime 用户目录属主与权限允许用户写入（`rye:staff`，Squirrel 日志仍在更新），但代理沙箱拒绝写入，
+不能据此判定产品缺陷（K-015/K-017）。
+
+## 7. 测试结论
 
 - 逻辑层、Rime 真实会话、详情与快捷键、数据、IPC、部署均有可重复的自动化证据。
 - 系统集成层仍只到“app 可组装并可验证签名且包含控制器/Rime 符号”；真实输入法运行依赖用户启用（K-001）。
