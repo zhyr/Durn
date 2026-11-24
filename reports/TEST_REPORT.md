@@ -84,26 +84,94 @@ dist/Durn.app: satisfies its Designated Requirement
 - `Package.swift` 已新增 `DurnRimeC` C target 与依赖，但本机仍无法执行 `swift build`（CLT 缺 `PackageDescription.swiftmodule`），**未计入通过项**。
 - 未执行：真实 IMK 启用/切换、多应用输入回归、焦点切换、卸载/升级、Developer ID 签名与公证。
 
-## 6. 2026-11-25 系统级验收尝试（阻塞）
+## 6. 2026-11-25 系统级验收：输入法不出现的根因定位
 
-| 检查 | 方式 | 实际结果 |
-|---|---|---|
-| 用户级安装目录 | `ls ~/Library/Input Methods` | 仅 `.localized`，无 `Durn.app` |
-| 系统级安装目录 | `ls /Library/Input Methods` | 仅 `Squirrel.app`、`WeType.app` |
-| 输入源注册 | Carbon `TISCreateInputSourceList(nil, true)` | 259 个输入源，`com.durn.inputmethod` = `NOT_FOUND` |
-| 已启用输入源 | `defaults read com.apple.HIToolbox AppleEnabledInputSources` | 无 Durn |
-| 运行进程 | `pgrep -fl Durn` | 无 |
-| 安装回执 | `pkgutil --pkgs`、`/var/db/receipts` | 无 |
-| 仓库产物 | `dist/Durn.app` | 存在，签名校验通过，但未安装 |
-| 输入注入权限 | `AXIsProcessTrusted()` / `CGPreflightPostEventAccess()` | 均为 false；System Events 拒绝发送按键 (1002) |
+### 6.1 事实核查
 
-结论：本机当前未安装/未注册 Durn，无法执行真实按键、焦点、面板与多应用回归。
-`install-dev.sh` 在沙箱内执行时删除目标成功、复制失败，若此前已安装需重新安装。
-Rime 用户目录属主与权限允许用户写入（`rye:staff`，Squirrel 日志仍在更新），但代理沙箱拒绝写入，
-不能据此判定产品缺陷（K-015/K-017）。
+用户按 A 方案执行 `cd /Users/rye/work/durn & ./scripts/build-app.sh && ./scripts/install-dev.sh` 并注销重登后，系统输入法列表仍无「启椟 Durn」。
+
+| 事实 | 实测 |
+|---|---|
+| `cd` 后的单个 `&` 是否让脚本跑错目录 | 否。两个脚本都用 `dirname "${BASH_SOURCE[0]}"` 推导仓库根目录，与 cwd 无关 |
+| 安装目录 | `~/Library/Input Methods/Durn.app` 存在 |
+| bundle 结构 | `Contents/MacOS/Durn`、`Contents/Info.plist`、`Contents/Resources`、`_CodeSignature` 齐全 |
+| 架构 | `lipo -info` → x86_64；本机 `uname -m` = x86_64、无 `hw.optional.arm64` |
+| 签名 | ad-hoc（`flags=0x2(adhoc)`），`codesign --verify --strict` 通过 |
+| 安装 plist 与 dist 是否一致 | 一致（SHA256 相同），排除复制过程损坏 |
+| 时间线 | 安装 04:52–04:53 → 重启 04:54:35 → 登录 04:55，**登录扫描晚于安装** |
+| TIS 枚举 | 259 个输入源，`com.durn.inputmethod.zh` = `NOT_FOUND`；Squirrel 的 3 个源正常 |
+| `AppleEnabledInputSources` / 进程 / 安装回执 | 均无 Durn |
+| LaunchServices | 记录存在，但 `bundle flags` 含 `launch-disabled` |
+
+关于 `launch-disabled`：把同一 bundle 复制到 `dist/`、`/tmp`，以及把 Squirrel.app 改 ID 后 ad-hoc 重签再复制到 `dist/`，全部同样带该标志；
+未改动的 Squirrel 原位置则没有。因此它是“非标准目录 / 副本”的通用标记，不是签名或架构问题，也不是 Durn 独有的拒绝原因，不能作为根因。
+
+### 6.2 IMK 要求逐项对照（实际 vs 期望）
+
+| 项 | 实际值 | 期望 | 结论 |
+|---|---|---|---|
+| 安装位置 | `~/Library/Input Methods/Durn.app` | 用户级或系统级 `Input Methods` | ✅ |
+| `Contents/MacOS` 可执行 | `Durn`，1,183,808B，带执行位，Mach-O x86_64 | 与 `CFBundleExecutable` 同名且可执行 | ✅ |
+| `CFBundleExecutable` | `Durn` | 与实际文件名一致 | ✅ |
+| `CFBundleIdentifier` | `com.durn.inputmethod` | 全局唯一 | ✅ |
+| `CFBundlePackageType` | `APPL` | `APPL` | ✅ |
+| `InputMethodConnectionName` | `Durn_1_Connection` | 唯一，与 `IMKServer(name:)` 一致 | ✅ |
+| `InputMethodServerControllerClass` | `DurnInputController` | 可被 `NSClassFromString` 解析 | ✅（`@objc` + 入口显式引用） |
+| 顶层 `TISInputSourceID` | 修复前 `com.durn.inputmethod.zh`，与唯一 mode ID 相同 | bundle 级源 ID 必须与 mode ID 不同（或不设） | ❌ → **已删除** |
+| `ComponentInputModeDict` | `tsInputModeListKey` + `tsVisibleInputModeOrderedArrayKey`，单 mode | 结构完整 | ✅ |
+| mode `TISInputSourceID` | `com.durn.inputmethod.zh` | 与 mode 字典键一致 | ✅ |
+| mode `TISIntendedLanguage` | `zh-Hans` | BCP-47 语言 | ✅ |
+| `tsInputMethodCharacterRepertoireKey` / mode `tsInputModeCharacterRepertoireKey` | `[Hans, Latn]` | 存在且为脚本代码 | ✅ |
+| `tsInputModeScriptKey` / `PrimaryInScript` / `DefaultState` / `IsVisible` | `smUnicodeScript` / true / true / true | 与系统 IME 一致 | ✅ |
+| `LSUIElement` | `true` | 输入法应为 UIElement | ✅ |
+| `LSBackgroundOnly` | 未设置 | 不应设置（纯后台会抑制 UI） | ✅ |
+| 代码签名 | ad-hoc | 本机开发可接受；Squirrel 本身也是 ad-hoc | ✅ |
+| `TISRegisterInputSource` | 代理沙箱内调用返回 `0` 但未产生输入源（沙箱内结果不可作为结论） | 可触发注册 | 修复后由安装脚本在真实终端复验 |
+
+### 6.3 根因
+
+`packaging/Info.plist` 顶层 `TISInputSourceID` 与唯一输入模式的 ID 重复（都是 `com.durn.inputmethod.zh`）。
+HIToolbox 以输入源 ID 为键建立输入源，同一 bundle 内 bundle 级源与 mode 级源 ID 碰撞，导致该 bundle 不产生任何可用输入源。
+
+对照本机 20 个已安装输入法（`/System/Library/Input Methods`、`/Library/Input Methods`、`~/Library/Input Methods`）：
+
+| 输入法 | 顶层 `TISInputSourceID` | mode 数 | 是否重复 |
+|---|---|---|---|
+| Squirrel.app | 无 | 2 | 否 |
+| WeType.app | 无 | 1 | 否 |
+| AinuIM.app | 无 | 1 | 否 |
+| TamilIM.app | `com.apple.inputmethod.Tamil`（= CFBundleIdentifier） | 2 | 否 |
+| Durn.app（修复前） | `com.durn.inputmethod.zh`（= mode ID） | 1 | **是** |
+
+登录扫描确实发生过（时间线可证），被拒的是 bundle 自身，而不是“没重登”。
+
+### 6.4 修复
+
+1. `packaging/Info.plist`：删除顶层 `TISInputSourceID`，只保留 mode 级 `com.durn.inputmethod.zh`。
+2. `scripts/install-dev.sh`：复制后强制校验可执行位、`plutil -lint`、`codesign --verify --strict`，新增输入源 ID 唯一性自检；
+   安装后 `lsregister -f` 刷新、调用 `TISRegisterInputSource`，再用 `TISCreateInputSourceList` 探测系统是否已能看到该源。
+3. 新增 `scripts/register-input-source.swift`（Carbon TIS 小工具，`register` / `find` 两个子命令）。
+
+本地可验证部分：
+
+```text
+dist/Durn.app/Contents/Info.plist: OK
+dist/Durn.app: valid on disk
+ids = ['com.durn.inputmethod.zh'] duplicates = none
+TISRegisterInputSource status=0
+NOT_FOUND com.durn.inputmethod.zh   # dist/ 不是受支持目录，符合预期
+```
+
+注意：以上 TIS 调用都在代理沙箱内执行（`/private/tmp/.sboxcache_*/.../.sandbox_exec/`），
+沙箱对 TIS 注册与 `~/Library/Input Methods` 写入都有影响，因此 `status=0 / NOT_FOUND` 只能说明接口可调用，
+不能用来判定修复是否生效。真实结论必须由用户在自己的终端运行安装脚本得到。
+
+未验证：代理沙箱禁止写 `~/Library/Input Methods`，真实安装与系统列表可见性必须由用户执行安装脚本后确认。
+
 
 ## 7. 测试结论
 
 - 逻辑层、Rime 真实会话、详情与快捷键、数据、IPC、部署均有可重复的自动化证据。
-- 系统集成层仍只到“app 可组装并可验证签名且包含控制器/Rime 符号”；真实输入法运行依赖用户启用（K-001）。
-- 测试状态：自动化 47+4+8 全通过；Phase 0 系统级验收未完成。
+- 系统集成层已定位“安装后系统看不到输入法”的根因（顶层与 mode 级 `TISInputSourceID` 重复）并完成修复与安装脚本自检；
+  真实可见性需用户重新安装后确认（K-001）。
+- 测试状态：自动化 47+4+8 全通过；Phase 0 系统级验收等待用户复验。

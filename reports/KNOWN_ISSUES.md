@@ -6,24 +6,35 @@
 
 ## P0 阻塞项
 
-### K-001 输入法尚未在系统中注册（需要用户操作）
+### K-001 输入法未出现在系统输入法列表 → 根因已定位并修复（待用户复验）
 
-- **现象**：`dist/Durn.app` 已构建、ad-hoc 签名并通过 `codesign --verify`；但 2026-11-25 复查发现本机未安装、未注册：
-  - `~/Library/Input Methods` 仅含 `.localized`，无 `Durn.app`；
-  - `/Library/Input Methods` 仅 Squirrel.app、WeType.app；
-  - Carbon TIS 枚举 259 个输入源，`com.durn.inputmethod` 为 `NOT_FOUND`；
-  - `AppleEnabledInputSources` 不含 Durn；无 Durn 进程；`pkgutil` 无安装回执。
-- **影响**：真实按键、marked text、焦点切换、候选面板显示与多应用行为无法验证。
-- **风险提示**：本轮执行 `scripts/install-dev.sh` 时，脚本先删除目标再复制；目标删除被沙箱转入回收站，随后 `ditto` 因沙箱写权限被拒。若此前确已安装，需重新安装（沙箱自动恢复不可用）。
-- **最小必要操作**：
-  1. 在自己的终端执行 `./scripts/build-app.sh && ./scripts/install-dev.sh`（不要在 Trae 沙箱内执行安装）
-  2. 注销并重新登录 macOS
-  3. 「系统设置 → 键盘 → 输入法 → 编辑 → + → 简体中文 → 启椟 Durn」
-  4. 在 TextEdit 输入 `nihao`，确认候选与上屏
-- **备选**：在 Trae「Settings → Permission & Approval → Custom Configuration」给 `~/Library/Input Methods` 与 `~/Library/Rime` 增加读写授权，由代理完成安装。
-- **已完成的非侵入验证**：直接启动 `dist/Durn.app/Contents/MacOS/Durn`，进程存活 3 秒，stderr 输出
-  `[durn-imk] controller=DurnInputController`，未出现 `failed to create IMKServer`。
-- **状态**：BLOCKED（等待用户操作），不伪造为通过。
+- **现象**：用户按 A 方案安装并注销重登后，「系统设置 → 键盘 → 输入法」仍看不到「启椟 Durn」。
+- **事实核查（2026-11-25）**：
+  - `~/Library/Input Methods/Durn.app` 存在，`Contents/MacOS/Durn`、`Info.plist`、`_CodeSignature` 齐全；
+  - `Contents/Info.plist` 与 `dist/Durn.app` 完全一致（同一 SHA256）；
+  - 架构 x86_64（本机为 Intel i7，`hw.optional.arm64` 不存在），ad-hoc 签名，`codesign --verify --strict` 通过；
+  - 安装时间 04:52–04:53，重启 04:54，登录 04:55——**登录扫描发生在安装之后**，因此“需要重登”不是原因；
+  - Carbon TIS 枚举 259 个输入源仍无 `com.durn.inputmethod.zh`，Squirrel 的 3 个源正常；
+  - 用户命令里 `cd ... &` 不会导致脚本跑错目录：`build-app.sh` / `install-dev.sh` 都用 `dirname "${BASH_SOURCE[0]}"` 推导仓库根目录（已复验）。
+- **根因**：`packaging/Info.plist` 顶层 `TISInputSourceID` 与唯一输入模式的 ID 相同，都是 `com.durn.inputmethod.zh`。
+  HIToolbox 以输入源 ID 为键建立输入源，bundle 级输入源与 mode 级输入源 ID 冲突，导致该 bundle 无法生成任何可用输入源，因此系统列表里完全不出现。
+  对照本机 20 个已安装输入法：`Squirrel.app`、`WeType.app`、`AinuIM.app` 没有顶层 `TISInputSourceID`；
+  `TamilIM.app` 有顶层 `TISInputSourceID` 且等于 `CFBundleIdentifier`，其两个 mode ID 都与之不同；**没有任何一个存在重复 ID**。
+- **修复**：
+  - 删除 `packaging/Info.plist` 顶层 `TISInputSourceID`，仅保留 mode 级 `com.durn.inputmethod.zh`；
+  - `scripts/install-dev.sh` 复制后校验可执行位、`plutil -lint`、`codesign --verify --strict`，并新增输入源 ID 唯一性自检；
+  - 安装后刷新 LaunchServices（`lsregister -f`）并调用 `TISRegisterInputSource`，再用 `TISCreateInputSourceList` 探测该源是否已可见：
+    可见则提示直接去系统设置添加（无需重登），不可见才提示注销重登。
+- **用户需要做的**：
+  1. 在自己的终端执行 `cd /Users/rye/work/durn && ./scripts/build-app.sh && ./scripts/install-dev.sh`（不要在 Trae 沙箱内安装）；
+  2. 看脚本最后是否输出 `found id=com.durn.inputmethod.zh ...`：出现则无需重登，直接「系统设置 → 键盘 → 输入法 → 编辑 → + → 简体中文 → 启椟 Durn」；
+  3. 若输出 `NOT_FOUND`，注销并重新登录，**再执行一次** `./scripts/install-dev.sh` 直到出现 `found`，再到系统设置添加；
+  4. 在 TextEdit 输入 `nihao`，确认候选与上屏。
+- **无需用户额外授权**：ad-hoc 签名已验证不影响本机输入法加载（Squirrel 本身也是 ad-hoc 签名）；不需要开发者证书或 Gatekeeper 放行。
+- **已完成的非侵入验证**：`dist/Durn.app` 重新构建后 `plutil`、`codesign --verify` 通过；ID 唯一性自检在旧安装上能检出重复、在新 plist 上通过；
+  直接启动 `dist/Durn.app/Contents/MacOS/Durn` 时 stderr 输出 `[durn-imk] controller=DurnInputController`，IMKServer 创建成功。
+- **未验证**：代理沙箱禁止写 `~/Library/Input Methods`，真实安装与系统列表可见性必须由用户执行后确认。
+- **状态**：FIXED-PENDING-USER（不伪造为已通过）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 

@@ -30,8 +30,6 @@
     <string>Durn_1_Connection</string>
     <key>InputMethodServerControllerClass</key>
     <string>DurnInputController</string>
-    <key>TISInputSourceID</key>
-    <string>com.durn.inputmethod.zh</string>
     <key>tsInputMethodCharacterRepertoireKey</key>
     <array>
         <string>Hans</string>
