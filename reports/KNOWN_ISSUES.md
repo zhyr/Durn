@@ -175,22 +175,30 @@
 - **影响**：无法自动完成 TextEdit/Safari 的按键回归；TIS 注册检查与截图仍可自动完成。
 - **最小操作**：在「系统设置 → 隐私与安全性 → 辅助功能」为 Trae（或执行脚本的终端）授权；否则由用户人工执行按键回归并反馈结果。
 
-### K-018 系统级 pkg 安装复验（待用户执行）
+### K-018 系统级 pkg 安装（首次失败已定位并修复，待用户重跑）
 
 - **依据**：Squirrel / HallelujahIM 都安装到 `/Library/Input Methods`，且 pkg 会写入安装回执；
   Durn 的用户级 `ditto` 安装没有回执，LaunchServices 记录带 `launch-disabled`（详见 `reports/INSTALL_MECHANISM.md`）。
-- **已改**：`scripts/build-pkg.sh` 产出系统级 pkg；`scripts/install-dev.sh` 通过 `/usr/sbin/installer` 安装并写入安装时间戳，
-  同时删除 `~/Library/Input Methods/Durn.app` 旧副本。
-- **用户执行（必须由用户在沙箱外执行，代理不代跑）**：
+- **首次失败（2026-11-25 06:57，用户执行）**：`installer` 报
+  “运行软件包 Durn-0.1.0-unsigned.pkg 的脚本时出错”（`PKInstallErrorDomain Code=112`）。
+- **根因（`/var/log/install.log` 确认）**：
+  `PackageKit: Library/Input Methods/Durn.app relocated to Users/rye/work/durn/dist/Durn-0.1.0/Durn.app`，
+  随后 `./postinstall: postinstall: missing /Library/Input Methods/Durn.app/Contents/MacOS/Durn` 并 `exit 1`。
+  即：pkg 未声明 `BundleIsRelocatable=false`，PackageKit 按 bundle ID 把 payload 重定位到工作区里的旧副本，
+  `/Library` 下根本没有装出 app，postinstall 的存在性检查失败并放大了整个安装。
+- **修复**：新增 `packaging/Durn-component.plist`（`BundleIsRelocatable=false`）并在 `build-pkg.sh` 用 `--component-plist` 传入。
+  本地已核对包元数据：修复前 `<relocate><bundle id="com.durn.inputmethod"/></relocate>`，修复后 `<relocate/>`。
+- **用户重跑（必须由用户在沙箱外执行，代理不代跑）**：
   ```bash
   cd /Users/rye/work/durn
+  sudo rm -rf dist/Durn-0.1.0          # 清理上次重定位留下的 root 副本（需要 sudo）
   ./scripts/install-dev.sh
   sudo ./scripts/install-dev.sh
   # 注销并重新登录（或重启）
   ./scripts/install-dev.sh --verify
   ```
 - **判定**：`PASS` → 到「系统设置 → 键盘 → 输入法」添加；`FAIL` → 反馈整段输出，继续定位。
-- **状态**：READY（等待用户执行）。
+- **状态**：FIXED（根因已确认、修复已本地校验；系统级 PASS/FAIL 待用户重跑后观测）。
 
 ### K-019 已废止：用户级目录对照探针
 

@@ -103,6 +103,9 @@ if [[ ! -f "$PKG" ]]; then
   exit 1
 fi
 
+# 清理上次失败安装可能重定位到工作区的 root 副本，避免它继续作为同 ID 目标
+rm -rf "$ROOT_DIR/dist/Durn-0.1.0"
+
 # 清理用户级旧副本（HallelujahIM 的 postinstall 也做同样的事），避免同 ID 双份输入源
 if home="$(console_user_home)"; then
   rm -rf "$home/Library/Input Methods/Durn.app"

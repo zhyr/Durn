@@ -25,6 +25,7 @@ pkgbuild \
   --identifier com.durn.inputmethod.pkg \
   --version "$VERSION" \
   --install-location "/Library/Input Methods" \
+  --component-plist "$ROOT_DIR/packaging/Durn-component.plist" \
   --scripts "$ROOT_DIR/packaging/scripts" \
   "$COMPONENT"
 

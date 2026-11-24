@@ -134,6 +134,7 @@
 |---|---|
 | `packaging/scripts/postinstall` | 新增：以登录用户身份（`launchctl asuser`）killall → register → enable → select，并刷新 cfprefsd/imklaunchagent |
 | `packaging/Distribution` | 新增：`onConclusion="RequireLogout"`、`rootVolumeOnly` |
+| `packaging/Durn-component.plist` | 新增：`BundleIsRelocatable=false`（禁止 PackageKit 按 bundle ID 重定位） |
 | `scripts/build-pkg.sh` | 改为 component（`--scripts`、`--install-location "/Library/Input Methods"`）+ productbuild 产品包 |
 | `Sources/DurnIMK/main.swift` | 新增 `--register-input-source` / `--enable-input-source` / `--select-input-source`；未知参数打印用法并退出 2 |
 | `scripts/build-dev.sh`、`Package.swift` | DurnIMK 链接 Carbon |
@@ -172,3 +173,65 @@ UTM/QEMU 跑 macOS guest 不属于受支持路径，未尝试。
 - 没有拿到系统级 pkg 安装后的 PASS 证据；I1/I2 仍是推断。
 - postinstall 里的 enable/select 在“首次安装且未重登”时大概率找不到源，属于预期；真正生效依赖注销。
 - 未处理：卸载脚本、升级时保留用户数据、Developer ID 签名与公证（K-010/K-012）。
+
+## 11. 首次 pkg 安装失败复盘（2026-11-25 06:57，已定位并修复）
+
+**现象**：
+
+```text
+installer: The install failed. (... 运行软件包"Durn-0.1.0-unsigned.pkg"的脚本时出错。)
+```
+
+**`/var/log/install.log` 关键行（原文）**：
+
+```text
+PackageKit: Library/Input Methods/Durn.app relocated to Users/rye/work/durn/dist/Durn-0.1.0/Durn.app
+PackageKit (package_script_service): Preparing to execute script "./postinstall" ...
+./postinstall: postinstall: missing /Library/Input Methods/Durn.app/Contents/MacOS/Durn
+PackageKit: Install Failed: Error Domain=PKInstallErrorDomain Code=112 ...
+```
+
+**根因（已由日志确认，非推断）**：
+
+1. `pkgbuild` 未指定 component plist 时，PackageInfo 生成
+   `<relocate><bundle id="com.durn.inputmethod"/></relocate>`，即**允许按 bundle ID 重定位**；
+2. PackageKit 通过 LaunchServices 找到同 ID 的已有副本
+   （`/Users/rye/work/durn/dist/Durn-0.1.0/Durn.app`，06:43 的失败安装遗留，root 所有），
+   于是把 payload 装到了那里，**没有创建 `/Library/Input Methods/Durn.app`**；
+3. `postinstall` 的第一步检查 `[ -x /Library/.../Durn ]` 失败，`exit 1`；
+4. PackageKit 把脚本非零退出放大为 `PKInstallErrorDomain Code=112`，整个安装失败。
+
+复现（无需 root）：把 postinstall 的 `APP` 指向一个不存在的临时路径后直接执行，得到与日志相同的输出与退出码：
+
+```text
++ '[' '!' -x '/tmp/repro/Library/Input Methods/Durn.app/Contents/MacOS/Durn' ']'
++ echo 'postinstall: missing ...'
++ exit 1
+```
+
+**修复（最小）**：新增 `packaging/Durn-component.plist`（与 Squirrel 的 component plist 对齐）：
+`BundleIsRelocatable=false`、`BundleIsVersionChecked=false`、`BundleOverwriteAction=upgrade`、
+`RootRelativeBundlePath=Durn.app`，并在 `pkgbuild` 中通过 `--component-plist` 传入。
+
+**本地验证（包元数据层面，已执行）**：
+
+```text
+无 component-plist:  <relocate><bundle id="com.durn.inputmethod"/></relocate>
+有 component-plist:  <relocate/>
+```
+
+重定位条目被清空。真正的安装仍需要 sudo，未在代理内执行。
+
+**用户重跑（可直接粘贴）**：
+
+```bash
+cd /Users/rye/work/durn
+sudo rm -rf dist/Durn-0.1.0          # 清理上次被重定位到工作区的 root 副本
+./scripts/install-dev.sh             # 重新构建 pkg
+sudo ./scripts/install-dev.sh        # 安装到 /Library/Input Methods
+# 注销并重新登录
+./scripts/install-dev.sh --verify
+```
+
+说明：`dist/Durn-0.1.0` 是上次失败安装留下的 root 副本，**必须 sudo 才能删除**；它同时是 LaunchServices 里的同 ID 记录，
+删掉可避免再次被当作重定位目标（即使已禁用重定位，也应清理）。
