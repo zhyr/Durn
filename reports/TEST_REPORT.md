@@ -161,10 +161,37 @@ sudo chown -R root:wheel "/Library/Input Methods/Durn.app"
 ```
 
 
+### 6.7 干净复验 FAIL 与对照实验（2026-11-25）
+
+用户在自己的终端跑完安装后**又重启了一次**，得到确定的 FAIL：
+
+```text
+安装时间戳: 1795557941 (2026-11-25 06:05:41)
+本次开机:   1795557999 (2026-11-25 06:06:39)   ← 登录扫描晚于安装
+NOT_FOUND com.durn.inputmethod.zh
+FAIL: 已登录扫描仍未列出
+```
+
+结论：**探针误报已被排除**（这次是登录扫描之后的判定），Durn 在登录扫描时确实没有被 HIToolbox 接受。
+本轮追加的系统日志也无 `imklaunchagent` 对 Durn 的任何记录（其 PlugInKit 只发现 11 个 `.appex` 类服务，不含经典 IMK app）。
+
+为在一次重启内区分两种可能，新增 `scripts/experiment-user-level.sh`：
+
+- **对照组**：`/Library/Input Methods/Squirrel.app` 改写成 `com.durn.probe`（唯一 bundle ID / 连接名 / mode ID）后放入 `~/Library/Input Methods`；
+  若它出现，说明用户级目录可被扫描。
+- **实验组**：`dist/Durn.app` 改写成 `com.durn.experiment`，补 `tsInputMethodIconFileKey` + mode 图标键 + `InputMethodServerDelegateClass`
+  + `CFBundleSupportedPlatforms` + 图标资源（补键依据表见 KNOWN_ISSUES K-019；`CFBundleSignature`/`DT*`/`LSBackgroundOnly` 等**不补**）。
+- **判定矩阵**：probe PASS + exp PASS → 补键足以注册；probe PASS + exp FAIL → 问题在 Durn 内容；probe FAIL → 用户级目录在本机不可用，转系统级对照。
+
+本地自测（`DURN_IM_DEST=/tmp/exp-im`）：两个 bundle 生成成功，plist 改写、图标（`InputMethodIcon.png`/`AppIcon.icns`）与
+`verify` 的 `INCONCLUSIVE` 分支均按预期工作；**真实判定尚未观测，不做声明**。
+
 ## 7. 测试结论
 
 - 逻辑层、Rime 真实会话、详情与快捷键、数据、IPC、部署均有可重复的自动化证据（47+4+8 全通过）。
-- 系统集成层：上一轮「顶层 `TISInputSourceID` 重复」的根因结论**已撤回**（复验失败）。
-  本轮证实：①安装脚本的 TIS 探针会误报；②TIS 输入源列表是登录时快照；③当前安装晚于本次登录，尚未被扫描。
-- 因此「修复后的 bundle 是否可用」目前**尚无确定结论**，必须由用户完成一次「安装 → 重新登录 → `--verify`」。
+- 系统集成层：上一轮「顶层 `TISInputSourceID` 重复」的根因结论**已撤回**。
+  本轮证实：①安装脚本的 TIS 探针会误报；②TIS 输入源列表是登录时快照；③**在扫描晚于安装的干净复验中仍 FAIL**，
+  说明 Durn 确实未被 HIToolbox 接受，但**具体原因尚未定位**。
+- 已交付可复现的对照实验脚本 `scripts/experiment-user-level.sh`（假设、补键依据、判定矩阵见 KNOWN_ISSUES K-019）。
+  其真实结论需要用户在沙箱外完成一次「prepare → 重启/重登 → verify」。
 - Phase 0 系统级验收：**未通过**（K-001 仍 OPEN）。

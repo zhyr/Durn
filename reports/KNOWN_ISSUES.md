@@ -17,8 +17,9 @@
      用**已知可用**的 Squirrel.app 改写成 `com.durn.probe`（含 mode ID、连接名）后重签，同样返回 `0` 且枚举不到。
      → 该 API 返回值与紧随其后的枚举**不能**判定 bundle 是否有效；安装脚本此前打印的 `NOT_FOUND` 属于误报。
   2. **TIS 列表是登录时快照**：注册一个有效 bundle 后总数不变（10/259），不会因新写入的 bundle 即时刷新。
-  3. **当前安装晚于本次登录**：`kern.boottime` = `2026-11-25 05:27:10`，`Durn.app` 内容时间 = `05:30:07`。
-     → 这份安装从未被登录扫描过；此刻 `NOT_FOUND` 是预期结果，不能作为失败证据。
+  3. **干净复验（用户沙箱外，2026-11-25）**：安装时刻 `06:05:41`，登录/开机 `06:06:39`（扫描晚于安装），
+     `--verify` 仍输出 `NOT_FOUND com.durn.inputmethod.zh` 并 `FAIL`。
+     → 探针误报已被排除：Durn 在登录扫描时**确实没有被 HIToolbox 接受**。
   4. **bundle 静态项均正常**：Mach-O x86_64、链接 `InputMethodKit 506`、`@objc(DurnInputController)` 导出
      `_OBJC_CLASS_$_DurnInputController`（可被 `NSClassFromString` 解析）、plist 16 键且 `plutil -lint` 通过、
      无任何扩展属性（无 quarantine）、ad-hoc 签名且 `codesign --verify --strict` 通过。
@@ -30,7 +31,7 @@
      清掉重复记录后该标志仍在，故它**不是**已证实的根因；重复记录本身仍会被清理。
 - **已排除（有证据）**：架构不匹配、复制过程损坏、quarantine、Gatekeeper/ad-hoc 签名（Squirrel 签名已损坏仍正常工作）、
   控制器类名不可解析、顶层 `TISInputSourceID` 重复（删后仍失败）。
-- **尚未证实**：修复后的 bundle 是否会被 HIToolbox 接受。判定只能来自「安装之后重新登录」的那一次扫描。
+- **尚未证实**：Durn 被拒的**具体原因**。已用 `scripts/experiment-user-level.sh` 设计对照实验区分「用户级目录不可用」与「bundle 被拒」，见 K-019。
 - **本轮修复（只修可证伪的脚本缺陷，不改 plist 做猜测性补键）**：
   - `scripts/install-dev.sh` 不再用 `TISRegisterInputSource`/枚举作为安装成功判据；
   - 安装时写入时间戳，并与 `kern.boottime` 比较；安装晚于登录时明确输出 `INCONCLUSIVE`；
@@ -41,8 +42,8 @@
   2. 注销并重新登录（或重启）；
   3. `cd /Users/rye/work/durn && ./scripts/install-dev.sh --verify`
      - `PASS`：到「系统设置 → 键盘 → 输入法 → 编辑」添加「简体中文 → 启椟 Durn」；
-     - `FAIL`：把整段输出反馈；下一步用 `/Library/Input Methods` 系统级安装做对照（需要 sudo，见 K-018）。
-- **状态**：OPEN（上一轮 FIXED 结论已撤回；不伪造为通过）。
+     - `FAIL`：把整段输出反馈；下一步做 K-019 的对照实验，或用 `/Library/Input Methods` 系统级安装对照（需要 sudo，见 K-018）。
+- **状态**：OPEN（上一轮 FIXED 结论已撤回；干净复验 FAIL；不伪造为通过）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 
@@ -172,6 +173,50 @@
   ```
 - **注意**：执行前先确认用户级实验结论（`--verify` 至少一次），否则两个变量会混在一起。
 - **状态**：未执行（BLOCKED，等待用户）。
+
+### K-019 对照实验：区分「用户级目录不可用」与「Durn bundle 被拒」（待用户执行）
+
+- **前提（已证实）**：安装 06:05:41 → 登录 06:06:39 → `--verify` FAIL，说明扫描发生过而 Durn 未被接受；探针误报已排除。
+- **脚本**：`scripts/experiment-user-level.sh`（`prepare` / `verify` / `cleanup`，支持 `DURN_IM_DEST` 用于自测）。
+- **假设**
+  - H1：本机 `~/Library/Input Methods` 未被 HIToolbox 有效扫描 → 已知可用的 Squirrel 改写副本也不会出现。
+  - H2：用户级目录正常，Durn 的 bundle 内容（键/资源/代码）被拒 → 探针出现，Durn 不出现。
+- **对照组**：`/Library/Input Methods/Squirrel.app` 的副本，改写为唯一 `CFBundleIdentifier=com.durn.probe`、
+  `InputMethodConnectionName=DurnProbe_1_Connection`、mode ID `com.durn.probe.hans/hant`，ad-hoc 重签，放在用户级目录。
+- **实验组**：`dist/Durn.app` 的副本，标识改为 `com.durn.experiment` / `DurnExp_1_Connection` / `com.durn.experiment.zh`，
+  补上下列「两个可用输入法都有、Durn 缺失」的键，并生成真实图标资源：
+
+| 键 | Squirrel | WeType | Durn（原） | 是否补 | 依据 |
+|---|---|---|---|---|---|
+| `tsInputMethodIconFileKey`（bundle） | 有 | 有 | 无 | 补 | 输入法图标；两者都有真实资源 |
+| `tsInputModeMenuIconFileKey` / `Palette` / `AlternateMenu`（mode） | 有 | 有 | 无 | 补 | 输入菜单/调色板图标，两者都有 |
+| `InputMethodServerDelegateClass` | 有 | 有 | 无 | 补 | IMKServer delegate 类名，两者都有 |
+| `CFBundleSupportedPlatforms` | `[MacOSX]` | `[MacOSX]` | 无 | 补 | LaunchServices 标准键 |
+| `CFBundleIconFile` / `CFBundleIconName` | 有 | 有 | 无 | 补 | 应用图标（有 `.icns` 时才写） |
+| `CFBundleSignature` | `????` | 无 | 无 | **不补** | WeType 没有也能用 → 非必需 |
+| `DT*` 构建键 | 无 | 无 | 无 | **不补** | Xcode 构建元数据，无运行时作用，避免堆键 |
+| `LSBackgroundOnly` | false | false | 缺省 | **不补** | 缺省等价 false |
+| `NSMainNibFile` | 有 | 无 | 无 | **不补** | WeType 没有也能用 |
+| `TICapsLockLanguageSwitchCapable` | 有 | 有 | 无 | **不补** | 可选能力，与注册无关 |
+| `NSPrincipalClass` / `LSMinimumSystemVersion` | — | — | 已有 | 不改 | 已满足 |
+
+- **判定矩阵**（`verify` 输出）
+  | probe | exp | 结论 |
+  |---|---|---|
+  | PASS | PASS | 用户级目录可扫描，补键足以注册；差异回到 Durn 原 bundle |
+  | PASS | FAIL | 用户级目录可扫描，问题在 Durn 的键/资源/代码，需继续二分 |
+  | FAIL | — | 本机用户级目录不可用/需系统级安装，转 K-018 的 `/Library` 对照（需 sudo） |
+- **用户执行（沙箱外，代理未验证）**
+  ```bash
+  cd /Users/rye/work/durn && ./scripts/experiment-user-level.sh prepare
+  # 注销并重新登录，或重启
+  cd /Users/rye/work/durn && ./scripts/experiment-user-level.sh verify
+  # 结束后清理：
+  cd /Users/rye/work/durn && ./scripts/experiment-user-level.sh cleanup
+  ```
+- **已做的本地自测（不等同于真实结论）**：`DURN_IM_DEST=/tmp/exp-im prepare` 成功生成两个 bundle；
+  plist 改写、图标生成、（probe→`CFBundleExecutable=Squirrel`、exp→新增键）均正确；`verify` 在「登录早于准备」时输出 `INCONCLUSIVE`。
+- **状态**：READY（脚本与自测完成，真实判定等待用户在沙箱外执行一次重启）。
 
 ## 当前不构成阻塞但需记录
 
