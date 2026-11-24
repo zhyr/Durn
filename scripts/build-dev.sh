@@ -10,7 +10,7 @@ build_all_modules
 # IMKServer 通过 Info.plist 的类名反射创建控制器。入口 main.swift 显式输出控制器类名，
 # 保证静态归档中的控制器（及其 Rime 依赖）不会被链接器 dead-strip。
 build_executable DurnIMK durn-imk DurnInputService DurnSession DurnCore DurnEngines DurnProtocol DurnIPC \
-  -- -framework AppKit -framework InputMethodKit
+  -- -framework AppKit -framework InputMethodKit -framework Carbon
 build_executable DurnCoreService durn-core-service DurnRuntime DurnIPC DurnStorage DurnSession DurnCore DurnEngines DurnProtocol
 build_executable DurnReplayCLI durn-replay DurnRuntime DurnSession DurnStorage DurnCore DurnEngines DurnProtocol
 build_executable DurnDataCLI durn-data DurnStorage DurnProtocol

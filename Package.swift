@@ -49,7 +49,8 @@ let package = Package(
             dependencies: ["DurnInputService"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("InputMethodKit")
+                .linkedFramework("InputMethodKit"),
+                .linkedFramework("Carbon")
             ]
         ),
         .executableTarget(name: "DurnCoreService", dependencies: ["DurnIPC", "DurnRuntime", "DurnCore", "DurnStorage", "DurnEngines"]),

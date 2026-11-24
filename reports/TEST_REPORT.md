@@ -152,16 +152,17 @@ cd /Users/rye/work/durn && ./scripts/install-dev.sh --verify   # 3. 确定结论
 ```
 
 `--verify` 只有在「开机时间晚于安装时间」时才给出结论；否则输出 `INCONCLUSIVE`，不会伪装成 PASS/FAIL。
-系统级对照实验（需要 sudo，用户执行，代理不代跑）：
+系统级安装（改为 pkg，需要 sudo，用户执行，代理不代跑）：
 
 ```bash
-sudo ditto "/Users/rye/Library/Input Methods/Durn.app" "/Library/Input Methods/Durn.app"
-sudo chown -R root:wheel "/Library/Input Methods/Durn.app"
-# 重启后执行 ./scripts/install-dev.sh --verify
+cd /Users/rye/work/durn
+./scripts/install-dev.sh
+sudo ./scripts/install-dev.sh
+# 注销并重新登录后执行 ./scripts/install-dev.sh --verify
 ```
 
 
-### 6.7 干净复验 FAIL 与对照实验（2026-11-25）
+### 6.7 干净复验 FAIL 与源码对照（2026-11-25）
 
 用户在自己的终端跑完安装后**又重启了一次**，得到确定的 FAIL：
 
@@ -175,23 +176,27 @@ FAIL: 已登录扫描仍未列出
 结论：**探针误报已被排除**（这次是登录扫描之后的判定），Durn 在登录扫描时确实没有被 HIToolbox 接受。
 本轮追加的系统日志也无 `imklaunchagent` 对 Durn 的任何记录（其 PlugInKit 只发现 11 个 `.appex` 类服务，不含经典 IMK app）。
 
-为在一次重启内区分两种可能，新增 `scripts/experiment-user-level.sh`：
+按用户要求，停止使用成品 app 做探针，改为读上游源码（详见 `reports/INSTALL_MECHANISM.md`）：
 
-- **对照组**：`/Library/Input Methods/Squirrel.app` 改写成 `com.durn.probe`（唯一 bundle ID / 连接名 / mode ID）后放入 `~/Library/Input Methods`；
-  若它出现，说明用户级目录可被扫描。
-- **实验组**：`dist/Durn.app` 改写成 `com.durn.experiment`，补 `tsInputMethodIconFileKey` + mode 图标键 + `InputMethodServerDelegateClass`
-  + `CFBundleSupportedPlatforms` + 图标资源（补键依据表见 KNOWN_ISSUES K-019；`CFBundleSignature`/`DT*`/`LSBackgroundOnly` 等**不补**）。
-- **判定矩阵**：probe PASS + exp PASS → 补键足以注册；probe PASS + exp FAIL → 问题在 Durn 内容；probe FAIL → 用户级目录在本机不可用，转系统级对照。
+- Squirrel：`pkgbuild --install-location '/Library/Input Methods' --scripts scripts`，`Distribution` 声明 `RequireLogout`；
+  postinstall 执行 `killall` → `--register-input-source` → `--enable-input-source` / `--select-input-source`。
+- HallelujahIM：同样 pkg 安装到 `/Library/Input Methods`；postinstall 用 `launchctl asuser` 以登录用户身份注册/启用/选中，
+  并主动 `rm -rf ~/Library/Input Methods/hallelujah.app`（stale per-user copy）。
+- 本机验证：两者都有 pkg 安装回执；Squirrel(0x04)/WeType(0x06) 的 LaunchServices 记录无 `launch-disabled`，
+  Durn 用户级安装为 `0x86`，首次成功 `open` 后变 `0x06`；`lsd` 记录 `Failed to register trusted: -67062`。
+- 反例：本机 Squirrel 为 ad-hoc 且 `spctl` 报 sealed resource 缺失仍可用 → 签名/公证不是本机注册的必要条件。
 
-本地自测（`DURN_IM_DEST=/tmp/exp-im`）：两个 bundle 生成成功，plist 改写、图标（`InputMethodIcon.png`/`AppIcon.icns`）与
-`verify` 的 `INCONCLUSIVE` 分支均按预期工作；**真实判定尚未观测，不做声明**。
+据此把交付形态改为系统级 pkg（postinstall + `RequireLogout`），并删除已被否决的 `scripts/experiment-user-level.sh`。
+**系统级 pkg 的真实 PASS/FAIL 尚未观测，不做声明。**
 
 ## 7. 测试结论
 
 - 逻辑层、Rime 真实会话、详情与快捷键、数据、IPC、部署均有可重复的自动化证据（47+4+8 全通过）。
 - 系统集成层：上一轮「顶层 `TISInputSourceID` 重复」的根因结论**已撤回**。
   本轮证实：①安装脚本的 TIS 探针会误报；②TIS 输入源列表是登录时快照；③**在扫描晚于安装的干净复验中仍 FAIL**，
-  说明 Durn 确实未被 HIToolbox 接受，但**具体原因尚未定位**。
-- 已交付可复现的对照实验脚本 `scripts/experiment-user-level.sh`（假设、补键依据、判定矩阵见 KNOWN_ISSUES K-019）。
-  其真实结论需要用户在沙箱外完成一次「prepare → 重启/重登 → verify」。
+  说明 Durn 确实未被 HIToolbox 接受。
+- 根因方向已按上游源码收敛：两个参考输入法都用 pkg 装到 `/Library/Input Methods` 并在 postinstall 注册，
+  而 Durn 用 `ditto` 装到用户级目录、无回执、LaunchServices 记录带 `launch-disabled`。
+  交付形态已改为系统级 pkg（见 `reports/INSTALL_MECHANISM.md`、KNOWN_ISSUES K-018）。
+- 系统级 pkg 的真实 PASS/FAIL 需要用户在沙箱外执行一次安装 + 注销重登；**尚未观测，不声明通过**。
 - Phase 0 系统级验收：**未通过**（K-001 仍 OPEN）。

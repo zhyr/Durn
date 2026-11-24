@@ -2,7 +2,7 @@
 
 - 日期：2026-11-24
 - 版本：0.1.0（工程骨架，非正式发布）
-- 结论：**逻辑链路与 Rime 会话已具备可复现证据；“安装后系统看不到输入法”上一轮根因结论已撤回；用户在扫描晚于安装的干净复验中仍 FAIL，说明 Durn 确未被 HIToolbox 接受，但具体原因未定位；已交付对照实验脚本 `scripts/experiment-user-level.sh`，真实判定待用户执行一次重启，Phase 0 未通过。**
+- 结论：**逻辑链路与 Rime 会话已具备可复现证据；“安装后系统看不到输入法”上一轮根因结论已撤回；用户在扫描晚于安装的干净复验中仍 FAIL。已按 Squirrel / HallelujahIM 上游源码把交付形态改为 pkg 安装到 `/Library/Input Methods` + postinstall 注册（`packaging/scripts/postinstall`、`packaging/Distribution`），系统级真实 PASS/FAIL 待用户在沙箱外执行一次安装 + 注销重登；Phase 0 未通过。**
 
 ## A. 实际完成情况
 
@@ -102,13 +102,13 @@
 
 | 产物 | 路径 | 事实 |
 |---|---|---|
-| App | `dist/Durn.app` | 1.1M，主二进制 1,183,808B，ad-hoc 签名，`codesign --verify` 通过 |
+| App | `dist/Durn.app` | 1.1M，主二进制 1,188,000B，ad-hoc 签名，`codesign --verify` 通过 |
 | ZIP | `dist/Durn-0.1.0-macos-x86_64.zip` | 984,969B，SHA256 `f01ad88bc291698955e6adc91120e2843d6570c4f6cdea04ebbc3a21265648e8` |
-| PKG | `dist/Durn-0.1.0-unsigned.pkg` | 347,787B，未签名，payload 列表含 Durn.app |
+| PKG | `dist/Durn-0.1.0-unsigned.pkg` | 355,455B，未签名；安装到 `/Library/Input Methods`，含 `postinstall` 与 `RequireLogout` |
 
 ## 下一项最有价值的任务
 
-1. 用户执行 `./scripts/experiment-user-level.sh prepare` → 重启/重登 → `verify`，按判定矩阵区分「用户级目录不可用」与「Durn 被拒」（K-019）。
+1. 用户执行 `./scripts/install-dev.sh` → `sudo ./scripts/install-dev.sh` → 注销重登 → `--verify`，验证系统级 pkg 是否被接受（K-018）。
 2. 按 E 节清单做 TextEdit/Safari 双应用回归，重点看焦点、marked text、面板定位、Option+Space。
 3. 用真实 app 检查 `~/Library/Rime/rime_ice.userdb` 可写性与用户词频持久化（K-015）。
 4. 补词库/Prompt/Settings 管理 UI 与卸载脚本。

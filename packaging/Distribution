@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="1">
+    <title>启椟 Durn @VERSION@</title>
+    <options customize="never" require-scripts="false" rootVolumeOnly="true" hostArchitectures="x86_64,arm64"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="com.durn.inputmethod.pkg"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="com.durn.inputmethod.pkg" visible="false">
+        <pkg-ref id="com.durn.inputmethod.pkg"/>
+    </choice>
+    <pkg-ref id="com.durn.inputmethod.pkg" onConclusion="RequireLogout">Durn-component.pkg</pkg-ref>
+</installer-gui-script>

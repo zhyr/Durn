@@ -1,0 +1,39 @@
+#!/bin/bash
+# pkg 安装后脚本：Durn.app 已经落盘到 /Library/Input Methods。
+# 与 Squirrel / HallelujahIM 的做法一致：在登录用户的 Aqua 会话里完成 TIS 注册/启用/选中。
+# 说明：TIS 列表在登录时构建，因此这里的 enable/select 只能尽力而为；
+# 真正生效需要注销重登（Distribution 里已声明 RequireLogout）。
+set -u
+
+APP="/Library/Input Methods/Durn.app"
+BIN="$APP/Contents/MacOS/Durn"
+
+if [ ! -x "$BIN" ]; then
+    echo "postinstall: missing $BIN" >&2
+    exit 1
+fi
+
+login_user=$(/usr/bin/stat -f%Su /dev/console)
+if [ -z "$login_user" ] || [ "$login_user" = "root" ] || [ "$login_user" = "loginwindow" ]; then
+    echo "postinstall: no logged-in GUI user; input source will be registered on next login"
+    exit 0
+fi
+login_uid=$(/usr/bin/id -u "$login_user")
+
+run_as_user() {
+    /bin/launchctl asuser "$login_uid" /usr/bin/sudo -u "$login_user" "$@"
+}
+
+# 替换 bundle 前先停掉旧进程，避免安装后仍运行旧内存镜像
+/usr/bin/sudo -u "$login_user" /usr/bin/killall Durn >/dev/null 2>&1 || true
+
+run_as_user "$BIN" --register-input-source || true
+sleep 1
+run_as_user "$BIN" --enable-input-source || true
+run_as_user "$BIN" --select-input-source || true
+
+# 让偏好缓存与输入法守护进程重新读取输入源状态
+run_as_user /usr/bin/killall -HUP cfprefsd >/dev/null 2>&1 || true
+run_as_user /usr/bin/killall imklaunchagent >/dev/null 2>&1 || true
+
+exit 0

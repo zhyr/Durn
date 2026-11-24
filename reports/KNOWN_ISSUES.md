@@ -31,19 +31,32 @@
      清掉重复记录后该标志仍在，故它**不是**已证实的根因；重复记录本身仍会被清理。
 - **已排除（有证据）**：架构不匹配、复制过程损坏、quarantine、Gatekeeper/ad-hoc 签名（Squirrel 签名已损坏仍正常工作）、
   控制器类名不可解析、顶层 `TISInputSourceID` 重复（删后仍失败）。
-- **尚未证实**：Durn 被拒的**具体原因**。已用 `scripts/experiment-user-level.sh` 设计对照实验区分「用户级目录不可用」与「bundle 被拒」，见 K-019。
-- **本轮修复（只修可证伪的脚本缺陷，不改 plist 做猜测性补键）**：
-  - `scripts/install-dev.sh` 不再用 `TISRegisterInputSource`/枚举作为安装成功判据；
-  - 安装时写入时间戳，并与 `kern.boottime` 比较；安装晚于登录时明确输出 `INCONCLUSIVE`；
-  - 新增 `./scripts/install-dev.sh --verify`（不重新安装），只在登录扫描之后给出确定的 PASS/FAIL；
-  - 安装时注销指向 `dist/`、`dist/pkgroot/` 的同 ID LaunchServices 记录，再注册真实安装路径。
+- **2026-11-25 源码对照结论（详见 `reports/INSTALL_MECHANISM.md`）**：
+  - Squirrel 与 HallelujahIM **都通过 pkg 安装到 `/Library/Input Methods`**；HallelujahIM 的 postinstall 还会主动
+    `rm -rf ~/Library/Input Methods/hallelujah.app`（注释称其为 stale per-user copy）。
+  - 两者都在 postinstall 里以登录用户身份完成 TIS 注册/启用/选中（Hallelujah 用 `launchctl asuser`，
+    并注明 plain `sudo -u` 在用户 Aqua 会话外执行会让 TIS 变更不持久）。
+  - 本机 `pkgutil --pkgs` 能查到两者的安装回执；Durn 的用户级 `ditto` 安装没有回执。
+  - 本机 `lsregister -dump`：Squirrel `0x04`、WeType `0x06`，Durn 用户级安装为 **`launch-disabled(0x86)`**；
+    `lsregister -f` 不能清除，**首次成功 `open` 后变为 `0x06`**。`lsd` 日志同时记录
+    `Failed to register <private> trusted: -67062`（`code object is not signed at all`，ad-hoc 在 Gatekeeper 语义下不算已签名）。
+  - 反例：本机 Squirrel 是 ad-hoc 且 `spctl` 报 sealed resource 缺失，仍正常工作 → 签名/公证不是本机注册的必要条件。
+- **推断（未证实）**：HIToolbox 登录扫描会跳过 LaunchServices 标记为 `launch-disabled` 的 bundle；
+  pkg 安装会让 Installer 把 bundle bless/trust，从而不产生该标志（I1/I2，见 INSTALL_MECHANISM.md 第 7 节）。
+- **本轮修复（改为与上游一致的交付形态）**：
+  - 新增 `packaging/scripts/postinstall` 与 `packaging/Distribution`（`RequireLogout`）；
+  - `scripts/build-pkg.sh` 改为 component pkg（`--scripts`、`--install-location "/Library/Input Methods"`）+ productbuild；
+  - `Sources/DurnIMK/main.swift` 增加 `--register-input-source` / `--enable-input-source` / `--select-input-source`；
+  - `scripts/install-dev.sh` 改为系统级 pkg 安装，并清理用户级旧副本；`--verify` 校验 `/Library/Input Methods` 与安装回执；
+  - 删除已被否决的 `scripts/experiment-user-level.sh`。
 - **用户需要做的（必须在沙箱外执行，代理未验证）**：
   1. `cd /Users/rye/work/durn && ./scripts/install-dev.sh`
-  2. 注销并重新登录（或重启）；
-  3. `cd /Users/rye/work/durn && ./scripts/install-dev.sh --verify`
+  2. `sudo ./scripts/install-dev.sh`
+  3. 注销并重新登录（或重启）；
+  4. `cd /Users/rye/work/durn && ./scripts/install-dev.sh --verify`
      - `PASS`：到「系统设置 → 键盘 → 输入法 → 编辑」添加「简体中文 → 启椟 Durn」；
-     - `FAIL`：把整段输出反馈；下一步做 K-019 的对照实验，或用 `/Library/Input Methods` 系统级安装对照（需要 sudo，见 K-018）。
-- **状态**：OPEN（上一轮 FIXED 结论已撤回；干净复验 FAIL；不伪造为通过）。
+     - `FAIL`：把整段输出反馈，继续验证 INSTALL_MECHANISM.md 的 I1/I2。
+- **状态**：OPEN（干净复验 FAIL；已改为系统级 pkg，等待用户在沙箱外执行一次安装+重登复验；不伪造为通过）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 
@@ -162,61 +175,27 @@
 - **影响**：无法自动完成 TextEdit/Safari 的按键回归；TIS 注册检查与截图仍可自动完成。
 - **最小操作**：在「系统设置 → 隐私与安全性 → 辅助功能」为 Trae（或执行脚本的终端）授权；否则由用户人工执行按键回归并反馈结果。
 
-### K-018 用户级安装不可见时，需用系统级安装做对照（需 sudo）
+### K-018 系统级 pkg 安装复验（待用户执行）
 
-- **目的**：区分「`~/Library/Input Methods` 未被扫描」与「bundle 被拒」。若系统级安装后可见，问题在用户级目录/登录扫描；若仍不可见，问题在 bundle。
-- **命令（必须由用户在沙箱外执行，代理不代跑）**：
+- **依据**：Squirrel / HallelujahIM 都安装到 `/Library/Input Methods`，且 pkg 会写入安装回执；
+  Durn 的用户级 `ditto` 安装没有回执，LaunchServices 记录带 `launch-disabled`（详见 `reports/INSTALL_MECHANISM.md`）。
+- **已改**：`scripts/build-pkg.sh` 产出系统级 pkg；`scripts/install-dev.sh` 通过 `/usr/sbin/installer` 安装并写入安装时间戳，
+  同时删除 `~/Library/Input Methods/Durn.app` 旧副本。
+- **用户执行（必须由用户在沙箱外执行，代理不代跑）**：
   ```bash
-  sudo ditto "/Users/rye/Library/Input Methods/Durn.app" "/Library/Input Methods/Durn.app"
-  sudo chown -R root:wheel "/Library/Input Methods/Durn.app"
-  # 重启后执行： ./scripts/install-dev.sh --verify
+  cd /Users/rye/work/durn
+  ./scripts/install-dev.sh
+  sudo ./scripts/install-dev.sh
+  # 注销并重新登录（或重启）
+  ./scripts/install-dev.sh --verify
   ```
-- **注意**：执行前先确认用户级实验结论（`--verify` 至少一次），否则两个变量会混在一起。
-- **状态**：未执行（BLOCKED，等待用户）。
+- **判定**：`PASS` → 到「系统设置 → 键盘 → 输入法」添加；`FAIL` → 反馈整段输出，继续定位。
+- **状态**：READY（等待用户执行）。
 
-### K-019 对照实验：区分「用户级目录不可用」与「Durn bundle 被拒」（待用户执行）
+### K-019 已废止：用户级目录对照探针
 
-- **前提（已证实）**：安装 06:05:41 → 登录 06:06:39 → `--verify` FAIL，说明扫描发生过而 Durn 未被接受；探针误报已排除。
-- **脚本**：`scripts/experiment-user-level.sh`（`prepare` / `verify` / `cleanup`，支持 `DURN_IM_DEST` 用于自测）。
-- **假设**
-  - H1：本机 `~/Library/Input Methods` 未被 HIToolbox 有效扫描 → 已知可用的 Squirrel 改写副本也不会出现。
-  - H2：用户级目录正常，Durn 的 bundle 内容（键/资源/代码）被拒 → 探针出现，Durn 不出现。
-- **对照组**：`/Library/Input Methods/Squirrel.app` 的副本，改写为唯一 `CFBundleIdentifier=com.durn.probe`、
-  `InputMethodConnectionName=DurnProbe_1_Connection`、mode ID `com.durn.probe.hans/hant`，ad-hoc 重签，放在用户级目录。
-- **实验组**：`dist/Durn.app` 的副本，标识改为 `com.durn.experiment` / `DurnExp_1_Connection` / `com.durn.experiment.zh`，
-  补上下列「两个可用输入法都有、Durn 缺失」的键，并生成真实图标资源：
-
-| 键 | Squirrel | WeType | Durn（原） | 是否补 | 依据 |
-|---|---|---|---|---|---|
-| `tsInputMethodIconFileKey`（bundle） | 有 | 有 | 无 | 补 | 输入法图标；两者都有真实资源 |
-| `tsInputModeMenuIconFileKey` / `Palette` / `AlternateMenu`（mode） | 有 | 有 | 无 | 补 | 输入菜单/调色板图标，两者都有 |
-| `InputMethodServerDelegateClass` | 有 | 有 | 无 | 补 | IMKServer delegate 类名，两者都有 |
-| `CFBundleSupportedPlatforms` | `[MacOSX]` | `[MacOSX]` | 无 | 补 | LaunchServices 标准键 |
-| `CFBundleIconFile` / `CFBundleIconName` | 有 | 有 | 无 | 补 | 应用图标（有 `.icns` 时才写） |
-| `CFBundleSignature` | `????` | 无 | 无 | **不补** | WeType 没有也能用 → 非必需 |
-| `DT*` 构建键 | 无 | 无 | 无 | **不补** | Xcode 构建元数据，无运行时作用，避免堆键 |
-| `LSBackgroundOnly` | false | false | 缺省 | **不补** | 缺省等价 false |
-| `NSMainNibFile` | 有 | 无 | 无 | **不补** | WeType 没有也能用 |
-| `TICapsLockLanguageSwitchCapable` | 有 | 有 | 无 | **不补** | 可选能力，与注册无关 |
-| `NSPrincipalClass` / `LSMinimumSystemVersion` | — | — | 已有 | 不改 | 已满足 |
-
-- **判定矩阵**（`verify` 输出）
-  | probe | exp | 结论 |
-  |---|---|---|
-  | PASS | PASS | 用户级目录可扫描，补键足以注册；差异回到 Durn 原 bundle |
-  | PASS | FAIL | 用户级目录可扫描，问题在 Durn 的键/资源/代码，需继续二分 |
-  | FAIL | — | 本机用户级目录不可用/需系统级安装，转 K-018 的 `/Library` 对照（需 sudo） |
-- **用户执行（沙箱外，代理未验证）**
-  ```bash
-  cd /Users/rye/work/durn && ./scripts/experiment-user-level.sh prepare
-  # 注销并重新登录，或重启
-  cd /Users/rye/work/durn && ./scripts/experiment-user-level.sh verify
-  # 结束后清理：
-  cd /Users/rye/work/durn && ./scripts/experiment-user-level.sh cleanup
-  ```
-- **已做的本地自测（不等同于真实结论）**：`DURN_IM_DEST=/tmp/exp-im prepare` 成功生成两个 bundle；
-  plist 改写、图标生成、（probe→`CFBundleExecutable=Squirrel`、exp→新增键）均正确；`verify` 在「登录早于准备」时输出 `INCONCLUSIVE`。
-- **状态**：READY（脚本与自测完成，真实判定等待用户在沙箱外执行一次重启）。
+- 用户已否决「复制成品 app 做探针」的路线；`scripts/experiment-user-level.sh` 已删除。
+- 结论改由源码对照 + 系统级 pkg 复验给出，见 `reports/INSTALL_MECHANISM.md`。
 
 ## 当前不构成阻塞但需记录
 
