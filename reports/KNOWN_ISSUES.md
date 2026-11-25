@@ -38,7 +38,7 @@
     并注明 plain `sudo -u` 在用户 Aqua 会话外执行会让 TIS 变更不持久）。
   - 本机 `pkgutil --pkgs` 能查到两者的安装回执；Durn 的用户级 `ditto` 安装没有回执。
   - 本机 `lsregister -dump`：Squirrel `0x04`、WeType `0x06`，Durn 用户级安装为 **`launch-disabled(0x86)`**；
-    `lsregister -f` 不能清除，**首次成功 `open` 后变为 `0x06`**。
+    `lsregister -f` 不能清除，**首次成功 `open` 后变为 `0x06`**（第四轮 pkg 内的 `open` 未达成此效果，见 §14.3）。
   - ~~`lsd` 日志记录 `Failed to register <private> trusted: -67062`~~ —— **该归因已撤回**（2026-11-25 08:05 复查）：
     这条日志的进程是 `XProtectRemediatorMRTv3`，不是 `lsd`；`lsd` 对 Durn 的记录是
     `_LSServerRegisterItemInfo result = 0`。详见 `INSTALL_MECHANISM.md` §12.3。
@@ -50,6 +50,14 @@
   - **LaunchServices**：Installer 在 07:48:31 注册成功（`result = 0`），但用户域里该记录直到 08:01 被我们强制
     `lsregister -f` 才出现，且带 `launch-disabled`；
   - **HallelujahIM 无法在本机构建**：`xcodebuild` / `ibtool` 都要求完整 Xcode（本机只有 CLT），并依赖 CocoaPods、nib、librime 预编译包。
+- **2026-11-25 09:18 新增证据（第四轮，详见 `INSTALL_MECHANISM.md` §14）**：
+  - 五个 bundle（正式 Durn + 4 个变体）安装落地：存在、ID 匹配、可执行文件与严格签名校验通过、
+    回执齐全（`install-time` 09:17:52 / 09:18:12），install.log 有 `Installed` 与 `Registered bundle … for uid 0`；
+  - 登录 09:19 晚于安装 09:18:13 →「扫描时还没装好」再次被排除；
+  - 正式 pkg 的 postinstall 以登录用户 `open` 一次：`open` 前无 LS 记录，`open` 后仍是
+    `has-display-name + ui-element + launch-disabled (0x86)` → **「干净重装 + open」不足以清除该标志**；
+  - 四个变体 ID 全部 `exact-id=no`，且与第三轮同形态不同结果 → 差异只能落在安装流程/环境
+    （P1 对活路径 `lsregister -u`、P2 HIToolbox 改写、P3 正式 pkg 后装，见 §14.5）。
 - **推断（未证实）**：HIToolbox 登录扫描会跳过 LaunchServices 标记为 `launch-disabled` 的 bundle；
   pkg 安装会让 Installer 把 bundle bless/trust，从而不产生该标志（I1/I2，见 INSTALL_MECHANISM.md 第 7 节）。
 - **本轮修复（改为与上游一致的交付形态）**：
@@ -60,47 +68,59 @@
   - 删除已被否决的 `scripts/experiment-user-level.sh`。
 - **用户需要做的（必须在沙箱外执行，代理未验证）**：改用 K-020 的一次性变体实验（见下），
   它同时回答「launch-disabled 是否是原因」「plist 形态是否是原因」「本机是否接受 ad-hoc 新装输入法」。
-- **状态**：OPEN（真实缺失已由用户目视确认；等待 K-020 的变体实验结果给出可归因结论；不伪造为通过）。
+- **状态**：OPEN（真实缺失已由用户目视确认；第四轮全 ABSENT 已核实为「安装落地但未被接受」，
+  不是安装失败；等待第五轮以 DurnHim 作阳性对照的实验给出可归因结论；不伪造为通过）。
 
-### K-020 单变量变体对照实验（第四轮，待用户执行：一次 prepare + 一次重登 + 一次 verify）
+### K-020 变体对照实验（第四轮全 ABSENT；第五轮以 DurnHim 作阳性对照，待用户执行）
 
-- **目的**：第三轮的四格矩阵每格同时差两个变量（Durn 0x86 vs DurnTrusted 0x06 同时差了标志与 ID；
-  DurnHim FOUND vs Durn ABSENT 同时差了 plist 形态与 ID），无法归因。本轮把 ID 全换成互不为前缀的新 ID，
-  让每一格只差一个变量；正式 Durn 改由正式 pkg 安装，postinstall 中以登录用户 `open` 一次。
-- **第三轮结果（事实，详见 `INSTALL_MECHANISM.md` §13.3）**：DurnTrusted `0x06` **被接受**；
-  DurnHim **无 LS 记录也被接受**（单个 source，ID == bundle id，selectable）；Durn `0x86` 被拒；HimBaseline 被拒。
-  → 「必须有 LS 记录」不成立；`0x86` 与拒绝只是共现。
-- **第三轮的探针 bug（已修复）**：旧探针用前缀匹配，`com.durn.inputmethod` 命中了 `.trusted`，
-  三行 FOUND 都是假阳性。新探针只认 `exact-id=yes`，并额外打印 `bundle-hits` 与真实 `ids`。
-- **HimBaseline vs DurnHim 对照（已核对 payload）**：bundle 布局、Info.plist 键集、签名方式、
-  IMK 版本（506）、`LC_BUILD_VERSION` 全部相同；仅身份字符串、实现（Swift vs ObjC）与链接（Carbon 有无）不同。
-  → 被拒原因只能落在「二进制实现/链接」或「三个身份字符串」之一，尚未区分。
-- **本轮矩阵（`scripts/experiment-variants.sh`）**：
-  | 格 | ID | 二进制 | plist | 安装后动作 |
+- **第四轮结果（事实，原文见 `INSTALL_MECHANISM.md` §14.1）**：五个 ID 全部 `exact-id=no`；
+  Durn 与 DurnProbeFlagged 为 `0x86`，其余 `<no record>`。与第三轮（DurnHim、DurnTrusted 被接受）矛盾。
+- **已核实安装落地（事实，§14.2）**：五个 bundle 真实存在、ID/可执行文件/签名/回执齐全；
+  `install-time` 为 09:17:52（四个变体）与 09:18:12（Durn）；install.log 有
+  `Installed "Durn 变体实验"`、`Installed "启椟 Durn 0.1.0"` 与 5 条 `Registered bundle … for uid 0`；
+  postinstall 于 09:17:55 被执行；`who` 的 console 登录 09:19 晚于安装。
+  → **不是「没装上」，也不是「登录扫描太早」**。
+- **本轮新增硬结论（事实，§14.3）**：该次 postinstall 中，`open` 之前无 LS 记录，`open` 之后为
+  `has-display-name + ui-element + launch-disabled (0x86)`；该次 pkg 未记录 `open` 退出码
+  （`grep -c 'postinstall: open exit='` = 0），故退出码未知。
+  → **「干净重装 + postinstall open 一次」并不能消除 `0x86`，正式安装形态本身没有解决 K-001。**
+- **矛盾归因（§14.5）**：`DurnProbeLegacy` 与第三轮被接受的 `DurnHim` 是同一生成器、同一二进制、
+  同一 20 键 plist；`DurnProbeModern` 与 `DurnTrusted` 同为现代形态 → 内容/plist/签名/ad-hoc 已排除。
+  差异只能落在安装流程或环境。第四轮独有而第三轮没有的三项：**P1** 对仍在磁盘上的
+  `/Library/Input Methods/*.app` 执行 `lsregister -u`；**P2** 改写 `com.apple.HIToolbox.plist`；
+  **P3** 正式 pkg 在变体之后、同一会话内安装。
+- **第五轮矩阵（`scripts/experiment-variants.sh`）**：
+  | 格 | ID | 二进制 | plist | 与阳性对照的差异 |
   |---|---|---|---|---|
+  | **DurnHim（阳性对照）** | `com.durn.inputmethod.him` | Durn | 传统 | —（第三轮实测被接受，原样复现） |
+  | DurnProbeLegacy | `com.durn.probe.legacy` | Durn | 传统 | 只差 ID 字符串 |
+  | DurnProbeModern | `com.durn.probe.modern` | Durn | 现代 | 差 plist 形态 + ID |
+  | DurnProbeBinary | `com.durn.probe.binary` | 最小 IMK（类名 `DurnInputController`） | 传统 | 差二进制实现/链接 + ID |
   | Durn（正式 pkg） | `com.durn.inputmethod` | Durn | 现代 | postinstall `open` 一次 |
-  | DurnProbeModern | `com.durn.probe.modern` | Durn | 现代 | 无 |
-  | DurnProbeLegacy | `com.durn.probe.legacy` | Durn | 传统 | 无 |
-  | DurnProbeBinary | `com.durn.probe.binary` | 最小 IMK（类名 `DurnInputController`） | 传统 | 无 |
-  | DurnProbeFlagged | `com.durn.probe.flagged` | Durn | 现代 | `lsregister -f` 造 0x86 |
-- **彻底清场**：删 4 个旧变体与正式 `Durn.app`、`pkgutil --forget`、以登录用户 `lsregister -u`
-  掉所有含 `Durn|HimBaseline` 的 LS 记录、从 `com.apple.HIToolbox.plist` 各输入源数组删掉所有
-  `com.durn` 条目（先备份，并打印删除条数与 LS 剩余数）。
-- **已在沙箱内验证**：`bash -n` 通过；`--dry-run` 通过（4 个变体 payload 落位、签名校验、
-  正式 pkg 含 `Durn.app` 与带 `launchctl asuser` + `open -g` 的 postinstall、收尾文案无未定义变量）。
+- **第五轮流程变化（只改两处）**：① `lsregister -u` 收窄为「只清磁盘上已不存在的路径」，
+  对仍存在的路径打印 `keep` 并保留登记；② postinstall 增加 `open exit=` / stderr / `pgrep` 取证，
+  写入 `/var/log/install.log` 与 `/Library/Input Methods/.durn-postinstall.log`。
+  HIToolbox 改写与安装顺序保持不变，以便 P2/P3 仍可被观测。
+- **`--verify` 前置断言（§14.7）**：bundle 存在、已装 bundle id 匹配、可执行文件、`codesign --verify --strict`、
+  `pkgutil --pkg-info` 的 `version` 与 `install-time`、`Info.plist` mtime、postinstall 取证中的 `open exit=` 行；
+  任一项失败即打印「安装未落地，或装的是旧构建」并 `exit 2`，**不输出任何变体判定**。
+  时间基准用安装开始时刻（`.durn-variants-start`），避免变体比正式 pkg 早落盘导致的误判；
+  登录时刻用 `who` + `LC_ALL=C date` 解析，早于安装则 `exit 3`（`INCONCLUSIVE`）。
+- **判读（只认 `exact-id=yes`）**：
+  - `DurnHim` FOUND / `DurnProbeLegacy` ABSENT → 与 plist、二进制无关，差异在 **ID 字符串**；
+  - `DurnHim` FOUND / `DurnProbeLegacy` FOUND → 第四轮全 ABSENT 是**安装流程/环境**造成的（H1 成立）；
+  - `DurnHim` ABSENT → **第三轮结果不可复现**（H3），转去比较两次安装的环境差异，不再改 bundle；
+  - `Durn` FOUND → 正式安装形态可行，K-001 可关。
 - **执行**：
   ```bash
   cd /Users/rye/work/durn
-  ./scripts/experiment-variants.sh --prepare   # 提示 sudo；先清场，再装变体与正式 pkg
+  ./scripts/experiment-variants.sh --prepare   # 提示 sudo；清场后装 4 个变体 + 正式 pkg
   # 注销 → 重新登录
   ./scripts/experiment-variants.sh --verify
   ```
-- **判定（只认 `exact-id=yes`）**：`Durn` yes → K-001 关闭；`Modern` yes/`Flagged` no → launch-disabled 致命；
-  `Modern` no/`Legacy` yes → 现代 plist 不被接受；`Legacy` yes/`Binary` no → 差异在二进制实现/链接；
-  `Durn` no 而 `Modern` yes → 该 ID 仍有残留；全部 no → 环境层。
-- **局限**：bundle ID 无法在两个并存变体间保持不变；若 `Binary` 与 `Legacy` 出现差异，
-  剩余混杂是「ID 字符串 + 连接名」，需要第二轮在同一 ID 上换二进制才能定死。
-- **状态**：OPEN（等待用户重登后跑 `--verify`；不伪造为通过）。
+- **局限**：bundle ID 无法在两个并存变体间保持不变；若出现 `Legacy` 与 `Binary` 差异，
+  剩余混杂是「ID 字符串 + 连接名」，需要在同一 ID 上换二进制再跑一轮才能定死。
+- **状态**：OPEN（等待用户按第五轮流程执行；不伪造为通过）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 

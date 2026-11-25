@@ -1,16 +1,19 @@
 #!/bin/bash
-# 变体实验（第四轮）：一次重登分离三个变量 —— plist 形态、launch-disabled 标志、ID 历史残留。
+# 变体实验（第五轮）：先复现第三轮被接受的那个包，再只改 ID。
 #
-# 第三轮的结论有混淆：Durn(0x86) vs DurnTrusted(0x06) 同时差了标志和 ID；
-# DurnHim(FOUND) vs Durn(ABSENT) 同时差了 plist 形态和 ID。本轮把 ID 全部换成
-# 互不为前缀的全新 ID，并把「正式 Durn」交给正式 pkg（postinstall 里以登录用户身份 open），
-# 于是每一格只差一个变量：
-#   （正式）Durn    com.durn.inputmethod     正式 pkg 安装；安装前清空该 ID 的 LS/HIToolbox 残留；
-#                                            postinstall 以登录用户 open 一次（清 launch-disabled）
-#   DurnProbeModern com.durn.probe.modern    现代 plist，全新 ID，不 open、不 flag
-#   DurnProbeLegacy com.durn.probe.legacy    传统单模式 plist（Hallelujah 式），其余同上
-#   DurnProbeBinary com.durn.probe.binary    最小 IMK 二进制（类名同为 DurnInputController），其余同 Legacy
-#   DurnProbeFlagged com.durn.probe.flagged  现代 plist，安装后 lsregister -f 人为造出 0x86
+# 第四轮全 ABSENT，与第三轮自相矛盾（同形态、不同结果），说明当时的矩阵无法归因。
+# 已核实第四轮安装真实落地（bundle/回执/install.log 全部对得上），所以差异只能来自
+# 安装流程或环境状态。本轮把第三轮被接受的 DurnHim 原样装回来当阳性对照：
+#   DurnHim          com.durn.inputmethod.him  传统 plist   ← 第三轮实测被接受，原样复现
+#   DurnProbeLegacy  com.durn.probe.legacy     传统 plist   ← 同一生成器、同一二进制，只换 ID
+#   DurnProbeModern  com.durn.probe.modern     现代 plist
+#   DurnProbeBinary  com.durn.probe.binary     最小 IMK 二进制（类名同 Durn）
+#   （正式）Durn     com.durn.inputmethod      由正式 pkg 安装，postinstall 以登录用户 open 一次
+#
+# 判读：
+#   DurnHim FOUND / ProbeLegacy ABSENT → 与 plist、二进制无关，差异在 ID 字符串本身
+#   DurnHim FOUND / ProbeLegacy FOUND  → 第四轮是安装流程/环境造成的，不是系统拒绝
+#   两者都 ABSENT                      → 第三轮结果不可复现，转去比较两次安装的环境差异
 #
 # 用法：
 #   ./scripts/experiment-variants.sh --dry-run        # 干跑自测，不需要 sudo
@@ -26,6 +29,8 @@ WORK="$ROOT_DIR/dist/variants"
 PKG="$WORK/Durn-variants.pkg"
 APP_SRC="$ROOT_DIR/dist/Durn.app"
 STAMP="$IMD/.durn-variants-stamp"
+STAMP_START="$IMD/.durn-variants-start"      # 本次安装开始时刻（早于变体 pkg 落盘）
+EVIDENCE="$IMD/.durn-postinstall.log"        # 本次 postinstall 的 stdout 取证，由 install_root 写入
 
 # 正式形态：由正式 pkg 安装，脚本只负责安装前清场与安装后取证
 PROD_NAME="Durn"
@@ -34,20 +39,20 @@ PROD_APP="$IMD/Durn.app"
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/packaging/Info.plist")
 OFFICIAL_PKG="$ROOT_DIR/dist/Durn-$VERSION-unsigned.pkg"
 
-# 第四轮矩阵：每格只与相邻参照格差一个变量。
+# 第五轮矩阵：DurnHim 是第三轮实测被接受的阳性对照，其余每格只与它差一个变量。
 # name | bundle-id | binary(durn|baseline) | plist(durn|legacy) | 安装后动作(open|flag|none)
 VARIANTS=(
-  "DurnProbeModern|com.durn.probe.modern|durn|durn|none"
+  "DurnHim|com.durn.inputmethod.him|durn|legacy|none"
   "DurnProbeLegacy|com.durn.probe.legacy|durn|legacy|none"
+  "DurnProbeModern|com.durn.probe.modern|durn|durn|none"
   "DurnProbeBinary|com.durn.probe.binary|baseline|legacy|none"
-  "DurnProbeFlagged|com.durn.probe.flagged|durn|durn|flag"
 )
 
-# 上一轮装过的变体，本轮安装前必须清掉（app + 回执 + LaunchServices 记录）
+# 上一轮装过、本轮不再使用的变体，安装前清掉（app + 回执）
 STALE=(
   "DurnTrusted|com.durn.inputmethod.trusted"
-  "DurnHim|com.durn.inputmethod.him"
   "HimBaseline|com.durn.baseline.him"
+  "DurnProbeFlagged|com.durn.probe.flagged"
 )
 
 log() { printf '%s\n' "$*"; }
@@ -250,14 +255,21 @@ purge_previous() { # $1=user $2=uid
 
   dump="$WORK/.ls-before.txt"
   as_user "$uid" "$user" "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
+  # 只注销磁盘上已不存在的路径（真正的陈旧记录）。
+  # 第四轮里我们连仍然存在的 /Library/Input Methods/*.app 也一并 -u 掉，
+  # 这是本轮唯一无法排除的可疑差异，所以这里收窄到「只清死记录」。
   awk '
     $1 == "path:" {
       line = $0; sub(/^path: +/, "", line); sub(/ \(0x[0-9a-fA-F]+\)$/, "", line)
       if (line ~ /Durn|HimBaseline/) print line
     }' "$dump" | sort -u | while IFS= read -r path; do
       [ -n "$path" ] || continue
+      if [ -e "$path" ]; then
+        log "keep     ${path}（仍在磁盘上，不动它的登记）"
+        continue
+      fi
       as_user "$uid" "$user" "$LSREGISTER" -u "$path" >/dev/null 2>&1 || true
-      log "ls -u    $path"
+      log "ls -u    ${path}（已不存在）"
     done
 
   as_user "$uid" "$user" "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
@@ -341,6 +353,10 @@ install_root() {
   user=$(console_user); uid=$(console_uid)
   [ "$user" != "root" ] && [ "$user" != "loginwindow" ] || fail "当前没有可用的登录用户"
 
+  # 记下安装开始时刻：变体先装、正式 pkg 后装，只有用「开始时刻」才能同时覆盖两批文件；
+  # 若用结束时刻（$STAMP），变体的 mtime 天然早于它，会把正常安装误判成「未落地」。
+  date +%s > "$STAMP_START"; chmod 644 "$STAMP_START"
+
   purge_previous "$user" "$uid"
 
   /usr/sbin/installer -pkg "$PKG" -target / >/dev/null || fail "变体 pkg 安装失败"
@@ -363,8 +379,12 @@ install_root() {
   log ""
   log "安装正式 pkg：${OFFICIAL_PKG}"
   /usr/sbin/installer -pkg "$OFFICIAL_PKG" -target / >/dev/null || fail "正式 pkg 安装失败"
-  log "postinstall 取证（/var/log/install.log）："
-  /usr/bin/grep -a 'postinstall:' /var/log/install.log | tail -4 | sed 's/^/  /' || true
+  # 取证落盘：--verify 在另一个进程里运行，必须能确认「这次」的 postinstall 跑过，
+  # 而不是读到上一轮遗留的日志行。
+  /usr/bin/grep -a 'postinstall:' /var/log/install.log | tail -40 > "$EVIDENCE" || true
+  chmod 644 "$EVIDENCE"
+  log "postinstall 取证（${EVIDENCE}）："
+  tail -6 "$EVIDENCE" | sed 's/^/  /' || true
 
   /usr/bin/killall -HUP cfprefsd >/dev/null 2>&1 || true
   /usr/bin/killall imklaunchagent >/dev/null 2>&1 || true
@@ -387,6 +407,78 @@ install_root() {
 # ---------------------------------------------------------------------------
 # 验证（普通用户）
 # ---------------------------------------------------------------------------
+# 安装落地断言：任何一项不成立，都说明「没装上」（或装的是旧 pkg），
+# 此时不能再把结果读成「系统拒绝」。
+preflight() { # 返回 1 表示安装未落地
+  local entry name bid app exe ver itime mtime start inst_id rc=0
+  start=$(cat "$STAMP_START" 2>/dev/null || echo 0)
+
+  log "安装落地断言："
+  local -a pairs=("$PROD_NAME|$PROD_ID|$PROD_APP")
+  for entry in "${VARIANTS[@]}"; do
+    name=$(field "$entry" 1); bid=$(field "$entry" 2)
+    pairs+=("$name|$bid|$IMD/$name.app")
+  done
+
+  local pair
+  for pair in "${pairs[@]}"; do
+    name=${pair%%|*}; pair=${pair#*|}; bid=${pair%%|*}; app=${pair#*|}
+    if [ ! -d "$app" ]; then
+      printf '  %-18s 缺失 %s\n' "$name" "$app"; rc=1; continue
+    fi
+    inst_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)
+    if [ "$inst_id" != "$bid" ]; then
+      printf '  %-18s bundle id 不符（装的是 %s，期望 %s）\n' "$name" "${inst_id:-<无>}" "$bid"; rc=1; continue
+    fi
+    exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist" 2>/dev/null || true)
+    if [ -z "$exe" ] || [ ! -x "$app/Contents/MacOS/$exe" ]; then
+      printf '  %-18s 可执行文件缺失（CFBundleExecutable=%s）\n' "$name" "${exe:-?}"; rc=1; continue
+    fi
+    if ! /usr/bin/codesign --verify --strict "$app" >/dev/null 2>&1; then
+      printf '  %-18s 签名校验失败\n' "$name"; rc=1; continue
+    fi
+    ver=$(/usr/sbin/pkgutil --pkg-info "${bid}.pkg" 2>/dev/null | sed -n 's/^version: //p')
+    itime=$(/usr/sbin/pkgutil --pkg-info "${bid}.pkg" 2>/dev/null | sed -n 's/^install-time: //p')
+    if [ -z "$ver" ] || [ -z "$itime" ]; then
+      printf '  %-18s 缺少安装回执 %s.pkg\n' "$name" "$bid"; rc=1; continue
+    fi
+    # 回执必须来自本次安装：上一轮的回执同样是 version=0.1.0，只有 install-time 能区分
+    if [ "$start" -gt 0 ] && [ "$itime" -lt $((start - 2)) ]; then
+      printf '  %-18s 回执不是本次安装（install-time=%s，本次开始=%s）\n' \
+        "$name" "$(date -r "$itime" '+%F %T')" "$(date -r "$start" '+%F %T')"; rc=1; continue
+    fi
+    mtime=$(stat -f %m "$app/Contents/Info.plist" 2>/dev/null || echo 0)
+    if [ "$start" -gt 0 ] && [ "$mtime" -lt $((start - 5)) ]; then
+      printf '  %-18s Info.plist 早于本次安装（mtime=%s start=%s）\n' "$name" "$mtime" "$start"; rc=1; continue
+    fi
+    printf '  %-18s ok  id=%s  pkg=%s  install-time=%s  签名严格校验通过\n' \
+      "$name" "$bid" "$ver" "$(date -r "$itime" '+%F %T')"
+  done
+
+  log ""
+  log "postinstall 执行证据（${EVIDENCE} 最后 6 条）："
+  if [ ! -s "$EVIDENCE" ]; then
+    printf '  %-18s 缺失 %s\n' "postinstall" "$EVIDENCE"; rc=1
+  else
+    tail -6 "$EVIDENCE" | sed 's/^/  /'
+    # 本轮 postinstall 必打印 open 的退出码；缺这一行说明装的是旧 pkg，或 postinstall 没执行
+    if ! /usr/bin/grep -q 'postinstall: open exit=' "$EVIDENCE" 2>/dev/null; then
+      printf '  %-18s 缺少 "open exit=" 取证行（pkg 非本次构建，或 postinstall 未执行）\n' "postinstall"; rc=1
+    fi
+  fi
+  log ""
+  return "$rc"
+}
+
+# 本次登录时间（who 的 console 行；注销重登会更新，比 kern.boottime 更贴近判据）
+login_epoch() {
+  local s
+  s=$(/usr/bin/who 2>/dev/null | awk '$2 == "console" { print $3, $4, $5; exit }')
+  [ -n "$s" ] || return 1
+  # who 的月份缩写恒为英文；在 zh_CN 等 locale 下 %b 解析会失败，必须钉住 C locale
+  LC_ALL=C /bin/date -j -f "%b %d %H:%M" "$s" +%s 2>/dev/null
+}
+
 verify() {
   local probe="$WORK/.tools/variant-probe"
   [ -x "$probe" ] || fail "缺少探针，请先跑 --prepare"
@@ -394,12 +486,24 @@ verify() {
   local ids=("$PROD_ID") entry
   for entry in "${VARIANTS[@]}"; do ids+=("$(field "$entry" 2)"); done
 
-  local boot stamp
-  boot=$(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+).*/\1/')
-  stamp=$(cat "$STAMP" 2>/dev/null || echo "")
-  if [ -n "$stamp" ]; then stamp=$(date -r "$stamp" '+%F %T'); else stamp=none; fi
-  log "boot=$(date -r "$boot" '+%F %T' 2>/dev/null || echo "$boot")  install=$stamp"
+  local stamp_epoch stamp_text login
+  stamp_epoch=$(cat "$STAMP" 2>/dev/null || echo 0)
+  if [ "$stamp_epoch" -gt 0 ]; then stamp_text=$(date -r "$stamp_epoch" '+%F %T'); else stamp_text=none; fi
+  login=$(login_epoch || true)
+  log "本次登录=$( [ -n "$login" ] && date -r "$login" '+%F %T' || echo 未知)  install=$stamp_text"
   log ""
+
+  if ! preflight; then
+    log "结论：安装未落地，或装的是旧构建（上面的断言有失败项）。变体是否被系统接受，本轮不下判断。"
+    exit 2
+  fi
+
+  if [ "$stamp_epoch" -gt 0 ] && [ -n "$login" ] && [ "$login" -le "$stamp_epoch" ]; then
+    log "INCONCLUSIVE：本次登录早于安装，HIToolbox 尚未扫描过这批 bundle。"
+    log "请注销并重新登录后再运行：./scripts/experiment-variants.sh --verify"
+    exit 3
+  fi
+
   "$probe" "${ids[@]}"
   log ""
 
@@ -407,23 +511,20 @@ verify() {
   "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
   log "launchservices flags:"
   local flags
-  printf '  %-20s %s\n' "$PROD_NAME" "$(ls_flags "$dump" "$PROD_APP")"
+  printf '  %-18s %s\n' "$PROD_NAME" "$(ls_flags "$dump" "$PROD_APP")"
   for entry in "${VARIANTS[@]}"; do
     local name app
     name=$(field "$entry" 1); app="$IMD/$name.app"
     flags=$(ls_flags "$dump" "$app")
-    printf '  %-20s %s\n' "$name" "${flags:-<no record>}"
+    printf '  %-18s %s\n' "$name" "${flags:-<no record>}"
   done
   rm -f "$dump"
   log ""
   log "判定（只有 exact-id=yes 才算被系统接受；bundle-hits 只表示挂了来源，不算命中）："
-  log "  Durn FOUND                                   → 清空历史 + postinstall open 足够，K-001 可关"
-  log "  Modern FOUND / Flagged ABSENT                → launch-disabled 是判别条件（0x86 致命）"
-  log "  Modern FOUND / Flagged FOUND                 → 0x86 被接受，标志与现象无关"
-  log "  Modern ABSENT / Legacy FOUND                 → 现代 ComponentInputModeDict 在本机不被接受"
-  log "  Legacy FOUND / Binary ABSENT                 → 与 plist 无关；差异在二进制实现/链接（Carbon、Swift 运行时）"
-  log "  Durn ABSENT 而 Modern FOUND                  → com.durn.inputmethod 这个 ID 本身的残留仍未被清干净"
-  log "  全部 ABSENT                                  → 环境层（本机不接受任何新 ID），转查 Squirrel 的安装历史差异"
+  log "  DurnHim FOUND / ProbeLegacy ABSENT  → 与 plist、二进制无关，差异在 ID 字符串本身"
+  log "  DurnHim FOUND / ProbeLegacy FOUND   → 第四轮 ABSENT 是安装流程/环境造成的，不是系统拒绝"
+  log "  DurnHim ABSENT                      → 第三轮结果不可复现，问题在环境，不在 bundle 内容"
+  log "  Durn FOUND                          → 正式安装形态可行，K-001 可关"
   log "请把整段输出反馈。"
 }
 

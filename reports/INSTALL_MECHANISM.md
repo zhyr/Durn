@@ -521,3 +521,191 @@ cd /Users/rye/work/durn
 `--prepare` 会打印两段关键证据：`purge LaunchServices 里 Durn* 记录剩余：N（期望 0）`、
 `purge HIToolbox 里 com.durn.* 条目删除 N 条`，以及正式 pkg 的
 `postinstall: ls flags before open = ...` / `after open = ...`。
+
+## 14. 第四轮实测结果（用户执行，2026-11-25 09:19）：全 ABSENT，与第三轮矛盾
+
+### 14.1 原始输出（事实，用户回传，未改写）
+
+```
+boot=2026-11-25 09:19:03  install=2026-11-25 09:18:13
+probe includeAllInstalled=false count=10 | true count=259
+selfcheck Squirrel=present WeType=present ok=true
+variant com.durn.inputmethod        exact-id=no bundle-hits=0
+variant com.durn.probe.modern       exact-id=no bundle-hits=0
+variant com.durn.probe.legacy       exact-id=no bundle-hits=0
+variant com.durn.probe.binary       exact-id=no bundle-hits=0
+variant com.durn.probe.flagged      exact-id=no bundle-hits=0
+launchservices flags:
+  Durn                 0x86 (launch-disabled)
+  DurnProbeModern      <no record>
+  DurnProbeLegacy      <no record>
+  DurnProbeBinary      <no record>
+  DurnProbeFlagged     0x86 (launch-disabled)
+```
+
+矛盾点：`DurnTrusted`（第三轮被接受）与 `DurnProbeModern` 同为现代 plist，
+`DurnHim`（第三轮被接受）与 `DurnProbeLegacy` 同为传统 plist、同一生成器、同一二进制，
+但第三轮 FOUND、第四轮全 ABSENT。按用户要求，先核查「这轮到底装没装上」。
+
+### 14.2 安装落地核查（事实，逐项）
+
+`ls -la "/Library/Input Methods"`（2026-11-25 09:41 采集）：
+
+| bundle | 目录 mtime | 属主 | CFBundleIdentifier | plist 形态 | 大小 | `codesign --verify --strict` | 回执 `pkgutil --files` |
+|---|---|---|---|---|---|---|---|
+| Durn.app | 09:18 | root:wheel | `com.durn.inputmethod` | 现代 | 1.1M | 通过 | 8 项 |
+| DurnProbeModern.app | 09:17 | root:wheel | `com.durn.probe.modern` | 现代 | 1.1M | 通过 | 8 项 |
+| DurnProbeLegacy.app | 09:17 | root:wheel | `com.durn.probe.legacy` | 传统 | 2.0M | 通过 | 9 项 |
+| DurnProbeBinary.app | 09:17 | root:wheel | `com.durn.probe.binary` | 传统 | 912K | 通过 | 9 项 |
+| DurnProbeFlagged.app | 09:17 | root:wheel | `com.durn.probe.flagged` | 现代 | 1.1M | 通过 | 8 项 |
+
+每项的 `CFBundleExecutable` 都存在且 `-rwxr-xr-x root:wheel`；`pkgutil --pkgs` 能查到
+`com.durn.{inputmethod,probe.modern,probe.legacy,probe.binary,probe.flagged}.pkg` 五份回执；
+`pkgutil --pkg-info` 的 `install-time` 分别是 09:18:12（Durn）与 09:17:52（四个变体）。
+`/Library/Input Methods` 下同时存在 `.durn-install-stamp`(07:48) 与 `.durn-variants-stamp`(09:18)。
+
+`/var/log/install.log` 09:17:51–09:18:12 的完整链路（节选，均为原文）：
+
+```
+09:17:51 installer[4212]: External component packages (4) trustLevel=100 (…未签名。)
+09:17:51 installd[4213]: PackageKit: Extracting …#DurnProbe{Modern,Legacy,Binary,Flagged}.pkg
+09:17:52 installd[4213]: PackageKit: Touched bundle /Library/Input Methods/DurnProbe{...}.app   ×4
+09:17:52 installd[4213]: Installed "Durn 变体实验" ()
+09:17:52 installer[4212]: PackageKit: Registered bundle …/DurnProbe{...}.app/ for uid 0        ×4
+09:17:55 package_script_service[4257]: PackageKit: Executing script "postinstall" …
+09:17:56 ./postinstall: TISRegisterInputSource status=0
+09:18:04 ./postinstall: postinstall: ls flags before open = <no record>
+09:18:12 ./postinstall: postinstall: ls flags after open = has-display-name  ui-element  launch-disabled (0000000000000086)
+09:18:12 ./postinstall: source not found yet: com.durn.inputmethod.zh        ×2
+09:18:12 installd[4213]: PackageKit: Touched bundle /Library/Input Methods/Durn.app
+09:18:12 installd[4213]: Installed "启椟 Durn 0.1.0" ()
+09:18:12 installer[4254]: PackageKit: Registered bundle …/Durn.app/ for uid 0
+```
+
+**结论（事实）**：五套 bundle 真实存在、内容与 ID 匹配、签名严格校验通过、pkg 回执齐全，
+两批 `installer` 都记录了 `Installed`，postinstall 确实被执行（有脚本执行与 stdout 记录），
+且登录时刻（`who` 显示 `rye console 09:19`）晚于安装（09:18:13）。
+**这轮安装落地了**；「没装上」与「登录扫描早于安装」两种解释都被排除。
+另外，`install_root` 里两次 `installer … || fail` 都未触发（否则不会写出 09:18:13 的 stamp），
+故两次安装的退出码为 0（由产物与脚本控制流推出，不是直接观测到的退出码）。
+
+### 14.3 postinstall 的 `open` 没有消除 launch-disabled（事实）
+
+- `open` 之前该 bundle 在用户域**没有** LS 记录（`<no record>`）；
+- `open` 之后记录是 `has-display-name + ui-element + launch-disabled (0x86)`。
+- 09:18 那次 pkg 的 postinstall **没有**记录 `open` 的退出码（`grep -c 'postinstall: open exit=' /var/log/install.log` = 0），
+  所以「那次 open 是否返回 0」**未知**，只能确认它没有产生一次被 LS 认可的启动。
+- 同一脚本里 `--enable-input-source` / `--select-input-source` 打印 `source not found yet` ×2：
+  在 postinstall 时刻 TIS 枚举里看不到该 source（TIS 是登录时快照，此项不作为判据）。
+
+由此得到本轮唯一新增的硬结论：**「干净重装 + postinstall 以登录用户 open 一次」并不能消除 `0x86`，
+正式安装形态本身没有解决 K-001**。第三轮里 DurnTrusted 的 `0x06` 不是这条路径复现出来的。
+
+### 14.4 现在能排除什么、不能排除什么
+
+**已排除（有证据）**：
+
+1. 安装未落地（14.2）；
+2. 登录扫描早于安装（14.2）；
+3. bundle 内容/plist 形态/签名/ad-hoc 差异 —— `DurnProbeLegacy` 与第三轮被接受的 `DurnHim`
+   是同一生成器、同一二进制、同一 20 键 plist；`DurnProbeModern` 与 `DurnTrusted` 同为现代形态；
+4. 探针前缀误匹配（第四轮起只认 `exact-id`，且 selfcheck 通过）；
+5. 「必须有 LS 记录才会被接受」——第三轮 DurnHim 无记录仍出现且 selectable。
+
+**不能排除（第四轮独有、第三轮不存在的差异）**：
+
+- **P1**：第四轮 `purge_previous` 对**仍在磁盘上**的 `/Library/Input Methods/*.app` 也执行了 `lsregister -u`；
+- **P2**：第四轮额外改写了 `~/Library/Preferences/com.apple.HIToolbox.plist`（第三轮没有）；
+- **P3**：第四轮把正式 pkg 放在变体 pkg **之后**、同一会话内安装（第三轮顺序不同）。
+
+这三项都无法用已有日志证伪，因为它们恰好都发生在安装之前、且没有留下逐 bundle 的状态记录。
+因此**不能**声称「系统对 plist/ID 的行为变了」，也**不能**声称「第四轮是环境噪声」——两者都还没有证据。
+
+### 14.5 第三轮与第四轮矛盾的候选解释与可证伪判据
+
+三种互斥解释，第五轮用「把第三轮被接受的 `DurnHim` 原样装回来」作为阳性对照来区分：
+
+- **H1（流程副作用）**：P1/P2/P3 之一让本机在同一会话内不再接受任何新装输入法。
+  判据：去掉 P1（收窄 `lsregister -u` 到已不存在的路径）后，`DurnHim` 与 `DurnProbeLegacy` **都** FOUND。
+  若成立，则第四轮全 ABSENT 归因于我们自己的清场步骤，而不是系统拒绝。
+- **H2（ID 字符串）**：plist/二进制都不是判别条件，判别条件是 bundle id 字符串本身。
+  判据：`DurnHim` FOUND 且 `DurnProbeLegacy` ABSENT。此时必须再给可证伪的第二步：
+  在**同一 ID** 上只换二进制作对照（一次重登），若仍 FOUND，则 ID 之外全部无关。
+- **H3（环境漂移）**：与 bundle、ID、流程都无关，本机的接受状态随时间/会话变化。
+  判据：`DurnHim` 用与第三轮逐字节相同的构建、在同一流程下仍 ABSENT。
+  此时唯一可做的是重复同一流程并记录 LS/TIS 状态，而不是继续改 bundle。
+
+这三条都以 `DurnHim` 的实测为开关，**没有一条依赖相关性叙述**。
+
+### 14.6 第五轮矩阵：阳性对照 + 单变量
+
+| 格 | bundle id | 二进制 | plist | 与阳性对照的差异 |
+|---|---|---|---|---|
+| **DurnHim（阳性对照）** | `com.durn.inputmethod.him` | Durn | 传统 | —（第三轮实测被接受，原样复现） |
+| DurnProbeLegacy | `com.durn.probe.legacy` | Durn | 传统 | 只差 ID 字符串 |
+| DurnProbeModern | `com.durn.probe.modern` | Durn | 现代 | 差 plist 形态 + ID |
+| DurnProbeBinary | `com.durn.probe.binary` | 最小 IMK（类名 `DurnInputController`） | 传统 | 差二进制实现/链接 + ID |
+| Durn（正式 pkg） | `com.durn.inputmethod` | Durn | 现代 | postinstall `open` 一次 |
+
+相对第四轮，本轮只改了两处流程：**收窄 `lsregister -u`（只清磁盘上已不存在的路径）**，
+以及给 postinstall 补 `open exit=` / `running pid after open` 取证（14.3 缺的就是它）。
+HIToolbox 改写与安装顺序保持不变，以便 P2/P3 仍可被观测；若 H1 成立，阳性对照会立刻暴露它。
+
+### 14.7 `--verify` 新增前置断言（安装未落地即停止）
+
+原 `--verify` 直接给变体判定，安装失败会被读成系统拒绝。本轮加入 `preflight()`，
+在**任何变体判定之前**逐项断言，任一失败即打印「安装未落地，或装的是旧构建」并 `exit 2`：
+
+- bundle 目录存在；
+- 已安装 `CFBundleIdentifier` 与期望 ID 一致；
+- `CFBundleExecutable` 存在且可执行；
+- `codesign --verify --strict` 通过；
+- `pkgutil --pkg-info` 有 `version` 与 `install-time`，且 `install-time` 不早于本次安装开始时刻；
+- `Info.plist` mtime 不早于本次安装开始时刻；
+- `/Library/Input Methods/.durn-postinstall.log` 存在，且含本轮 postinstall 必打印的 `open exit=` 行。
+
+判据时间基准用**安装开始时刻**（`.durn-variants-start`，在清场前写入），而不是安装结束时的
+`.durn-variants-stamp`：变体 pkg 比正式 pkg 早落盘约 20 秒，用结束时刻会把正常安装误判成未落地。
+登录时刻由 `who` 的 console 行取得（`LC_ALL=C date -j -f`，避免 zh_CN 下 `%b` 解析失败），
+若本次登录早于安装则打印 `INCONCLUSIVE` 并 `exit 3`。
+
+沙箱内自测（2026-11-25 09:44，`--verify` 面对第四轮旧安装，预期失败）：
+
+```
+本次登录=2026-11-25 09:19:20  install=2026-11-25 09:18:13
+安装落地断言：
+  Durn               ok  id=com.durn.inputmethod  pkg=0.1.0  install-time=2026-11-25 09:18:12  签名严格校验通过
+  DurnHim            缺失 /Library/Input Methods/DurnHim.app
+  DurnProbeLegacy    ok  id=com.durn.probe.legacy  pkg=0.1.0  install-time=2026-11-25 09:17:52  签名严格校验通过
+  …
+postinstall        缺失 /Library/Input Methods/.durn-postinstall.log
+结论：安装未落地，或装的是旧构建（上面的断言有失败项）。变体是否被系统接受，本轮不下判断。
+exit=2
+```
+
+即前置断言能正确拦住「没装/装旧了」，且在拦住时**不输出任何变体判定**。
+
+### 14.8 用户操作（一次重登内完成）
+
+```bash
+cd /Users/rye/work/durn
+./scripts/experiment-variants.sh --prepare   # 提示 sudo；清场后装 4 个变体 + 正式 pkg
+# 注销 → 重新登录
+./scripts/experiment-variants.sh --verify
+```
+
+`--prepare` 收尾会打印 `purge LaunchServices 里 Durn* 记录剩余：N（期望 0）`、
+`purge HIToolbox 里 com.durn.* 条目删除 N 条`、`postinstall 取证（.durn-postinstall.log）`，
+以及安装后各 bundle 的用户域 LS 标志。`--verify` 会先打前置断言，再打探针结果。
+
+### 14.9 推断（标注为推断，未证实）
+
+- **I13**：09:18 那次 `open` 没有完成一次被 LaunchServices 认可的启动（否则按第三轮经验标志
+  应变为 `0x06`），最可能的原因是 `open` 返回非 0 或进程立即退出。本轮已把退出码、
+  stderr、`pgrep` 结果写入 install.log 与 `.durn-postinstall.log`，下一次安装即可证实/证伪。
+- **I14**：P1（对活路径 `lsregister -u`）是第四轮全 ABSENT 的最可疑来源：它让三个新 ID
+  在登录扫描前处于「已注销」状态，而第三轮从未对活路径做过这件事。
+  H1 的判据（14.5）成立时，这条推断才升级为结论。
+- **I15**：`0x86` 仍与拒绝共现，但本轮正式 pkg 的 `0x86` 是 `open` 之后留下的，
+  与第三轮「手工 `lsregister -f` 造成 0x86」不是同一条路径；在 I13 被证实前，
+  不能把 `0x86` 当作拒绝的原因。
