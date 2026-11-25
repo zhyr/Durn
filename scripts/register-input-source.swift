@@ -5,8 +5,8 @@
 import Foundation
 import Carbon
 
-func allInputSources() -> [TISInputSource] {
-    (TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource]) ?? []
+func allInputSources(_ includeAllInstalled: Bool) -> [TISInputSource] {
+    (TISCreateInputSourceList(nil, includeAllInstalled)?.takeRetainedValue() as? [TISInputSource]) ?? []
 }
 
 func stringProperty(_ source: TISInputSource, _ key: CFString) -> String {
@@ -33,14 +33,37 @@ case "register":
     exit(status == noErr ? 0 : 1)
 case "find":
     let target = arguments[2]
-    var matches = 0
-    for source in allInputSources() where stringProperty(source, kTISPropertyInputSourceID) == target {
-        matches += 1
-        let enabled = boolProperty(source, kTISPropertyInputSourceIsEnabled)
-        let selectable = boolProperty(source, kTISPropertyInputSourceIsSelectCapable)
-        print("found id=\(target) enabled=\(enabled) selectable=\(selectable)")
+    let bundleID = arguments.count > 3 ? arguments[3] : String(target.split(separator: ".").dropLast().joined(separator: "."))
+
+    let visible = allInputSources(false)
+    let all = allInputSources(true)
+    print("enumeration includeAllInstalled=false count=\(visible.count) | true count=\(all.count)")
+
+    // 对照自检：这一台机器已知可用的第三方输入法必须能被枚举到，
+    // 否则说明探针本身失效，结论不可用。
+    let references = ["im.rime.inputmethod.Squirrel.Hans", "com.tencent.inputmethod.wetype.pinyin"]
+    let allIDs = Set(all.map { stringProperty($0, kTISPropertyInputSourceID) })
+    let missingRefs = references.filter { !allIDs.contains($0) }
+    if missingRefs.isEmpty {
+        print("selfcheck ok: Squirrel/WeType 均在列表中")
+    } else {
+        print("WARNING 探针不可信：枚举不到对照输入法 \(missingRefs.joined(separator: ", "))，本次结论不可用")
     }
-    if matches == 0 {
+
+    let family = all.filter {
+        stringProperty($0, kTISPropertyBundleID) == bundleID
+            || stringProperty($0, kTISPropertyInputSourceID).hasPrefix(bundleID + ".")
+    }
+    print("bundle=\(bundleID) sources=\(family.count)")
+    for source in family {
+        print("  id=\(stringProperty(source, kTISPropertyInputSourceID))"
+            + " enabled=\(boolProperty(source, kTISPropertyInputSourceIsEnabled))"
+            + " selectable=\(boolProperty(source, kTISPropertyInputSourceIsSelectCapable))")
+    }
+
+    if family.contains(where: { stringProperty($0, kTISPropertyInputSourceID) == target }) {
+        print("found id=\(target)")
+    } else {
         print("NOT_FOUND \(target)")
         exit(1)
     }

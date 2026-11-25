@@ -97,10 +97,11 @@
    - Squirrel：`ui-element (0x4)`；WeType：`has-display-name ui-element (0x6)`；
    - Durn（`~/Library/Input Methods/Durn.app`，改动前）：`has-display-name ui-element launch-disabled (0x86)`；
    - `lsregister -f` 不能清除该标志；**首次成功 `open` 启动一次后，标志变为 `0x6`**（与 WeType 相同）。
-3. **信任注册失败日志**：`open` 之前 `lsd` 记录
-   `bundle record for <private> will be registered trusted` 后紧接
-   `Failed to register <private> trusted: NSOSStatusErrorDomain/-67062`；`security error -67062` = `code object is not signed at all`
-   （Gatekeeper 语义：ad-hoc 不算“已签名”）。
+3. **信任注册日志（2026-11-25 08:05 复查，上一轮记录有误）**：`-67062` 那条日志的进程是
+   `XProtectRemediatorMRTv3`，**不是 `lsd`**：
+   `/usr/bin/log show --last 24h --predicate 'eventMessage CONTAINS "67062"'` 只返回 XProtect 条目；
+   按 `process == "lsd"` 过滤时，Durn 只有 `com.durn.inputmethod: _LSServerRegisterItemInfo result = 0`（成功）。
+   → 上一轮“lsd 信任注册失败 -67062”的归因**撤回**，它与 Durn 无关。详见第 12 节。
 4. **签名不是门槛**：本机 Squirrel 为 ad-hoc，`spctl` 报 sealed resource 缺失，仍正常工作；
    说明“未公证/ad-hoc”本身不阻止注册，pkg 安装后的 trust/bless 才是差异点（推断 I2）。
 5. **TIS 快照**：在 launch-disabled 已清除后再次执行 `TISRegisterInputSource`（`status=0`），
@@ -235,3 +236,130 @@ sudo ./scripts/install-dev.sh        # 安装到 /Library/Input Methods
 
 说明：`dist/Durn-0.1.0` 是上次失败安装留下的 root 副本，**必须 sudo 才能删除**；它同时是 LaunchServices 里的同 ID 记录，
 删掉可避免再次被当作重定位目标（即使已禁用重定位，也应清理）。
+
+## 12. 第三轮：签名/信任取证 + 多变体对照实验（2026-11-25 08:00-08:30）
+
+前提：用户已在「系统设置 → 键盘 → 输入法」里直接确认列表中没有「启椟 Durn」，所以 `NOT_FOUND` 是真实结果。
+
+### 12.1 时间线：排除「TIS 快照过期」这一解释（已证实）
+
+```text
+安装戳 /Library/Input Methods/.durn-install-stamp = 1795564114 → 2026-11-25 07:48:34
+kern.boottime                                     = 1795564145 → 2026-11-25 07:49:05
+who                                               = rye console Nov 25 07:49
+```
+
+安装发生在**关机之后、本次登录之前** 31 秒。也就是说本次登录扫描**晚于**安装，
+「安装晚于登录所以还没被扫到」这一可能性已被排除：扫描时 bundle 已在 `/Library/Input Methods` 下。
+
+### 12.2 签名取证：签名不是判别条件（已证实）
+
+对**已安装副本**（`/Library/Input Methods`）逐项对比：
+
+| 项 | Durn | Squirrel（本机可用） | WeType（本机可用） |
+|---|---|---|---|
+| `codesign -dv --verbose=4` | `flags=0x2(adhoc)`，`TeamIdentifier=not set`，`ident=com.durn.inputmethod` | `flags=0x2(adhoc)`，TeamIdentifier 未设置 | `flags=0x10000(runtime)`，`TeamIdentifier=88L2Q4487U` |
+| `codesign --verify --deep --strict` | **通过**（rc=0，`valid on disk` + `satisfies its Designated Requirement`） | **失败**：`a sealed resource is missing or invalid` | 通过 |
+| `spctl -a -vv` | rejected | rejected（sealed resource 缺失） | accepted（Notarized Developer ID） |
+| `Sealed Resources` | version=2 rules=13 files=0 | version=2 rules=13 files=78 | version=2 rules=13 files=209 |
+| 扩展属性 / quarantine | 无 | 无 | 无 |
+
+结论：Durn 的签名**不比 Squirrel 差**（Squirrel 的封装资源甚至是坏的，仍能作为输入法工作）。
+→ **ad-hoc / 未公证 / 未 stapler 不是本机“不出现”的原因**；WeType 的 Developer ID 只影响 Gatekeeper 首次启动体验。
+
+### 12.3 `-67062` 归因撤回（已证实）
+
+```text
+$ /usr/bin/log show --last 24h --predicate 'eventMessage CONTAINS "67062"' --style compact
+2026-11-24 22:13:24.579 Df XProtectRemediatorMRTv3[95881:b7c6e5] [com.apple.securityd:security_exception] MacOS error: -67062
+...
+$ /usr/bin/log show --last 24h --predicate 'process == "lsd"' | grep -iE "durn|67062"
+2026-11-24 18:47:24.401 Df lsd[242:b596a8] [com.apple.appinstallation:TransactionLog] com.durn.inputmethod:5:5:1:1:Building bundle record for app
+2026-11-24 18:47:24.440 Df lsd[242:b596a8] [com.apple.appinstallation:TransactionLog] com.durn.inputmethod:5:4:2:1:_LSServerRegisterItemInfo result = 0
+```
+
+`-67062` 的发出进程是 XProtect 的 MRTv3，与 Durn 无关；`lsd` 对 Durn 的记录是 `result = 0`（成功）。
+上一轮把这条日志当作“信任注册失败”的证据属于**错误归因**，已在本节更正，`KNOWN_ISSUES` 同步修正。
+
+### 12.4 安装期的 LaunchServices 事实（已证实）
+
+```text
+07:48:31.446 lsd: com.durn.inputmethod Building/Built bundle record for app
+07:48:31.447 lsd: _LSServerRegisterItemInfo result = 0
+08:01        lsregister -dump（用户域）：path=/Library/Input Methods/Durn.app
+             reg date = 08:01（即我们手动 -f 的时刻），bundle flags = 0x86
+             (has-display-name ui-element launch-disabled)
+```
+
+两点：
+- Installer 在 07:48:31 确实注册了 bundle（`result = 0`），但那条记录**不在用户域的 LS 数据库**里，
+  否则 `reg date` 会是 07:48 而不是我们强制注册的 08:01；
+- 用户域里这条记录带 `launch-disabled`（0x86），Squirrel 是 0x04、WeType 是 0x06。
+- 已知行为（上一轮已实测）：`lsregister -f` 清不掉该标志，**成功 `open` 一次后变 0x06**。
+
+### 12.5 HallelujahIM 源码在本机不可构建（已证实，非推断）
+
+```text
+$ xcodebuild -version
+xcode-select: error: tool 'xcodebuild' requires Xcode, but active developer directory
+                 '/Library/Developer/CommandLineTools' is a command line tools instance
+$ ibtool --compile /tmp/t.nib /tmp/t.xib
+xcode-select: error: tool 'ibtool' requires Xcode ...
+```
+
+HallelujahIM 的构建链要求：`xcodebuild -workspace hallelujah.xcworkspace`（CocoaPods：FMDB、MDCDamerauLevenshtein）、
+`PreferencesMenu.xib` 需 `ibtool`、`scripts/get-librime.sh` 下载 librime 1.17.0 预编译包。
+三者在本机（仅 CLT）都不可用；GitHub Release 资产下载也反复中断（`curl: (56)`）。
+→ 因此**没有**在本机构建出上游 HallelujahIM。
+
+替代基线（已构建、已验证）：`packaging/variants/him-baseline.mm`，用 `clang++` 直接编译的最小 IMK
+（照抄 Hallelujah `main.mm` 的 `IMKServer initWithName:bundleIdentifier:` + `NSApplication run` 形态，
+去掉候选面板/词库/nib 依赖），plist 采用 Hallelujah 式的**传统单模式**键集。这是本轮唯一可信的“最小 IMK 基线”。
+
+### 12.6 一次重登验四组：变体矩阵
+
+`scripts/experiment-variants.sh --prepare` 用**同一个 pkg** 装四个唯一 ID 的 app，
+每个都声明 `BundleIsRelocatable=false`，避免上一轮的重定位问题：
+
+| 变体 | bundle id | 二进制 | Info.plist 形态 | 安装后 open | 用来验证 |
+|---|---|---|---|---|---|
+| Durn | `com.durn.inputmethod` | Durn | 与线上**逐键一致**的现代多模式 | 否 | 对照组 |
+| DurnTrusted | `com.durn.inputmethod.trusted` | Durn | 同上 | **是** | `launch-disabled` 是否为原因 |
+| DurnHim | `com.durn.inputmethod.him` | Durn | Hallelujah 式传统单模式 + 签名/平台/图标键 | 否 | plist 形态是否为原因 |
+| HimBaseline | `com.durn.baseline.him` | 最小 IMK（clang 编译） | Hallelujah 式传统单模式 | 否 | 安装链路 / ad-hoc 是否可行 |
+
+`--verify`（普通用户）输出：两种 `includeAllInstalled` 的枚举计数、Squirrel/WeType 对照自检、
+每个变体的 `FOUND/ABSENT`（同时接受现代 `bundle.zh` 与传统 `bundle` 两种 source id）、
+以及每个变体在 LaunchServices 里的 `bundle flags`。
+
+判定表：
+
+- 仅 DurnTrusted FOUND → **launch-disabled 是原因**（最小修复：安装后让 bundle 被成功启动一次，或正式签名/公证后由 Gatekeeper 信任）；
+- DurnHim / HimBaseline FOUND、Durn ABSENT → **plist 形态是原因**（现代 `ComponentInputModeDict` 被系统跳过，切换到传统单模式形态）；
+- 全部 FOUND（含 Durn）→ 问题在上一轮的安装/注册时序，本次 pkg 已修复；
+- 全部 ABSENT → **环境层**问题（本机不会接受任何新装第三方输入法），需转向比较 Squirrel 的安装历史与 pkg 差异。
+
+### 12.7 用户操作（一次 prepare + 一次重登 + 一次 verify）
+
+```bash
+cd /Users/rye/work/durn
+./scripts/experiment-variants.sh --prepare      # 会提示 sudo 密码；结尾提示注销
+# Apple 菜单 → 注销，然后重新登录
+./scripts/experiment-variants.sh --verify
+```
+
+清理（实验结束后，保留正式 Durn.app）：
+
+```bash
+sudo ./scripts/experiment-variants.sh --cleanup
+```
+
+### 12.8 推断（标注为推断，未证实）
+
+- **I6**：HIToolbox 登录扫描依据 LaunchServices 记录，跳过 `launch-disabled` 的 bundle；
+  Installer 的注册落在 root 域、且未把 bundle 标为 trusted，所以用户域记录仍是 launch-disabled
+  （若 DurnTrusted FOUND 则成立）。
+- **I7**：传统单模式 plist 与现代 `ComponentInputModeDict` 在本机（macOS 12.7.6）的接受度不同
+  （若 DurnHim/HimBaseline FOUND 而 Durn ABSENT 则成立）。
+- **I8**：Squirrel 之所以 0x04 不带 launch-disabled，是因为它被真实启动过多次（标志被清除），
+  而不是它的签名更完整（12.2 已证明其签名更差）。

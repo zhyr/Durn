@@ -38,9 +38,18 @@
     并注明 plain `sudo -u` 在用户 Aqua 会话外执行会让 TIS 变更不持久）。
   - 本机 `pkgutil --pkgs` 能查到两者的安装回执；Durn 的用户级 `ditto` 安装没有回执。
   - 本机 `lsregister -dump`：Squirrel `0x04`、WeType `0x06`，Durn 用户级安装为 **`launch-disabled(0x86)`**；
-    `lsregister -f` 不能清除，**首次成功 `open` 后变为 `0x06`**。`lsd` 日志同时记录
-    `Failed to register <private> trusted: -67062`（`code object is not signed at all`，ad-hoc 在 Gatekeeper 语义下不算已签名）。
+    `lsregister -f` 不能清除，**首次成功 `open` 后变为 `0x06`**。
+  - ~~`lsd` 日志记录 `Failed to register <private> trusted: -67062`~~ —— **该归因已撤回**（2026-11-25 08:05 复查）：
+    这条日志的进程是 `XProtectRemediatorMRTv3`，不是 `lsd`；`lsd` 对 Durn 的记录是
+    `_LSServerRegisterItemInfo result = 0`。详见 `INSTALL_MECHANISM.md` §12.3。
   - 反例：本机 Squirrel 是 ad-hoc 且 `spctl` 报 sealed resource 缺失，仍正常工作 → 签名/公证不是本机注册的必要条件。
+- **2026-11-25 08:00-08:30 新增证据（详见 `INSTALL_MECHANISM.md` §12）**：
+  - **时间线**：安装 07:48:34，开机/登录 07:49:05 —— 登录扫描晚于安装 31 秒，故「扫描时 bundle 还没装好」不再成立；
+  - **签名对照**：Durn 深校验**通过**、Squirrel 深校验**失败**（sealed resource 缺失）却可用、WeType 为 Developer ID；
+    → 签名完整度与是否出现在列表**无相关性**；
+  - **LaunchServices**：Installer 在 07:48:31 注册成功（`result = 0`），但用户域里该记录直到 08:01 被我们强制
+    `lsregister -f` 才出现，且带 `launch-disabled`；
+  - **HallelujahIM 无法在本机构建**：`xcodebuild` / `ibtool` 都要求完整 Xcode（本机只有 CLT），并依赖 CocoaPods、nib、librime 预编译包。
 - **推断（未证实）**：HIToolbox 登录扫描会跳过 LaunchServices 标记为 `launch-disabled` 的 bundle；
   pkg 安装会让 Installer 把 bundle bless/trust，从而不产生该标志（I1/I2，见 INSTALL_MECHANISM.md 第 7 节）。
 - **本轮修复（改为与上游一致的交付形态）**：
@@ -49,14 +58,32 @@
   - `Sources/DurnIMK/main.swift` 增加 `--register-input-source` / `--enable-input-source` / `--select-input-source`；
   - `scripts/install-dev.sh` 改为系统级 pkg 安装，并清理用户级旧副本；`--verify` 校验 `/Library/Input Methods` 与安装回执；
   - 删除已被否决的 `scripts/experiment-user-level.sh`。
-- **用户需要做的（必须在沙箱外执行，代理未验证）**：
-  1. `cd /Users/rye/work/durn && ./scripts/install-dev.sh`
-  2. `sudo ./scripts/install-dev.sh`
-  3. 注销并重新登录（或重启）；
-  4. `cd /Users/rye/work/durn && ./scripts/install-dev.sh --verify`
-     - `PASS`：到「系统设置 → 键盘 → 输入法 → 编辑」添加「简体中文 → 启椟 Durn」；
-     - `FAIL`：把整段输出反馈，继续验证 INSTALL_MECHANISM.md 的 I1/I2。
-- **状态**：OPEN（干净复验 FAIL；已改为系统级 pkg，等待用户在沙箱外执行一次安装+重登复验；不伪造为通过）。
+- **用户需要做的（必须在沙箱外执行，代理未验证）**：改用 K-020 的一次性变体实验（见下），
+  它同时回答「launch-disabled 是否是原因」「plist 形态是否是原因」「本机是否接受 ad-hoc 新装输入法」。
+- **状态**：OPEN（真实缺失已由用户目视确认；等待 K-020 的变体实验结果给出可归因结论；不伪造为通过）。
+
+### K-020 四变体对照实验（待用户执行：一次 prepare + 一次重登 + 一次 verify）
+
+- **目的**：不再单点猜 plist 键，用一次重登同时验证四个互斥假设（见 `INSTALL_MECHANISM.md` §12.6）。
+- **实现**：`scripts/experiment-variants.sh`（`--prepare` / `--verify` / `--cleanup`）、
+  `scripts/variant-probe.swift`（带 Squirrel/WeType 对照自检的 TIS 探针）、
+  `packaging/variants/him-baseline.mm`（本机 clang 编译的最小 IMK 基线）。
+- **四个变体**：`Durn`（对照组，plist 与线上逐键一致）、`DurnTrusted`（安装后 `open` 一次，清除 launch-disabled）、
+  `DurnHim`（Durn 二进制 + Hallelujah 式传统单模式 plist）、`HimBaseline`（最小 IMK + 传统 plist）。
+- **已在沙箱内验证**：四个 app 全部 `plutil -lint` 通过、`codesign --verify --strict` 通过、
+  `CFBundleExecutable` 与可执行文件一一对应；产物 pkg 展开后 4 个 component 的 `PackageInfo` 均为
+  `relocatable="false"` + `<relocate/>`；基线二进制能启动并打印 IMKServer 连接名；
+  探针在本机输出 `includeAllInstalled=false 10 | true 259`、Squirrel/WeType 自检 `ok=true`。
+- **执行**：
+  ```bash
+  cd /Users/rye/work/durn
+  ./scripts/experiment-variants.sh --prepare   # 提示 sudo；结尾要求注销
+  # 注销 → 重新登录
+  ./scripts/experiment-variants.sh --verify
+  ```
+- **判定**：仅 `DurnTrusted` FOUND → launch-disabled；`DurnHim`/`HimBaseline` FOUND 而 `Durn` ABSENT → plist 形态；
+  全部 FOUND → 上一轮安装时序问题；全部 ABSENT → 环境层。
+- **状态**：OPEN（等待用户重登后跑 `--verify` 的输出）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 
