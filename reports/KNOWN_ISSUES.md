@@ -81,6 +81,18 @@
   - (b) 被否证：本轮没有 postinstall、没有 open，`com.durn.inputmethod` 仍不被接受；
   - (a) 的子候选（回执、HIToolbox、LS 同 ID 记录）也已被清空，仍未定位到具体残留介质。
   - **决定**：不再追这个字符串，改用新 ID 收尾。**这是绕过，不是修复根因**；根因仍未定位。
+- **2026-11-25 13:16 第八轮证据（详见 `INSTALL_MECHANISM.md` §19）**：
+  - `DurnHim`（传统）`exact-id=yes`；`com.durn.ime` / `com.qidu.durn` / `com.durn.ime.inputmethod`
+    三个**现代形态**格全部 ABSENT（bundle 与 `.zh` 都没有）；四格 LS 精确路径均无记录，清场彻底；
+  - 本轮设计缺陷已承认：候选格同时改了 ID 与 plist 形态，结果无法归因；
+  - **连接名冲突假设否证**：逐格实际装入的 plist 分别是
+    `DurnHim_Connection` / `DurnIdIme_Connection` / `DurnIdQidu_Connection` / `DurnIdImeIm_Connection`，
+    互不相同；`Sources/DurnIMK/main.swift:55` 从 plist 读取连接名、`:83` 传给 `IMKServer(name:)`，
+    两者按构造一致；
+  - 现代三格的 `ComponentInputModeDict` 键、`TISInputSourceID`、visible 数组也互不相同；
+    只有语言集合（`tsInputMethodCharacterRepertoireKey`）相同，不构成标识冲突；
+  - 现状矛盾：「ID 被污染」只解释第七轮；「现代形态不被接受」只解释第八轮与正式 Durn。
+    现代形态成为新的主嫌疑，由第九轮单格实验检验。
 - **推断（未证实）**：HIToolbox 登录扫描会跳过 LaunchServices 标记为 `launch-disabled` 的 bundle；
   pkg 安装会让 Installer 把 bundle bless/trust，从而不产生该标志（I1/I2，见 INSTALL_MECHANISM.md 第 7 节）。
 - **本轮修复（改为与上游一致的交付形态）**：
@@ -92,49 +104,50 @@
 - **用户需要做的（必须在沙箱外执行，代理未验证）**：改用 K-020 的一次性变体实验（见下），
   它同时回答「launch-disabled 是否是原因」「plist 形态是否是原因」「本机是否接受 ad-hoc 新装输入法」。
 - **状态**：OPEN（真实缺失已由用户目视确认；「安装落地但未被接受」已被多轮 pkg 回执与指纹断言证实；
-  根因未定位。第七轮已证明「同一内容仅 ID 不同 → 结果不同」，用户决定**换 ID 绕过**（不是修复根因），
-  由第八轮选定候选 ID，见 K-020；在正式安装 PASS 前不伪造为通过）。
+  根因未定位。第七轮证明「同一内容仅 ID 不同 → 结果不同」；第八轮证明三个新 ID 的现代形态也不被接受，
+  但连接名冲突与标识重复已否证。用户决定**换 ID 绕过**（不是修复根因），由第九轮单格实验在
+  「现代形态」与「传统降级」之间二选一，见 K-020；在正式安装 PASS 前不伪造为通过）。
 
-### K-020 变体对照实验（第八轮：3 个候选 ID，选定后一次性改名）
+### K-020 变体对照实验（第九轮：只装一格，现代形态 + 唯一连接名）
 
-- **第七轮回传（事实，`INSTALL_MECHANISM.md` §18.1）**：`DurnHim`（`…inputmethod.him`）`exact-id=yes`，
-  `DurnCleanId`（`com.durn.inputmethod`）`exact-id=no`；两格内容逐项一致，清场彻底
-  （HIToolbox 0 条、LS 0 条、构建副本删除、活路径未碰），且都没有 `open`。
-  → **(b) 否证**（无 open 仍不被接受）；**(a) 的具体残留介质未定位**。
-  决定：不再追这个字符串，改用新 ID 收尾——**绕过，不是修复根因**。
-- **第八轮矩阵（`scripts/experiment-variants.sh`）**：生产形态（现代 `ComponentInputModeDict`，
-  其余键与 `packaging/Info.plist` 逐项一致），每格 mode id = `<id>.zh`；同一 pkg 一次装完。
-  | 格 | bundle id | mode id | 形态 | open |
-  |---|---|---|---|---|
-  | DurnHim（漂移对照） | `com.durn.inputmethod.him` | — | 传统 | 无 |
-  | DurnIdIme | `com.durn.ime` | `com.durn.ime.zh` | 现代 | 无 |
-  | DurnIdQidu | `com.qidu.durn` | `com.qidu.durn.zh` | 现代 | 无 |
-  | DurnIdImeIm | `com.durn.ime.inputmethod` | `com.durn.ime.inputmethod.zh` | 现代 | 无 |
+- **第八轮回传（事实，`INSTALL_MECHANISM.md` §19.1）**：`DurnHim`（传统）`exact-id=yes`；
+  `com.durn.ime` / `com.qidu.durn` / `com.durn.ime.inputmethod` 三格现代形态全部 ABSENT；
+  四格 LS 精确路径均无记录，清场彻底。候选格同时改了 ID 与形态 → 无法归因（设计缺陷，已记录）。
+- **连接名与标识核对（§19.2/§19.3）**：逐格实际装入的 plist 中
+  `InputMethodConnectionName` 分别为 `DurnHim_Connection` / `DurnIdIme_Connection` /
+  `DurnIdQidu_Connection` / `DurnIdImeIm_Connection`（互不相同）；
+  `Sources/DurnIMK/main.swift:55` 从 plist 读取、`:83` 传给 `IMKServer(name:)`；
+  三格现代 plist 的模式键、`TISInputSourceID`、visible 数组也互不相同。
+  → **连接名冲突不成立**，标识重复不成立。
+- **第九轮矩阵（`scripts/experiment-variants.sh`）**：只装一格。
+  | 格 | bundle id | mode id | 连接名 | 形态 | open |
+  |---|---|---|---|---|---|
+  | DurnImeSolo | `com.durn.ime` | `com.durn.ime.zh` | `DurnImeSolo_Connection` | 现代 | 无 |
 
   `PROD_INSTALL=0`：不装正式 pkg，没有 postinstall、没有 `open`；变体 pkg 不带 scripts。
-  安装前仍清场（前几轮变体与回执、`dist/variants/{root,stage-*}`、HIToolbox 的 `com.durn*`、
-  LS 中已不存在路径的记录；活路径不碰），全文留在 `/Library/Input Methods/.durn-purge.log`。
-- **判据**：只看 `exact-id=yes`；现代形态下 bundle id 或 `<id>.zh` 精确出现即算被接受。
-- **选定后的改动范围**（一次性改到选定 ID）：
-  - `packaging/Info.plist`：`CFBundleIdentifier`、`ComponentInputModeDict` 的模式键名与
-    `TISInputSourceID`、`tsVisibleInputModeOrderedArrayKey`；
-  - `packaging/Distribution` 的 3 处 `com.durn.inputmethod.pkg`；
-  - `scripts/build-pkg.sh` 的 `--identifier`、`scripts/install-dev.sh` 的 `PKG_ID`；
-  - `packaging/scripts/postinstall` 无硬编码（从安装后的 plist 推导 source id）。
-  改完用**正式 pkg**安装、注销重登、`install-dev.sh --verify` 确认 PASS；PASS 后再做
-  TextEdit/Safari 中文全拼、Tab 详情、Option+Space、连续上屏去重回归。
-- **若 3 个候选全 ABSENT**：停止猜文件，二选一——换机器/系统版本做对照；或接受
-  「安装后由用户在系统设置里手动添加」并写进安装说明。若此时 `DurnHim` 仍 FOUND，
-  需注明「现代 plist 形态」重新成为未排除变量，不能直接归因为 ID。
+  安装前：按 bundle id 扫掉 `/Library/Input Methods` 与 `~/Library/Input Methods` 下所有
+  `com.durn.*` / `com.qidu.*` 的 app；forget 所有同前缀回执；删除
+  `dist/variants/{root,stage-*}`、`dist/Durn.app`、`dist/pkgroot`；清 HIToolbox 的 `com.durn*`；
+  LS 只注销已不存在路径的记录。全文留在 `/Library/Input Methods/.durn-purge.log`。
+- **判据**：只看 `exact-id=yes`（bundle id 或 `.zh` 精确出现）。
+- **分支 A（FOUND）**：把 `packaging/Info.plist`（bundle id、模式键、`TISInputSourceID`、
+  visible 数组、连接名）、`packaging/Distribution`、`scripts/build-pkg.sh`、
+  `scripts/install-dev.sh`、`packaging/scripts/postinstall` 一次性改到 `com.durn.ime`；
+  装正式 pkg；三步：注销重登 → `install-dev.sh --verify` → 系统设置添加。
+- **分支 B（ABSENT）**：交付形态**降级为传统单模式**（同 `DurnHim`：顶层
+  `TISIntendedLanguage` / `tsInputMethodCharacterRepertoireKey` / `tsInputMethodIconFileKey`、
+  `InputMethodServerControllerClass = DurnInputController`，无 `ComponentInputModeDict`），
+  bundle id 仍为 `com.durn.ime`，候选查询与 Rime 适配不变；同样改到正式 pkg 并给三步。
+  报告写明「形态降级、原因未定位」，不写成已修复。
 - **执行（一次 prepare + 一次重登 + 一次 verify）**：
   ```bash
   cd /Users/rye/work/durn
-  ./scripts/experiment-variants.sh --prepare   # 提示 sudo；清场 + 装 4 格（无 open）
+  ./scripts/experiment-variants.sh --prepare   # 提示 sudo；清场 + 装 1 格（无 open）
   # 注销 → 重新登录
   ./scripts/experiment-variants.sh --verify
   ```
-  `--verify` 会按实际探针输出计算 FOUND/ABSENT 列表，并直接给出选定的 ID。
-- **状态**：OPEN（等待用户按第八轮流程执行；不伪造为通过）。
+  `--verify` 会按实际探针输出给出 FOUND/ABSENT，并直接指向分支 A 或 B。
+- **状态**：OPEN（等待用户按第九轮流程执行；不伪造为通过）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 

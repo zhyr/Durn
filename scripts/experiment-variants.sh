@@ -1,28 +1,25 @@
 #!/bin/bash
-# 变体实验（第八轮）：换 ID 收尾——同一 pkg 装 3 个候选 ID，一次登录判定。
+# 变体实验（第九轮）：只装一格，现代形态 + 唯一连接名，排除任何串扰。
 #
-# 第七轮（用户沙箱外，12:45 登录）实测：
-#   DurnHim      com.durn.inputmethod.him  exact-id=yes
-#   DurnCleanId  com.durn.inputmethod      exact-id=no
-#   两格内容逐项一致（同二进制、同传统 plist、同控制器类、同图标），清场彻底
-#   （HIToolbox 删 0 条且剩余 0、LS 中该 ID 记录清理后 0 条、构建副本全删、活路径未碰），
-#   且都没有 open。唯一差别是 ID 字符串 → 「同一内容仅 ID 不同，结果不同」成立。
-#   残留原因未定位，用户决定不再追这个字符串，改用新 ID 收尾。
+# 第八轮（用户沙箱外，13:16 登录）实测：
+#   DurnHim（传统）exact-id=yes；DurnIdIme / DurnIdQidu / DurnIdImeIm（现代）全部 exact-id=no，
+#   四格 LS 精确路径均 <no record>，清场彻底。→ 候选格同时改了 ID 与 plist 形态，无法归因。
+# 已核对实际装入的 plist（不是干跑文件名）：
+#   InputMethodConnectionName 逐格不同（DurnHim_Connection / DurnIdIme_Connection /
+#   DurnIdQidu_Connection / DurnIdImeIm_Connection）；
+#   三个现代格的 TISInputSourceID、ComponentInputModeDict 键、visible 数组均互不相同；
+#   Sources/DurnIMK/main.swift 的 IMKServer(name:) 取自 plist 的同名键（第 55/83 行）。
+#   → 「连接名冲突」不成立；「bundle 级 tsInputMethodCharacterRepertoireKey 相同」只是语言集合，不是标识。
 #
-# 本轮用生产形态（现代 ComponentInputModeDict + <id>.zh 模式，其余键与 packaging/Info.plist
-# 逐项一致）准备 3 个候选 ID；DurnHim 留作漂移对照（传统形态，前两轮均 FOUND）：
-#   DurnIdIme    com.durn.ime
-#   DurnIdQidu   com.qidu.durn
-#   DurnIdImeIm  com.durn.ime.inputmethod
-# 每格 mode id = <id>.zh。同一个 pkg 一次装完，一次注销后 --verify 判定。
-# 本轮仍不安装正式 pkg（PROD_INSTALL=0），因此没有 postinstall、没有 open。
+# 本轮只装一格，避免同时在场造成串扰：
+#   DurnImeSolo  com.durn.ime  现代 ComponentInputModeDict + com.durn.ime.zh
+#               连接名 DurnImeSolo_Connection（历史未出现过）
+# 安装前按 bundle id 扫掉 /Library/Input Methods 下所有 com.durn*/com.qidu* 的 app，
+# forget 所有 com.durn*/com.qidu* 回执；不 open、不装正式 pkg。
 #
-# 判读（只看 exact-id=yes；现代形态下 bundle id 或 <id>.zh 出现即算被接受）：
-#   任一候选 FOUND            → 选定它（按上面顺序取第一个），下一轮把全仓库硬编码 ID
-#                               一次性改过去，再用正式 pkg 安装复测
-#   三候选全 ABSENT 且 DurnHim FOUND → 停止猜文件，二选一：换机器/系统版本对照，
-#                               或安装后由用户在系统设置里手动添加
-#   DurnHim ABSENT            → 环境漂移，本轮不解读
+# 判读（只看 exact-id=yes；bundle id 或 .zh 出现即算被接受）：
+#   FOUND  → 把全仓库 bundle id / mode id / 连接名改到 com.durn.ime，装正式 pkg，注销重登后 --verify
+#   ABSENT → 现代形态在本机不被接受，交付形态降级为传统单模式（仍用 com.durn.ime），原因未定位
 #
 # 用法：
 #   ./scripts/experiment-variants.sh --dry-run        # 干跑自测，不需要 sudo
@@ -49,21 +46,21 @@ PROD_APP="$IMD/Durn.app"
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/packaging/Info.plist")
 OFFICIAL_PKG="$ROOT_DIR/dist/Durn-$VERSION-unsigned.pkg"
 
-# 第八轮仍不安装正式 pkg：正式 ID 就是本轮要换掉的那个，装进来只会污染判读。
-# 等 --verify 选出新 ID、改完仓库硬编码后再置 1 做正式复测。
+# 第九轮只装一格；正式 pkg 仍不装（正式 ID 尚未改），避免同 ID 干扰。
 PROD_INSTALL=0
 
-# 第八轮矩阵：3 个候选 ID 用生产形态（现代 plist），DurnHim 为漂移对照（传统形态）。
+# 第九轮矩阵：一格，现代形态，ID 与连接名都是历史未用过的组合。
 # name | bundle-id | binary(durn|baseline) | plist(durn|legacy) | 安装后动作(open|flag|none)
 VARIANTS=(
-  "DurnHim|com.durn.inputmethod.him|durn|legacy|none"
-  "DurnIdIme|com.durn.ime|durn|durn|none"
-  "DurnIdQidu|com.qidu.durn|durn|durn|none"
-  "DurnIdImeIm|com.durn.ime.inputmethod|durn|durn|none"
+  "DurnImeSolo|com.durn.ime|durn|durn|none"
 )
 
-# 前几轮装过、本轮不再使用的变体，安装前清掉（app + 回执）
+# 前几轮装过、本轮不再使用的变体（app + 回执）；此外 install_root 还会按 bundle id 全量扫描兜底
 STALE=(
+  "DurnHim|com.durn.inputmethod.him"
+  "DurnIdIme|com.durn.ime"
+  "DurnIdQidu|com.qidu.durn"
+  "DurnIdImeIm|com.durn.ime.inputmethod"
   "DurnCleanId|com.durn.inputmethod"
   "DurnTmpLoc|com.durn.inputmethod.tmploc"
   "DurnRepoLoc|com.durn.inputmethod.repoloc"
@@ -321,7 +318,7 @@ cell_found() { # $1=probe 输出 $2=bundle-id
 # LaunchServices 用户域记录、HIToolbox 里的 com.durn* 残留条目。
 # 第七轮的前提是「该 ID 在机器上一点痕迹都不剩」，否则无法区分 ID 历史与 postinstall 的 open。
 purge_previous() { # $1=user $2=uid
-  local user="$1" uid="$2" entry name bid app path dump left before_list
+  local user="$1" uid="$2" entry name bid app path dump left before_list id
 
   # 前几轮变体 + 本轮变体：清 app 与两种回执命名（第六轮是 <bid>.pkg，本轮是 <bid>.variant.pkg）
   for entry in "${STALE[@]}" "${VARIANTS[@]}"; do
@@ -329,6 +326,23 @@ purge_previous() { # $1=user $2=uid
     /usr/sbin/pkgutil --forget "${bid}.pkg" >/dev/null 2>&1 || true
     /usr/sbin/pkgutil --forget "$(variant_pkg_id "$bid")" >/dev/null 2>&1 || true
     if [ -d "$app" ]; then rm -rf "$app"; plog "removed  $app"; fi
+  done
+
+  # 兜底：按 bundle id 扫掉 /Library/Input Methods 下所有 Durn 系 app。
+  # 名字不可靠（历史轮次命名太多），Squirrel/WeType 的 id 不匹配前缀，不会被误删。
+  for path in "$IMD"/*.app "/Users/$user/Library/Input Methods"/*.app; do
+    [ -d "$path" ] || continue
+    id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$path/Contents/Info.plist" 2>/dev/null || true)
+    case "$id" in
+      com.durn.*|com.qidu.*)
+        rm -rf "$path"; plog "removed  ${path}  (${id})" ;;
+    esac
+  done
+
+  # 回执也按前缀全量 forget，避免漏掉前几轮的命名
+  for id in $(/usr/sbin/pkgutil --pkgs | /usr/bin/grep -E '^com\.(durn|qidu)\.' || true); do
+    /usr/sbin/pkgutil --forget "$id" >/dev/null 2>&1 || true
+    plog "forget   ${id}"
   done
 
   # 正式 Durn：系统级、用户级旧副本、仓库构建副本全部物理删除。
@@ -365,7 +379,7 @@ purge_previous() { # $1=user $2=uid
     awk '
       $1 == "path:" {
         line = $0; sub(/^path: +/, "", line); sub(/ \(0x[0-9a-fA-F]+\)$/, "", line)
-        if (line ~ /Durn|HimBaseline/) print line
+        if (line ~ /Durn|HimBaseline|qidu/) print line
       }' "$dump"
   } | sort -u | while IFS= read -r path; do
     [ -n "$path" ] || continue
@@ -742,31 +756,29 @@ verify() {
     log "      （单格失败不会中止本轮；其余变体的判定仍然有效）"
     log ""
   fi
-  local found_cells="" absent_cells="" chosen="" control_found="" bid name
+  local found_cells="" absent_cells="" chosen="" bid name
   for entry in "${VARIANTS[@]}"; do
     name=$(field "$entry" 1); bid=$(field "$entry" 2)
     if cell_found "$probe_out" "$bid"; then
       found_cells="${found_cells} ${name}(${bid})"
-      if [ "$name" = "DurnHim" ]; then control_found=yes; fi
-      if [ "$name" != "DurnHim" ] && [ -z "$chosen" ]; then chosen="$bid"; fi
+      [ -n "$chosen" ] || chosen="$bid"
     else
       absent_cells="${absent_cells} ${name}(${bid})"
     fi
   done
-  log "判定（只看 exact-id=yes；现代形态下 bundle id 或 <id>.zh 出现即算被接受）："
+  log "判定（只看 exact-id=yes；bundle id 或 <id>.zh 出现即算被接受）："
   log "  FOUND  ：${found_cells:-<无>}"
   log "  ABSENT ：${absent_cells:-<无>}"
   log ""
   if [ -n "$chosen" ]; then
-    log "  结论：选定 ${chosen}"
-    log "  下一步：把 packaging/Info.plist、packaging/Distribution、scripts/build-pkg.sh、"
-    log "          scripts/install-dev.sh 里的 bundle id 与 mode id 一次性改到 ${chosen}，"
-    log "          再用正式 pkg 安装、注销重登、install-dev.sh --verify 复测。"
-  elif [ -n "$control_found" ]; then
-    log "  结论：三个候选全部 ABSENT，而漂移对照 DurnHim 仍 FOUND。"
-    log "  按约定不再猜文件，二选一：换机器/系统版本做对照；或安装后由用户在系统设置里手动添加。"
+    log "  结论：现代形态 + ${chosen} 被接受（本轮它是唯一在场的 Durn）。"
+    log "  分支 A：把 packaging/Info.plist、packaging/Distribution、scripts/build-pkg.sh、"
+    log "          scripts/install-dev.sh 的 bundle id / mode id / 连接名改到 ${chosen}，"
+    log "          装正式 pkg，注销重登后 install-dev.sh --verify。"
   else
-    log "  结论：DurnHim 也 ABSENT → 环境漂移，本轮不解读。"
+    log "  结论：现代形态 + com.durn.ime 仍 ABSENT（本轮它是唯一在场的 Durn）。"
+    log "  分支 B：交付形态降级为传统单模式（同 DurnHim，保留 DurnInputController 与 Rime 适配），"
+    log "          bundle id 仍用 com.durn.ime；原因未定位，按「形态降级」记录，不写成已修复。"
   fi
   log "请把整段输出反馈。"
 }

@@ -1174,3 +1174,101 @@ PASS 后再做 TextEdit/Safari 的中文全拼、Tab 详情、Option+Space、连
 
 漂移对照 `DurnHim` 若仍 FOUND 而三个现代形态候选全 ABSENT，需在回传里注明：
 此时「现代 plist 形态」重新成为未排除变量，不能直接归因为 ID。
+
+## 19. 第八轮回传与两轮假设核对：连接名冲突不成立，现代形态成为主嫌疑
+
+### 19.1 用户回传（事实，13:13:24 安装 / 13:16:00 登录）
+
+```
+pkg 回执 4/4，PROD_INSTALL=0
+DurnHim(com.durn.inputmethod.him, 传统单模式)   exact-id=yes
+DurnIdIme(com.durn.ime, 现代 .zh)               exact-id=no（bundle 与 .zh 都没有）
+DurnIdQidu(com.qidu.durn, 现代 .zh)             exact-id=no
+DurnIdImeIm(com.durn.ime.inputmethod, 现代 .zh) exact-id=no
+四格 LS 精确路径记录均 <no record>；HIToolbox 剩余 0 条；LS 中 com.durn.inputmethod 记录 0 条
+```
+
+### 19.2 连接名核对（直接读实际装入的 plist，不是干跑文件名）
+
+| 轮次 / 格 | 实际 `InputMethodConnectionName` | 来源 |
+|---|---|---|
+| 第 5/6/7 轮各传统格（`DurnProbe*`、`DurnTmpLoc`、`DurnRepoLoc`、`DurnCleanId`、`DurnHim`） | `<Name>_Connection`，逐格不同 | 生成器 `write_legacy_plist` |
+| 第 8 轮 `DurnHim` | `DurnHim_Connection` | 实际装入 plist |
+| 第 8 轮 `DurnIdIme` | `DurnIdIme_Connection` | 实际装入 plist |
+| 第 8 轮 `DurnIdQidu` | `DurnIdQidu_Connection` | 实际装入 plist |
+| 第 8 轮 `DurnIdImeIm` | `DurnIdImeIm_Connection` | 实际装入 plist |
+| 正式 `Durn`（现代） | `Durn_1_Connection` | `packaging/Info.plist` |
+
+- 本轮四个 bundle **没有**复用同一个连接名。
+- `Sources/DurnIMK/main.swift:55` 从 bundle 的 `Info.plist` 读 `InputMethodConnectionName`
+  （缺省 `Durn_1_Connection`），`main.swift:83` 把它传给 `IMKServer(name:bundleIdentifier:)`
+  → **plist 与 IMKServer 按构造一致**。
+- 结论：**「连接名冲突」不成立**。它既不能解释第 8 轮三格全 ABSENT，
+  也不能解释第 7 轮同内容不同 ID。
+
+### 19.3 现代三格的标识键核对（实际装入的 plist）
+
+| 格 | `CFBundleIdentifier` | `ComponentInputModeDict` 模式键 | 模式 `TISInputSourceID` | `tsVisibleInputModeOrderedArrayKey` |
+|---|---|---|---|---|
+| DurnIdIme | `com.durn.ime` | `com.durn.ime.zh` | `com.durn.ime.zh` | `[com.durn.ime.zh]` |
+| DurnIdQidu | `com.qidu.durn` | `com.qidu.durn.zh` | `com.qidu.durn.zh` | `[com.qidu.durn.zh]` |
+| DurnIdImeIm | `com.durn.ime.inputmethod` | `com.durn.ime.inputmethod.zh` | `com.durn.ime.inputmethod.zh` | `[com.durn.ime.inputmethod.zh]` |
+
+- 三格的模式键、`TISInputSourceID`、visible 数组**互不相同**，也与 DurnHim 的传统形态不同。
+- 三格共享的只有 `tsInputMethodCharacterRepertoireKey = [Hans, Latn]` 与 `TISIntendedLanguage = zh-Hans`；
+  正式产品同样如此，它们是语言集合而非标识，不构成冲突。
+- 结论：**「三格标识重复」不成立**。现代三格是三个互不相同的合法 bundle。
+
+### 19.4 目前的矛盾（事实层面）
+
+| 轮次 | 形态 | ID | 结果 |
+|---|---|---|---|
+| 5 / 6 | 传统 | `…inputmethod.him` | FOUND |
+| 6 | 传统 | `…inputmethod.tmploc` / `.repoloc` | FOUND |
+| 7 | 传统 | `com.durn.inputmethod` | ABSENT（清场彻底、无 open） |
+| 8 | 现代 | `com.durn.ime` / `com.qidu.durn` / `com.durn.ime.inputmethod` | 三格全 ABSENT |
+
+- 「ID 被污染」只能解释第 7 轮，解释不了第 8 轮三个全新 ID；
+- 「现代 plist 形态不被接受」能解释第 8 轮，也能解释正式 `Durn`，但不能解释第 7 轮；
+- 第 8 轮同时改了形态与 ID，**归因不成立**——这是本轮设计缺陷，已记录。
+
+### 19.5 第九轮设计：只装一格，排除串扰
+
+| 项 | 值 |
+|---|---|
+| 格 | `DurnImeSolo`（唯一在场的 Durn） |
+| 形态 | 现代 `ComponentInputModeDict` + 模式 `com.durn.ime.zh` |
+| bundle id | `com.durn.ime` |
+| `InputMethodConnectionName` | `DurnImeSolo_Connection`（历史未出现过） |
+| 安装方式 | 变体 pkg，无 scripts；`PROD_INSTALL=0`，无 postinstall、无 `open` |
+
+安装前：
+
+1. 按 bundle id 扫描 `/Library/Input Methods` 与 `~/Library/Input Methods`，
+   删除所有 `com.durn.*` / `com.qidu.*` 的 app（Squirrel/WeType 的 id 不匹配，不受影响）；
+2. `pkgutil --pkgs` 中所有 `com.durn.*` / `com.qidu.*` 回执全部 forget；
+3. 删除仓库构建副本 `dist/variants/{root,stage-*}`、`dist/Durn.app`、`dist/pkgroot`；
+4. HIToolbox 删除所有含 `com.durn` 的条目（备份 `/tmp`，经 cfprefsd 写回）；
+5. LS 中该路径族的死记录 `-u`，活路径不碰；全部写入 `/Library/Input Methods/.durn-purge.log`。
+
+判据仍只有 `exact-id=yes`（bundle id 或 `.zh` 精确出现）。
+
+### 19.6 结果分支（按用户决定直接执行）
+
+- **分支 A（FOUND）**：把 `packaging/Info.plist`（bundle id、模式键、`TISInputSourceID`、
+  visible 数组、`InputMethodConnectionName`）、`packaging/Distribution`、`scripts/build-pkg.sh`、
+  `scripts/install-dev.sh`、`packaging/scripts/postinstall` 一次性改到 `com.durn.ime`；
+  装正式 pkg；三步：注销重登 → `./scripts/install-dev.sh --verify` → 系统设置添加。
+- **分支 B（ABSENT）**：交付形态**降级为传统单模式**（与 `DurnHim` 同构：顶层
+  `TISIntendedLanguage` / `tsInputMethodCharacterRepertoireKey` / `tsInputMethodIconFileKey`、
+  `InputMethodServerControllerClass = DurnInputController`、无 `ComponentInputModeDict`），
+  bundle id 仍为 `com.durn.ime`，控制器的候选查询与 Rime 适配不变；
+  同样改到正式 pkg 并给三步。报告写明「形态降级、原因未定位」，不写成已修复。
+
+### 19.7 干跑取证（2026-11-25 13:38）
+
+- 矩阵只有 1 格；干跑输出 `built DurnImeSolo.app id=com.durn.ime`，`PROD_INSTALL=0` 无正式 pkg；
+- 实际生成的 plist：`CFBundleIdentifier = com.durn.ime`、
+  `InputMethodConnectionName = DurnImeSolo_Connection`、
+  `ComponentInputModeDict:tsInputModeListKey:com.durn.ime.zh:TISInputSourceID = com.durn.ime.zh`；
+- `--dry-run` 结束语正常，未写入 `/Library/Input Methods`。
