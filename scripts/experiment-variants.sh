@@ -274,15 +274,18 @@ purge_previous() { # $1=user $2=uid
 # 这不是推断：HIToolbox 会把这些数组当「用户已启用/已选过」的权威记录，
 # 旧 ID 的残留条目会让同 ID 的新 bundle 沿用旧状态，所以实验前必须清干净。
 purge_hitoolbox() { # $1=user $2=uid
-  local user="$1" uid="$2" out backup removed
+  local user="$1" uid="$2" out backup script
   local target="/Users/$user/Library/Preferences/com.apple.HIToolbox.plist"
   [ -f "$target" ] || {
     log "purge    HIToolbox 偏好不存在，跳过"
     return 0
   }
-  backup="$WORK/hitoolbox-$user-$(date +%s).plist"
-  cp "$target" "$backup"
-  out=$(/usr/bin/python3 - "$target" <<'PY'
+  # 这个函数在 root 阶段被调用，但偏好文件必须保持登录用户属主，
+  # 所以复制与改写一律用 as_user 以该用户身份执行。
+  backup="/tmp/durn-hitoolbox-$user-$(date +%s).plist"
+  as_user "$uid" "$user" /bin/cp "$target" "$backup" || true
+  script="$WORK/.purge-hitoolbox.py"
+  cat > "$script" <<'PY'
 import plistlib, sys
 path = sys.argv[1]
 with open(path, 'rb') as f:
@@ -308,7 +311,8 @@ with open(path, 'wb') as f:
     plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)
 print(removed)
 PY
-) || { log "purge    HIToolbox 清理失败（备份 ${backup}）"; return 0; }
+  chmod 644 "$script"
+  out=$(as_user "$uid" "$user" /usr/bin/python3 "$script" "$target") || { log "purge    HIToolbox 清理失败（备份 ${backup}）"; return 0; }
   as_user "$uid" "$user" /usr/bin/killall -HUP cfprefsd >/dev/null 2>&1 || true
   log "purge    HIToolbox 里 com.durn.* 条目删除 ${out} 条（备份 ${backup}）"
 }

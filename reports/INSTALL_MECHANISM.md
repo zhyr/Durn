@@ -465,7 +465,8 @@ variant <target> exact-id=<yes|no> bundle-hits=<n> ids=<a,b|-> enabled-any=<yes|
 4. **安装前彻底清场**：删 4 个旧变体 + 正式 Durn.app、`pkgutil --forget`、
    以登录用户 `lsregister -u` 掉所有路径含 `Durn|HimBaseline` 的记录、
    再从 `~/Library/Preferences/com.apple.HIToolbox.plist` 的各输入源数组里删掉所有含 `com.durn` 的条目
-   （删前备份到 `dist/variants/hitoolbox-<user>-<epoch>.plist`，并打印删除条数与 LS 剩余数）。
+   （删前备份到 `/tmp/durn-hitoolbox-<user>-<epoch>.plist`，并打印删除条数与 LS 剩余数；
+   改写以登录用户身份执行，避免偏好文件变成 root 属主）。
 
 | 格 | bundle id | 二进制 | plist | 安装后动作 | 与谁只差一个变量 |
 |---|---|---|---|---|---|
