@@ -601,6 +601,11 @@ launchservices flags:
 由此得到本轮唯一新增的硬结论：**「干净重装 + postinstall 以登录用户 open 一次」并不能消除 `0x86`，
 正式安装形态本身没有解决 K-001**。第三轮里 DurnTrusted 的 `0x06` 不是这条路径复现出来的。
 
+> 2026-11-25 09:56 复核（§15.3）：当时的 `ls_flags` 用子串匹配路径，会同时命中沙箱/临时目录里的
+> 同名记录；第五轮 postinstall 读到的 `0x06` 就属于这类记录。改为精确路径匹配后，正式
+> `Durn.app` 的真实记录仍是 `0x86`。本节「open 之后是 0x86」的读法成立，但任何来自该匹配器的
+> `0x06` 观测都必须按 §15.3 重新核对。
+
 ### 14.4 现在能排除什么、不能排除什么
 
 **已排除（有证据）**：
@@ -700,12 +705,173 @@ cd /Users/rye/work/durn
 
 ### 14.9 推断（标注为推断，未证实）
 
-- **I13**：09:18 那次 `open` 没有完成一次被 LaunchServices 认可的启动（否则按第三轮经验标志
-  应变为 `0x06`），最可能的原因是 `open` 返回非 0 或进程立即退出。本轮已把退出码、
-  stderr、`pgrep` 结果写入 install.log 与 `.durn-postinstall.log`，下一次安装即可证实/证伪。
+- **I13**：09:18 那次 `open` 没有完成一次被 LaunchServices 认可的启动，
+  最可能的原因是 `open` 返回非 0 或进程立即退出。本轮已把退出码、stderr、`pgrep`
+  写入 install.log 与 `.durn-postinstall.log`——第五轮已证实（见 §15.4）。
+  （原句里「否则按第三轮经验标志应变为 `0x06`」这一前提在 §15.3 被推翻：那次 `0x06` 是
+  测量误读，不能作为「成功 open」的判据。）
 - **I14**：P1（对活路径 `lsregister -u`）是第四轮全 ABSENT 的最可疑来源：它让三个新 ID
   在登录扫描前处于「已注销」状态，而第三轮从未对活路径做过这件事。
   H1 的判据（14.5）成立时，这条推断才升级为结论。
 - **I15**：`0x86` 仍与拒绝共现，但本轮正式 pkg 的 `0x86` 是 `open` 之后留下的，
   与第三轮「手工 `lsregister -f` 造成 0x86」不是同一条路径；在 I13 被证实前，
   不能把 `0x86` 当作拒绝的原因。
+
+## 15. 第五轮：断言误中止、`0x06` 读数纠错与首条可复现的 TIS 结果
+
+### 15.1 用户回传的原始输出（事实）
+
+```
+本次登录=2026-11-25 09:55:27  install=2026-11-25 09:53:52
+安装落地断言：
+  Durn               Info.plist 早于本次安装（mtime=1795567761 start=1795571590）
+  DurnHim            ok  id=com.durn.inputmethod.him  pkg=0.1.0  install-time=09:53:36  签名严格校验通过
+  DurnProbeLegacy    ok
+  DurnProbeModern    ok
+  DurnProbeBinary    ok
+postinstall 证据：
+  ls flags before open = has-display-name ui-element in-temp-dir (0000800000000006)
+  open exit=1 err=... -600 "procNotFound"
+  running pid after open = 4400
+  ls flags after open = has-display-name ui-element (0000000000000006)
+  source not found yet: com.durn.inputmethod.zh
+结论：安装未落地，或装的是旧构建（断言有失败项）。本轮不下判断。
+```
+
+四个探针的安装与回执全部正常、登录也晚于安装，却因为 `Durn` 单格的 `Info.plist` mtime
+被整体中止——这是断言粒度的问题，不是安装失败。
+
+### 15.2 断言粒度修复（事实）
+
+- **根因**：`--prepare` 只在 `dist/Durn.app` 不存在时才构建，正式 pkg 因此带上 08:49:21 的
+  `Info.plist`；它的 mtime 早于本次安装开始（09:53:10）。断言判断没错，错在它一票否决了本轮。
+- **修法 1**：`build_variants()` 现在每次调用 `build-app.sh` 重建 `Durn.app`。
+- **修法 2**：`--verify` 分两层。
+  - 全局前置条件：五份 pkg 回执全缺 → `exit 2`；本次登录不晚于安装 → `exit 3`（`INCONCLUSIVE`）。
+  - 逐项断言：bundle 存在、已装 bundle id 匹配、可执行文件、严格签名、回执的
+    `version`/`install-time`、`Info.plist` mtime、postinstall 取证。**单项失败只标注该格，
+    不中止、不改变退出码**，并在判定区列出「不参与本轮判定的变体」。
+- 沙箱内实测（面对第五轮旧安装，`Durn` 一格故意失败）：
+
+```
+本次登录=2026-11-25 09:55:59  install=2026-11-25 09:53:52
+全局前置条件：
+  安装开始   2026-11-25 09:53:10
+  安装完成   2026-11-25 09:53:52
+  pkg 回执     5/5
+逐项落地断言（单行失败只影响这一格，不中止本轮）：
+  Durn               不 ok  Info.plist 早于本次安装（mtime=2026-11-25 08:49:21，本次开始=2026-11-25 09:53:10）
+  DurnHim            ok     id=com.durn.inputmethod.him  pkg=0.1.0  install-time=2026-11-25 09:53:36  签名严格校验通过
+  DurnProbeLegacy    ok     …
+  DurnProbeModern    ok     …
+  DurnProbeBinary    ok     …
+…
+注意：以下变体落地断言未通过，其 TIS 结果不参与本轮判定：Durn
+      （单格失败不会中止本轮；其余变体的判定仍然有效）
+exit=0
+```
+
+### 15.3 `after open = 0x06` 是测量错误（事实，纠正 §14.3 之后的读法）
+
+`ls_flags` 原实现用 `index($0, app " (")` 做**子串**匹配。一条路径为
+`/private/tmp/.../.sandbox_exec/Library/Input Methods/Durn.app` 的记录同样包含
+`/Library/Input Methods/Durn.app (`，于是被当成正式 bundle。
+
+- postinstall 的 `ls flags before open = … in-temp-dir (0x800000000006)` 正是这条**临时路径记录**，
+  不是 `/Library/Input Methods/Durn.app` 自己的记录；
+- 改成**精确路径相等**后，`--verify` 在 09:56 读到的正式记录仍是
+  `has-display-name  ui-element  launch-disabled (0x86)`。
+
+因此「`open` 把 `in-temp-dir` 的 `0x800000000006` 变成了 `0x06`」这一读法不成立：
+**真实记录从未离开 `0x86`**。脚本与 postinstall 的 `ls_flags` 都已改为精确匹配，
+并在脚本里额外打印 `[另有 N 条路径不同的记录]`，把这类污染显式暴露出来。
+
+连带修正：K-001 早期「首次成功 `open` 后变为 `0x06`」的说法**降级为未证实**——
+它可能同样来自这个匹配器（沙箱 `open` 产生的临时记录）。在精确匹配下尚未观测到任何
+`open` 把 `0x86` 变成 `0x06` 的例子。
+
+> 关于任务 4 的问题：这次证据**不能**用来论证「清掉 launch-disabled 与被 HIToolbox 接受是两件事」，
+> 因为「清掉」本身没有发生。它证明的是另一件事：我们此前用来判断「清掉」的测量是错的。
+
+### 15.4 `open` 失败的直证（事实）与 I 系列对齐
+
+- `open exit=1`，错误 `-600 procNotFound`；2 秒后 `pgrep` 有 `pid 4400`，随后 `killall Durn`。
+- **I13 由推断升级为事实**：postinstall 的 `open` 没有完成一次被 LaunchServices 确认的启动。
+- **新增推断 I16**：IMK 输入法本应由 `imklaunchagent` 拉起，独立 `open` 时进程起来后立刻退出/无法
+  完成 AppleEvent 握手，`-600` 是这种启动方式的常态。→ **用 `open` 清 `0x86` 这条路在当前实现下不可用**，
+  下一轮不应再依赖它，改为在登录扫描后只读地测量 TIS。
+- **I9 仍未被检验**：09:55 的登录扫描里 `Durn` 仍是 `0x86`，它的 ABSENT 只是重复了「0x86 与拒绝共现」。
+
+### 15.5 代理侧 `--verify` 试跑（事实，同一登录会话；正式记录仍以用户终端回传为准）
+
+```
+probe      includeAllInstalled=false count=10 | true count=260
+selfcheck  Squirrel=present WeType=present ok=true
+source     id=com.durn.inputmethod.him bundle=com.durn.inputmethod.him enabled=false selectable=true
+variant    com.durn.inputmethod        exact-id=no  bundle-hits=0
+variant    com.durn.inputmethod.him    exact-id=yes bundle-hits=1 ids=com.durn.inputmethod.him
+variant    com.durn.probe.legacy       exact-id=no  bundle-hits=0
+variant    com.durn.probe.modern       exact-id=no  bundle-hits=0
+variant    com.durn.probe.binary       exact-id=no  bundle-hits=0
+
+launchservices flags（只认路径完全相等的记录）：
+  Durn               0x86 (launch-disabled)
+  DurnHim            <no record>  [另有 1 条路径不同的记录]
+  DurnProbeLegacy    0x84 (ui-element + launch-disabled)
+  DurnProbeModern    0x86
+  DurnProbeBinary    0x84
+```
+
+读法（事实 + 标注）：
+
+1. **`DurnHim` 再次出现**，且**没有任何精确路径的 LS 记录**，`selectable=true`。
+   这是第三轮结果的可复现，也再次否证「必须有 LS 记录」（I10）。
+2. `DurnProbeLegacy` 与 `DurnHim` 使用**同一二进制、同一 20 键传统 plist、同一控制器类**，
+   唯一差别是 `CFBundleIdentifier`、`CFBundleName/DisplayName`、`CFBundleExecutable`、
+   `InputMethodConnectionName` 这组身份字符串；前者 ABSENT、后者 FOUND。
+   → **H2（身份字符串）得到支持，plist 形态与二进制实现都不是判别条件。**
+3. `DurnProbeModern` ABSENT，说明第三轮 `DurnTrusted`（现代 plist）的接受**没有复现**；
+   同时 `DurnTrusted` 当时是 `0x06`、本轮 `ProbeModern` 是 `0x86`，两个变量仍未分开。
+4. `Durn` 仍是 `0x86` 且 ABSENT，无法区分「ID 是 `com.durn.inputmethod` 所以被拒」与
+   「`0x86` 导致被拒」——这两条要等 I9 被单独检验。
+5. **H1 被削弱**：本轮流程仍保留 HIToolbox 改写与「正式 pkg 后装」，`DurnHim` 依然出现；
+   第四轮与本轮唯一的流程差异是「是否对活路径 `lsregister -u`」。若 H1 成立，来源更可能是 P1。
+
+### 15.6 下一步：两格分离身份字符串（设计，未执行）
+
+以 `DurnHim` 为模板，只改 bundle id，其余身份字段保持不变（可执行文件名、连接名、
+bundle name 都沿用 `DurnHim`）：
+
+| 格 | bundle id | 其余 | 判读 |
+|---|---|---|---|
+| DurnHimFoo | `com.durn.inputmethod.foo` | 与 DurnHim 完全一致 | FOUND → 关键是 `com.durn.inputmethod.*` 命名空间，而非 `.him` 本身 |
+| DurnProbeHim | `com.durn.probe.him` | 与 DurnHim 完全一致 | FOUND → 命名空间无关，`.him` 也不是关键 |
+
+- 两格都 FOUND → 第三/四轮 `.probe.*` 的失败另有原因（例如当时的 P1 清场），需回到流程；
+- 只有 HimFoo FOUND → 命名空间（ID 前缀）是关键；
+- 两格都 ABSENT → `.him` 这个具体 ID（或与之绑定的历史状态）才是关键，
+  必须去查 TIS/HIToolbox 的持久缓存，而不是继续改 bundle。
+
+### 15.7 用户现在要做的：直接重跑 `--verify`（不需要重登）
+
+登录 09:55 晚于安装 09:53:52，四个探针与正式 `Durn` 都在本次登录扫描范围内，无需再注销。
+
+```bash
+cd /Users/rye/work/durn
+./scripts/experiment-variants.sh --verify
+```
+
+预期：`Durn` 仍会显示「不 ok（Info.plist 早于本次安装）」，这是已记录的旧构建，不会再中止；
+其余四格正常判定。`--prepare` 已改为每次重建 `Durn.app`，下一轮不会再出现这一行。
+
+### 15.8 推断状态更新
+
+| 编号 | 内容 | 状态变化 |
+|---|---|---|
+| I9 | `0x86` 会让 HIToolbox 跳过该 bundle | **仍未检验**（Durn 始终是 0x86，无法分离） |
+| I10 | LS 记录不是被接受的必要条件 | **事实，第二次复现**（DurnHim 无精确记录仍 FOUND） |
+| I11 | `com.durn.inputmethod` 的 `0x86` 是我们调试污染的 | 保留（本轮 Durn 的 0x86 仍来自失败的 open） |
+| I13 | postinstall 的 open 没完成启动 | **由推断升级为事实**（exit=1, -600） |
+| I15 | 不能把 `0x86` 当作拒绝原因 | 保留 |
+| — | 「成功 open 会把 `0x86` 清成 `0x06`」 | **撤回为未证实**（至少一次是测量误读，见 §15.3） |
+| I16 | 独立 `open` 启动 IMK app 会以 `-600` 失败，不能用来清标志 | **新增推断**，下一轮不再依赖该路径 |

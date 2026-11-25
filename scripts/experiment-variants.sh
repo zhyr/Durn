@@ -130,7 +130,10 @@ install_tools() {
 }
 
 build_variants() {
-  [ -d "$APP_SRC" ] || "$ROOT_DIR/scripts/build-app.sh" >/dev/null
+  # 每次都重建 Durn.app：若复用 dist/Durn.app，正式 pkg 会带上旧的 Info.plist，
+  # 它的 mtime 早于本次安装，落地断言会把它标成「旧构建」（第五轮实测踩到）。
+  log "build  Durn.app（每次重建）"
+  "$ROOT_DIR/scripts/build-app.sh" >/dev/null || fail "build-app.sh 失败"
   [ -x "$APP_SRC/Contents/MacOS/Durn" ] || fail "missing $APP_SRC/Contents/MacOS/Durn"
   install_tools
 
@@ -230,10 +233,26 @@ as_user() { # $1=uid $2=user $3...
 }
 
 ls_flags() { # $1=lsregister dump 文件 $2=app 路径
+  # 只认路径完全相等的记录。旧实现用 index() 做子串匹配，会把沙箱/临时目录里
+  # 形如 /private/tmp/.../Library/Input Methods/Durn.app 的记录也算进来（带 in-temp-dir），
+  # 第五轮 postinstall 读到的 0x800000000006 就是这么来的。
   awk -v app="$2" '
-    $1 == "path:" && index($0, app " (") > 0 { hit = 1; next }
-    hit && $1 == "bundle" && $2 == "flags:" { sub(/^bundle flags: +/, ""); print; exit }
-    hit && $1 == "path:" { exit }' "$1"
+    $1 == "path:" {
+      line = $0
+      sub(/^path: +/, "", line)
+      sub(/ \(0x[0-9a-fA-F]+\)$/, "", line)
+      exact = (line == app)
+      if (!exact && index(line, app) > 0) other++
+      next
+    }
+    exact && $1 == "bundle" && $2 == "flags:" {
+      sub(/^bundle flags: +/, ""); flags = $0; exact = 0
+    }
+    END {
+      if (flags == "") printf "<no record>"
+      else printf "%s", flags
+      if (other > 0) printf "  [另有 %d 条路径不同的记录]", other
+    }' "$1"
 }
 
 # 清空所有历史：上一轮变体、正式 Durn.app、LaunchServices 用户域记录、HIToolbox 里的
@@ -407,13 +426,45 @@ install_root() {
 # ---------------------------------------------------------------------------
 # 验证（普通用户）
 # ---------------------------------------------------------------------------
-# 安装落地断言：任何一项不成立，都说明「没装上」（或装的是旧 pkg），
-# 此时不能再把结果读成「系统拒绝」。
-preflight() { # 返回 1 表示安装未落地
-  local entry name bid app exe ver itime mtime start inst_id rc=0
+# 安装落地断言分两层：
+#   全局前置条件（pkg 回执全缺）不成立 → 中止，exit 2；
+#   单个 bundle 的断言失败 → 只在该行标注，不中止、不改变退出码，其它变体照常判定。
+FAILED_VARIANTS=""
+
+receipts_present() { # 输出存在的 pkg 回执数（0 到 1+变体数）
+  local n=0 entry bid
+  if /usr/sbin/pkgutil --pkg-info "${PROD_ID}.pkg" >/dev/null 2>&1; then n=$((n + 1)); fi
+  for entry in "${VARIANTS[@]}"; do
+    bid=$(field "$entry" 2)
+    if /usr/sbin/pkgutil --pkg-info "${bid}.pkg" >/dev/null 2>&1; then n=$((n + 1)); fi
+  done
+  printf '%s' "$n"
+}
+
+global_preflight() { # 返回 1 表示安装完全没有落地（五份回执全缺）
+  local start stamp n total
+  start=$(cat "$STAMP_START" 2>/dev/null || echo 0)
+  stamp=$(cat "$STAMP" 2>/dev/null || echo 0)
+  total=$((1 + ${#VARIANTS[@]}))
+  n=$(receipts_present)
+
+  log "全局前置条件："
+  printf '  %-14s %s\n' "安装开始" "$( [ "$start" -gt 0 ] && date -r "$start" '+%F %T' || echo 未知)"
+  printf '  %-14s %s\n' "安装完成" "$( [ "$stamp" -gt 0 ] && date -r "$stamp" '+%F %T' || echo 未知)"
+  printf '  %-14s %s/%s\n' "pkg 回执" "$n" "$total"
+  if [ "$n" -eq 0 ]; then
+    log "  五份回执全缺 → 安装没有落地，不进入变体判定。"
+    return 1
+  fi
+  log ""
+  return 0
+}
+
+report_variants() { # 逐项报告；失败只影响该格结论，不中止
+  local entry name bid app exe ver itime mtime start inst_id problems
   start=$(cat "$STAMP_START" 2>/dev/null || echo 0)
 
-  log "安装落地断言："
+  log "逐项落地断言（单行失败只影响这一格，不中止本轮）："
   local -a pairs=("$PROD_NAME|$PROD_ID|$PROD_APP")
   for entry in "${VARIANTS[@]}"; do
     name=$(field "$entry" 1); bid=$(field "$entry" 2)
@@ -423,51 +474,62 @@ preflight() { # 返回 1 表示安装未落地
   local pair
   for pair in "${pairs[@]}"; do
     name=${pair%%|*}; pair=${pair#*|}; bid=${pair%%|*}; app=${pair#*|}
+    problems=""
     if [ ! -d "$app" ]; then
-      printf '  %-18s 缺失 %s\n' "$name" "$app"; rc=1; continue
+      problems="缺失 ${app}"
     fi
-    inst_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)
-    if [ "$inst_id" != "$bid" ]; then
-      printf '  %-18s bundle id 不符（装的是 %s，期望 %s）\n' "$name" "${inst_id:-<无>}" "$bid"; rc=1; continue
+    if [ -z "$problems" ]; then
+      inst_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)
+      if [ "$inst_id" != "$bid" ]; then
+        problems="bundle id 不符（装的是 ${inst_id:-<无>}，期望 ${bid}）"
+      fi
     fi
-    exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist" 2>/dev/null || true)
-    if [ -z "$exe" ] || [ ! -x "$app/Contents/MacOS/$exe" ]; then
-      printf '  %-18s 可执行文件缺失（CFBundleExecutable=%s）\n' "$name" "${exe:-?}"; rc=1; continue
+    if [ -z "$problems" ]; then
+      exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist" 2>/dev/null || true)
+      if [ -z "$exe" ] || [ ! -x "$app/Contents/MacOS/$exe" ]; then
+        problems="可执行文件缺失（CFBundleExecutable=${exe:-?}）"
+      fi
     fi
-    if ! /usr/bin/codesign --verify --strict "$app" >/dev/null 2>&1; then
-      printf '  %-18s 签名校验失败\n' "$name"; rc=1; continue
+    if [ -z "$problems" ] && ! /usr/bin/codesign --verify --strict "$app" >/dev/null 2>&1; then
+      problems="签名校验失败"
     fi
-    ver=$(/usr/sbin/pkgutil --pkg-info "${bid}.pkg" 2>/dev/null | sed -n 's/^version: //p')
-    itime=$(/usr/sbin/pkgutil --pkg-info "${bid}.pkg" 2>/dev/null | sed -n 's/^install-time: //p')
-    if [ -z "$ver" ] || [ -z "$itime" ]; then
-      printf '  %-18s 缺少安装回执 %s.pkg\n' "$name" "$bid"; rc=1; continue
+    if [ -z "$problems" ]; then
+      ver=$(/usr/sbin/pkgutil --pkg-info "${bid}.pkg" 2>/dev/null | sed -n 's/^version: //p')
+      itime=$(/usr/sbin/pkgutil --pkg-info "${bid}.pkg" 2>/dev/null | sed -n 's/^install-time: //p')
+      if [ -z "$ver" ] || [ -z "$itime" ]; then
+        problems="缺少安装回执 ${bid}.pkg"
+      elif [ "$start" -gt 0 ] && [ "$itime" -lt $((start - 2)) ]; then
+        # 上一轮的回执同样是 version=0.1.0，只有 install-time 能区分
+        problems="回执不是本次安装（install-time=$(date -r "$itime" '+%F %T')，本次开始=$(date -r "$start" '+%F %T')）"
+      fi
     fi
-    # 回执必须来自本次安装：上一轮的回执同样是 version=0.1.0，只有 install-time 能区分
-    if [ "$start" -gt 0 ] && [ "$itime" -lt $((start - 2)) ]; then
-      printf '  %-18s 回执不是本次安装（install-time=%s，本次开始=%s）\n' \
-        "$name" "$(date -r "$itime" '+%F %T')" "$(date -r "$start" '+%F %T')"; rc=1; continue
+    if [ -z "$problems" ] && [ "$start" -gt 0 ]; then
+      mtime=$(stat -f %m "$app/Contents/Info.plist" 2>/dev/null || echo 0)
+      if [ "$mtime" -lt $((start - 5)) ]; then
+        problems="Info.plist 早于本次安装（mtime=$(date -r "$mtime" '+%F %T')，本次开始=$(date -r "$start" '+%F %T')）"
+      fi
     fi
-    mtime=$(stat -f %m "$app/Contents/Info.plist" 2>/dev/null || echo 0)
-    if [ "$start" -gt 0 ] && [ "$mtime" -lt $((start - 5)) ]; then
-      printf '  %-18s Info.plist 早于本次安装（mtime=%s start=%s）\n' "$name" "$mtime" "$start"; rc=1; continue
+
+    if [ -n "$problems" ]; then
+      printf '  %-18s 不 ok  %s\n' "$name" "$problems"
+      FAILED_VARIANTS="${FAILED_VARIANTS} ${name}"
+    else
+      printf '  %-18s ok     id=%s  pkg=%s  install-time=%s  签名严格校验通过\n' \
+        "$name" "$bid" "$ver" "$(date -r "$itime" '+%F %T')"
     fi
-    printf '  %-18s ok  id=%s  pkg=%s  install-time=%s  签名严格校验通过\n' \
-      "$name" "$bid" "$ver" "$(date -r "$itime" '+%F %T')"
   done
 
   log ""
   log "postinstall 执行证据（${EVIDENCE} 最后 6 条）："
   if [ ! -s "$EVIDENCE" ]; then
-    printf '  %-18s 缺失 %s\n' "postinstall" "$EVIDENCE"; rc=1
+    printf '  %-18s 无 %s（不中止；正式 Durn 这一格不打折，但需在报告里注明缺证据）\n' "postinstall" "$EVIDENCE"
   else
     tail -6 "$EVIDENCE" | sed 's/^/  /'
-    # 本轮 postinstall 必打印 open 的退出码；缺这一行说明装的是旧 pkg，或 postinstall 没执行
     if ! /usr/bin/grep -q 'postinstall: open exit=' "$EVIDENCE" 2>/dev/null; then
-      printf '  %-18s 缺少 "open exit=" 取证行（pkg 非本次构建，或 postinstall 未执行）\n' "postinstall"; rc=1
+      printf '  %-18s 缺少 "open exit=" 行（pkg 非本次构建，或 postinstall 未执行）\n' "postinstall"
     fi
   fi
   log ""
-  return "$rc"
 }
 
 # 本次登录时间（who 的 console 行；注销重登会更新，比 kern.boottime 更贴近判据）
@@ -493,8 +555,8 @@ verify() {
   log "本次登录=$( [ -n "$login" ] && date -r "$login" '+%F %T' || echo 未知)  install=$stamp_text"
   log ""
 
-  if ! preflight; then
-    log "结论：安装未落地，或装的是旧构建（上面的断言有失败项）。变体是否被系统接受，本轮不下判断。"
+  if ! global_preflight; then
+    log "结论：pkg 回执全缺，安装没有落地。变体是否被系统接受，本轮不下判断。"
     exit 2
   fi
 
@@ -504,12 +566,15 @@ verify() {
     exit 3
   fi
 
+  FAILED_VARIANTS=""
+  report_variants
+
   "$probe" "${ids[@]}"
   log ""
 
   local dump="/tmp/durn-lsdump-$$.txt"
   "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
-  log "launchservices flags:"
+  log "launchservices flags（只认路径完全相等的记录）："
   local flags
   printf '  %-18s %s\n' "$PROD_NAME" "$(ls_flags "$dump" "$PROD_APP")"
   for entry in "${VARIANTS[@]}"; do
@@ -520,11 +585,18 @@ verify() {
   done
   rm -f "$dump"
   log ""
+  if [ -n "$FAILED_VARIANTS" ]; then
+    log "注意：以下变体落地断言未通过，其 TIS 结果不参与本轮判定：${FAILED_VARIANTS# }"
+    log "      （单格失败不会中止本轮；其余变体的判定仍然有效）"
+    log ""
+  fi
   log "判定（只有 exact-id=yes 才算被系统接受；bundle-hits 只表示挂了来源，不算命中）："
-  log "  DurnHim FOUND / ProbeLegacy ABSENT  → 与 plist、二进制无关，差异在 ID 字符串本身"
-  log "  DurnHim FOUND / ProbeLegacy FOUND   → 第四轮 ABSENT 是安装流程/环境造成的，不是系统拒绝"
-  log "  DurnHim ABSENT                      → 第三轮结果不可复现，问题在环境，不在 bundle 内容"
-  log "  Durn FOUND                          → 正式安装形态可行，K-001 可关"
+  log "  Durn FOUND 且 LS 无 launch-disabled → 该标志是判别条件（I9 成立），K-001 可关"
+  log "  Durn ABSENT 且 LS 无 launch-disabled → 否证 I9：0x86 不是判别条件，问题在别处"
+  log "  Durn ABSENT 且 LS 带 launch-disabled → 与第三/四轮同态；0x86 仍只是共现，I9 未检验"
+  log "  DurnHim FOUND / ProbeLegacy ABSENT → 与 plist、二进制无关，差异在 ID 字符串本身"
+  log "  DurnHim FOUND / ProbeLegacy FOUND  → 第四轮 ABSENT 是安装流程/环境造成的，不是系统拒绝"
+  log "  DurnHim ABSENT                     → 第三轮结果不可复现，问题在环境，不在 bundle 内容"
   log "请把整段输出反馈。"
 }
 

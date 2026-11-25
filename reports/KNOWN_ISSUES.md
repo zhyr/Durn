@@ -38,7 +38,8 @@
     并注明 plain `sudo -u` 在用户 Aqua 会话外执行会让 TIS 变更不持久）。
   - 本机 `pkgutil --pkgs` 能查到两者的安装回执；Durn 的用户级 `ditto` 安装没有回执。
   - 本机 `lsregister -dump`：Squirrel `0x04`、WeType `0x06`，Durn 用户级安装为 **`launch-disabled(0x86)`**；
-    `lsregister -f` 不能清除，**首次成功 `open` 后变为 `0x06`**（第四轮 pkg 内的 `open` 未达成此效果，见 §14.3）。
+    `lsregister -f` 不能清除；**「成功 `open` 后变为 `0x06`」已降级为未证实**（至少一次来自
+    `ls_flags` 子串误匹配，见 `INSTALL_MECHANISM.md` §15.3）。
   - ~~`lsd` 日志记录 `Failed to register <private> trusted: -67062`~~ —— **该归因已撤回**（2026-11-25 08:05 复查）：
     这条日志的进程是 `XProtectRemediatorMRTv3`，不是 `lsd`；`lsd` 对 Durn 的记录是
     `_LSServerRegisterItemInfo result = 0`。详见 `INSTALL_MECHANISM.md` §12.3。
@@ -58,6 +59,14 @@
     `has-display-name + ui-element + launch-disabled (0x86)` → **「干净重装 + open」不足以清除该标志**；
   - 四个变体 ID 全部 `exact-id=no`，且与第三轮同形态不同结果 → 差异只能落在安装流程/环境
     （P1 对活路径 `lsregister -u`、P2 HIToolbox 改写、P3 正式 pkg 后装，见 §14.5）。
+- **2026-11-25 09:53 第五轮证据（详见 `INSTALL_MECHANISM.md` §15）**：
+  - postinstall 的 `open` 实测 `exit=1`、错误 `-600 procNotFound`，`pgrep` 有 pid 后被 `killall`
+    → 「用 open 清 `0x86`」这条路不可用（I13 升级为事实，I16 新增）；
+  - 改用**精确路径**读 LS 后，正式 `Durn.app` 的真实记录仍是 `0x86`；此前的 `0x06` 是
+    `ls_flags` 子串命中了沙箱/临时路径记录 → 「成功 open 清成 `0x06`」撤回为未证实；
+  - 09:55 登录扫描：`DurnHim` `exact-id=yes`（无精确路径 LS 记录），
+    `DurnProbeLegacy/Modern/Binary` 全部 ABSENT，`Durn`（`0x86`）ABSENT
+    → 身份字符串是当前最强候选；plist 形态与二进制实现已被这对同内容变体排除。
 - **推断（未证实）**：HIToolbox 登录扫描会跳过 LaunchServices 标记为 `launch-disabled` 的 bundle；
   pkg 安装会让 Installer 把 bundle bless/trust，从而不产生该标志（I1/I2，见 INSTALL_MECHANISM.md 第 7 节）。
 - **本轮修复（改为与上游一致的交付形态）**：
@@ -69,9 +78,22 @@
 - **用户需要做的（必须在沙箱外执行，代理未验证）**：改用 K-020 的一次性变体实验（见下），
   它同时回答「launch-disabled 是否是原因」「plist 形态是否是原因」「本机是否接受 ad-hoc 新装输入法」。
 - **状态**：OPEN（真实缺失已由用户目视确认；第四轮全 ABSENT 已核实为「安装落地但未被接受」，
-  不是安装失败；等待第五轮以 DurnHim 作阳性对照的实验给出可归因结论；不伪造为通过）。
+  不是安装失败；第五轮 `DurnHim` 复现 FOUND、探针仍 ABSENT，等待用户回传正式 `--verify` 后，
+  按 `INSTALL_MECHANISM.md` §15.6 再分离身份字符串；不伪造为通过）。
 
-### K-020 变体对照实验（第四轮全 ABSENT；第五轮以 DurnHim 作阳性对照，待用户执行）
+### K-020 变体对照实验（第五轮：DurnHim 复现 FOUND，探针仍 ABSENT）
+
+- **第五轮结果（事实，`INSTALL_MECHANISM.md` §15.5；代理侧同一登录会话试跑，
+  正式记录仍以用户回传为准）**：`DurnHim` `exact-id=yes`（无精确路径 LS 记录）；
+  `DurnProbeLegacy` / `DurnProbeModern` / `DurnProbeBinary` 全部 `exact-id=no`；
+  `Durn`（`0x86`）ABSENT。→ 身份字符串（bundle id / 名称 / 连接名）是当前最强候选；
+  plist 形态与二进制实现已被 `DurnHim` vs `DurnProbeLegacy` 这对同内容变体排除。
+- **第五轮暴露的测量问题（事实，§15.3）**：postinstall 的 `after open = 0x06` 是 `ls_flags`
+  子串匹配命中了沙箱临时路径记录；精确匹配下正式 `Durn.app` 仍是 `0x86`。
+  `ls_flags`（脚本与 postinstall）已改为精确路径相等，并打印「另有 N 条路径不同的记录」。
+- **第五轮暴露的流程问题（事实，§15.2）**：`--prepare` 只在 `dist/Durn.app` 不存在时构建，
+  正式 pkg 带上 08:49 的 `Info.plist`，Durn 单格 mtime 断言把整轮中止。
+  已改为每次重建 `Durn.app`；`--verify` 改为「全局前置条件才中止 + 逐项断言不中止」。
 
 - **第四轮结果（事实，原文见 `INSTALL_MECHANISM.md` §14.1）**：五个 ID 全部 `exact-id=no`；
   Durn 与 DurnProbeFlagged 为 `0x86`，其余 `<no record>`。与第三轮（DurnHim、DurnTrusted 被接受）矛盾。
@@ -111,16 +133,13 @@
   - `DurnHim` FOUND / `DurnProbeLegacy` FOUND → 第四轮全 ABSENT 是**安装流程/环境**造成的（H1 成立）；
   - `DurnHim` ABSENT → **第三轮结果不可复现**（H3），转去比较两次安装的环境差异，不再改 bundle；
   - `Durn` FOUND → 正式安装形态可行，K-001 可关。
-- **执行**：
-  ```bash
-  cd /Users/rye/work/durn
-  ./scripts/experiment-variants.sh --prepare   # 提示 sudo；清场后装 4 个变体 + 正式 pkg
-  # 注销 → 重新登录
-  ./scripts/experiment-variants.sh --verify
-  ```
+- **执行**：本轮安装已完成且登录（09:55）晚于安装（09:53:52），**不需要再注销**，直接重跑
+  `./scripts/experiment-variants.sh --verify` 即可；下次换矩阵时再走 `--prepare` + 重登。
 - **局限**：bundle ID 无法在两个并存变体间保持不变；若出现 `Legacy` 与 `Binary` 差异，
   剩余混杂是「ID 字符串 + 连接名」，需要在同一 ID 上换二进制再跑一轮才能定死。
-- **状态**：OPEN（等待用户按第五轮流程执行；不伪造为通过）。
+  下一轮已设计两格分离身份字符串（`com.durn.inputmethod.foo` vs `com.durn.probe.him`，
+  其余与 `DurnHim` 完全一致），见 §15.6。
+- **状态**：OPEN（等待用户回传正式 `--verify` 输出；不伪造为通过）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 

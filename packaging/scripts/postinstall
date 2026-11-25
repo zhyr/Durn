@@ -34,10 +34,16 @@ sleep 1
 # 本机实测，注册记录带 launch-disabled 时 HIToolbox 会跳过该输入法，而成功 open 一次可清掉该标志。
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 ls_flags() {
+    # 只认路径完全相等的记录：子串匹配会把沙箱/临时目录里的同名 bundle 记录算进来
     run_as_user "$LSREGISTER" -dump 2>/dev/null | awk -v app="$APP" '
-        $1 == "path:" && index($0, app " (") > 0 { hit = 1; next }
-        hit && $1 == "bundle" && $2 == "flags:" { sub(/^bundle flags: +/, ""); print; exit }
-        hit && $1 == "path:" { exit }'
+        $1 == "path:" {
+            line = $0
+            sub(/^path: +/, "", line)
+            sub(/ \(0x[0-9a-fA-F]+\)$/, "", line)
+            hit = (line == app)
+            next
+        }
+        hit && $1 == "bundle" && $2 == "flags:" { sub(/^bundle flags: +/, ""); print; exit }'
 }
 before=$(ls_flags)
 echo "postinstall: ls flags before open = ${before:-<no record>}"
@@ -53,6 +59,10 @@ echo "postinstall: ls flags after open = ${after:-<no record>}"
 
 run_as_user "$BIN" --enable-input-source || true
 run_as_user "$BIN" --select-input-source || true
+
+# TIS 列表是登录时构建的快照，postinstall 里查不到 source 属预期现象，
+# 不能据此判断是否被 HIToolbox 接受（第五轮实测：LS 已是 0x06，此处仍 not found）。
+echo "postinstall: 注意 TIS 枚举为登录时快照，上面的 source not found 不作为拒绝判据"
 
 # 让偏好缓存与输入法守护进程重新读取输入源状态
 run_as_user /usr/bin/killall -HUP cfprefsd >/dev/null 2>&1 || true
