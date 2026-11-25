@@ -1272,3 +1272,84 @@ DurnIdImeIm(com.durn.ime.inputmethod, 现代 .zh) exact-id=no
   `InputMethodConnectionName = DurnImeSolo_Connection`、
   `ComponentInputModeDict:tsInputModeListKey:com.durn.ime.zh:TISInputSourceID = com.durn.ime.zh`；
 - `--dry-run` 结束语正常，未写入 `/Library/Input Methods`。
+
+## 20. 第九轮回传与形态降级（分支 B）
+
+### 20.1 用户回传（事实，沙箱外执行）
+
+```
+本次登录=13:48:03  install=13:44:30，pkg 回执 1/1，PROD_INSTALL=0
+DurnImeSolo ok  id=com.durn.ime  现代 .zh 形态
+variant com.durn.ime     exact-id=no
+variant com.durn.ime.zh  exact-id=no
+LS 精确路径记录：<no record>
+清场彻底：HIToolbox 剩余 0 条，/Library/Input Methods 里所有 com.durn.*/com.qidu.* 已清除
+```
+
+- 登录（13:48:03）晚于安装（13:44:30），排除「扫描早于安装」；
+- 场上只有唯一一个 Durn（`DurnImeSolo`），连接名、模式键都是历史未出现过的新串；
+- 结果仍是 `exact-id=no`（bundle id 与 `.zh` 都没有）。
+
+### 20.2 归因（区分事实与推断）
+
+- **事实**：现代 `ComponentInputModeDict` 形态在「单一变量、单一在场格、全新 ID、全新连接名、清场彻底」条件下仍不被接受。
+- **推断（未证实）**：HIToolbox 在登录扫描时对本机新出现的现代多模式 bundle 有额外过滤条件（具体条件仍未定位）。
+- **已排除项（均有前几轮实测证据）**：
+  | 因素 | 排除依据 |
+  |---|---|
+  | 签名 / 公证 | Squirrel 深校验失败仍可用；Durn 严格签名通过却不可见 |
+  | 架构 | 均为 x86_64，且同机参考输入法正常 |
+  | 安装位置 | 第六轮 `/tmp`、仓库、系统目录三处对照，传统格均被接受 |
+  | 权限 | 安装后属主 `root:wheel`、可执行位正常 |
+  | 安装方式 | pkg 回执正常、payload 落地、`install.log` 有 `Installed` |
+  | 连接名冲突 | 第八轮逐格实际 plist 连接名互不相同，且 IMKServer 按 plist 取值 |
+  | 标识重复 | 三格现代 plist 的模式键 / `TISInputSourceID` / visible 数组互不相同 |
+  | ID 污染（单因素） | 第九轮使用全新 ID + 彻底清场，仍不被接受 |
+  | `open` / postinstall | 第五至七轮无 `open` 的传统格被接受，有 `open` 的正式格不被接受；第九轮无 `open` 仍不被接受 |
+- **结论**：按用户决定执行**分支 B：交付形态降级为传统单模式**（与 `DurnHim` 同构）。
+  这是**绕过**，不是修复根因；K-001 以「形态降级绕过、根因未定位」收尾。
+
+### 20.3 分支 B 实际改动
+
+| 文件 | 改动 |
+|---|---|
+| `packaging/Info.plist` | 删除 `ComponentInputModeDict`；`CFBundleIdentifier=com.durn.ime`；新增 `CFBundleSignature`、`CFBundleSupportedPlatforms`、`LSApplicationCategoryType`、`TICapsLockLanguageSwitchCapable`、`TISIntendedLanguage=zh-Hans`、`tsInputMethodIconFileKey=Durn.png`；`InputMethodConnectionName=DurnIme_Connection`；`InputMethodServerControllerClass=DurnInputController` 不变 |
+| `scripts/build-app.sh` | 复制 `docs/启椟Durn.png` → `Contents/Resources/Durn.png`（`tsInputMethodIconFileKey` 指向的文件必须存在） |
+| `packaging/Distribution` | `com.durn.inputmethod.pkg` → `com.durn.ime.pkg`（3 处） |
+| `scripts/build-pkg.sh` | `--identifier com.durn.ime.pkg` |
+| `scripts/install-dev.sh` | `PKG_ID=com.durn.ime.pkg`；`source_id()` 先读 `ComponentInputModeDict`，缺失时回退 `CFBundleIdentifier`（传统形态 ID == bundle id） |
+| `Sources/DurnIMK/main.swift` | `inputModeIDs()` 在无 `ComponentInputModeDict` 时回退 `[bundle.bundleIdentifier]`；连接名缺省值改为 `DurnIme_Connection` |
+| `packaging/scripts/postinstall` | 删除 `open` + LS flags 探测段（该段已证伪为无用且会引入 `0x86` 噪声）；保留注册 / 启用 / 选中 / cfprefsd 刷新 |
+
+`DurnInputController`、候选查询、Rime 适配、候选面板逻辑未改动。
+
+### 20.4 正式 pkg 构建与包内取证（2026-11-25 13:55，本机）
+
+- `./scripts/build-app.sh` 成功：`plutil -lint OK`、`codesign --verify --strict` 通过；
+- 构建产物 plist：`CFBundleIdentifier = com.durn.ime`、`InputMethodConnectionName = DurnIme_Connection`、
+  `ComponentInputModeDict` 不存在；`Contents/Resources/Durn.png` 存在；
+- `./scripts/build-pkg.sh` 成功：`dist/Durn-0.1.0-unsigned.pkg`；
+- 展开包核对：
+  - payload `Info.plist` 同上，`codesign --verify --strict` 通过（`SIG_OK`）；
+  - `PackageInfo` 标识 `com.durn.ime.pkg`，`Distribution` 中只出现 `com.durn.ime` / `com.durn.ime.pkg`；
+  - `Scripts/postinstall` 中 `open -g` 出现次数 = 0；
+  - payload 文件：`Durn.app/Contents/{MacOS/Durn,Resources/Durn.png,Info.plist,_CodeSignature/CodeResources}`。
+
+### 20.5 交付给用户的三步（代理无法 sudo，安装由用户执行）
+
+```bash
+cd /Users/rye/work/durn
+sudo ./scripts/install-dev.sh          # 正式 pkg 安装到 /Library/Input Methods
+# 1) 注销并重新登录（或重启）
+./scripts/install-dev.sh --verify      # 2) 应输出 PASS: 系统输入源列表已包含 com.durn.ime
+# 3) 系统设置 → 键盘 → 输入法 → 编辑 → 添加「简体中文 → 启椟 Durn」
+```
+
+- `--verify` 只有在本次登录晚于安装时才有确定结论；若早于安装会返回 `INCONCLUSIVE`（exit 2）。
+- PASS 之前不做回归；PASS 之后再执行 TextEdit / Safari 回归并按实际结果记录。
+
+### 20.6 状态
+
+- 交付形态：传统单模式，bundle id `com.durn.ime`，连接名 `DurnIme_Connection`。
+- 根因：**未定位**；本轮的形态选择是对已观测现象的经验规避。
+- 待观测：用户执行 `sudo install-dev.sh` → 注销重登 → `--verify` 的 PASS/FAIL。

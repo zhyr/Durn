@@ -8,7 +8,8 @@ import DurnInputService
 // 注册结果不代表立即可见（TIS 列表在登录时构建），因此这些命令只负责“尽力而为”。
 func inputModeIDs(_ bundle: Bundle) -> [String] {
     guard let modes = bundle.object(forInfoDictionaryKey: "ComponentInputModeDict") as? [String: Any] else {
-        return []
+        // 传统单模式形态：输入源 ID 等于 bundle id
+        return [bundle.bundleIdentifier].compactMap { $0 }
     }
     if let ordered = modes["tsVisibleInputModeOrderedArrayKey"] as? [String], !ordered.isEmpty {
         return ordered
@@ -52,7 +53,7 @@ func enableInputSources(_ ids: [String], select: Bool) -> Int32 {
 }
 
 let bundle = Bundle.main
-let connectionName = bundle.infoDictionary?["InputMethodConnectionName"] as? String ?? "Durn_1_Connection"
+let connectionName = bundle.infoDictionary?["InputMethodConnectionName"] as? String ?? "DurnIme_Connection"
 
 if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--") {
     let modes = inputModeIDs(bundle)

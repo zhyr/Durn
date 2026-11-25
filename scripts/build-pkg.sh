@@ -22,7 +22,7 @@ chmod +x "$ROOT_DIR/packaging/scripts/postinstall"
 
 pkgbuild \
   --root "$PKG_ROOT" \
-  --identifier com.durn.inputmethod.pkg \
+  --identifier com.durn.ime.pkg \
   --version "$VERSION" \
   --install-location "/Library/Input Methods" \
   --component-plist "$ROOT_DIR/packaging/Durn-component.plist" \

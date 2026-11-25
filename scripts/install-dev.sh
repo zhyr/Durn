@@ -19,7 +19,7 @@ TARGET_APP="$TARGET_DIR/Durn.app"
 STAMP="$TARGET_DIR/.durn-install-stamp"
 TOOL_DIR="$ROOT_DIR/dist/.tools"
 TIS_TOOL="$TOOL_DIR/register-input-source"
-PKG_ID="com.durn.inputmethod.pkg"
+PKG_ID="com.durn.ime.pkg"
 
 boot_epoch() {
   sysctl -n kern.boottime | sed -E 's/.*\{ sec = ([0-9]+),.*/\1/'
@@ -33,8 +33,15 @@ ensure_tis_tool() {
 }
 
 source_id() {
-  /usr/libexec/PlistBuddy -c "Print :ComponentInputModeDict:tsVisibleInputModeOrderedArrayKey:0" \
-    "$1/Contents/Info.plist" 2>/dev/null || true
+  # 传统单模式形态没有 ComponentInputModeDict，输入源 ID 等于 bundle id
+  local mode_id
+  mode_id="$(/usr/libexec/PlistBuddy -c "Print :ComponentInputModeDict:tsVisibleInputModeOrderedArrayKey:0" \
+    "$1/Contents/Info.plist" 2>/dev/null || true)"
+  if [[ -n "$mode_id" ]]; then
+    printf '%s\n' "$mode_id"
+    return 0
+  fi
+  /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$1/Contents/Info.plist" 2>/dev/null || true
 }
 
 console_user_home() {

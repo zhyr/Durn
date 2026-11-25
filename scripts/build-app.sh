@@ -13,6 +13,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp "$BIN_DIR/durn-imk" "$APP/Contents/MacOS/Durn"
 cp "$ROOT_DIR/packaging/Info.plist" "$APP/Contents/Info.plist"
+# 传统形态用 tsInputMethodIconFileKey=Durn.png 指向 Resources 里的图标
+cp "$ROOT_DIR/docs/启椟Durn.png" "$APP/Contents/Resources/Durn.png"
 chmod +x "$APP/Contents/MacOS/Durn"
 
 plutil -lint "$APP/Contents/Info.plist"

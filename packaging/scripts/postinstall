@@ -30,33 +30,6 @@ run_as_user() {
 run_as_user "$BIN" --register-input-source || true
 sleep 1
 
-# 让 LaunchServices 对 bundle 做一次真实启动：
-# 本机实测，注册记录带 launch-disabled 时 HIToolbox 会跳过该输入法，而成功 open 一次可清掉该标志。
-LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-ls_flags() {
-    # 只认路径完全相等的记录：子串匹配会把沙箱/临时目录里的同名 bundle 记录算进来
-    run_as_user "$LSREGISTER" -dump 2>/dev/null | awk -v app="$APP" '
-        $1 == "path:" {
-            line = $0
-            sub(/^path: +/, "", line)
-            sub(/ \(0x[0-9a-fA-F]+\)$/, "", line)
-            hit = (line == app)
-            next
-        }
-        hit && $1 == "bundle" && $2 == "flags:" { sub(/^bundle flags: +/, ""); print; exit }'
-}
-before=$(ls_flags)
-echo "postinstall: ls flags before open = ${before:-<no record>}"
-# 不吞错误：open 失败时的 stderr 与退出码是判断「会不会变成 0x86」的关键证据
-open_err=$(run_as_user /usr/bin/open -g "$APP" 2>&1); open_rc=$?
-echo "postinstall: open exit=$open_rc err=${open_err:-<none>}"
-sleep 2
-pid=$(run_as_user /usr/bin/pgrep -x Durn 2>/dev/null || true)
-echo "postinstall: running pid after open = ${pid:-<none>}"
-run_as_user /usr/bin/killall Durn >/dev/null 2>&1 || true
-after=$(ls_flags)
-echo "postinstall: ls flags after open = ${after:-<no record>}"
-
 run_as_user "$BIN" --enable-input-source || true
 run_as_user "$BIN" --select-input-source || true
 

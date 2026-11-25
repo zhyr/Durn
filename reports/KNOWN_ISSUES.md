@@ -6,7 +6,7 @@
 
 ## P0 阻塞项
 
-### K-001 输入法未出现在系统输入法列表 → 未解决（上一轮结论已撤回）
+### K-001 输入法未出现在系统输入法列表 → 已绕过（形态降级；根因未定位）
 
 - **现象**：用户在自有终端重跑 `build-app.sh` + `install-dev.sh`，输出 `TISRegisterInputSource status=0`、`installed`，
   但仍打印 `NOT_FOUND com.durn.inputmethod.zh`；重启后「系统设置 → 键盘 → 输入法」仍看不到「启椟 Durn」。
@@ -103,10 +103,23 @@
   - 删除已被否决的 `scripts/experiment-user-level.sh`。
 - **用户需要做的（必须在沙箱外执行，代理未验证）**：改用 K-020 的一次性变体实验（见下），
   它同时回答「launch-disabled 是否是原因」「plist 形态是否是原因」「本机是否接受 ad-hoc 新装输入法」。
-- **状态**：OPEN（真实缺失已由用户目视确认；「安装落地但未被接受」已被多轮 pkg 回执与指纹断言证实；
-  根因未定位。第七轮证明「同一内容仅 ID 不同 → 结果不同」；第八轮证明三个新 ID 的现代形态也不被接受，
-  但连接名冲突与标识重复已否证。用户决定**换 ID 绕过**（不是修复根因），由第九轮单格实验在
-  「现代形态」与「传统降级」之间二选一，见 K-020；在正式安装 PASS 前不伪造为通过）。
+- **2026-11-25 13:48 第九轮证据（详见 `INSTALL_MECHANISM.md` §20）**：
+  - 唯一在场格 `DurnImeSolo`（`com.durn.ime`，现代 `.zh`，连接名 `DurnImeSolo_Connection`）仍 `exact-id=no`；
+    bundle id 与 `.zh` 都不在 TIS 列表；LS 精确路径无记录、HIToolbox 清空、`com.durn.*`/`com.qidu.*` 全部清除；
+  - 登录 13:48:03 晚于安装 13:44:30，且 `PROD_INSTALL=0`（无 postinstall、无 `open`）；
+  - → **现代 `ComponentInputModeDict` 形态在单一变量下仍不被接受**。按用户决定执行分支 B：
+    交付形态降级为传统单模式（与 `DurnHim` 同构）。
+- **最终处理（2026-11-25，分支 B）**：**形态降级绕过，根因未定位**。
+  - `packaging/Info.plist` 删除 `ComponentInputModeDict`，`CFBundleIdentifier=com.durn.ime`，
+    `InputMethodConnectionName=DurnIme_Connection`；ID 与模式标识合一；
+  - `DurnInputController`、候选查询、Rime 适配、候选面板逻辑未改动；
+  - postinstall 移除已证伪的 `open` 段；正式 pkg 已重建并核对包内 plist、标识、签名；
+  - **已排除项（均有实测证据）**：签名/公证、架构、安装位置、权限、安装方式、连接名冲突、
+    标识重复、ID 污染（单因素）、`open`/postinstall 影响；
+  - **仍未定位**：为何传统形态对 `com.durn.inputmethod.him`/`.tmploc`/`.repoloc` 被接受，而 `com.durn.inputmethod`
+    与所有现代形态格不被接受；本机是否存在未知的 HIToolbox 过滤状态。
+  - **状态**：CLOSED（以形态降级交付；根因 OPEN，若后续换机/换系统版本仍复现需重开）。
+    正式安装 PASS/FAIL 仍待用户执行 `sudo install-dev.sh` → 注销重登 → `--verify` 后观测。
 
 ### K-020 变体对照实验（第九轮：只装一格，现代形态 + 唯一连接名）
 
@@ -147,7 +160,11 @@
   ./scripts/experiment-variants.sh --verify
   ```
   `--verify` 会按实际探针输出给出 FOUND/ABSENT，并直接指向分支 A 或 B。
-- **状态**：OPEN（等待用户按第九轮流程执行；不伪造为通过）。
+- **第九轮结果（用户回传，`INSTALL_MECHANISM.md` §20.1）**：唯一在场格 `DurnImeSolo`（现代 `.zh`）仍
+  `exact-id=no`；清场彻底、无 `open`、登录晚于安装 → 现代形态不是可交付形态。
+- **处理**：执行分支 B，交付降级为传统单模式（`com.durn.ime`，连接名 `DurnIme_Connection`）；
+  正式 pkg 已重建并核对。
+- **状态**：CLOSED（实验结束；分支 B 的正式安装 PASS/FAIL 转为 K-001 的待观测项）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 
