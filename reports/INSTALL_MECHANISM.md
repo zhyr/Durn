@@ -1353,3 +1353,94 @@ sudo ./scripts/install-dev.sh          # 正式 pkg 安装到 /Library/Input Met
 - 交付形态：传统单模式，bundle id `com.durn.ime`，连接名 `DurnIme_Connection`。
 - 根因：**未定位**；本轮的形态选择是对已观测现象的经验规避。
 - 待观测：用户执行 `sudo install-dev.sh` → 注销重登 → `--verify` 的 PASS/FAIL。
+
+## 21. 第二轮形态降级后仍 FAIL：postinstall 成为唯一未拆分的差异
+
+### 21.1 用户回传（事实，沙箱外执行，2026-11-25）
+
+```
+已安装: /Library/Input Methods/Durn.app
+安装回执: pkg 0.1.0
+输入源 ID: com.durn.ime
+安装时间戳 14:28:51，本次开机 14:29:46（扫描晚于安装）
+enumeration includeAllInstalled=true count=259
+bundle=com.durn sources=0
+NOT_FOUND com.durn.ime
+FAIL
+```
+
+- 传统单模式（ID == 模式标识）仍不被接受，排除「现代 plist 形态」作为唯一原因；
+- 登录晚于安装 55 秒，排除「扫描早于安装」；
+- 输入源 ID 推导正确（`com.durn.ime`），说明 `source_id()` 回退逻辑生效。
+
+### 21.2 历史汇总中暴露的干净分界（事实）
+
+| 轮次 | 格 | plist 形态 | 安装载体 | 是否有 scripts / postinstall | 结果 |
+|---|---|---|---|---|---|
+| 3 | DurnHim | 传统 | 变体 pkg | 无 | FOUND |
+| 4 | Durn + 4 变体 | 现代/传统混合 | 正式 pkg + 变体 pkg | 正式 pkg 有 | 全 ABSENT |
+| 5 | DurnHim | 传统 | 变体 pkg | 无 | FOUND |
+| 5 | DurnProbeLegacy/Modern/Binary | 混合 | 变体 pkg | 无 | ABSENT |
+| 6 | DurnHim / DurnTmpLoc / DurnRepoLoc | 传统 | 变体 pkg | 无 | 全 FOUND |
+| 6 | Durn（正式） | 现代 | 正式 pkg | 有 | ABSENT |
+| 7 | DurnHim | 传统 | 变体 pkg | 无 | FOUND |
+| 7 | DurnCleanId | 传统 | 变体 pkg | 无 | ABSENT |
+| 8 | DurnHim | 传统 | 变体 pkg | 无 | FOUND |
+| 8 | 三个现代候选 | 现代 | 变体 pkg | 无 | 全 ABSENT |
+| 9 | DurnImeSolo | 现代 | 变体 pkg | 无 | ABSENT |
+| 9 后 | Durn（正式，传统） | 传统 | 正式 pkg | 有 | ABSENT |
+
+- **观察**：凡被接受的格，全部来自**不带 scripts 的变体 pkg**；凡来自**带 postinstall 的正式 pkg** 的格，
+  全部不被接受（含本轮传统形态）。
+- 第 4 轮是个交叉点：4 个变体 pkg 也不被接受，但同一开机内装过正式 pkg（postinstall 已执行）。
+  这与「postinstall 造成某种持久状态」相容，但也可能是该轮环境问题；本轮不据此下结论。
+- 第 6 轮是强对照：同一次登录里，正式 `Durn`（现代 + postinstall）ABSENT，
+  而 `DurnHim`/`TmpLoc`/`RepoLoc`（传统 + 无 scripts）全部 FOUND。
+- **第九轮的 postinstall 日志**（正式 pkg 安装时）：
+  `source not found yet: com.durn.inputmethod.zh` 连续出现两次 →
+  它在输入源**尚不存在**时就调用了 `--enable-input-source` / `--select-input-source`。
+
+### 21.3 待检验假设
+
+**H-postinstall**：postinstall 在登录扫描前抢先调用 TIS 注册/启用/选中，
+使 HIToolbox 对这份 bundle 形成「已处理/失败」的持久状态，导致随后的登录扫描跳过它。
+
+- 这与已排除项都不冲突：签名、位置、权限、连接名、标识、ID 均不是变量；
+- 可以解释第 6、9 轮「同一次登录、形态不同、结果相反」；
+- 不能解释第 5 轮 `DurnProbe*`（无 scripts）为何 ABSENT（另有 plist/二进制差异），
+  但本轮只检验 H-postinstall，不混入其他变量。
+
+### 21.4 本轮改动（单一变量）
+
+`packaging/scripts/postinstall` 改为**不做任何 TIS 操作**：
+
+- 删除 `--register-input-source`、`--enable-input-source`、`--select-input-source`；
+- 删除 `killall -HUP cfprefsd`、`killall imklaunchagent`（变体 pkg 没有 scripts，这两步也是额外变量）；
+- 保留：登录用户名探测、`killall Durn` 清理、日志；
+- **所有路径退出码恒为 0**（包括二进制缺失时也只记录，不让安装失败）。
+
+其余打包结构保持不变：`packaging/Durn-component.plist`（`BundleIsRelocatable=false`）、
+`packaging/Distribution`（`RequireLogout`）、安装位置 `/Library/Input Methods`、pkg 标识 `com.durn.ime.pkg`。
+
+### 21.5 包内取证（2026-11-25 14:34，本机）
+
+- `dist/Durn-0.1.0-unsigned.pkg`，1,205,008B，
+  SHA256 `8773a6b6c752c824f95c37803883de01d871287ca967e15104208974150d0b79`；
+- 展开包内 `Scripts/postinstall` 全文核对：无 `--register-input-source` /
+  `--enable-input-source` / `--select-input-source`（`grep` 退出码 1），
+  同样无 `cfprefsd` / `imklaunchagent` 调用（仅注释提及）；
+- payload `Info.plist`：`CFBundleIdentifier = com.durn.ime`；
+- `Distribution` 只出现 `com.durn.ime` / `com.durn.ime.pkg`；`PackageInfo` 标识 `com.durn.ime.pkg`。
+
+### 21.6 判定规则（待用户观测）
+
+- **PASS**：根因确认为 postinstall 的 TIS 抢跑；把「注册/启用放到登录后的用户会话」写进
+  `install-dev.sh` 与安装文档，并作为已证实结论更新 K-001。
+- **FAIL**：H-postinstall 否证；随后逐项列出「变体 pkg 与正式 pkg 的其余差异」
+  （component plist 参数、Distribution、RequireLogout、pkg 标识、安装顺序），每项给出可测量判据。
+
+### 21.7 状态
+
+- 改动已本地提交；正式安装 PASS/FAIL 待用户在沙箱外执行
+  `sudo ./scripts/install-dev.sh` → 注销重登 → `./scripts/install-dev.sh --verify`。
+- 在观测到 PASS 之前，不把 H-postinstall 写成已证实结论，也不改写 K-001 的根因结论。

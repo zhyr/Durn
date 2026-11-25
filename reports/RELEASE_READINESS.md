@@ -1,9 +1,9 @@
 # Release Readiness — 第二轮
 
 - 日期：2026-11-24
-- 本轮更新（2026-11-25，第九轮后）：交付 plist 降级为传统单模式（`com.durn.ime`），正式 pkg 重建；安装/回归仍待用户观测。
+- 本轮更新（2026-11-25，第九轮后）：交付 plist 降级为传统单模式（`com.durn.ime`）；正式 pkg 安装仍 FAIL（`NOT_FOUND com.durn.ime`）；已按单一变量把 postinstall 中的 TIS 注册/启用/选中全部移除，重出 pkg，等待用户复验。
 - 版本：0.1.0（工程骨架，非正式发布）
-- 结论：**逻辑链路与 Rime 会话已具备可复现证据；K-001 以「形态降级绕过、根因未定位」收尾**：第九轮单格实验证实现代 `ComponentInputModeDict` 形态在干净环境下仍不被接受，交付形态已降级为与已验证可用的 `DurnHim` 同构的传统单模式（bundle id `com.durn.ime`，无 `ComponentInputModeDict`）。正式 pkg 已重建并核对包内 plist/标识/签名；系统级真实 PASS/FAIL 待用户执行 `sudo ./scripts/install-dev.sh` → 注销重登 → `--verify`；Phase 0 未通过。
+- 结论：**逻辑链路与 Rime 会话已具备可复现证据；K-001 正在检验最后一个未拆分差异（postinstall 的 TIS 抢跑）**：现代形态与形态降级后的正式 pkg 均 FAIL；历史数据中「被接受的格全部来自无 scripts 的变体 pkg、正式 pkg 的格全部被拒」，故已把 postinstall 中全部 TIS 注册/启用/选中及 cfprefsd/imklaunchagent 重启移除，只保留清理与日志（退出码恒 0）。PASS 才把 postinstall 记为根因；真实安装结果待用户执行 `sudo ./scripts/install-dev.sh` → 注销重登 → `--verify`；Phase 0 未通过。
 
 ## A. 实际完成情况
 
@@ -44,7 +44,7 @@
 | Rime 会话 | `nihao→你好`、`zhongguo→中国`，空格上屏 `你好` |
 | 性能 | 兜底会话 11 字符 P95 6.011ms；Rime 会话 P95 17.650ms；候选查询 P95 0.694ms |
 | 多应用兼容 | 未执行（BLOCKED，需用户启用） |
-| 系统识别检查（2026-11-25） | 第九轮单格（`com.durn.ime`，现代 `.zh`，清场彻底、无 `open`）仍 `exact-id=no`；TIS 中 bundle id 与 `.zh` 都不出现 → 现代形态不可交付，已转为传统单模式（`com.durn.ime`，连接名 `DurnIme_Connection`）；根因未定位 |
+| 系统识别检查（2026-11-25） | 正式 pkg + 传统单模式（`com.durn.ime`）仍 `NOT_FOUND`（登录晚于安装 55 秒）；历史汇总显示正式 pkg 的格全部被拒、无 scripts 变体的格可被接受 → 已移除 postinstall 的全部 TIS 操作，待复验判定 |
 | IMK 启动 | 可执行文件存活 3s，`controller=DurnInputController`，IMKServer 创建成功 |
 | 稳定性 | 重复提交/过期结果防护；导入/部署失败不触碰 active |
 | 安全 | 无网络/剪贴板/密钥；IPC 0600 + 同 uid；ad-hoc 签名 |
@@ -77,7 +77,7 @@
 
 | 验收项 | 状态 | 证据 / 缺口 |
 |---|---|---|
-| macOS 输入法正常安装、启用和切换 | ⚠️ | 传统单模式 pkg 已生成并核对；待用户「`sudo install-dev.sh` → 注销重登 → `--verify`」给出确定结论（K-001） |
+| macOS 输入法正常安装、启用和切换 | ⚠️ | 正式 pkg（传统单模式）仍 FAIL；已移除 postinstall 的全部 TIS 操作并重出 pkg，待用户「`sudo install-dev.sh` → 注销重登 → `--verify`」判定（K-001/§21） |
 | 中文全拼输入正常 | ✅（引擎层） | Rime 真实会话 `nihao→你好`；兜底 replay 通过；真实 IMK 待人工 |
 | 英文输入正常 | ✅ | replay `english_completion`、`mode_switch` |
 | 个人词库可管理 | ⚠️ | 数据层/召回通过；无 UI |
@@ -104,7 +104,7 @@
 | 产物 | 路径 | 事实 |
 |---|---|---|
 | App | `dist/Durn.app` | 2.0M（含 `Resources/Durn.png` 850KB），主二进制 1,188,064B，ad-hoc 签名，`codesign --verify --strict` 通过；plist 为传统单模式，`CFBundleIdentifier=com.durn.ime` |
-| PKG | `dist/Durn-0.1.0-unsigned.pkg` | 1,205,101B，SHA256 `9e6a8d0dc37034506963e15a4f78433e514608ad9a7c965e10fd78116984c102`；未签名；安装到 `/Library/Input Methods`，含 `postinstall`（无 `open`）与 `RequireLogout`；组件标识 `com.durn.ime.pkg` |
+| PKG | `dist/Durn-0.1.0-unsigned.pkg` | 1,205,008B，SHA256 `8773a6b6c752c824f95c37803883de01d871287ca967e15104208974150d0b79`；未签名；安装到 `/Library/Input Methods`，`postinstall` 仅清理与日志（无 TIS 调用、退出码恒 0），`RequireLogout`；组件标识 `com.durn.ime.pkg` |
 
 ## 下一项最有价值的任务
 

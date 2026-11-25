@@ -6,7 +6,7 @@
 
 ## P0 阻塞项
 
-### K-001 输入法未出现在系统输入法列表 → 已绕过（形态降级；根因未定位）
+### K-001 输入法未出现在系统输入法列表 → 未解决（正式 pkg 传统形态仍 FAIL；postinstall 假设待判定）
 
 - **现象**：用户在自有终端重跑 `build-app.sh` + `install-dev.sh`，输出 `TISRegisterInputSource status=0`、`installed`，
   但仍打印 `NOT_FOUND com.durn.inputmethod.zh`；重启后「系统设置 → 键盘 → 输入法」仍看不到「启椟 Durn」。
@@ -109,17 +109,22 @@
   - 登录 13:48:03 晚于安装 13:44:30，且 `PROD_INSTALL=0`（无 postinstall、无 `open`）；
   - → **现代 `ComponentInputModeDict` 形态在单一变量下仍不被接受**。按用户决定执行分支 B：
     交付形态降级为传统单模式（与 `DurnHim` 同构）。
-- **最终处理（2026-11-25，分支 B）**：**形态降级绕过，根因未定位**。
+- **正式 pkg 复验（2026-11-25 14:28，详见 `INSTALL_MECHANISM.md` §21）**：
+  - 传统单模式 `com.durn.ime` 经正式 pkg 安装，登录 14:29:46 晚于安装 14:28:51，
+    `--verify` 仍 `NOT_FOUND com.durn.ime`、`bundle=com.durn sources=0` → FAIL；
+  - 历史汇总出现干净分界：**被接受的格全部来自不带 scripts 的变体 pkg；来自带 postinstall 的正式 pkg 的格全部被拒绝**；
+  - 正式 pkg 的 postinstall 日志中 `source not found yet: …` 连续两次，说明在输入源尚不存在时就调用了 enable/select；
+  - → `postinstall` 从「已排除」改为**唯一未拆分的差异**，由 §21 的单一变量实验检验。
+- **当前处理（2026-11-25，§21 实验）**：**形态降级 + postinstall 去 TIS 化；根因待判定**。
   - `packaging/Info.plist` 删除 `ComponentInputModeDict`，`CFBundleIdentifier=com.durn.ime`，
     `InputMethodConnectionName=DurnIme_Connection`；ID 与模式标识合一；
   - `DurnInputController`、候选查询、Rime 适配、候选面板逻辑未改动；
-  - postinstall 移除已证伪的 `open` 段；正式 pkg 已重建并核对包内 plist、标识、签名；
-  - **已排除项（均有实测证据）**：签名/公证、架构、安装位置、权限、安装方式、连接名冲突、
-    标识重复、ID 污染（单因素）、`open`/postinstall 影响；
-  - **仍未定位**：为何传统形态对 `com.durn.inputmethod.him`/`.tmploc`/`.repoloc` 被接受，而 `com.durn.inputmethod`
-    与所有现代形态格不被接受；本机是否存在未知的 HIToolbox 过滤状态。
-  - **状态**：CLOSED（以形态降级交付；根因 OPEN，若后续换机/换系统版本仍复现需重开）。
-    正式安装 PASS/FAIL 仍待用户执行 `sudo install-dev.sh` → 注销重登 → `--verify` 后观测。
+  - postinstall 移除 `open` 段与全部 TIS 注册/启用/选中、cfprefsd/imklaunchagent 重启，只保留清理与日志，退出码恒 0；
+  - **仍未排除**：postinstall 的 TIS 抢跑是否造成持久状态（待 `--verify` PASS/FAIL）；
+  - **已排除项（仍有证据）**：签名/公证、架构、安装位置、权限、安装方式、连接名冲突、标识重复、ID 污染（单因素）、`open` 本身；
+  - **状态**：OPEN（等待用户执行 `sudo install-dev.sh` → 注销重登 → `--verify`；PASS 才把 postinstall 写成已证实根因）。
+    注：第 7 轮 `DurnCleanId`（无 scripts）仍 ABSENT，说明去 postinstall 不保证所有格通过，
+    因此本轮只检验「正式 pkg 的 postinstall 是否为拒绝的充分原因」。
 
 ### K-020 变体对照实验（第九轮：只装一格，现代形态 + 唯一连接名）
 
@@ -164,7 +169,10 @@
   `exact-id=no`；清场彻底、无 `open`、登录晚于安装 → 现代形态不是可交付形态。
 - **处理**：执行分支 B，交付降级为传统单模式（`com.durn.ime`，连接名 `DurnIme_Connection`）；
   正式 pkg 已重建并核对。
-- **状态**：CLOSED（实验结束；分支 B 的正式安装 PASS/FAIL 转为 K-001 的待观测项）。
+- **分支 B 复验（`INSTALL_MECHANISM.md` §21）**：传统形态经正式 pkg 安装仍 `NOT_FOUND com.durn.ime`；
+  历史汇总显示「被接受的格全部无 scripts、正式 pkg 的格全部被拒」→ postinstall 成为唯一未拆分差异，
+  由 §21 的「postinstall 去 TIS 化」单一变量实验检验。
+- **状态**：CLOSED（矩阵实验结束；后续判定见 K-001 与 §21）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 
