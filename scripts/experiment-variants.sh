@@ -11,7 +11,8 @@
 # 用法：
 #   ./scripts/experiment-variants.sh --prepare        # 普通用户运行，内部会提示 sudo
 #   # 注销并重新登录
-#   ./scripts/experiment-variants.sh --verify         # 不需要 sudo
+#   ./scripts/experiment-variants.sh --dry-run        # 干跑自测，不需要 sudo
+#   ./scripts/experiment-variants.sh --verify         # 重登后运行，不需要 sudo
 #   sudo ./scripts/experiment-variants.sh --cleanup   # 清理变体（保留 Durn.app）
 set -euo pipefail
 
@@ -193,10 +194,22 @@ TAIL
 
 # ---------------------------------------------------------------------------
 # 安装（root）
+# 安装完成后的收尾文案。变量名后面紧跟中文标点时必须用 ${VAR}，
+# 否则 bash 会把标点的首个字节当成变量名的一部分（实测 "$IMD：" 会报 IMD<乱码>: unbound variable）。
+announce_install() { # $1=安装目录
+  local target="$1" entry
+  log ""
+  log "安装完成，已装入 ${target}："
+  for entry in "${VARIANTS[@]}"; do log "  $(field "$entry" 1).app   $(field "$entry" 2)"; done
+  log ""
+  log "下一步（必须）：注销并重新登录，然后运行："
+  log "  cd ${ROOT_DIR} && ./scripts/experiment-variants.sh --verify"
+}
+
 # ---------------------------------------------------------------------------
 install_root() {
   [ "$(id -u)" -eq 0 ] || fail "--install-root 需要 root"
-  [ -f "$PKG" ] || fail "缺少 $PKG（先用普通用户跑 --prepare）"
+  [ -f "$PKG" ] || fail "缺少 ${PKG}（先用普通用户跑 --prepare）"
 
   local user uid entry name opened app
   user=$(console_user); uid=$(console_uid)
@@ -222,11 +235,7 @@ install_root() {
   date +%s > "$STAMP"; chmod 644 "$STAMP"
 
   log ""
-  log "安装完成，已装入 $IMD："
-  for entry in "${VARIANTS[@]}"; do log "  $(field "$entry" 1).app   $(field "$entry" 2)"; done
-  log ""
-  log "下一步（必须）：注销并重新登录，然后运行："
-  log "  cd $ROOT_DIR && ./scripts/experiment-variants.sh --verify"
+  announce_install "$IMD"
 }
 
 # ---------------------------------------------------------------------------
@@ -265,6 +274,34 @@ verify() {
   log "任一变体 FOUND 即表示该形态可被本机接受；全部 ABSENT 表示问题在安装/环境层。请把整段输出反馈。"
 }
 
+# 干跑自测：不需要 sudo、不写系统目录，只验证 pkg 可展开、payload 落位、
+# 签名/可执行文件匹配，以及安装收尾文案的变量全部可求值。
+dry_run() {
+  [ "$(id -u)" -ne 0 ] || fail "--dry-run 请以普通用户运行"
+  build_variants
+
+  local root="$WORK/dryrun" entry name app exe
+  rm -rf "$root"
+  mkdir -p "$root/Library/Input Methods"
+  pkgutil --expand-full "$PKG" "$root/unpacked" >/dev/null || fail "pkg 展开失败"
+
+  for entry in "${VARIANTS[@]}"; do
+    name=$(field "$entry" 1)
+    app="$root/Library/Input Methods/$name.app"
+    /usr/bin/ditto "$root/unpacked/$name.pkg/Payload/$name.app" "$app" \
+      || fail "payload 缺少 $name.app"
+    /usr/bin/codesign --verify --strict "$app" >/dev/null 2>&1 \
+      || fail "$name.app 签名校验失败"
+    exe=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
+    [ -x "$app/Contents/MacOS/${exe}" ] || fail "$name.app 可执行文件缺失"
+  done
+
+  announce_install "$root/Library/Input Methods"
+  log ""
+  log "dry-run ok：pkg 可展开、4 个 payload 落位正确、签名与可执行文件匹配、收尾文案无未定义变量"
+  log "（本次没有写入 /Library/Input Methods，也没有调用 installer/launchctl）"
+}
+
 cleanup() {
   local entry name app
   for entry in "${VARIANTS[@]}"; do
@@ -272,7 +309,7 @@ cleanup() {
     [ "$name" = "Durn" ] && continue
     app="$IMD/$name.app"
     [ -d "$app" ] || continue
-    [ "$(id -u)" -eq 0 ] || fail "cleanup 需要 sudo（删除 $app）"
+    [ "$(id -u)" -eq 0 ] || fail "cleanup 需要 sudo（删除 ${app}）"
     pkgutil --forget "$(field "$entry" 2).pkg" >/dev/null 2>&1 || true
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app" >/dev/null 2>&1 || true
     rm -rf "$app"
@@ -291,6 +328,7 @@ case "${1:-}" in
     ;;
   --install-root) install_root ;;
   --build-only) build_variants ;;
+  --dry-run) dry_run ;;
   --verify) verify ;;
   --cleanup) cleanup ;;
   *)

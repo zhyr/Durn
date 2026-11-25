@@ -77,10 +77,18 @@
 - **执行**：
   ```bash
   cd /Users/rye/work/durn
+  ./scripts/experiment-variants.sh --dry-run   # 干跑自测，不需要 sudo
   ./scripts/experiment-variants.sh --prepare   # 提示 sudo；结尾要求注销
   # 注销 → 重新登录
   ./scripts/experiment-variants.sh --verify
   ```
+- **2026-11-25 08:2x 脚本缺陷（已修复）**：首次 `--prepare` 在安装成功后打印收尾文案时崩溃
+  `line 225: IMD<乱码>: unbound variable`。根因：`log "安装完成，已装入 $IMD："` 的 `$IMD` 后面直接跟全角冒号，
+  bash 会把该标点的首个字节吃进变量名（实测 `set -u; X=abc; echo "$X："` → `X<乱码>: unbound variable`）。
+  修复：所有「变量紧邻非 ASCII 标点」处改为 `${VAR}`（`experiment-variants.sh` 的 `$IMD：`/`$PKG（`/`$app）`、
+  `install-dev.sh` 的 `$TARGET_APP（`/`$PKG。`）；并新增 `--dry-run`：
+  展开 pkg → 把 4 个 payload 铺到临时目录 → 校验签名与 `CFBundleExecutable` → 执行同一段收尾文案，
+  全程不需要 sudo。已通过 `bash -n` 与本机 `--dry-run` 实测。
 - **判定**：仅 `DurnTrusted` FOUND → launch-disabled；`DurnHim`/`HimBaseline` FOUND 而 `Durn` ABSENT → plist 形态；
   全部 FOUND → 上一轮安装时序问题；全部 ABSENT → 环境层。
 - **状态**：OPEN（等待用户重登后跑 `--verify` 的输出）。

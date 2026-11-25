@@ -50,7 +50,7 @@ console_user_home() {
 # ---------- 校验模式 ----------
 if [[ "${1:-}" == "--verify" ]]; then
   if [[ ! -d "$TARGET_APP" ]]; then
-    echo "FAIL: 未安装 $TARGET_APP（当前是用户级安装？本仓库已改为系统级 pkg 安装）" >&2
+    echo "FAIL: 未安装 ${TARGET_APP}（当前是用户级安装？本仓库已改为系统级 pkg 安装）" >&2
     exit 1
   fi
   sid="$(source_id "$TARGET_APP")"
@@ -99,7 +99,7 @@ EOF
 fi
 
 if [[ ! -f "$PKG" ]]; then
-  echo "错误：缺少 $PKG。请先以普通用户运行 ./scripts/build-pkg.sh。" >&2
+  echo "错误：缺少 ${PKG}。请先以普通用户运行 ./scripts/build-pkg.sh。" >&2
   exit 1
 fi
 
