@@ -1,17 +1,21 @@
 #!/bin/bash
-# 变体实验：一次安装、一次重登、一次验证，隔离「Durn 不出现」的候选原因。
+# 变体实验（第四轮）：一次重登分离三个变量 —— plist 形态、launch-disabled 标志、ID 历史残留。
 #
-# 四个变体（每个唯一 bundle id，同一次 pkg 安装到 /Library/Input Methods）：
-#   Durn         com.durn.inputmethod           Durn 二进制 + Durn plist（对照组，当前形态）
-#   DurnTrusted  com.durn.inputmethod.trusted   Durn 二进制 + Durn plist，安装后 open 过一次
-#                                               （验证 LaunchServices 的 launch-disabled 是否为原因）
-#   DurnHim      com.durn.inputmethod.him       Durn 二进制 + Hallelujah 式传统 plist（单模式 + 签名键 + 图标）
-#   HimBaseline  com.durn.baseline.him          最小 IMK 基线（本机 clang 编译）+ Hallelujah 式 plist
+# 第三轮的结论有混淆：Durn(0x86) vs DurnTrusted(0x06) 同时差了标志和 ID；
+# DurnHim(FOUND) vs Durn(ABSENT) 同时差了 plist 形态和 ID。本轮把 ID 全部换成
+# 互不为前缀的全新 ID，并把「正式 Durn」交给正式 pkg（postinstall 里以登录用户身份 open），
+# 于是每一格只差一个变量：
+#   （正式）Durn    com.durn.inputmethod     正式 pkg 安装；安装前清空该 ID 的 LS/HIToolbox 残留；
+#                                            postinstall 以登录用户 open 一次（清 launch-disabled）
+#   DurnProbeModern com.durn.probe.modern    现代 plist，全新 ID，不 open、不 flag
+#   DurnProbeLegacy com.durn.probe.legacy    传统单模式 plist（Hallelujah 式），其余同上
+#   DurnProbeBinary com.durn.probe.binary    最小 IMK 二进制（类名同为 DurnInputController），其余同 Legacy
+#   DurnProbeFlagged com.durn.probe.flagged  现代 plist，安装后 lsregister -f 人为造出 0x86
 #
 # 用法：
-#   ./scripts/experiment-variants.sh --prepare        # 普通用户运行，内部会提示 sudo
-#   # 注销并重新登录
 #   ./scripts/experiment-variants.sh --dry-run        # 干跑自测，不需要 sudo
+#   ./scripts/experiment-variants.sh --prepare        # 普通用户运行，内部会提示 sudo；结尾要求注销
+#   # 注销并重新登录
 #   ./scripts/experiment-variants.sh --verify         # 重登后运行，不需要 sudo
 #   sudo ./scripts/experiment-variants.sh --cleanup   # 清理变体（保留 Durn.app）
 set -euo pipefail
@@ -23,12 +27,27 @@ PKG="$WORK/Durn-variants.pkg"
 APP_SRC="$ROOT_DIR/dist/Durn.app"
 STAMP="$IMD/.durn-variants-stamp"
 
-# name | bundle-id | binary(durn|baseline) | plist(durn|legacy) | open-after-install(0|1)
+# 正式形态：由正式 pkg 安装，脚本只负责安装前清场与安装后取证
+PROD_NAME="Durn"
+PROD_ID="com.durn.inputmethod"
+PROD_APP="$IMD/Durn.app"
+VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/packaging/Info.plist")
+OFFICIAL_PKG="$ROOT_DIR/dist/Durn-$VERSION-unsigned.pkg"
+
+# 第四轮矩阵：每格只与相邻参照格差一个变量。
+# name | bundle-id | binary(durn|baseline) | plist(durn|legacy) | 安装后动作(open|flag|none)
 VARIANTS=(
-  "Durn|com.durn.inputmethod|durn|durn|0"
-  "DurnTrusted|com.durn.inputmethod.trusted|durn|durn|1"
-  "DurnHim|com.durn.inputmethod.him|durn|legacy|0"
-  "HimBaseline|com.durn.baseline.him|baseline|legacy|0"
+  "DurnProbeModern|com.durn.probe.modern|durn|durn|none"
+  "DurnProbeLegacy|com.durn.probe.legacy|durn|legacy|none"
+  "DurnProbeBinary|com.durn.probe.binary|baseline|legacy|none"
+  "DurnProbeFlagged|com.durn.probe.flagged|durn|durn|flag"
+)
+
+# 上一轮装过的变体，本轮安装前必须清掉（app + 回执 + LaunchServices 记录）
+STALE=(
+  "DurnTrusted|com.durn.inputmethod.trusted"
+  "DurnHim|com.durn.inputmethod.him"
+  "HimBaseline|com.durn.baseline.him"
 )
 
 log() { printf '%s\n' "$*"; }
@@ -43,12 +62,10 @@ write_control_plist() { # $1=path $2=name $3=bundle-id $4=source-plist
   local pb=/usr/libexec/PlistBuddy
   cp "$4" "$1"
   "$pb" -c "Set :CFBundleIdentifier $3" "$1"
-  if [ "$2" != "Durn" ]; then
-    "$pb" -c "Set :CFBundleExecutable $2" "$1"
-    "$pb" -c "Set :CFBundleName $2" "$1"
-    "$pb" -c "Set :CFBundleDisplayName $2" "$1"
-    "$pb" -c "Set :InputMethodConnectionName ${2}_Connection" "$1"
-  fi
+  "$pb" -c "Set :CFBundleExecutable $2" "$1"
+  "$pb" -c "Set :CFBundleName $2" "$1"
+  "$pb" -c "Set :CFBundleDisplayName $2" "$1"
+  "$pb" -c "Set :InputMethodConnectionName ${2}_Connection" "$1"
   if [ "$3" != "com.durn.inputmethod" ]; then
     # 模式键名必须跟着 bundle id 走（键里的点不能用 plutil 处理，PlistBuddy 用冒号分隔）
     "$pb" -c "Copy :ComponentInputModeDict:tsInputModeListKey:com.durn.inputmethod.zh \
@@ -93,27 +110,37 @@ PLIST
 # ---------------------------------------------------------------------------
 # 构建（当前用户身份，避免 root 拥有的 dist 文件）
 # ---------------------------------------------------------------------------
-build_variants() {
-  [ -d "$APP_SRC" ] || "$ROOT_DIR/scripts/build-app.sh" >/dev/null
-  [ -x "$APP_SRC/Contents/MacOS/Durn" ] || fail "missing $APP_SRC/Contents/MacOS/Durn"
-
+install_tools() {
   mkdir -p "$WORK/.tools"
   swiftc -O -o "$WORK/.tools/variant-probe" "$ROOT_DIR/scripts/variant-probe.swift" \
     || fail "swiftc failed for variant-probe"
   swiftc -O -o "$WORK/.tools/register-input-source" "$ROOT_DIR/scripts/register-input-source.swift" \
     || fail "swiftc failed for register-input-source"
+  # 基线二进制故意用 Durn 的控制器类名，这样 DurnProbeBinary 与 DurnProbeLegacy
+  # 只剩「实现与链接」这一个差异（Durn 链接 Carbon + Swift 运行时，基线只链接 Cocoa/IMK）。
   clang++ -fobjc-arc -O2 -framework Cocoa -framework InputMethodKit \
-    -o "$WORK/.tools/HimBaseline" "$ROOT_DIR/packaging/variants/him-baseline.mm" \
+    -DHIM_CONTROLLER_CLASS=DurnInputController \
+    -o "$WORK/.tools/him-baseline" "$ROOT_DIR/packaging/variants/him-baseline.mm" \
     || fail "clang++ failed for him-baseline"
+}
+
+build_variants() {
+  [ -d "$APP_SRC" ] || "$ROOT_DIR/scripts/build-app.sh" >/dev/null
+  [ -x "$APP_SRC/Contents/MacOS/Durn" ] || fail "missing $APP_SRC/Contents/MacOS/Durn"
+  install_tools
+
+  # 正式 pkg（含 postinstall）每次重打，确保 postinstall 的改动进入安装包
+  "$ROOT_DIR/scripts/build-pkg.sh" >/dev/null || fail "build-pkg.sh 失败"
+  [ -f "$OFFICIAL_PKG" ] || fail "缺少 ${OFFICIAL_PKG}"
 
   # 图标：sips 从仓库里的 png 生成 icns（本机无 Xcode 的 iconutil 时仍可用）
   local icon="$ROOT_DIR/docs/启椟Durn.png"
   [ -f "$icon" ] || fail "missing $icon"
 
-  rm -rf "$WORK/root" "$WORK/pkgs"
+  rm -rf "$WORK/root" "$WORK/pkgs" "$WORK"/stage-* "$WORK"/comp-*.plist "$WORK/dryrun"
   mkdir -p "$WORK/root" "$WORK/pkgs"
 
-  local entry name bid binary plist opened app
+  local entry name bid binary plist app
   for entry in "${VARIANTS[@]}"; do
     name=$(field "$entry" 1); bid=$(field "$entry" 2)
     binary=$(field "$entry" 3); plist=$(field "$entry" 4)
@@ -124,14 +151,12 @@ build_variants() {
     if [ "$binary" = "durn" ]; then
       cp "$APP_SRC/Contents/MacOS/Durn" "$app/Contents/MacOS/$name"
     else
-      cp "$WORK/.tools/HimBaseline" "$app/Contents/MacOS/$name"
+      cp "$WORK/.tools/him-baseline" "$app/Contents/MacOS/$name"
     fi
     if [ "$plist" = "durn" ]; then
       write_control_plist "$app/Contents/Info.plist" "$name" "$bid" "$ROOT_DIR/packaging/Info.plist"
     else
-      local controller="HimBaselineController"
-      [ "$binary" = "durn" ] && controller="DurnInputController"
-      write_legacy_plist "$app/Contents/Info.plist" "$name" "$bid" "$controller"
+      write_legacy_plist "$app/Contents/Info.plist" "$name" "$bid" "DurnInputController"
       cp "$icon" "$app/Contents/Resources/him.png"
     fi
 
@@ -192,6 +217,102 @@ TAIL
   log "pkg    $PKG"
 }
 
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+# 以登录用户身份执行（root 阶段用；LaunchServices / TIS 的用户域操作必须落在 Aqua 会话里）
+as_user() { # $1=uid $2=user $3...
+  /bin/launchctl asuser "$1" /usr/bin/sudo -u "$2" "${@:3}"
+}
+
+ls_flags() { # $1=lsregister dump 文件 $2=app 路径
+  awk -v app="$2" '
+    $1 == "path:" && index($0, app " (") > 0 { hit = 1; next }
+    hit && $1 == "bundle" && $2 == "flags:" { sub(/^bundle flags: +/, ""); print; exit }
+    hit && $1 == "path:" { exit }' "$1"
+}
+
+# 清空所有历史：上一轮变体、正式 Durn.app、LaunchServices 用户域记录、HIToolbox 里的
+# com.durn.* 残留条目。这是第四轮实验的前提——不能带着 0x86 记录或旧 ID 条目去测别的变量。
+purge_previous() { # $1=user $2=uid
+  local user="$1" uid="$2" entry name bid app dump
+
+  for entry in "${STALE[@]}"; do
+    name=$(field "$entry" 1); bid=$(field "$entry" 2); app="$IMD/$name.app"
+    /usr/sbin/pkgutil --forget "${bid}.pkg" >/dev/null 2>&1 || true
+    if [ -d "$app" ]; then rm -rf "$app"; log "removed  $app"; fi
+  done
+
+  # 正式 Durn 也一并卸掉：第四轮要验证的是「干净重装 + postinstall open」能否被接受
+  /usr/sbin/pkgutil --forget "com.durn.inputmethod.pkg" >/dev/null 2>&1 || true
+  if [ -d "$PROD_APP" ]; then rm -rf "$PROD_APP"; log "removed  $PROD_APP"; fi
+
+  purge_hitoolbox "$user" "$uid"
+
+  dump="$WORK/.ls-before.txt"
+  as_user "$uid" "$user" "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
+  awk '
+    $1 == "path:" {
+      line = $0; sub(/^path: +/, "", line); sub(/ \(0x[0-9a-fA-F]+\)$/, "", line)
+      if (line ~ /Durn|HimBaseline/) print line
+    }' "$dump" | sort -u | while IFS= read -r path; do
+      [ -n "$path" ] || continue
+      as_user "$uid" "$user" "$LSREGISTER" -u "$path" >/dev/null 2>&1 || true
+      log "ls -u    $path"
+    done
+
+  as_user "$uid" "$user" "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
+  local left
+  left=$(awk '
+    $1 == "path:" {
+      line = $0; sub(/^path: +/, "", line); sub(/ \(0x[0-9a-fA-F]+\)$/, "", line)
+      if (line ~ /Durn|HimBaseline/) print line
+    }' "$dump" | sort -u | wc -l | tr -d ' ')
+  log "purge    LaunchServices 里 Durn* 记录剩余：${left}（期望 0）"
+}
+
+# 从 com.apple.HIToolbox 的各个输入源数组里删掉引用 com.durn 的条目。
+# 这不是推断：HIToolbox 会把这些数组当「用户已启用/已选过」的权威记录，
+# 旧 ID 的残留条目会让同 ID 的新 bundle 沿用旧状态，所以实验前必须清干净。
+purge_hitoolbox() { # $1=user $2=uid
+  local user="$1" uid="$2" out backup removed
+  local target="/Users/$user/Library/Preferences/com.apple.HIToolbox.plist"
+  [ -f "$target" ] || {
+    log "purge    HIToolbox 偏好不存在，跳过"
+    return 0
+  }
+  backup="$WORK/hitoolbox-$user-$(date +%s).plist"
+  cp "$target" "$backup"
+  out=$(/usr/bin/python3 - "$target" <<'PY'
+import plistlib, sys
+path = sys.argv[1]
+with open(path, 'rb') as f:
+    data = plistlib.load(f)
+def hit(v):
+    if isinstance(v, str):
+        return 'com.durn' in v
+    if isinstance(v, dict):
+        return any(hit(x) for x in v.values())
+    if isinstance(v, list):
+        return any(hit(x) for x in v)
+    return False
+removed = 0
+for key, val in list(data.items()):
+    if isinstance(val, list):
+        kept = [x for x in val if not hit(x)]
+        removed += len(val) - len(kept)
+        data[key] = kept
+    elif hit(val):
+        del data[key]
+        removed += 1
+with open(path, 'wb') as f:
+    plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)
+print(removed)
+PY
+) || { log "purge    HIToolbox 清理失败（备份 ${backup}）"; return 0; }
+  as_user "$uid" "$user" /usr/bin/killall -HUP cfprefsd >/dev/null 2>&1 || true
+  log "purge    HIToolbox 里 com.durn.* 条目删除 ${out} 条（备份 ${backup}）"
+}
+
 # ---------------------------------------------------------------------------
 # 安装（root）
 # 安装完成后的收尾文案。变量名后面紧跟中文标点时必须用 ${VAR}，
@@ -200,6 +321,7 @@ announce_install() { # $1=安装目录
   local target="$1" entry
   log ""
   log "安装完成，已装入 ${target}："
+  log "  Durn.app                ${PROD_ID}（正式 pkg 安装，postinstall 负责 open 一次）"
   for entry in "${VARIANTS[@]}"; do log "  $(field "$entry" 1).app   $(field "$entry" 2)"; done
   log ""
   log "下一步（必须）：注销并重新登录，然后运行："
@@ -211,28 +333,48 @@ install_root() {
   [ "$(id -u)" -eq 0 ] || fail "--install-root 需要 root"
   [ -f "$PKG" ] || fail "缺少 ${PKG}（先用普通用户跑 --prepare）"
 
-  local user uid entry name opened app
+  local user uid entry name action app
   user=$(console_user); uid=$(console_uid)
   [ "$user" != "root" ] && [ "$user" != "loginwindow" ] || fail "当前没有可用的登录用户"
 
-  /usr/sbin/installer -pkg "$PKG" -target / >/dev/null || fail "installer 失败"
+  purge_previous "$user" "$uid"
+
+  /usr/sbin/installer -pkg "$PKG" -target / >/dev/null || fail "变体 pkg 安装失败"
 
   for entry in "${VARIANTS[@]}"; do
-    name=$(field "$entry" 1); opened=$(field "$entry" 5)
+    name=$(field "$entry" 1); action=$(field "$entry" 5)
     app="$IMD/$name.app"
-    /bin/launchctl asuser "$uid" /usr/bin/sudo -u "$user" \
-      "$WORK/.tools/register-input-source" register "$app" >/dev/null 2>&1 || true
-    if [ "$opened" = "1" ]; then
-      # 已验证：成功 open 一次会让 LaunchServices 清掉 launch-disabled
-      /bin/launchctl asuser "$uid" /usr/bin/sudo -u "$user" /usr/bin/open -g "$app" >/dev/null 2>&1 || true
-      sleep 2
-      /usr/bin/killall "$name" >/dev/null 2>&1 || true
-    fi
+    as_user "$uid" "$user" "$WORK/.tools/register-input-source" register "$app" >/dev/null 2>&1 || true
+    case "$action" in
+      flag)
+        # 人为给一个全新 bundle id 造出 launch-disabled，用来单独检验该标志是否致命
+        as_user "$uid" "$user" "$LSREGISTER" -f "$app" >/dev/null 2>&1 || true
+        log "flagged  ${app}（lsregister -f）"
+        ;;
+    esac
   done
+
+  # 正式 Durn 最后装：它的 postinstall 会以登录用户身份 register + open 一次 + enable/select，
+  # 这一段是本轮要验证的「正式安装形态」。postinstall 的 stdout 落在 /var/log/install.log。
+  log ""
+  log "安装正式 pkg：${OFFICIAL_PKG}"
+  /usr/sbin/installer -pkg "$OFFICIAL_PKG" -target / >/dev/null || fail "正式 pkg 安装失败"
+  log "postinstall 取证（/var/log/install.log）："
+  /usr/bin/grep -a 'postinstall:' /var/log/install.log | tail -4 | sed 's/^/  /' || true
 
   /usr/bin/killall -HUP cfprefsd >/dev/null 2>&1 || true
   /usr/bin/killall imklaunchagent >/dev/null 2>&1 || true
   date +%s > "$STAMP"; chmod 644 "$STAMP"
+
+  local dump="$WORK/.ls-after.txt"
+  as_user "$uid" "$user" "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
+  log ""
+  log "安装后（用户域）LaunchServices 状态："
+  printf '  %-20s %s\n' "$PROD_NAME" "$(ls_flags "$dump" "$PROD_APP")"
+  for entry in "${VARIANTS[@]}"; do
+    name=$(field "$entry" 1)
+    printf '  %-20s %s\n' "$name" "$(ls_flags "$dump" "$IMD/$name.app")"
+  done
 
   log ""
   announce_install "$IMD"
@@ -245,7 +387,7 @@ verify() {
   local probe="$WORK/.tools/variant-probe"
   [ -x "$probe" ] || fail "缺少探针，请先跑 --prepare"
 
-  local ids=() entry
+  local ids=("$PROD_ID") entry
   for entry in "${VARIANTS[@]}"; do ids+=("$(field "$entry" 2)"); done
 
   local boot stamp
@@ -258,20 +400,27 @@ verify() {
   log ""
 
   local dump="/tmp/durn-lsdump-$$.txt"
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -dump > "$dump" 2>/dev/null || true
+  "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
   log "launchservices flags:"
+  local flags
+  printf '  %-20s %s\n' "$PROD_NAME" "$(ls_flags "$dump" "$PROD_APP")"
   for entry in "${VARIANTS[@]}"; do
-    local name app flags
+    local name app
     name=$(field "$entry" 1); app="$IMD/$name.app"
-    flags=$(awk -v app="$app" '
-      $1 == "path:" && index($0, app " (") > 0 { hit = 1; next }
-      hit && $1 == "bundle" && $2 == "flags:" { sub(/^bundle flags: +/, ""); print; exit }
-      hit && $1 == "path:" { exit }' "$dump")
-    printf '  %-14s %s\n' "$name" "${flags:-<no record>}"
+    flags=$(ls_flags "$dump" "$app")
+    printf '  %-20s %s\n' "$name" "${flags:-<no record>}"
   done
   rm -f "$dump"
   log ""
-  log "任一变体 FOUND 即表示该形态可被本机接受；全部 ABSENT 表示问题在安装/环境层。请把整段输出反馈。"
+  log "判定（只有 exact-id=yes 才算被系统接受；bundle-hits 只表示挂了来源，不算命中）："
+  log "  Durn FOUND                                   → 清空历史 + postinstall open 足够，K-001 可关"
+  log "  Modern FOUND / Flagged ABSENT                → launch-disabled 是判别条件（0x86 致命）"
+  log "  Modern FOUND / Flagged FOUND                 → 0x86 被接受，标志与现象无关"
+  log "  Modern ABSENT / Legacy FOUND                 → 现代 ComponentInputModeDict 在本机不被接受"
+  log "  Legacy FOUND / Binary ABSENT                 → 与 plist 无关；差异在二进制实现/链接（Carbon、Swift 运行时）"
+  log "  Durn ABSENT 而 Modern FOUND                  → com.durn.inputmethod 这个 ID 本身的残留仍未被清干净"
+  log "  全部 ABSENT                                  → 环境层（本机不接受任何新 ID），转查 Squirrel 的安装历史差异"
+  log "请把整段输出反馈。"
 }
 
 # 干跑自测：不需要 sudo、不写系统目录，只验证 pkg 可展开、payload 落位、
@@ -296,22 +445,34 @@ dry_run() {
     [ -x "$app/Contents/MacOS/${exe}" ] || fail "$name.app 可执行文件缺失"
   done
 
+  # 正式 pkg 里必须有 Durn.app 与 postinstall（本轮的关键改动就在 postinstall 的 open 上）
+  pkgutil --expand-full "$OFFICIAL_PKG" "$root/official" >/dev/null || fail "正式 pkg 展开失败"
+  local oapp="$root/official/Durn-component.pkg/Payload/Durn.app"
+  [ -d "$oapp" ] || fail "正式 pkg 缺少 Durn.app"
+  /usr/bin/codesign --verify --strict "$oapp" >/dev/null 2>&1 || fail "正式 pkg 内 Durn.app 签名校验失败"
+  local oscript
+  oscript=$(find "$root/official" -name postinstall -type f | head -1)
+  [ -n "$oscript" ] || fail "正式 pkg 缺少 postinstall"
+  /usr/bin/grep -q 'launchctl asuser' "$oscript" || fail "postinstall 未以登录用户身份执行（缺 launchctl asuser）"
+  /usr/bin/grep -q 'open -g' "$oscript" || fail "postinstall 未包含 open 一次"
+
   announce_install "$root/Library/Input Methods"
   log ""
-  log "dry-run ok：pkg 可展开、4 个 payload 落位正确、签名与可执行文件匹配、收尾文案无未定义变量"
+  log "dry-run ok：两个 pkg 可展开、${#VARIANTS[@]} 个变体 payload 落位正确、签名与可执行文件匹配、"
+  log "           正式 pkg 含 Durn.app + postinstall（asuser + open），收尾文案无未定义变量"
   log "（本次没有写入 /Library/Input Methods，也没有调用 installer/launchctl）"
 }
 
 cleanup() {
   local entry name app
-  for entry in "${VARIANTS[@]}"; do
+  for entry in "${VARIANTS[@]}" "${STALE[@]}"; do
     name=$(field "$entry" 1)
     [ "$name" = "Durn" ] && continue
     app="$IMD/$name.app"
     [ -d "$app" ] || continue
     [ "$(id -u)" -eq 0 ] || fail "cleanup 需要 sudo（删除 ${app}）"
     pkgutil --forget "$(field "$entry" 2).pkg" >/dev/null 2>&1 || true
-    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app" >/dev/null 2>&1 || true
+    "$LSREGISTER" -u "$app" >/dev/null 2>&1 || true
     rm -rf "$app"
     log "removed $app"
   done
@@ -332,7 +493,7 @@ case "${1:-}" in
   --verify) verify ;;
   --cleanup) cleanup ;;
   *)
-    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

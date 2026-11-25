@@ -318,6 +318,9 @@ HallelujahIM 的构建链要求：`xcodebuild -workspace hallelujah.xcworkspace`
 
 ### 12.6 一次重登验四组：变体矩阵
 
+> **本节已被 §13 取代**：这一轮的四格矩阵存在变量混淆（每格同时差两个变量），
+> 结果见 §13，第四轮设计见 §13.5。
+
 `scripts/experiment-variants.sh --prepare` 用**同一个 pkg** 装四个唯一 ID 的 app，
 每个都声明 `BundleIsRelocatable=false`，避免上一轮的重定位问题：
 
@@ -363,3 +366,157 @@ sudo ./scripts/experiment-variants.sh --cleanup
   （若 DurnHim/HimBaseline FOUND 而 Durn ABSENT 则成立）。
 - **I8**：Squirrel 之所以 0x04 不带 launch-disabled，是因为它被真实启动过多次（标志被清除），
   而不是它的签名更完整（12.2 已证明其签名更差）。
+
+---
+
+## 13. 第三轮实测结果（用户执行，2026-11-25 08:55）与第四轮实验设计
+
+### 13.1 原始输出（事实，用户回传，未改写）
+
+```
+boot=2026-11-25 08:55:36  install=2026-11-25 08:55:02
+probe      includeAllInstalled=false count=10 | true count=262
+selfcheck  Squirrel=present WeType=present ok=true
+durn-family com.durn.inputmethod.trusted bundle=com.durn.inputmethod.trusted
+durn-family com.durn.inputmethod.him bundle=com.durn.inputmethod.him
+durn-family com.durn.inputmethod.trusted.zh bundle=com.durn.inputmethod.trusted
+variant    com.durn.inputmethod FOUND id=com.durn.inputmethod.trusted enabled=false selectable=false
+variant    com.durn.inputmethod FOUND id=com.durn.inputmethod.him enabled=false selectable=true
+variant    com.durn.inputmethod FOUND id=com.durn.inputmethod.trusted.zh enabled=true selectable=true
+variant    com.durn.inputmethod.trusted FOUND id=com.durn.inputmethod.trusted enabled=false selectable=false
+variant    com.durn.inputmethod.trusted FOUND id=com.durn.inputmethod.trusted.zh enabled=true selectable=true
+variant    com.durn.inputmethod.him FOUND id=com.durn.inputmethod.him enabled=false selectable=true
+variant    com.durn.baseline.him ABSENT
+
+launchservices flags:
+  Durn           has-display-name  ui-element  launch-disabled (0000000000000086)
+  DurnTrusted    has-display-name  ui-element (0000000000000006)
+  DurnHim        <no record>
+  HimBaseline    <no record>
+```
+
+登录时刻（08:55:36）晚于安装（08:55:02）34 秒，**排除**了「扫描时 bundle 尚未装好」。
+
+### 13.2 探针的前缀误匹配（我们的 bug，已修复）
+
+上一版 `variant-probe.swift` 用 `sid.hasPrefix(target + ".")` 作为命中条件，
+于是 `com.durn.inputmethod` 命中了 `com.durn.inputmethod.trusted`。13.1 里三行
+`variant com.durn.inputmethod FOUND` 全部是**假阳性**，不能作为结论。
+
+修复后探针逐条输出：
+
+```
+variant <target> exact-id=<yes|no> bundle-hits=<n> ids=<a,b|-> enabled-any=<yes|no>
+```
+
+- `exact-id` 只在 **source id 与 target 完全相等** 时为 yes（这是唯一的接受判据）；
+- `bundle-hits` 是 bundle id 或 source id 精确等于 target 的源数量（不再前缀匹配）；
+- `ids` 列出这些源的真实 source id，用来暴露「挂在这个 ID 上」的到底是谁。
+
+### 13.3 去掉假阳性后的真实事实
+
+| 变体 | plist 形态 | 用户域 LS | 是否被接受 | 实际 source |
+|---|---|---|---|---|
+| Durn (`com.durn.inputmethod`) | 现代 `ComponentInputModeDict` | `0x86`（launch-disabled） | **否** | 无 |
+| DurnTrusted (`.trusted`) | 现代 | `0x06` | **是** | `...trusted`（selectable=false）+ `...trusted.zh`（enabled=true, selectable=true） |
+| DurnHim (`.him`) | 传统单模式 | **无记录** | **是** | `...him`（ID == bundle id，selectable=true, enabled=false） |
+| HimBaseline (`com.durn.baseline.him`) | 传统单模式 | **无记录** | **否** | 无 |
+
+直接可读出的两点（事实，不是推断）：
+
+1. **LaunchServices 无记录不等于被拒**：DurnHim 完全没有 LS 记录，仍以单个 source 出现且 selectable。
+   所以「必须先有 LS 记录」不成立。
+2. **`0x86` 与拒绝共现**，但这只是共现：Durn 与 DurnTrusted 同 plist、同二进制，
+   差的却是 **标志 + ID 历史** 两项，不能据此判定因果。
+
+### 13.4 HimBaseline 与 DurnHim 的逐项对照（已核对 pkg payload，事实）
+
+| 项目 | DurnHim | HimBaseline | 是否相同 |
+|---|---|---|---|
+| bundle 布局 | `Contents/_CodeSignature/CodeResources`、`Contents/MacOS/<exe>`、`Contents/Resources/him.png`、`Contents/Info.plist` | 完全相同 | **相同** |
+| Info.plist 键集 | 20 键 | 20 键 | **相同** |
+| 键值差异 | — | `CFBundleExecutable`、`CFBundleIdentifier`、`CFBundleName`、`InputMethodConnectionName`、`InputMethodServerControllerClass` | 仅身份字符串 |
+| 签名 | ad-hoc，`flags=0x2(adhoc)`，无 TeamID | 同 | **相同** |
+| 链接 IMK | `InputMethodKit 506` | `InputMethodKit 506` | **相同** |
+| `LC_BUILD_VERSION` | platform 1, minos 12.0, sdk 13.1 | 同 | **相同** |
+| 导出控制器类 | `_OBJC_CLASS_$_DurnInputController` | `_OBJC_CLASS_$_HimBaselineController` | 都有，仅类名不同 |
+| 实现 | Swift，1,188,000 B | ObjC，70,048 B | **不同** |
+| 链接库 | 含 `Carbon`、AppKit、Swift 运行时 | 仅 Cocoa / IMK / Foundation / AppKit | **不同**（Carbon 有无） |
+
+**结论（事实）**：plist 键集、bundle 结构、签名方式、IMK 版本、最低系统版本都一致，
+所以 HimBaseline 被拒的原因**只能**落在下面两组之一：
+
+- **(a) 二进制实现与链接方式**（ObjC 最小实现 / 是否链接 Carbon / 是否 Swift 运行时）；
+- **(b) 三个身份字符串**（bundle id、连接名、控制器类名）。
+
+**这两组尚未区分**——这是本轮不做结论的原因，也是第四轮 `DurnProbeBinary` 存在的原因。
+
+### 13.5 第四轮矩阵：让每一格只差一个变量
+
+关键设计：
+
+1. **所有 ID 互不为前缀**（`com.durn.probe.modern|legacy|binary|flagged`），
+   消除与 13.2 同源的误匹配风险，也不让任何一个 ID 成为另一个的前缀。
+2. **正式 Durn 由正式 pkg 安装**，postinstall 以登录用户（`launchctl asuser`）`open` 一次，
+   这一格同时回答任务 4（`0x86` 能否被消除）。
+3. **`DurnProbeBinary` 用 `-DHIM_CONTROLLER_CLASS=DurnInputController` 编译**，
+   于是它与 `DurnProbeLegacy` 的 plist 键集、控制器类名、IMK 版本完全一致，
+   只剩「实现/链接」差异 → 直接回答任务 3。
+4. **安装前彻底清场**：删 4 个旧变体 + 正式 Durn.app、`pkgutil --forget`、
+   以登录用户 `lsregister -u` 掉所有路径含 `Durn|HimBaseline` 的记录、
+   再从 `~/Library/Preferences/com.apple.HIToolbox.plist` 的各输入源数组里删掉所有含 `com.durn` 的条目
+   （删前备份到 `dist/variants/hitoolbox-<user>-<epoch>.plist`，并打印删除条数与 LS 剩余数）。
+
+| 格 | bundle id | 二进制 | plist | 安装后动作 | 与谁只差一个变量 |
+|---|---|---|---|---|---|
+| Durn（正式 pkg） | `com.durn.inputmethod` | Durn（Swift） | 现代 | postinstall `open` 一次 | 与 Modern 差「ID 历史 + open」 |
+| DurnProbeModern | `com.durn.probe.modern` | Durn | 现代 | 无 | 与 Legacy 差 plist 形态 |
+| DurnProbeLegacy | `com.durn.probe.legacy` | Durn | 传统 | 无 | 与 Binary 差二进制实现 |
+| DurnProbeBinary | `com.durn.probe.binary` | 最小 IMK（ObjC，类名同 Durn） | 传统 | 无 | 与 Legacy 差实现/链接 |
+| DurnProbeFlagged | `com.durn.probe.flagged` | Durn | 现代 | `lsregister -f`（人为造 0x86） | 与 Modern 差 launch-disabled |
+
+### 13.6 判定标准（`--verify` 会原样打印）
+
+判据只有一个：`exact-id=yes` 才算被系统接受；`bundle-hits>0` 不算。
+
+- `Durn` exact-id=yes → 清空历史 + postinstall open 足够，**K-001 可关闭**；
+- `Modern` yes / `Flagged` no → **launch-disabled 是判别条件**（0x86 致命）；
+- `Modern` yes / `Flagged` yes → 0x86 被接受，标志与现象无关；
+- `Modern` no / `Legacy` yes → **现代 `ComponentInputModeDict` 在本机不被接受**；
+- `Legacy` yes / `Binary` no → 与 plist 无关，差异在**二进制实现/链接**（任务 3 的答案）；
+- `Durn` no 而 `Modern` yes → `com.durn.inputmethod` 这个 **ID 本身**的残留没清干净（下一步查 TIS/HIToolbox 缓存，不再动 plist）；
+- 全部 no → 环境层，本机不接受任何新 ID，转去比较 Squirrel 的安装历史。
+
+### 13.7 局限（明说，不掩盖）
+
+- **bundle ID 无法在两个并存变体间保持不变**。若出现 `Legacy` yes / `Binary` no，
+  剩余差异就是「ID 字符串 + 连接名」与「二进制」两类；要彻底定死需第二轮把**同一个 ID**
+  换成基线二进制（代价是再一次重登）。本轮先用单变量近似把它压到最小。
+- HIToolbox 清场按「值里包含 `com.durn`」过滤，若有用户手工添加的同类条目会被一并删除；
+  已有备份，且这是实验机。
+- 探针只能证明「本次登录快照里没有」，不能证明「以后永远不会有」。
+
+### 13.8 推断（标注为推断，未证实）
+
+- **I9**：`0x86`（launch-disabled）会让 HIToolbox 跳过该 bundle —— 只有共现证据，
+  第四轮 `DurnProbeFlagged` vs `DurnProbeModern` 才是直接检验。
+- **I10**（事实，非推断）：LaunchServices 记录不是被接受的必要条件（DurnHim 无记录仍被接受）。
+- **I11**：`com.durn.inputmethod` 上的 `0x86` 很可能是我们 08:01 手工 `lsregister -f` 造成的
+  （记录的 reg date 晚于安装 07:48 十三分钟），即**调试步骤本身污染了被测对象**。
+  第四轮先清空再装，这个混杂不再存在。
+- **I12**：HimBaseline 的失败最可能来自二进制实现/链接（Carbon/Swift 运行时/IMK 对最小 ObjC
+  实现的额外要求），其次是连接名；`DurnProbeBinary` 用来分离前者。
+
+### 13.9 用户操作（一次重登内完成）
+
+```bash
+cd /Users/rye/work/durn
+./scripts/experiment-variants.sh --dry-run   # 已由代理跑通，可跳过
+./scripts/experiment-variants.sh --prepare   # 提示 sudo；会先清空历史再装 4 个变体 + 正式 Durn
+# Apple 菜单 → 注销，然后重新登录
+./scripts/experiment-variants.sh --verify
+```
+
+`--prepare` 会打印两段关键证据：`purge LaunchServices 里 Durn* 记录剩余：N（期望 0）`、
+`purge HIToolbox 里 com.durn.* 条目删除 N 条`，以及正式 pkg 的
+`postinstall: ls flags before open = ...` / `after open = ...`。

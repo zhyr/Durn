@@ -29,6 +29,24 @@ run_as_user() {
 
 run_as_user "$BIN" --register-input-source || true
 sleep 1
+
+# 让 LaunchServices 对 bundle 做一次真实启动：
+# 本机实测，注册记录带 launch-disabled 时 HIToolbox 会跳过该输入法，而成功 open 一次可清掉该标志。
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+ls_flags() {
+    run_as_user "$LSREGISTER" -dump 2>/dev/null | awk -v app="$APP" '
+        $1 == "path:" && index($0, app " (") > 0 { hit = 1; next }
+        hit && $1 == "bundle" && $2 == "flags:" { sub(/^bundle flags: +/, ""); print; exit }
+        hit && $1 == "path:" { exit }'
+}
+before=$(ls_flags)
+echo "postinstall: ls flags before open = ${before:-<no record>}"
+run_as_user /usr/bin/open -g "$APP" >/dev/null 2>&1 || true
+sleep 2
+run_as_user /usr/bin/killall Durn >/dev/null 2>&1 || true
+after=$(ls_flags)
+echo "postinstall: ls flags after open = ${after:-<no record>}"
+
 run_as_user "$BIN" --enable-input-source || true
 run_as_user "$BIN" --select-input-source || true
 

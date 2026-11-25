@@ -2,9 +2,13 @@
 // 用法：variant-probe <bundle-id> [<bundle-id> ...]
 // 输出为稳定格式，便于脚本 grep：
 //   probe      includeAllInstalled=false count=<n> | true count=<m>
-//   selfcheck  Squirrel=<present|absent> WeType=<present|absent>
-//   variant    <bundle-id> FOUND id=<source-id> enabled=<b> selectable=<b> | ABSENT
-//   durn-family <source-id> bundle=<bundle-id>      （所有 ID 含 durn 的源，便于发现意外 ID）
+//   selfcheck  Squirrel=<present|absent> WeType=<present|absent> ok=<bool>
+//   source     id=<source-id> bundle=<bundle-id> enabled=<b> selectable=<b>    （ID 或 bundle 含 durn 的源）
+//   variant    <target> exact-id=<yes|no> bundle-hits=<n> ids=<a,b|-> enabled-any=<yes|no>
+//
+// 匹配规则刻意收紧为「精确相等」：source id == target 或 bundle id == target。
+// 之前用 sid.hasPrefix(target + ".") 会把 com.durn.inputmethod.trusted 误判成
+// com.durn.inputmethod 命中，必须避免这种假阳性。
 import Foundation
 import Carbon
 
@@ -43,24 +47,19 @@ for source in all {
     let sourceID = str(source, kTISPropertyInputSourceID)
     let bundleID = str(source, kTISPropertyBundleID)
     if sourceID.lowercased().contains("durn") || bundleID.lowercased().contains("durn") {
-        print("durn-family \(sourceID) bundle=\(bundleID)")
+        print("source     id=\(sourceID) bundle=\(bundleID)"
+            + " enabled=\(flag(source, kTISPropertyInputSourceIsEnabled))"
+            + " selectable=\(flag(source, kTISPropertyInputSourceIsSelectCapable))")
     }
 }
 
 for target in targets {
-    // 现代形态（ComponentInputModeDict）的 source id 是 "<bundle-id>.<mode>"；
-    // 传统形态（Hallelujah 式）的 source id 就是 bundle id 本身。
-    let matched = all.filter {
-        let sid = str($0, kTISPropertyInputSourceID)
-        let bid = str($0, kTISPropertyBundleID)
-        return bid == target || sid == target || sid.hasPrefix(target + ".")
+    let exact = all.contains { str($0, kTISPropertyInputSourceID) == target }
+    let hits = all.filter {
+        str($0, kTISPropertyBundleID) == target || str($0, kTISPropertyInputSourceID) == target
     }
-    if matched.isEmpty {
-        print("variant    \(target) ABSENT")
-    } else {
-        for source in matched {
-            let sid = str(source, kTISPropertyInputSourceID)
-            print("variant    \(target) FOUND id=\(sid) enabled=\(flag(source, kTISPropertyInputSourceIsEnabled)) selectable=\(flag(source, kTISPropertyInputSourceIsSelectCapable))")
-        }
-    }
+    let ids = hits.map { str($0, kTISPropertyInputSourceID) }.sorted()
+    let anyEnabled = hits.contains { flag($0, kTISPropertyInputSourceIsEnabled) }
+    print("variant    \(target) exact-id=\(exact ? "yes" : "no") bundle-hits=\(hits.count)"
+        + " ids=\(ids.isEmpty ? "-" : ids.joined(separator: ",")) enabled-any=\(anyEnabled ? "yes" : "no")")
 }

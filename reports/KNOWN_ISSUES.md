@@ -62,36 +62,45 @@
   它同时回答「launch-disabled 是否是原因」「plist 形态是否是原因」「本机是否接受 ad-hoc 新装输入法」。
 - **状态**：OPEN（真实缺失已由用户目视确认；等待 K-020 的变体实验结果给出可归因结论；不伪造为通过）。
 
-### K-020 四变体对照实验（待用户执行：一次 prepare + 一次重登 + 一次 verify）
+### K-020 单变量变体对照实验（第四轮，待用户执行：一次 prepare + 一次重登 + 一次 verify）
 
-- **目的**：不再单点猜 plist 键，用一次重登同时验证四个互斥假设（见 `INSTALL_MECHANISM.md` §12.6）。
-- **实现**：`scripts/experiment-variants.sh`（`--prepare` / `--verify` / `--cleanup`）、
-  `scripts/variant-probe.swift`（带 Squirrel/WeType 对照自检的 TIS 探针）、
-  `packaging/variants/him-baseline.mm`（本机 clang 编译的最小 IMK 基线）。
-- **四个变体**：`Durn`（对照组，plist 与线上逐键一致）、`DurnTrusted`（安装后 `open` 一次，清除 launch-disabled）、
-  `DurnHim`（Durn 二进制 + Hallelujah 式传统单模式 plist）、`HimBaseline`（最小 IMK + 传统 plist）。
-- **已在沙箱内验证**：四个 app 全部 `plutil -lint` 通过、`codesign --verify --strict` 通过、
-  `CFBundleExecutable` 与可执行文件一一对应；产物 pkg 展开后 4 个 component 的 `PackageInfo` 均为
-  `relocatable="false"` + `<relocate/>`；基线二进制能启动并打印 IMKServer 连接名；
-  探针在本机输出 `includeAllInstalled=false 10 | true 259`、Squirrel/WeType 自检 `ok=true`。
+- **目的**：第三轮的四格矩阵每格同时差两个变量（Durn 0x86 vs DurnTrusted 0x06 同时差了标志与 ID；
+  DurnHim FOUND vs Durn ABSENT 同时差了 plist 形态与 ID），无法归因。本轮把 ID 全换成互不为前缀的新 ID，
+  让每一格只差一个变量；正式 Durn 改由正式 pkg 安装，postinstall 中以登录用户 `open` 一次。
+- **第三轮结果（事实，详见 `INSTALL_MECHANISM.md` §13.3）**：DurnTrusted `0x06` **被接受**；
+  DurnHim **无 LS 记录也被接受**（单个 source，ID == bundle id，selectable）；Durn `0x86` 被拒；HimBaseline 被拒。
+  → 「必须有 LS 记录」不成立；`0x86` 与拒绝只是共现。
+- **第三轮的探针 bug（已修复）**：旧探针用前缀匹配，`com.durn.inputmethod` 命中了 `.trusted`，
+  三行 FOUND 都是假阳性。新探针只认 `exact-id=yes`，并额外打印 `bundle-hits` 与真实 `ids`。
+- **HimBaseline vs DurnHim 对照（已核对 payload）**：bundle 布局、Info.plist 键集、签名方式、
+  IMK 版本（506）、`LC_BUILD_VERSION` 全部相同；仅身份字符串、实现（Swift vs ObjC）与链接（Carbon 有无）不同。
+  → 被拒原因只能落在「二进制实现/链接」或「三个身份字符串」之一，尚未区分。
+- **本轮矩阵（`scripts/experiment-variants.sh`）**：
+  | 格 | ID | 二进制 | plist | 安装后动作 |
+  |---|---|---|---|---|
+  | Durn（正式 pkg） | `com.durn.inputmethod` | Durn | 现代 | postinstall `open` 一次 |
+  | DurnProbeModern | `com.durn.probe.modern` | Durn | 现代 | 无 |
+  | DurnProbeLegacy | `com.durn.probe.legacy` | Durn | 传统 | 无 |
+  | DurnProbeBinary | `com.durn.probe.binary` | 最小 IMK（类名 `DurnInputController`） | 传统 | 无 |
+  | DurnProbeFlagged | `com.durn.probe.flagged` | Durn | 现代 | `lsregister -f` 造 0x86 |
+- **彻底清场**：删 4 个旧变体与正式 `Durn.app`、`pkgutil --forget`、以登录用户 `lsregister -u`
+  掉所有含 `Durn|HimBaseline` 的 LS 记录、从 `com.apple.HIToolbox.plist` 各输入源数组删掉所有
+  `com.durn` 条目（先备份，并打印删除条数与 LS 剩余数）。
+- **已在沙箱内验证**：`bash -n` 通过；`--dry-run` 通过（4 个变体 payload 落位、签名校验、
+  正式 pkg 含 `Durn.app` 与带 `launchctl asuser` + `open -g` 的 postinstall、收尾文案无未定义变量）。
 - **执行**：
   ```bash
   cd /Users/rye/work/durn
-  ./scripts/experiment-variants.sh --dry-run   # 干跑自测，不需要 sudo
-  ./scripts/experiment-variants.sh --prepare   # 提示 sudo；结尾要求注销
+  ./scripts/experiment-variants.sh --prepare   # 提示 sudo；先清场，再装变体与正式 pkg
   # 注销 → 重新登录
   ./scripts/experiment-variants.sh --verify
   ```
-- **2026-11-25 08:2x 脚本缺陷（已修复）**：首次 `--prepare` 在安装成功后打印收尾文案时崩溃
-  `line 225: IMD<乱码>: unbound variable`。根因：`log "安装完成，已装入 $IMD："` 的 `$IMD` 后面直接跟全角冒号，
-  bash 会把该标点的首个字节吃进变量名（实测 `set -u; X=abc; echo "$X："` → `X<乱码>: unbound variable`）。
-  修复：所有「变量紧邻非 ASCII 标点」处改为 `${VAR}`（`experiment-variants.sh` 的 `$IMD：`/`$PKG（`/`$app）`、
-  `install-dev.sh` 的 `$TARGET_APP（`/`$PKG。`）；并新增 `--dry-run`：
-  展开 pkg → 把 4 个 payload 铺到临时目录 → 校验签名与 `CFBundleExecutable` → 执行同一段收尾文案，
-  全程不需要 sudo。已通过 `bash -n` 与本机 `--dry-run` 实测。
-- **判定**：仅 `DurnTrusted` FOUND → launch-disabled；`DurnHim`/`HimBaseline` FOUND 而 `Durn` ABSENT → plist 形态；
-  全部 FOUND → 上一轮安装时序问题；全部 ABSENT → 环境层。
-- **状态**：OPEN（等待用户重登后跑 `--verify` 的输出）。
+- **判定（只认 `exact-id=yes`）**：`Durn` yes → K-001 关闭；`Modern` yes/`Flagged` no → launch-disabled 致命；
+  `Modern` no/`Legacy` yes → 现代 plist 不被接受；`Legacy` yes/`Binary` no → 差异在二进制实现/链接；
+  `Durn` no 而 `Modern` yes → 该 ID 仍有残留；全部 no → 环境层。
+- **局限**：bundle ID 无法在两个并存变体间保持不变；若 `Binary` 与 `Legacy` 出现差异，
+  剩余混杂是「ID 字符串 + 连接名」，需要第二轮在同一 ID 上换二进制才能定死。
+- **状态**：OPEN（等待用户重登后跑 `--verify`；不伪造为通过）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 
