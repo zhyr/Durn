@@ -1,30 +1,28 @@
 #!/bin/bash
-# 变体实验（第七轮）：单一干净格，拆开「ID 历史残留」与「0x86 记录 / open」。
+# 变体实验（第八轮）：换 ID 收尾——同一 pkg 装 3 个候选 ID，一次登录判定。
 #
-# 第六轮（用户沙箱外，10:43 登录）实测：
-#   DurnHim / DurnTmpLoc / DurnRepoLoc 三格 exact-id=yes
-#   → 位置假设被否证：仓库路径的 LS 副本记录不是判别条件，/tmp 与仓库构建都被接受
-#   正式 Durn 仍 ABSENT，且是唯一在精确路径上带 0x86 的一格
-#   同一轮 postinstall 里 open 后读到 0x06，重登后 verify 又读到 0x86
-# → 只剩两个候选：
-#   (a) 该 ID 的持久残留（pkg 回执 / HIToolbox 条目 / 其它指向同 ID 的 LS 记录）
-#   (b) postinstall 的 open（或 TIS 注册）让 LS 记录变成 0x86，登录扫描据此跳过
+# 第七轮（用户沙箱外，12:45 登录）实测：
+#   DurnHim      com.durn.inputmethod.him  exact-id=yes
+#   DurnCleanId  com.durn.inputmethod      exact-id=no
+#   两格内容逐项一致（同二进制、同传统 plist、同控制器类、同图标），清场彻底
+#   （HIToolbox 删 0 条且剩余 0、LS 中该 ID 记录清理后 0 条、构建副本全删、活路径未碰），
+#   且都没有 open。唯一差别是 ID 字符串 → 「同一内容仅 ID 不同，结果不同」成立。
+#   残留原因未定位，用户决定不再追这个字符串，改用新 ID 收尾。
 #
-# 本轮只做一格，把两者拆开：
-#   DurnHim     com.durn.inputmethod.him  仓库内构建（阳性对照，第五/六轮均 FOUND）
-#   DurnCleanId com.durn.inputmethod      与 DurnHim 逐项一致（同二进制、同传统 plist、
-#                                         同控制器类、同图标），只换 bundle id
-# 安装前以 root 精确清掉该 ID 的全部残留：pkg 回执、/Library 与用户级旧 app、
-# 构建副本及它们在 LS 里的记录、HIToolbox 里的 com.durn* 条目（备份到 /tmp，以用户身份改写）。
-# 本轮不安装正式 pkg（同 ID 会污染干净格），因此全程没有 postinstall、没有 open；
-# 变体 pkg 本身也不带 scripts。
+# 本轮用生产形态（现代 ComponentInputModeDict + <id>.zh 模式，其余键与 packaging/Info.plist
+# 逐项一致）准备 3 个候选 ID；DurnHim 留作漂移对照（传统形态，前两轮均 FOUND）：
+#   DurnIdIme    com.durn.ime
+#   DurnIdQidu   com.qidu.durn
+#   DurnIdImeIm  com.durn.ime.inputmethod
+# 每格 mode id = <id>.zh。同一个 pkg 一次装完，一次注销后 --verify 判定。
+# 本轮仍不安装正式 pkg（PROD_INSTALL=0），因此没有 postinstall、没有 open。
 #
-# 判读：
-#   DurnCleanId FOUND / DurnHim FOUND → 干净状态下该 ID 可用，(b) 成立：
-#       0x86 是 postinstall 的 open/TIS 注册造成的；修掉 postinstall 后复测正式形态
-#   DurnCleanId ABSENT / DurnHim FOUND → (a) 成立：仍有本轮未覆盖的持久残留，
-#       下一轮查 TIS/HIToolbox 持久缓存（报告里给出具体文件）
-#   DurnHim ABSENT                    → 环境漂移，本轮其它格不解读
+# 判读（只看 exact-id=yes；现代形态下 bundle id 或 <id>.zh 出现即算被接受）：
+#   任一候选 FOUND            → 选定它（按上面顺序取第一个），下一轮把全仓库硬编码 ID
+#                               一次性改过去，再用正式 pkg 安装复测
+#   三候选全 ABSENT 且 DurnHim FOUND → 停止猜文件，二选一：换机器/系统版本对照，
+#                               或安装后由用户在系统设置里手动添加
+#   DurnHim ABSENT            → 环境漂移，本轮不解读
 #
 # 用法：
 #   ./scripts/experiment-variants.sh --dry-run        # 干跑自测，不需要 sudo
@@ -51,20 +49,22 @@ PROD_APP="$IMD/Durn.app"
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/packaging/Info.plist")
 OFFICIAL_PKG="$ROOT_DIR/dist/Durn-$VERSION-unsigned.pkg"
 
-# 第七轮不安装正式 pkg：它的 bundle id 与干净格相同（com.durn.inputmethod），
-# 会在同一目录再放一份同 ID 的 Durn.app，并带来 postinstall 的 open，
-# 正好是本轮要拆开的两个变量。置 1 可恢复安装正式形态。
+# 第八轮仍不安装正式 pkg：正式 ID 就是本轮要换掉的那个，装进来只会污染判读。
+# 等 --verify 选出新 ID、改完仓库硬编码后再置 1 做正式复测。
 PROD_INSTALL=0
 
-# 第七轮矩阵：两格同内容，只有 bundle id 不同（位置已在前一轮排除）。
+# 第八轮矩阵：3 个候选 ID 用生产形态（现代 plist），DurnHim 为漂移对照（传统形态）。
 # name | bundle-id | binary(durn|baseline) | plist(durn|legacy) | 安装后动作(open|flag|none)
 VARIANTS=(
   "DurnHim|com.durn.inputmethod.him|durn|legacy|none"
-  "DurnCleanId|com.durn.inputmethod|durn|legacy|none"
+  "DurnIdIme|com.durn.ime|durn|durn|none"
+  "DurnIdQidu|com.qidu.durn|durn|durn|none"
+  "DurnIdImeIm|com.durn.ime.inputmethod|durn|durn|none"
 )
 
 # 前几轮装过、本轮不再使用的变体，安装前清掉（app + 回执）
 STALE=(
+  "DurnCleanId|com.durn.inputmethod"
   "DurnTmpLoc|com.durn.inputmethod.tmploc"
   "DurnRepoLoc|com.durn.inputmethod.repoloc"
   "DurnProbeLegacy|com.durn.probe.legacy"
@@ -308,6 +308,13 @@ ls_paths_for_id() { # $1=dump文件 $2=bundle-id
     }
     $1 == "identifier:" && $2 == id && p != "" { print p }
   ' "$1" | sort -u
+}
+
+# 现代形态下一格会挂 bundle 级与 <id>.zh 两个源，传统形态只有 bundle 级。
+# 判据统一为「bundle id 或其 .zh 模式在 all-installed 枚举里精确出现」。
+cell_found() { # $1=probe 输出 $2=bundle-id
+  printf '%s\n' "$1" | /usr/bin/grep -F "variant    $2 exact-id=yes" >/dev/null 2>&1 && return 0
+  printf '%s\n' "$1" | /usr/bin/grep -F "variant    $2.zh exact-id=yes" >/dev/null 2>&1
 }
 
 # 清空所有历史：上一轮变体、正式 Durn.app（系统级 + 用户级 + 构建副本）、
@@ -680,7 +687,9 @@ verify() {
 
   local ids=() entry
   if [ "$PROD_INSTALL" -eq 1 ]; then ids+=("$PROD_ID"); fi
-  for entry in "${VARIANTS[@]}"; do ids+=("$(field "$entry" 2)"); done
+  for entry in "${VARIANTS[@]}"; do
+    ids+=("$(field "$entry" 2)" "$(field "$entry" 2).zh")
+  done
 
   local stamp_epoch stamp_text login
   stamp_epoch=$(cat "$STAMP" 2>/dev/null || echo 0)
@@ -707,7 +716,10 @@ verify() {
   FAILED_VARIANTS=""
   report_variants
 
-  "$probe" "${ids[@]}"
+  # 探针输出要留下来做判定，不能只流到终端：判定必须由 actual 输出计算，不能靠人眼
+  local probe_out
+  probe_out=$("$probe" "${ids[@]}")
+  printf '%s\n' "$probe_out"
   log ""
 
   local dump="/tmp/durn-lsdump-$$.txt"
@@ -730,11 +742,32 @@ verify() {
     log "      （单格失败不会中止本轮；其余变体的判定仍然有效）"
     log ""
   fi
-  log "判定（只有 exact-id=yes 才算被系统接受；bundle-hits 只表示挂了来源，不算命中）："
-  log "  DurnCleanId FOUND / DurnHim FOUND → 干净状态下 com.durn.inputmethod 可用："
-  log "       0x86 是 postinstall 的 open 或 TIS 注册造成的（候选 b 成立）"
-  log "  DurnCleanId ABSENT / DurnHim FOUND → 该 ID 仍有本轮清场未覆盖的持久残留（候选 a 成立）"
-  log "  两格都 ABSENT                      → 环境漂移，本轮不解读"
+  local found_cells="" absent_cells="" chosen="" control_found="" bid name
+  for entry in "${VARIANTS[@]}"; do
+    name=$(field "$entry" 1); bid=$(field "$entry" 2)
+    if cell_found "$probe_out" "$bid"; then
+      found_cells="${found_cells} ${name}(${bid})"
+      if [ "$name" = "DurnHim" ]; then control_found=yes; fi
+      if [ "$name" != "DurnHim" ] && [ -z "$chosen" ]; then chosen="$bid"; fi
+    else
+      absent_cells="${absent_cells} ${name}(${bid})"
+    fi
+  done
+  log "判定（只看 exact-id=yes；现代形态下 bundle id 或 <id>.zh 出现即算被接受）："
+  log "  FOUND  ：${found_cells:-<无>}"
+  log "  ABSENT ：${absent_cells:-<无>}"
+  log ""
+  if [ -n "$chosen" ]; then
+    log "  结论：选定 ${chosen}"
+    log "  下一步：把 packaging/Info.plist、packaging/Distribution、scripts/build-pkg.sh、"
+    log "          scripts/install-dev.sh 里的 bundle id 与 mode id 一次性改到 ${chosen}，"
+    log "          再用正式 pkg 安装、注销重登、install-dev.sh --verify 复测。"
+  elif [ -n "$control_found" ]; then
+    log "  结论：三个候选全部 ABSENT，而漂移对照 DurnHim 仍 FOUND。"
+    log "  按约定不再猜文件，二选一：换机器/系统版本做对照；或安装后由用户在系统设置里手动添加。"
+  else
+    log "  结论：DurnHim 也 ABSENT → 环境漂移，本轮不解读。"
+  fi
   log "请把整段输出反馈。"
 }
 

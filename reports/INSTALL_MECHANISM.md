@@ -1101,3 +1101,76 @@ cd /Users/rye/work/durn
 ```
 
 `--verify` 会依次打印：全局条件、逐项落地断言、清场日志全文、TIS 枚举、精确路径 LS 标志、判读。
+
+## 18. 第七轮回传：同一内容仅 ID 不同 → 结果不同（根因未定位，决定换 ID）
+
+### 18.1 用户回传（事实，12:35:03 安装 / 12:45:06 登录）
+
+```
+pkg 回执 2/2，PROD_INSTALL=0（无 postinstall、无 open）
+DurnHim     ok  id=com.durn.inputmethod.him
+DurnCleanId ok  id=com.durn.inputmethod
+
+安装前清场：HIToolbox 删除 0 条 com.durn* 条目，写回后剩余 0；
+LS 中 com.durn.inputmethod 记录清理后 0 条；stage/root/dist/pkgroot 副本已删，活路径未碰。
+
+source  id=com.durn.inputmethod.him bundle=com.durn.inputmethod.him enabled=false selectable=true
+variant com.durn.inputmethod.him exact-id=yes
+variant com.durn.inputmethod     exact-id=no
+LS: 两格均 <no record>
+```
+
+### 18.2 结论（事实与决定，不写成「已修复根因」）
+
+- **事实**：`DurnHim` 与 `DurnCleanId` 的内容逐项一致（同二进制、同传统 plist、同控制器类、同图标），
+  安装前对 `com.durn.inputmethod` 的清场已到位（HIToolbox 0 条、LS 0 条、构建副本删除、活路径未碰），
+  两格都没有 `open`，唯一差别是 ID 字符串；结果 `…him` 被接受、`com.durn.inputmethod` 不被接受。
+- **否证范围**：位置/构建副本（第六轮）、`plist` 形态与二进制实现（第五轮及更早）、
+  安装是否落地（pkg 回执 + sha256 指纹）、`open`/postinstall（第七轮无 open）均已被排除。
+  仅「该 ID 字符串在本机的某种持久状态」与结果相关，但**具体残留介质未定位**。
+- **决定（用户）**：不再反复注销追这个字符串，改用新 ID 收尾。
+  这是**绕过**，不是修复根因；K-001 按此记录。
+- 第七轮使用的探针/脚本已收敛为第八轮的换 ID 矩阵，不再对 `com.durn.inputmethod` 做新的猜测性清场。
+
+### 18.3 第八轮设计：3 个候选 ID，一次装完、一次登录判定
+
+生产形态（现代 `ComponentInputModeDict`，其余键与 `packaging/Info.plist` 逐项一致），每格 mode id = `<id>.zh`：
+
+| 格 | bundle id | mode id | plist | open |
+|---|---|---|---|---|
+| DurnHim（漂移对照） | `com.durn.inputmethod.him` | 无（传统单模式） | 传统 | 无 |
+| DurnIdIme | `com.durn.ime` | `com.durn.ime.zh` | 现代 | 无 |
+| DurnIdQidu | `com.qidu.durn` | `com.qidu.durn.zh` | 现代 | 无 |
+| DurnIdImeIm | `com.durn.ime.inputmethod` | `com.durn.ime.inputmethod.zh` | 现代 | 无 |
+
+- 同一 pkg 一次安装；`PROD_INSTALL=0`，因此没有 postinstall、没有 `open`；变体 pkg 不带 scripts。
+- 安装前仍清场：前几轮变体与回执、`dist/variants/{root,stage-*}`、HIToolbox 的 `com.durn*` 条目、
+  LS 中已不存在路径的记录（活路径不碰）。
+- 判据只有 `exact-id=yes`；现代形态下 bundle id 或 `<id>.zh` 精确出现即算被接受（`cell_found`）。
+- 干跑取证（2026-11-25 12:58）：4 格 pkg 全部可展开、签名与可执行文件匹配；
+  逐格核对 `ComponentInputModeDict` 的键、`TISInputSourceID`、`tsVisibleInputModeOrderedArrayKey`
+  均已随 ID 改写（如 `com.qidu.durn.zh`），`plutil -lint` OK。
+
+### 18.4 选定后的改动范围（待 --verify 结果）
+
+一次性改到选定的 `<id>`：
+
+| 文件 | 位置 |
+|---|---|
+| `packaging/Info.plist` | `CFBundleIdentifier`；`ComponentInputModeDict:tsInputModeListKey:<id>.zh` 键名；该模式的 `TISInputSourceID`；`tsVisibleInputModeOrderedArrayKey` 第 0 项 |
+| `packaging/Distribution` | 3 处 `com.durn.inputmethod.pkg`（`line choice`、`choice id`、`pkg-ref id`）中的包标识随构建脚本改 |
+| `scripts/build-pkg.sh` | `--identifier`（包回执标识） |
+| `scripts/install-dev.sh` | `PKG_ID`；验证逻辑从 plist 读取 mode id，无需硬编码 |
+| `packaging/scripts/postinstall` | 无硬编码：source id 从安装后的 plist 推导 |
+
+改完后用**正式 pkg**安装（`PROD_INSTALL=1` 或直接 `install-dev.sh`），注销重登，`install-dev.sh --verify` 确认 PASS；
+PASS 后再做 TextEdit/Safari 的中文全拼、Tab 详情、Option+Space、连续上屏去重回归。
+
+### 18.5 若 3 个候选全部 ABSENT
+
+按约定停止猜文件。两条可选路径（由用户决定）：
+1. 换一台机器 / 换系统版本做对照，确认是否为本机特有的持久状态；
+2. 接受「安装后由用户在系统设置 → 键盘 → 输入法里手动添加」这一交付方式，并把该步骤写进安装说明。
+
+漂移对照 `DurnHim` 若仍 FOUND 而三个现代形态候选全 ABSENT，需在回传里注明：
+此时「现代 plist 形态」重新成为未排除变量，不能直接归因为 ID。

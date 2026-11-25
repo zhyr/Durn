@@ -74,6 +74,13 @@
     重登后 verify 又读到 `0x86`（LS 记录的 `reg date` 同步更新）→ `open` 至多临时改变标志，不是修复手段；
   - 剩余候选只有两个：(a) 该 ID 的持久残留（回执 / HIToolbox / 其它同 ID 的 LS 记录）；
     (b) postinstall 的 `open`/TIS 注册造成的 0x86 记录。
+- **2026-11-25 12:45 第七轮证据（详见 `INSTALL_MECHANISM.md` §18）**：
+  - `DurnHim`（`com.durn.inputmethod.him`）`exact-id=yes`；`DurnCleanId`（`com.durn.inputmethod`）
+    `exact-id=no`。两格内容逐项一致，清场彻底（HIToolbox 0 条、LS 0 条、构建副本删除、活路径未碰），
+    都无 `open` → **同一内容仅 ID 不同，结果不同**；
+  - (b) 被否证：本轮没有 postinstall、没有 open，`com.durn.inputmethod` 仍不被接受；
+  - (a) 的子候选（回执、HIToolbox、LS 同 ID 记录）也已被清空，仍未定位到具体残留介质。
+  - **决定**：不再追这个字符串，改用新 ID 收尾。**这是绕过，不是修复根因**；根因仍未定位。
 - **推断（未证实）**：HIToolbox 登录扫描会跳过 LaunchServices 标记为 `launch-disabled` 的 bundle；
   pkg 安装会让 Installer 把 bundle bless/trust，从而不产生该标志（I1/I2，见 INSTALL_MECHANISM.md 第 7 节）。
 - **本轮修复（改为与上游一致的交付形态）**：
@@ -85,52 +92,49 @@
 - **用户需要做的（必须在沙箱外执行，代理未验证）**：改用 K-020 的一次性变体实验（见下），
   它同时回答「launch-disabled 是否是原因」「plist 形态是否是原因」「本机是否接受 ad-hoc 新装输入法」。
 - **状态**：OPEN（真实缺失已由用户目视确认；「安装落地但未被接受」已被多轮 pkg 回执与指纹断言证实；
-  位置假设已在第六轮否证，剩余两个候选由第七轮单一干净格检验，见 K-020；
-  在用户回传前不伪造为通过）。
+  根因未定位。第七轮已证明「同一内容仅 ID 不同 → 结果不同」，用户决定**换 ID 绕过**（不是修复根因），
+  由第八轮选定候选 ID，见 K-020；在正式安装 PASS 前不伪造为通过）。
 
-### K-020 变体对照实验（第七轮：单一干净格，拆开 ID 残留与 0x86/open）
+### K-020 变体对照实验（第八轮：3 个候选 ID，选定后一次性改名）
 
-- **第六轮回传（事实，`INSTALL_MECHANISM.md` §17.1）**：`DurnHim` / `DurnTmpLoc` / `DurnRepoLoc`
-  三格全部 `exact-id=yes`，精确路径都没有 LS 记录；正式 `Durn` 仍 ABSENT 且唯一带 `0x86`；
-  postinstall `open` 后 `0x06`，重登后 verify 又读到 `0x86`。
-  → **位置假设否证**；`plist` 形态、二进制实现、构建位置都已排除。
-- **剩余候选（只有两个）**：
-  - (a) 该 ID 的持久残留：pkg 回执、HIToolbox 条目、其它指向 `com.durn.inputmethod` 的 LS 记录；
-  - (b) postinstall 的 `open`（或 `TISRegisterInputSource`）让 LS 记录变 0x86，登录扫描据此跳过。
-- **第七轮矩阵（`scripts/experiment-variants.sh`）**：
-  | 格 | ID | 内容 | 安装方式 | open |
+- **第七轮回传（事实，`INSTALL_MECHANISM.md` §18.1）**：`DurnHim`（`…inputmethod.him`）`exact-id=yes`，
+  `DurnCleanId`（`com.durn.inputmethod`）`exact-id=no`；两格内容逐项一致，清场彻底
+  （HIToolbox 0 条、LS 0 条、构建副本删除、活路径未碰），且都没有 `open`。
+  → **(b) 否证**（无 open 仍不被接受）；**(a) 的具体残留介质未定位**。
+  决定：不再追这个字符串，改用新 ID 收尾——**绕过，不是修复根因**。
+- **第八轮矩阵（`scripts/experiment-variants.sh`）**：生产形态（现代 `ComponentInputModeDict`，
+  其余键与 `packaging/Info.plist` 逐项一致），每格 mode id = `<id>.zh`；同一 pkg 一次装完。
+  | 格 | bundle id | mode id | 形态 | open |
   |---|---|---|---|---|
-  | DurnHim（阳性对照） | `com.durn.inputmethod.him` | Durn 二进制 + 传统 plist + `DurnInputController` | 变体 pkg（无 scripts） | 无 |
-  | DurnCleanId（待测） | `com.durn.inputmethod` | **与 DurnHim 逐项一致**，只换 ID | 变体 pkg（无 scripts） | 无 |
+  | DurnHim（漂移对照） | `com.durn.inputmethod.him` | — | 传统 | 无 |
+  | DurnIdIme | `com.durn.ime` | `com.durn.ime.zh` | 现代 | 无 |
+  | DurnIdQidu | `com.qidu.durn` | `com.qidu.durn.zh` | 现代 | 无 |
+  | DurnIdImeIm | `com.durn.ime.inputmethod` | `com.durn.ime.inputmethod.zh` | 现代 | 无 |
 
-  刻意不做：不装正式 pkg（同 ID 会再放一份 `Durn.app` 并带 `open`，污染两个自变量）；
-  不执行任何会碰活路径的 `lsregister -u`。
-- **安装前清场（全部留证在 `/Library/Input Methods/.durn-purge.log`）**：
-  1. 前几轮变体的 app 与两种回执命名（`<bid>.pkg`、`<bid>.variant.pkg`）；
-  2. 正式 Durn 的全部落地物：`/Library/Input Methods/Durn.app`、`~/Library/Input Methods/Durn.app`、
-     `dist/Durn.app`、`dist/pkgroot`、`dist/Durn-component.pkg`，并 forget `com.durn.inputmethod.pkg`；
-  3. 变体构建副本 `dist/variants/root`、`dist/variants/stage-*`（已打进 pkg，安装不再需要）；
-  4. `com.apple.HIToolbox.plist`：`defaults export` 备份到 `/tmp` → 逐条删除含 `com.durn` 的条目 →
-     `defaults import` 写回（经 cfprefsd）→ 复核剩余条数；
-  5. LS：列出 `identifier: com.durn.inputmethod` 的全部路径（清理前写日志），只对已不存在的路径 `-u`，
-     清理后再 dump 并打印剩余条数（期望 0）。
-- **判读（只认 `exact-id=yes`）**：
-  - `DurnCleanId` FOUND / `DurnHim` FOUND → (b) 成立：干净 ID 可用，0x86 由 postinstall 的
-    `open`/TIS 注册造成；改 postinstall（去掉 `open`）后复测正式形态；
-  - `DurnCleanId` ABSENT / `DurnHim` FOUND → (a) 成立：仍有本轮清场未覆盖的持久残留，
-    下一轮按 §17.5 列出的具体文件取证；
-  - 两格都 ABSENT → 环境漂移，本轮不解读。
-- **局限**：本轮只测传统 plist 单模式。若 FOUND，仍需用正式 pkg（现代 `ComponentInputModeDict`、
-  `.zh` 模式）在同样干净条件下复测，才能证明正式形态可交付。
+  `PROD_INSTALL=0`：不装正式 pkg，没有 postinstall、没有 `open`；变体 pkg 不带 scripts。
+  安装前仍清场（前几轮变体与回执、`dist/variants/{root,stage-*}`、HIToolbox 的 `com.durn*`、
+  LS 中已不存在路径的记录；活路径不碰），全文留在 `/Library/Input Methods/.durn-purge.log`。
+- **判据**：只看 `exact-id=yes`；现代形态下 bundle id 或 `<id>.zh` 精确出现即算被接受。
+- **选定后的改动范围**（一次性改到选定 ID）：
+  - `packaging/Info.plist`：`CFBundleIdentifier`、`ComponentInputModeDict` 的模式键名与
+    `TISInputSourceID`、`tsVisibleInputModeOrderedArrayKey`；
+  - `packaging/Distribution` 的 3 处 `com.durn.inputmethod.pkg`；
+  - `scripts/build-pkg.sh` 的 `--identifier`、`scripts/install-dev.sh` 的 `PKG_ID`；
+  - `packaging/scripts/postinstall` 无硬编码（从安装后的 plist 推导 source id）。
+  改完用**正式 pkg**安装、注销重登、`install-dev.sh --verify` 确认 PASS；PASS 后再做
+  TextEdit/Safari 中文全拼、Tab 详情、Option+Space、连续上屏去重回归。
+- **若 3 个候选全 ABSENT**：停止猜文件，二选一——换机器/系统版本做对照；或接受
+  「安装后由用户在系统设置里手动添加」并写进安装说明。若此时 `DurnHim` 仍 FOUND，
+  需注明「现代 plist 形态」重新成为未排除变量，不能直接归因为 ID。
 - **执行（一次 prepare + 一次重登 + 一次 verify）**：
   ```bash
   cd /Users/rye/work/durn
-  ./scripts/experiment-variants.sh --prepare   # 提示 sudo；清场 + 装 2 个变体（无 open）
+  ./scripts/experiment-variants.sh --prepare   # 提示 sudo；清场 + 装 4 格（无 open）
   # 注销 → 重新登录
   ./scripts/experiment-variants.sh --verify
   ```
-  `--verify` 会依次打印：全局条件、逐项落地断言、清场日志全文、TIS 枚举、精确路径 LS 标志、判读。
-- **状态**：OPEN（等待用户按第七轮流程执行；不伪造为通过）。
+  `--verify` 会按实际探针输出计算 FOUND/ABSENT 列表，并直接给出选定的 ID。
+- **状态**：OPEN（等待用户按第八轮流程执行；不伪造为通过）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 
