@@ -1,19 +1,26 @@
 #!/bin/bash
-# 变体实验（第五轮）：先复现第三轮被接受的那个包，再只改 ID。
+# 变体实验（第六轮）：检验「仓库路径副本的 LS 记录」而不是 ID 字符串。
 #
-# 第四轮全 ABSENT，与第三轮自相矛盾（同形态、不同结果），说明当时的矩阵无法归因。
-# 已核实第四轮安装真实落地（bundle/回执/install.log 全部对得上），所以差异只能来自
-# 安装流程或环境状态。本轮把第三轮被接受的 DurnHim 原样装回来当阳性对照：
-#   DurnHim          com.durn.inputmethod.him  传统 plist   ← 第三轮实测被接受，原样复现
-#   DurnProbeLegacy  com.durn.probe.legacy     传统 plist   ← 同一生成器、同一二进制，只换 ID
-#   DurnProbeModern  com.durn.probe.modern     现代 plist
-#   DurnProbeBinary  com.durn.probe.binary     最小 IMK 二进制（类名同 Durn）
-#   （正式）Durn     com.durn.inputmethod      由正式 pkg 安装，postinstall 以登录用户 open 一次
+# 第五轮（用户沙箱外，09:55 登录）实测：
+#   DurnHim            exact-id=yes，且精确路径上没有任何 LS 记录
+#   DurnProbeLegacy    ABSENT，精确记录 0x84(launch-disabled)，另有 dryrun 副本记录
+#   DurnProbeModern    ABSENT，精确记录 0x86，另有副本记录
+#   DurnProbeBinary    ABSENT，精确记录 0x84，另有副本记录
+#   Durn（正式）       ABSENT，精确记录 0x86，另有 dist/dist-pkgroot 副本记录
+# 即：唯一被接受的 DurnHim 也是唯一没有「精确路径 LS 记录」的。
+#
+# 本轮只检验位置/记录这一条，不再换 plist 或二进制：
+#   DurnHim      com.durn.inputmethod.him      仓库内构建（阳性对照，第五轮 FOUND）
+#   DurnTmpLoc   com.durn.inputmethod.tmploc   全程在 /tmp 构建，装完即删构建目录，从不让 LS 看到副本
+#   DurnRepoLoc  com.durn.inputmethod.repoloc  仓库内构建，保留 dist/variants/{root,stage-*} 副本
+#   （正式）Durn com.durn.inputmethod          正式 pkg + postinstall open 一次
+# 两个测试格内容完全一致（同二进制、同传统 plist、同控制器类、同图标），只有 ID 与构建位置不同。
 #
 # 判读：
-#   DurnHim FOUND / ProbeLegacy ABSENT → 与 plist、二进制无关，差异在 ID 字符串本身
-#   DurnHim FOUND / ProbeLegacy FOUND  → 第四轮是安装流程/环境造成的，不是系统拒绝
-#   两者都 ABSENT                      → 第三轮结果不可复现，转去比较两次安装的环境差异
+#   TmpLoc FOUND / RepoLoc ABSENT → 仓库路径副本的 LS 记录是判别条件（位置假设成立）
+#   TmpLoc ABSENT / RepoLoc ABSENT → 位置不是判别条件，回到 ID/身份字符串
+#   两格都 FOUND                   → 位置与 ID 都不是，问题在 .probe.* 之外的历史状态
+#   DurnHim ABSENT                 → 环境漂移，本轮其它格不解读
 #
 # 用法：
 #   ./scripts/experiment-variants.sh --dry-run        # 干跑自测，不需要 sudo
@@ -39,17 +46,19 @@ PROD_APP="$IMD/Durn.app"
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/packaging/Info.plist")
 OFFICIAL_PKG="$ROOT_DIR/dist/Durn-$VERSION-unsigned.pkg"
 
-# 第五轮矩阵：DurnHim 是第三轮实测被接受的阳性对照，其余每格只与它差一个变量。
-# name | bundle-id | binary(durn|baseline) | plist(durn|legacy) | 安装后动作(open|flag|none)
+# 第六轮矩阵：三格同内容，只有 ID 与构建位置不同。
+# name | bundle-id | binary(durn|baseline) | plist(durn|legacy) | 安装后动作(open|flag|none) | 构建位置(repo|tmp)
 VARIANTS=(
-  "DurnHim|com.durn.inputmethod.him|durn|legacy|none"
-  "DurnProbeLegacy|com.durn.probe.legacy|durn|legacy|none"
-  "DurnProbeModern|com.durn.probe.modern|durn|durn|none"
-  "DurnProbeBinary|com.durn.probe.binary|baseline|legacy|none"
+  "DurnHim|com.durn.inputmethod.him|durn|legacy|none|repo"
+  "DurnTmpLoc|com.durn.inputmethod.tmploc|durn|legacy|none|tmp"
+  "DurnRepoLoc|com.durn.inputmethod.repoloc|durn|legacy|none|repo"
 )
 
 # 上一轮装过、本轮不再使用的变体，安装前清掉（app + 回执）
 STALE=(
+  "DurnProbeLegacy|com.durn.probe.legacy"
+  "DurnProbeModern|com.durn.probe.modern"
+  "DurnProbeBinary|com.durn.probe.binary"
   "DurnTrusted|com.durn.inputmethod.trusted"
   "HimBaseline|com.durn.baseline.him"
   "DurnProbeFlagged|com.durn.probe.flagged"
@@ -135,6 +144,14 @@ build_variants() {
   log "build  Durn.app（每次重建）"
   "$ROOT_DIR/scripts/build-app.sh" >/dev/null || fail "build-app.sh 失败"
   [ -x "$APP_SRC/Contents/MacOS/Durn" ] || fail "missing $APP_SRC/Contents/MacOS/Durn"
+
+  # 记录本次构建的内容指纹。--verify 用它判断「装的是不是这次构建」，不再用 mtime：
+  # mtime 既会被「跳过构建」影响，也不能证明内容一致（第五轮就是因此误判）。
+  : > "$WORK/expected.tsv"
+  printf '%s|%s|%s|%s\n' "$PROD_NAME" "$PROD_ID" \
+    "$(shasum -a 256 "$APP_SRC/Contents/Info.plist" | awk '{print $1}')" \
+    "$(shasum -a 256 "$APP_SRC/Contents/MacOS/Durn" | awk '{print $1}')" >> "$WORK/expected.tsv"
+  log "build  Durn.app 完成  Info.plist mtime=$(stat -f '%Sm' "$APP_SRC/Contents/Info.plist")"
   install_tools
 
   # 正式 pkg（含 postinstall）每次重打，确保 postinstall 的改动进入安装包
@@ -148,12 +165,19 @@ build_variants() {
   rm -rf "$WORK/root" "$WORK/pkgs" "$WORK"/stage-* "$WORK"/comp-*.plist "$WORK/dryrun"
   mkdir -p "$WORK/root" "$WORK/pkgs"
 
-  local entry name bid binary plist app
+  local entry name bid binary plist where app base
+  local tmpbase=""
   for entry in "${VARIANTS[@]}"; do
     name=$(field "$entry" 1); bid=$(field "$entry" 2)
-    binary=$(field "$entry" 3); plist=$(field "$entry" 4)
+    binary=$(field "$entry" 3); plist=$(field "$entry" 4); where=$(field "$entry" 6)
 
-    app="$WORK/root/$name.app"
+    # 位置是本轮唯一的自变量：tmp 格的 app/stage 全在 /tmp，repo 格的留 dist/variants 下
+    base="$WORK"
+    if [ "$where" = "tmp" ]; then
+      [ -n "$tmpbase" ] || tmpbase=$(mktemp -d /tmp/durn-loc.XXXXXX)
+      base="$tmpbase"
+    fi
+    app="$base/root/$name.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
     if [ "$binary" = "durn" ]; then
@@ -188,13 +212,23 @@ build_variants() {
 </dict></array></plist>
 COMP
 
-    local stage="$WORK/stage-$name"
+    local stage="$base/stage-$name"
     rm -rf "$stage"; mkdir -p "$stage"
     /usr/bin/ditto "$app" "$stage/$name.app"
     pkgbuild --root "$stage" --identifier "$bid.pkg" --version 0.1.0 \
       --install-location "$IMD" --component-plist "$comp" "$WORK/pkgs/$name.pkg" >/dev/null
-    log "built  $name.app  id=$bid"
+
+    printf '%s|%s|%s|%s\n' "$name" "$bid" \
+      "$(shasum -a 256 "$app/Contents/Info.plist" | awk '{print $1}')" \
+      "$(shasum -a 256 "$app/Contents/MacOS/$exe" | awk '{print $1}')" >> "$WORK/expected.tsv"
+    log "built  $name.app  id=$bid  ($where)"
   done
+
+  # /tmp 的构建目录用完即删：让 LaunchServices 没有机会看到这份副本（本轮要检验的变量）
+  if [ -n "${tmpbase}" ]; then
+    rm -rf "${tmpbase}"
+    log "clean  ${tmpbase}（/tmp 构建目录已删除）"
+  fi
 
   {
     cat <<'HEAD'
@@ -383,7 +417,9 @@ install_root() {
   for entry in "${VARIANTS[@]}"; do
     name=$(field "$entry" 1); action=$(field "$entry" 5)
     app="$IMD/$name.app"
-    as_user "$uid" "$user" "$WORK/.tools/register-input-source" register "$app" >/dev/null 2>&1 || true
+    # 不吞掉返回值：这条 TIS 注册是用户域动作，可能影响 LS 记录，必须留下取证
+    reg_out=$(as_user "$uid" "$user" "$WORK/.tools/register-input-source" register "$app" 2>&1 || true)
+    printf '  register %-18s %s\n' "$name" "${reg_out:-<无输出>}"
     case "$action" in
       flag)
         # 人为给一个全新 bundle id 造出 launch-disabled，用来单独检验该标志是否致命
@@ -461,7 +497,7 @@ global_preflight() { # 返回 1 表示安装完全没有落地（五份回执全
 }
 
 report_variants() { # 逐项报告；失败只影响该格结论，不中止
-  local entry name bid app exe ver itime mtime start inst_id problems
+  local entry name bid app exe ver itime start inst_id problems exp eplist eexe ip_sha ie_sha
   start=$(cat "$STAMP_START" 2>/dev/null || echo 0)
 
   log "逐项落地断言（单行失败只影响这一格，不中止本轮）："
@@ -503,10 +539,17 @@ report_variants() { # 逐项报告；失败只影响该格结论，不中止
         problems="回执不是本次安装（install-time=$(date -r "$itime" '+%F %T')，本次开始=$(date -r "$start" '+%F %T')）"
       fi
     fi
-    if [ -z "$problems" ] && [ "$start" -gt 0 ]; then
-      mtime=$(stat -f %m "$app/Contents/Info.plist" 2>/dev/null || echo 0)
-      if [ "$mtime" -lt $((start - 5)) ]; then
-        problems="Info.plist 早于本次安装（mtime=$(date -r "$mtime" '+%F %T')，本次开始=$(date -r "$start" '+%F %T')）"
+    if [ -z "$problems" ]; then
+      exp=$(awk -F'|' -v n="$name" '$1 == n { print $3 "|" $4; exit }' "$WORK/expected.tsv" 2>/dev/null || true)
+      if [ -z "$exp" ]; then
+        problems="缺少本次构建的期望指纹（--prepare 未写 expected.tsv）"
+      else
+        eplist=${exp%%|*}; eexe=${exp#*|}
+        ip_sha=$(/usr/bin/shasum -a 256 "$app/Contents/Info.plist" | awk '{print $1}')
+        ie_sha=$(/usr/bin/shasum -a 256 "$app/Contents/MacOS/$exe" | awk '{print $1}')
+        if [ "$ip_sha" != "$eplist" ] || [ "$ie_sha" != "$eexe" ]; then
+          problems="内容与本次构建不一致（旧构建或安装未落地）"
+        fi
       fi
     fi
 
@@ -594,9 +637,10 @@ verify() {
   log "  Durn FOUND 且 LS 无 launch-disabled → 该标志是判别条件（I9 成立），K-001 可关"
   log "  Durn ABSENT 且 LS 无 launch-disabled → 否证 I9：0x86 不是判别条件，问题在别处"
   log "  Durn ABSENT 且 LS 带 launch-disabled → 与第三/四轮同态；0x86 仍只是共现，I9 未检验"
-  log "  DurnHim FOUND / ProbeLegacy ABSENT → 与 plist、二进制无关，差异在 ID 字符串本身"
-  log "  DurnHim FOUND / ProbeLegacy FOUND  → 第四轮 ABSENT 是安装流程/环境造成的，不是系统拒绝"
-  log "  DurnHim ABSENT                     → 第三轮结果不可复现，问题在环境，不在 bundle 内容"
+  log "  DurnTmpLoc FOUND / DurnRepoLoc ABSENT → 仓库路径副本的 LS 记录是判别条件（位置假设成立）"
+  log "  TmpLoc ABSENT / RepoLoc ABSENT        → 位置不是判别条件，回到 ID/身份字符串"
+  log "  TmpLoc FOUND / RepoLoc FOUND          → 位置与 ID 都不是，问题在 .probe.* 之外的历史状态"
+  log "  DurnHim ABSENT                        → 环境漂移，本轮其它格不解读"
   log "请把整段输出反馈。"
 }
 
@@ -606,8 +650,11 @@ dry_run() {
   [ "$(id -u)" -ne 0 ] || fail "--dry-run 请以普通用户运行"
   build_variants
 
-  local root="$WORK/dryrun" entry name app exe
-  rm -rf "$root"
+  # 展开到 /tmp 而不是仓库：仓库里的 .app 副本会被 LaunchServices 登记，
+  # 那正是本轮要检验的变量，干跑不能自己制造它。退出前删除。
+  local root
+  root=$(mktemp -d /tmp/durn-dryrun.XXXXXX)
+  local entry name app exe
   mkdir -p "$root/Library/Input Methods"
   pkgutil --expand-full "$PKG" "$root/unpacked" >/dev/null || fail "pkg 展开失败"
 
@@ -634,6 +681,7 @@ dry_run() {
   /usr/bin/grep -q 'open -g' "$oscript" || fail "postinstall 未包含 open 一次"
 
   announce_install "$root/Library/Input Methods"
+  rm -rf "$root"
   log ""
   log "dry-run ok：两个 pkg 可展开、${#VARIANTS[@]} 个变体 payload 落位正确、签名与可执行文件匹配、"
   log "           正式 pkg 含 Durn.app + postinstall（asuser + open），收尾文案无未定义变量"

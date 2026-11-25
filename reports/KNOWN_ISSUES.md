@@ -81,65 +81,49 @@
   不是安装失败；第五轮 `DurnHim` 复现 FOUND、探针仍 ABSENT，等待用户回传正式 `--verify` 后，
   按 `INSTALL_MECHANISM.md` §15.6 再分离身份字符串；不伪造为通过）。
 
-### K-020 变体对照实验（第五轮：DurnHim 复现 FOUND，探针仍 ABSENT）
+### K-020 变体对照实验（第六轮：检验仓库副本记录与构建位置，待用户执行）
 
-- **第五轮结果（事实，`INSTALL_MECHANISM.md` §15.5；代理侧同一登录会话试跑，
-  正式记录仍以用户回传为准）**：`DurnHim` `exact-id=yes`（无精确路径 LS 记录）；
-  `DurnProbeLegacy` / `DurnProbeModern` / `DurnProbeBinary` 全部 `exact-id=no`；
-  `Durn`（`0x86`）ABSENT。→ 身份字符串（bundle id / 名称 / 连接名）是当前最强候选；
-  plist 形态与二进制实现已被 `DurnHim` vs `DurnProbeLegacy` 这对同内容变体排除。
-- **第五轮暴露的测量问题（事实，§15.3）**：postinstall 的 `after open = 0x06` 是 `ls_flags`
-  子串匹配命中了沙箱临时路径记录；精确匹配下正式 `Durn.app` 仍是 `0x86`。
-  `ls_flags`（脚本与 postinstall）已改为精确路径相等，并打印「另有 N 条路径不同的记录」。
-- **第五轮暴露的流程问题（事实，§15.2）**：`--prepare` 只在 `dist/Durn.app` 不存在时构建，
-  正式 pkg 带上 08:49 的 `Info.plist`，Durn 单格 mtime 断言把整轮中止。
-  已改为每次重建 `Durn.app`；`--verify` 改为「全局前置条件才中止 + 逐项断言不中止」。
-
-- **第四轮结果（事实，原文见 `INSTALL_MECHANISM.md` §14.1）**：五个 ID 全部 `exact-id=no`；
-  Durn 与 DurnProbeFlagged 为 `0x86`，其余 `<no record>`。与第三轮（DurnHim、DurnTrusted 被接受）矛盾。
-- **已核实安装落地（事实，§14.2）**：五个 bundle 真实存在、ID/可执行文件/签名/回执齐全；
-  `install-time` 为 09:17:52（四个变体）与 09:18:12（Durn）；install.log 有
-  `Installed "Durn 变体实验"`、`Installed "启椟 Durn 0.1.0"` 与 5 条 `Registered bundle … for uid 0`；
-  postinstall 于 09:17:55 被执行；`who` 的 console 登录 09:19 晚于安装。
-  → **不是「没装上」，也不是「登录扫描太早」**。
-- **本轮新增硬结论（事实，§14.3）**：该次 postinstall 中，`open` 之前无 LS 记录，`open` 之后为
-  `has-display-name + ui-element + launch-disabled (0x86)`；该次 pkg 未记录 `open` 退出码
-  （`grep -c 'postinstall: open exit='` = 0），故退出码未知。
-  → **「干净重装 + postinstall open 一次」并不能消除 `0x86`，正式安装形态本身没有解决 K-001。**
-- **矛盾归因（§14.5）**：`DurnProbeLegacy` 与第三轮被接受的 `DurnHim` 是同一生成器、同一二进制、
-  同一 20 键 plist；`DurnProbeModern` 与 `DurnTrusted` 同为现代形态 → 内容/plist/签名/ad-hoc 已排除。
-  差异只能落在安装流程或环境。第四轮独有而第三轮没有的三项：**P1** 对仍在磁盘上的
-  `/Library/Input Methods/*.app` 执行 `lsregister -u`；**P2** 改写 `com.apple.HIToolbox.plist`；
-  **P3** 正式 pkg 在变体之后、同一会话内安装。
-- **第五轮矩阵（`scripts/experiment-variants.sh`）**：
-  | 格 | ID | 二进制 | plist | 与阳性对照的差异 |
+- **第五轮正式回传（事实，`INSTALL_MECHANISM.md` §16.1）**：`DurnHim` `exact-id=yes`
+  且**精确路径上没有任何 LS 记录**；`DurnProbeLegacy` / `Modern` / `Binary` 全部 ABSENT，
+  精确记录为 `0x84`/`0x86`；`Durn`（`0x86`）ABSENT。
+- **副本记录溯源（事实，§16.2）**：每格在仓库里还各有 `dist/variants/root/<Name>.app` 与
+  `dist/variants/stage-<Name>/<Name>.app` 两条记录，干跑副本
+  `dist/variants/dryrun/Library/Input Methods/<Name>.app` 因路径含子串而被旧匹配器算成「另有 1 条」；
+  正式 `Durn` 另有 `dist/Durn.app`、`dist/pkgroot/Durn.app` 两条。它们**产生于构建阶段**。
+  **反证**：`DurnHim` 同样有 `root/`、`stage-`、`dryrun/` 三份 `0x84` 记录，却仍然 FOUND
+  → 「只要有仓库副本记录就被拒」不成立；仍成立的差异只剩「精确路径有没有记录」，
+  而这条记录更可能是拒绝后的登记结果（新增推断 I17）。
+- **重建修正（事实，§16.3）**：`--prepare` 原先只在 `dist/Durn.app` 不存在时构建，
+  正式 pkg 因此带上 08:49:21 的 `Info.plist`，单格 mtime 断言把整轮中止。
+  `build-app.sh` 用的是普通 `cp`，重建即刷新时间（本轮重建后为 10:27:50）。
+  已改为无条件重建；断言改为 `dist/variants/expected.tsv` 的 sha256 内容指纹，不再依赖 mtime。
+- **第六轮矩阵（`scripts/experiment-variants.sh`）**：
+  | 格 | ID | 构建位置 | 安装后副本 | 与对照的差异 |
   |---|---|---|---|---|
-  | **DurnHim（阳性对照）** | `com.durn.inputmethod.him` | Durn | 传统 | —（第三轮实测被接受，原样复现） |
-  | DurnProbeLegacy | `com.durn.probe.legacy` | Durn | 传统 | 只差 ID 字符串 |
-  | DurnProbeModern | `com.durn.probe.modern` | Durn | 现代 | 差 plist 形态 + ID |
-  | DurnProbeBinary | `com.durn.probe.binary` | 最小 IMK（类名 `DurnInputController`） | 传统 | 差二进制实现/链接 + ID |
-  | Durn（正式 pkg） | `com.durn.inputmethod` | Durn | 现代 | postinstall `open` 一次 |
-- **第五轮流程变化（只改两处）**：① `lsregister -u` 收窄为「只清磁盘上已不存在的路径」，
-  对仍存在的路径打印 `keep` 并保留登记；② postinstall 增加 `open exit=` / stderr / `pgrep` 取证，
-  写入 `/var/log/install.log` 与 `/Library/Input Methods/.durn-postinstall.log`。
-  HIToolbox 改写与安装顺序保持不变，以便 P2/P3 仍可被观测。
-- **`--verify` 前置断言（§14.7）**：bundle 存在、已装 bundle id 匹配、可执行文件、`codesign --verify --strict`、
-  `pkgutil --pkg-info` 的 `version` 与 `install-time`、`Info.plist` mtime、postinstall 取证中的 `open exit=` 行；
-  任一项失败即打印「安装未落地，或装的是旧构建」并 `exit 2`，**不输出任何变体判定**。
-  时间基准用安装开始时刻（`.durn-variants-start`），避免变体比正式 pkg 早落盘导致的误判；
-  登录时刻用 `who` + `LC_ALL=C date` 解析，早于安装则 `exit 3`（`INCONCLUSIVE`）。
+  | DurnHim（阳性对照） | `com.durn.inputmethod.him` | 仓库 | 留 `root/`、`stage-` | —（第五轮 FOUND） |
+  | DurnTmpLoc | `com.durn.inputmethod.tmploc` | `/tmp/durn-loc.*` | 打包后整目录删除 | 构建位置 |
+  | DurnRepoLoc | `com.durn.inputmethod.repoloc` | 仓库 | 留 `root/`、`stage-` | 只差 ID 字符串 |
+  | Durn（正式 pkg） | `com.durn.inputmethod` | 仓库 `dist` | postinstall `open` 一次 | 正式形态 |
+
+  三格共用同一二进制、同一 20 键传统 plist、同一控制器类、同一图标；安装前后都不执行 `lsregister`。
+  干跑后 `com.durn.inputmethod.tmploc` 的 LS 记录数为 **0**，`DurnHim`/`DurnRepoLoc` 各 2 条 `0x84`（§16.5）。
 - **判读（只认 `exact-id=yes`）**：
-  - `DurnHim` FOUND / `DurnProbeLegacy` ABSENT → 与 plist、二进制无关，差异在 **ID 字符串**；
-  - `DurnHim` FOUND / `DurnProbeLegacy` FOUND → 第四轮全 ABSENT 是**安装流程/环境**造成的（H1 成立）；
-  - `DurnHim` ABSENT → **第三轮结果不可复现**（H3），转去比较两次安装的环境差异，不再改 bundle；
-  - `Durn` FOUND → 正式安装形态可行，K-001 可关。
-- **执行**：本轮安装已完成且登录（09:55）晚于安装（09:53:52），**不需要再注销**，直接重跑
-  `./scripts/experiment-variants.sh --verify` 即可；下次换矩阵时再走 `--prepare` + 重登。
-- **局限**：bundle ID 无法在两个并存变体间保持不变；若出现 `Legacy` 与 `Binary` 差异，
-  剩余混杂是「ID 字符串 + 连接名」，需要在同一 ID 上换二进制再跑一轮才能定死。
-  下一轮已设计两格分离身份字符串（`com.durn.inputmethod.foo` vs `com.durn.probe.him`，
-  其余与 `DurnHim` 完全一致），见 §15.6。
-- **状态**：OPEN（等待用户回传正式 `--verify` 输出；不伪造为通过）。
+  - `TmpLoc` FOUND / `RepoLoc` ABSENT → 位置/副本记录是判别条件；
+  - 两格都 ABSENT → 位置不是判别条件，回到 ID/身份字符串；
+  - 两格都 FOUND → 位置与 `.repoloc`/`.tmploc` 都无关，问题在 `.probe.*` 之外的历史状态；
+  - `DurnHim` ABSENT → 环境漂移，其它格不解读。
+- **局限**：两个并存 bundle 不能共用 ID，位置与 ID 字符串无法完全解耦。若出现
+  `TmpLoc FOUND / RepoLoc ABSENT`，还需交换 ID 与位置再跑一次才能排除 ID 本身。
+- **执行（一次 prepare + 一次重登 + 一次 verify）**：
+  ```bash
+  cd /Users/rye/work/durn
+  ./scripts/experiment-variants.sh --prepare   # 提示 sudo；重建 Durn.app、装 3 个变体 + 正式 pkg
+  # 注销 → 重新登录
+  ./scripts/experiment-variants.sh --verify
+  ```
+  `--prepare` 会打印每个变体的 `TISRegisterInputSource status=`、安装后的用户域 LS 状态
+  （含「另有 N 条路径不同的记录」）与 postinstall 取证。
+- **状态**：OPEN（等待用户按第六轮流程执行；不伪造为通过）。
 
 ### K-006 多应用与焦点兼容未验证（需要用户操作）
 

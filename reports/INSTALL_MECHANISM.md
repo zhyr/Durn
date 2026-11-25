@@ -875,3 +875,122 @@ cd /Users/rye/work/durn
 | I15 | 不能把 `0x86` 当作拒绝原因 | 保留 |
 | — | 「成功 open 会把 `0x86` 清成 `0x06`」 | **撤回为未证实**（至少一次是测量误读，见 §15.3） |
 | I16 | 独立 `open` 启动 IMK app 会以 `-600` 失败，不能用来清标志 | **新增推断**，下一轮不再依赖该路径 |
+
+## 16. 第五轮（正式回传）：副本记录溯源、重建逻辑修正与第六轮位置对照
+
+### 16.1 用户回传（事实）
+
+```
+本次登录=2026-11-25 09:55:32  install=2026-11-25 09:53:52
+Durn               不 ok  Info.plist 早于本次安装（mtime 08:49:21，本次开始 09:53:10）
+DurnHim            ok
+DurnProbeLegacy    ok
+DurnProbeModern    ok
+DurnProbeBinary    ok
+
+DurnHim            exact-id=yes bundle-hits=1
+Durn / Legacy / Modern / Binary  exact-id=no
+
+Durn               has-display-name ui-element launch-disabled (0x86)
+DurnHim            <no record>  [另有 1 条路径不同的记录]
+DurnProbeLegacy    ui-element launch-disabled (0x84)  [另有 1 条路径不同的记录]
+DurnProbeModern    has-display-name ui-element launch-disabled (0x86)  [另有 1 条路径不同的记录]
+DurnProbeBinary    ui-element launch-disabled (0x84)  [另有 1 条路径不同的记录]
+```
+
+与代理侧 §15.5 试跑一致。观察成立：**唯一被接受的 `DurnHim` 也是唯一在精确路径上没有 LS 记录的**。
+
+### 16.2 任务 2：「另有 1 条路径不同的记录」到底是什么（事实）
+
+`lsregister -dump` 按路径解析后（2026-11-25 10:20 采集），与这些 bundle 相关的记录如下：
+
+| 记录路径 | bundle flags | 来源 |
+|---|---|---|
+| `dist/variants/root/DurnHim.app` | `ui-element launch-disabled (0x84)` | 仓库构建目录 |
+| `dist/variants/stage-DurnHim/DurnHim.app` | `0x84` | 同一份的 pkg 暂存 |
+| `dist/variants/dryrun/Library/Input Methods/DurnHim.app` | `0x84` | 干跑展开副本 |
+| `dist/variants/root/DurnProbeLegacy.app` / `stage-DurnProbeLegacy/…` | `0x84` | 同上 |
+| `dist/variants/root/DurnProbeModern.app` / `stage-DurnProbeModern/…` | `0x86` | 同上 |
+| `dist/variants/root/DurnProbeBinary.app` / `stage-DurnProbeBinary/…` | `0x84` | 同上 |
+| `dist/Durn.app` | `0x86` | 正式 app 构建目录 |
+| `dist/pkgroot/Durn.app` | `0x86` | `build-pkg.sh` 的 payload 暂存 |
+
+结论：
+
+1. 「另有 1 条」是**干跑展开的副本**——`dist/variants/dryrun/Library/Input Methods/<Name>.app`，
+   它包含 `/Library/Input Methods/<Name>.app` 这个子串，所以被旧匹配器算成「另一条」。
+   `root/` 与 `stage-*/` 两条不在子串里，旧表看不见，但它们同样存在。
+2. 这些记录**产生于构建阶段**：`--dry-run` 结束（未调用 `installer`/`launchctl`/`open`）时就已经存在。
+   可见不是安装或 `open` 造成的，而是构建/签名/索引过程登记了仓库副本。
+3. **重要反证**：`DurnHim` 同样有 `root/`、`stage-`、`dryrun/` 三份 `0x84` 记录，却仍然 FOUND。
+   所以「只要有仓库副本记录就会被拒」不成立；唯一仍成立的差异是「精确路径上有没有记录」。
+   而这条记录完全可能是**登录扫描拒绝后登记的结果**（见 I17），不能直接当原因。
+
+因此第六轮检验的是更窄、可证伪的问题：**一个从不被 LaunchServices 看到副本的 bundle（/tmp 构建），
+与一个在仓库构建、留下副本记录的 bundle，在本机是否被区别对待。**
+
+### 16.3 任务 3：`--prepare` 为什么没有重建 `Durn.app`（事实）
+
+- `build_variants()` 原逻辑是 `[ -d "$APP_SRC" ] || build-app.sh`：`dist/Durn.app` 已存在就跳过。
+  第五轮 09:53 的安装沿用了 08:49:21 的 `Info.plist`，就是这么来的。
+- `build-app.sh` 用的是普通 `cp`（不是 `cp -p`/`ditto`），所以**只要重建，mtime 就会刷新**：
+  本轮重建后 `dist/Durn.app/Contents/Info.plist` 为 10:27:50；`packaging/Info.plist` 为 05:15:58，
+  不存在「源文件时间被保留」的问题。
+- 修法：`build_variants()` 无条件调用 `build-app.sh`，并在输出里打印构建后的 `Info.plist` mtime。
+- 断言同时改为**内容指纹**（`dist/variants/expected.tsv`，记录每个 bundle 的 `Info.plist` 与
+  可执行文件 sha256）。mtime 本来就不能证明「装的是这次构建」，这次是被它误伤。
+
+### 16.4 第六轮矩阵（三格同内容，只差 ID 与构建位置）
+
+| 格 | bundle id | 二进制 | plist | 构建位置 | 安装后是否留副本 |
+|---|---|---|---|---|---|
+| DurnHim（阳性对照） | `com.durn.inputmethod.him` | Durn | 传统 | 仓库 `dist/variants` | 留 `root/`、`stage-` |
+| DurnTmpLoc | `com.durn.inputmethod.tmploc` | Durn | 传统 | `/tmp/durn-loc.*` | 打包后立即整目录删除 |
+| DurnRepoLoc | `com.durn.inputmethod.repoloc` | Durn | 传统 | 仓库 `dist/variants` | 留 `root/`、`stage-` |
+| （正式）Durn | `com.durn.inputmethod` | Durn | 现代 | 仓库 `dist` | 正式 pkg + postinstall open 一次 |
+
+三格共用同一二进制、同一 20 键传统 plist、同一控制器类 `DurnInputController`、同一图标。
+安装前后都不执行 `lsregister`；`DurnHim` 与 `DurnRepoLoc` 的条件完全相同，用于交叉判断。
+
+判读：
+
+- `DurnTmpLoc` FOUND / `DurnRepoLoc` ABSENT → 位置/副本记录是判别条件；
+- 两格都 ABSENT → 位置不是判别条件，回到 ID/身份字符串；
+- 两格都 FOUND → 位置与 `.repoloc`/`.tmploc` 都无关，问题在 `.probe.*` 之外的历史状态；
+- `DurnHim` ABSENT → 环境漂移，本轮其它格不解读。
+
+**局限（必须写清）**：两个并存 bundle 不能共用 ID，所以「位置」这一格无法与「ID 字符串」完全解耦。
+若出现 `TmpLoc FOUND / RepoLoc ABSENT`，还需要交换 ID 与位置再跑一次才能排除 ID 本身；
+本轮只能把两种解释的权重拉开，不能一次定死。
+
+### 16.5 干跑取证（事实，2026-11-25 10:27）
+
+- `dist/variants/expected.tsv` 记录 4 行指纹（Durn、DurnHim、DurnTmpLoc、DurnRepoLoc）；
+- `dist/variants/root/` 只剩 `DurnHim.app`、`DurnRepoLoc.app`；`stage-*` 同样只保留这两格；
+- `/tmp/durn-loc.*` 已删除，`/tmp/durn-dryrun.*` 已删除；
+- 仓库内与 `TmpLoc` 相关的只有 `dist/variants/pkgs/DurnTmpLoc.pkg` 与 `comp-DurnTmpLoc.plist`（不是 app）；
+- `lsregister -dump` 中 `com.durn.inputmethod.tmploc` 记录数 = **0**；
+  `DurnHim`、`DurnRepoLoc` 各有 2 条仓库副本记录（`0x84`），符合「位置」这一自变量。
+- 干跑展开已改到 `/tmp` 并在结束时删除，避免干跑自己制造仓库副本记录。
+
+### 16.6 推断
+
+- **I17（新增）**：精确路径上的 `launch-disabled` 记录更可能是**登录扫描拒绝后的登记结果**，
+  而不是原因；理由：它恰好只出现在被拒 bundle 上，且构建期副本记录并不阻止 `DurnHim` 被接受。
+  第六轮可证伪：若 `DurnTmpLoc` 也被拒，它同样会出现该记录；若被接受，则它是结果。
+- **I9**：仍未分离（`Durn` 始终 `0x86`）。
+- **I10**：继续成立（`DurnHim` 无精确记录仍 FOUND）。
+- **I13/I16**：成立（`open` 实测 `-600`，不能用来清标志）。
+
+### 16.7 用户步骤（一次 prepare + 一次重登 + 一次 verify）
+
+```bash
+cd /Users/rye/work/durn
+./scripts/experiment-variants.sh --prepare   # 提示 sudo；重建 Durn.app、装 3 个变体 + 正式 pkg
+# 注销 → 重新登录
+./scripts/experiment-variants.sh --verify
+```
+
+`--prepare` 结尾会打印：每个变体的 `TISRegisterInputSource status=`、安装后（用户域）
+LaunchServices 状态（含 `[另有 N 条路径不同的记录]`，可据此确认 `TmpLoc` 没有副本记录）、
+以及 postinstall 取证。`--verify` 会先打全局条件与逐项指纹断言，再打 TIS 与 LS 结果。
