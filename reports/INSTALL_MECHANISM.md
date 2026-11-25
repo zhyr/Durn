@@ -994,3 +994,110 @@ cd /Users/rye/work/durn
 `--prepare` 结尾会打印：每个变体的 `TISRegisterInputSource status=`、安装后（用户域）
 LaunchServices 状态（含 `[另有 N 条路径不同的记录]`，可据此确认 `TmpLoc` 没有副本记录）、
 以及 postinstall 取证。`--verify` 会先打全局条件与逐项指纹断言，再打 TIS 与 LS 结果。
+
+## 17. 第六轮（正式回传）：位置假设被否证，收敛到「该 ID 的历史状态」与「0x86 / open」
+
+### 17.1 用户回传（事实，10:41:31 安装 / 10:43:44 登录）
+
+```
+本次登录=10:43:44  install=10:41:31，pkg 回执 4/4
+Durn / DurnHim / DurnTmpLoc / DurnRepoLoc 四格落地断言全部 ok（签名严格校验通过）
+postinstall: open exit=0, ls flags after open = 0x06
+
+source  id=com.durn.inputmethod.repoloc  enabled=false selectable=true
+source  id=com.durn.inputmethod.tmploc   enabled=false selectable=true
+source  id=com.durn.inputmethod.him      enabled=false selectable=true
+variant com.durn.inputmethod            exact-id=no
+variant com.durn.inputmethod.him        exact-id=yes
+variant com.durn.inputmethod.tmploc     exact-id=yes
+variant com.durn.inputmethod.repoloc    exact-id=yes
+
+launchservices flags（精确路径）：
+  Durn        0x86 launch-disabled
+  DurnHim     <no record>
+  DurnTmpLoc  <no record>
+  DurnRepoLoc <no record>
+```
+
+### 17.2 否证与收缩（结论）
+
+1. **位置假设否证**：仓库构建（`DurnHim`、`DurnRepoLoc`）与 `/tmp` 构建（`DurnTmpLoc`）都被接受，
+   且三格精确路径上都没有 LS 记录。→ §16.2 的「仓库副本记录 ⇒ 拒绝」彻底不成立；
+   I17（精确路径记录是被拒的结果）得到支持。
+2. **plist 形态、二进制实现、构建位置**已被前几轮排除，本轮再次独立确认。
+3. 第五轮「探针集体失败」与 `lsregister -u` 碰活路径的时间相关性，仍只作为**待排除的可疑差异**，
+   不作为结论；本轮不再对任何活路径执行 `-u`。
+4. 唯一仍 ABSENT 的是正式 ID `com.durn.inputmethod`，且它是唯一在精确路径上带 `0x86` 的一个。
+   剩余候选只有两个：
+   - **(a) 该 ID 的持久残留**：pkg 回执、HIToolbox 条目、其它指向同 ID 的 LS 记录（含构建副本）；
+   - **(b) postinstall 造成的记录**：`open`（或 `TISRegisterInputSource`）让 LS 记录变 0x86，
+     登录扫描据此跳过。
+5. **新观测**：同一轮 postinstall 里 `open` 后读数为 `0x06`，重登后 verify 又读到 `0x86`
+   （记录 `reg date` 也随之更新）。→ `open` 至多临时改变标志，不能当作修复手段；
+   0x86 很可能是在登录扫描阶段被重新写上的。
+
+### 17.3 第七轮设计：单一干净格，拆开 (a) 与 (b)
+
+| 格 | bundle id | 内容 | 安装方式 | open |
+|---|---|---|---|---|
+| DurnHim（阳性对照） | `com.durn.inputmethod.him` | Durn 二进制 + 传统 plist + `DurnInputController` | 变体 pkg（无 scripts） | 无 |
+| DurnCleanId（待测） | `com.durn.inputmethod` | **与 DurnHim 逐项一致**，只换 ID | 变体 pkg（无 scripts） | 无 |
+
+刻意不做的事：
+
+- **不安装正式 pkg**：它的 bundle id 与干净格相同，会在同目录再放一份同 ID 的 `Durn.app`，
+  并带上 postinstall 的 `open`，正好污染本轮两个自变量。本轮 `PROD_INSTALL=0`。
+- **变体 pkg 不带 scripts**，因此没有任何 postinstall、没有 `open`。
+- **不执行 `lsregister -u` 碰任何活路径**；只注销「磁盘上已不存在」的路径。
+
+### 17.4 安装前清场（事实范围，全部留证在 `/Library/Input Methods/.durn-purge.log`）
+
+1. 前几轮变体：删 app、`pkgutil --forget` 两种回执命名（`<bid>.pkg`、`<bid>.variant.pkg`）。
+2. 正式 Durn 的全部落地物：`/Library/Input Methods/Durn.app`、`~/Library/Input Methods/Durn.app`、
+   `dist/Durn.app`、`dist/pkgroot`、`dist/Durn-component.pkg`；并 forget `com.durn.inputmethod.pkg`。
+3. 变体构建副本 `dist/variants/root`、`dist/variants/stage-*`：已写进 pkg，安装不需要，
+   但它们带同 ID 且是 `launch-disabled` 记录，留着「该 ID 干净」就不成立。
+4. `com.apple.HIToolbox.plist`：以登录用户身份 `defaults export` 备份到 `/tmp`，
+   过滤掉所有含 `com.durn` 的条目（逐条记录 key 与值），再用 `defaults import` 写回（经 cfprefsd），
+   写回后复核剩余条数。
+5. LaunchServices：dump 后列出 `identifier: com.durn.inputmethod` 的全部路径（清理前写进日志），
+   只对已不存在的路径执行 `-u`，清理后再 dump 一次并打印剩余条数（期望 0）。
+
+> 说明：变体回执改用 `<bundle-id>.variant.pkg`，与正式回执 `com.durn.inputmethod.pkg` 区分开；
+> 否则「干净格装过」与「正式 pkg 装过」在回执层面无法区分。
+
+### 17.5 判读
+
+- `DurnCleanId` FOUND 且 `DurnHim` FOUND → (b) 成立：干净 ID 可用，0x86 由 postinstall 的
+  `open`/TIS 注册造成。修复方向：postinstall 去掉 `open`（保留 register/enable/select），
+  再用正式 pkg 复测现代 plist 形态。
+- `DurnCleanId` ABSENT 且 `DurnHim` FOUND → (a) 成立：仍有本轮未覆盖的持久残留。
+  下一轮按下列具体文件取证（不猜）：
+  `~/Library/Preferences/com.apple.HIToolbox.plist`、
+  `~/Library/Preferences/com.apple.inputmethod.*.plist`、
+  `/Library/Preferences/com.apple.HIToolbox.plist`（若存在）、
+  `TISCreateInputSourceList` 的 `includeAllInstalled=true` 全量枚举中是否有残留 ID、
+  `imklaunchagent`/`TextInputMenuAgent` 的缓存与 `lsregister -dump` 中该 ID 的剩余记录。
+- 两格都 ABSENT → 环境漂移，本轮不解读。
+
+**局限（必须写清）**：本轮只测「传统 plist 单模式」形态。若 FOUND，仍需用正式 pkg（现代
+`ComponentInputModeDict`、`.zh` 模式）在同样干净的条件下复测，才能证明正式形态可交付。
+
+### 17.6 干跑取证（事实，2026-11-25 11:57）
+
+- 矩阵已收敛为 2 格；`expected.tsv` 记录 2 行（DurnHim、DurnCleanId）——
+  本轮无正式行，因为不安装正式 pkg；
+- 输出包含 `skip 正式 pkg（PROD_INSTALL=0…）` 与 `（本轮不装正式 Durn.app…）`；
+- 变体 pkg 可展开，payload 落位、签名、可执行文件均通过；
+- 干跑展开在 `/tmp/durn-dryrun.*`，结束即删。
+
+### 17.7 用户步骤（一次 prepare + 一次重登 + 一次 verify）
+
+```bash
+cd /Users/rye/work/durn
+./scripts/experiment-variants.sh --prepare   # 提示 sudo；清场 + 装 2 个变体（无 open）
+# 注销 → 重新登录
+./scripts/experiment-variants.sh --verify
+```
+
+`--verify` 会依次打印：全局条件、逐项落地断言、清场日志全文、TIS 枚举、精确路径 LS 标志、判读。

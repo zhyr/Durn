@@ -1,26 +1,30 @@
 #!/bin/bash
-# 变体实验（第六轮）：检验「仓库路径副本的 LS 记录」而不是 ID 字符串。
+# 变体实验（第七轮）：单一干净格，拆开「ID 历史残留」与「0x86 记录 / open」。
 #
-# 第五轮（用户沙箱外，09:55 登录）实测：
-#   DurnHim            exact-id=yes，且精确路径上没有任何 LS 记录
-#   DurnProbeLegacy    ABSENT，精确记录 0x84(launch-disabled)，另有 dryrun 副本记录
-#   DurnProbeModern    ABSENT，精确记录 0x86，另有副本记录
-#   DurnProbeBinary    ABSENT，精确记录 0x84，另有副本记录
-#   Durn（正式）       ABSENT，精确记录 0x86，另有 dist/dist-pkgroot 副本记录
-# 即：唯一被接受的 DurnHim 也是唯一没有「精确路径 LS 记录」的。
+# 第六轮（用户沙箱外，10:43 登录）实测：
+#   DurnHim / DurnTmpLoc / DurnRepoLoc 三格 exact-id=yes
+#   → 位置假设被否证：仓库路径的 LS 副本记录不是判别条件，/tmp 与仓库构建都被接受
+#   正式 Durn 仍 ABSENT，且是唯一在精确路径上带 0x86 的一格
+#   同一轮 postinstall 里 open 后读到 0x06，重登后 verify 又读到 0x86
+# → 只剩两个候选：
+#   (a) 该 ID 的持久残留（pkg 回执 / HIToolbox 条目 / 其它指向同 ID 的 LS 记录）
+#   (b) postinstall 的 open（或 TIS 注册）让 LS 记录变成 0x86，登录扫描据此跳过
 #
-# 本轮只检验位置/记录这一条，不再换 plist 或二进制：
-#   DurnHim      com.durn.inputmethod.him      仓库内构建（阳性对照，第五轮 FOUND）
-#   DurnTmpLoc   com.durn.inputmethod.tmploc   全程在 /tmp 构建，装完即删构建目录，从不让 LS 看到副本
-#   DurnRepoLoc  com.durn.inputmethod.repoloc  仓库内构建，保留 dist/variants/{root,stage-*} 副本
-#   （正式）Durn com.durn.inputmethod          正式 pkg + postinstall open 一次
-# 两个测试格内容完全一致（同二进制、同传统 plist、同控制器类、同图标），只有 ID 与构建位置不同。
+# 本轮只做一格，把两者拆开：
+#   DurnHim     com.durn.inputmethod.him  仓库内构建（阳性对照，第五/六轮均 FOUND）
+#   DurnCleanId com.durn.inputmethod      与 DurnHim 逐项一致（同二进制、同传统 plist、
+#                                         同控制器类、同图标），只换 bundle id
+# 安装前以 root 精确清掉该 ID 的全部残留：pkg 回执、/Library 与用户级旧 app、
+# 构建副本及它们在 LS 里的记录、HIToolbox 里的 com.durn* 条目（备份到 /tmp，以用户身份改写）。
+# 本轮不安装正式 pkg（同 ID 会污染干净格），因此全程没有 postinstall、没有 open；
+# 变体 pkg 本身也不带 scripts。
 #
 # 判读：
-#   TmpLoc FOUND / RepoLoc ABSENT → 仓库路径副本的 LS 记录是判别条件（位置假设成立）
-#   TmpLoc ABSENT / RepoLoc ABSENT → 位置不是判别条件，回到 ID/身份字符串
-#   两格都 FOUND                   → 位置与 ID 都不是，问题在 .probe.* 之外的历史状态
-#   DurnHim ABSENT                 → 环境漂移，本轮其它格不解读
+#   DurnCleanId FOUND / DurnHim FOUND → 干净状态下该 ID 可用，(b) 成立：
+#       0x86 是 postinstall 的 open/TIS 注册造成的；修掉 postinstall 后复测正式形态
+#   DurnCleanId ABSENT / DurnHim FOUND → (a) 成立：仍有本轮未覆盖的持久残留，
+#       下一轮查 TIS/HIToolbox 持久缓存（报告里给出具体文件）
+#   DurnHim ABSENT                    → 环境漂移，本轮其它格不解读
 #
 # 用法：
 #   ./scripts/experiment-variants.sh --dry-run        # 干跑自测，不需要 sudo
@@ -38,6 +42,7 @@ APP_SRC="$ROOT_DIR/dist/Durn.app"
 STAMP="$IMD/.durn-variants-stamp"
 STAMP_START="$IMD/.durn-variants-start"      # 本次安装开始时刻（早于变体 pkg 落盘）
 EVIDENCE="$IMD/.durn-postinstall.log"        # 本次 postinstall 的 stdout 取证，由 install_root 写入
+PURGE_LOG="$IMD/.durn-purge.log"             # 本次安装前清场取证（verify 会原样打印）
 
 # 正式形态：由正式 pkg 安装，脚本只负责安装前清场与安装后取证
 PROD_NAME="Durn"
@@ -46,16 +51,22 @@ PROD_APP="$IMD/Durn.app"
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/packaging/Info.plist")
 OFFICIAL_PKG="$ROOT_DIR/dist/Durn-$VERSION-unsigned.pkg"
 
-# 第六轮矩阵：三格同内容，只有 ID 与构建位置不同。
-# name | bundle-id | binary(durn|baseline) | plist(durn|legacy) | 安装后动作(open|flag|none) | 构建位置(repo|tmp)
+# 第七轮不安装正式 pkg：它的 bundle id 与干净格相同（com.durn.inputmethod），
+# 会在同一目录再放一份同 ID 的 Durn.app，并带来 postinstall 的 open，
+# 正好是本轮要拆开的两个变量。置 1 可恢复安装正式形态。
+PROD_INSTALL=0
+
+# 第七轮矩阵：两格同内容，只有 bundle id 不同（位置已在前一轮排除）。
+# name | bundle-id | binary(durn|baseline) | plist(durn|legacy) | 安装后动作(open|flag|none)
 VARIANTS=(
-  "DurnHim|com.durn.inputmethod.him|durn|legacy|none|repo"
-  "DurnTmpLoc|com.durn.inputmethod.tmploc|durn|legacy|none|tmp"
-  "DurnRepoLoc|com.durn.inputmethod.repoloc|durn|legacy|none|repo"
+  "DurnHim|com.durn.inputmethod.him|durn|legacy|none"
+  "DurnCleanId|com.durn.inputmethod|durn|legacy|none"
 )
 
-# 上一轮装过、本轮不再使用的变体，安装前清掉（app + 回执）
+# 前几轮装过、本轮不再使用的变体，安装前清掉（app + 回执）
 STALE=(
+  "DurnTmpLoc|com.durn.inputmethod.tmploc"
+  "DurnRepoLoc|com.durn.inputmethod.repoloc"
   "DurnProbeLegacy|com.durn.probe.legacy"
   "DurnProbeModern|com.durn.probe.modern"
   "DurnProbeBinary|com.durn.probe.binary"
@@ -69,6 +80,10 @@ fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 field() { printf '%s' "$1" | cut -d'|' -f"$2"; }
 console_user() { stat -f%Su /dev/console; }
 console_uid() { id -u "$(console_user)"; }
+# 变体回执不能与正式回执同名：干净格的 bundle id 就是 com.durn.inputmethod，
+# 若回执也叫 com.durn.inputmethod.pkg，就无法区分「正式 pkg 装过」和「干净格装过」。
+variant_pkg_id() { printf '%s.variant.pkg' "$1"; }
+plog() { log "$*"; printf '%s\n' "$*" >> "$PURGE_LOG" 2>/dev/null || true; }
 
 # 对照组的 plist 必须与线上安装的 Durn 完全一致，只改身份字段，
 # 否则「变体出现/不出现」就无法归因到 plist 之外的变量。
@@ -148,15 +163,21 @@ build_variants() {
   # 记录本次构建的内容指纹。--verify 用它判断「装的是不是这次构建」，不再用 mtime：
   # mtime 既会被「跳过构建」影响，也不能证明内容一致（第五轮就是因此误判）。
   : > "$WORK/expected.tsv"
-  printf '%s|%s|%s|%s\n' "$PROD_NAME" "$PROD_ID" \
-    "$(shasum -a 256 "$APP_SRC/Contents/Info.plist" | awk '{print $1}')" \
-    "$(shasum -a 256 "$APP_SRC/Contents/MacOS/Durn" | awk '{print $1}')" >> "$WORK/expected.tsv"
+  if [ "$PROD_INSTALL" -eq 1 ]; then
+    printf '%s|%s|%s|%s\n' "$PROD_NAME" "$PROD_ID" \
+      "$(shasum -a 256 "$APP_SRC/Contents/Info.plist" | awk '{print $1}')" \
+      "$(shasum -a 256 "$APP_SRC/Contents/MacOS/Durn" | awk '{print $1}')" >> "$WORK/expected.tsv"
+  fi
   log "build  Durn.app 完成  Info.plist mtime=$(stat -f '%Sm' "$APP_SRC/Contents/Info.plist")"
   install_tools
 
-  # 正式 pkg（含 postinstall）每次重打，确保 postinstall 的改动进入安装包
-  "$ROOT_DIR/scripts/build-pkg.sh" >/dev/null || fail "build-pkg.sh 失败"
-  [ -f "$OFFICIAL_PKG" ] || fail "缺少 ${OFFICIAL_PKG}"
+  if [ "$PROD_INSTALL" -eq 1 ]; then
+    # 正式 pkg（含 postinstall）每次重打，确保 postinstall 的改动进入安装包
+    "$ROOT_DIR/scripts/build-pkg.sh" >/dev/null || fail "build-pkg.sh 失败"
+    [ -f "$OFFICIAL_PKG" ] || fail "缺少 ${OFFICIAL_PKG}"
+  else
+    log "skip   正式 pkg（PROD_INSTALL=0：本轮不产生 postinstall，也不会有 open）"
+  fi
 
   # 图标：sips 从仓库里的 png 生成 icns（本机无 Xcode 的 iconutil 时仍可用）
   local icon="$ROOT_DIR/docs/启椟Durn.png"
@@ -165,18 +186,12 @@ build_variants() {
   rm -rf "$WORK/root" "$WORK/pkgs" "$WORK"/stage-* "$WORK"/comp-*.plist "$WORK/dryrun"
   mkdir -p "$WORK/root" "$WORK/pkgs"
 
-  local entry name bid binary plist where app base
-  local tmpbase=""
+  local entry name bid binary plist app base
   for entry in "${VARIANTS[@]}"; do
     name=$(field "$entry" 1); bid=$(field "$entry" 2)
-    binary=$(field "$entry" 3); plist=$(field "$entry" 4); where=$(field "$entry" 6)
+    binary=$(field "$entry" 3); plist=$(field "$entry" 4)
 
-    # 位置是本轮唯一的自变量：tmp 格的 app/stage 全在 /tmp，repo 格的留 dist/variants 下
     base="$WORK"
-    if [ "$where" = "tmp" ]; then
-      [ -n "$tmpbase" ] || tmpbase=$(mktemp -d /tmp/durn-loc.XXXXXX)
-      base="$tmpbase"
-    fi
     app="$base/root/$name.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
@@ -215,20 +230,14 @@ COMP
     local stage="$base/stage-$name"
     rm -rf "$stage"; mkdir -p "$stage"
     /usr/bin/ditto "$app" "$stage/$name.app"
-    pkgbuild --root "$stage" --identifier "$bid.pkg" --version 0.1.0 \
+    pkgbuild --root "$stage" --identifier "$(variant_pkg_id "$bid")" --version 0.1.0 \
       --install-location "$IMD" --component-plist "$comp" "$WORK/pkgs/$name.pkg" >/dev/null
 
     printf '%s|%s|%s|%s\n' "$name" "$bid" \
       "$(shasum -a 256 "$app/Contents/Info.plist" | awk '{print $1}')" \
       "$(shasum -a 256 "$app/Contents/MacOS/$exe" | awk '{print $1}')" >> "$WORK/expected.tsv"
-    log "built  $name.app  id=$bid  ($where)"
+    log "built  $name.app  id=$bid"
   done
-
-  # /tmp 的构建目录用完即删：让 LaunchServices 没有机会看到这份副本（本轮要检验的变量）
-  if [ -n "${tmpbase}" ]; then
-    rm -rf "${tmpbase}"
-    log "clean  ${tmpbase}（/tmp 构建目录已删除）"
-  fi
 
   {
     cat <<'HEAD'
@@ -289,72 +298,105 @@ ls_flags() { # $1=lsregister dump 文件 $2=app 路径
     }' "$1"
 }
 
-# 清空所有历史：上一轮变体、正式 Durn.app、LaunchServices 用户域记录、HIToolbox 里的
-# com.durn.* 残留条目。这是第四轮实验的前提——不能带着 0x86 记录或旧 ID 条目去测别的变量。
-purge_previous() { # $1=user $2=uid
-  local user="$1" uid="$2" entry name bid app dump
+# 列出 LS dump 里属于某个 bundle identifier 的全部路径（同一路径的多条记录去重）。
+ls_paths_for_id() { # $1=dump文件 $2=bundle-id
+  awk -v id="$2" '
+    /^-+$/ { p = ""; next }
+    $1 == "path:" {
+      p = $0; sub(/^path: +/, "", p); sub(/ \(0x[0-9a-fA-F]+\)$/, "", p)
+      next
+    }
+    $1 == "identifier:" && $2 == id && p != "" { print p }
+  ' "$1" | sort -u
+}
 
-  for entry in "${STALE[@]}"; do
+# 清空所有历史：上一轮变体、正式 Durn.app（系统级 + 用户级 + 构建副本）、
+# LaunchServices 用户域记录、HIToolbox 里的 com.durn* 残留条目。
+# 第七轮的前提是「该 ID 在机器上一点痕迹都不剩」，否则无法区分 ID 历史与 postinstall 的 open。
+purge_previous() { # $1=user $2=uid
+  local user="$1" uid="$2" entry name bid app path dump left before_list
+
+  # 前几轮变体 + 本轮变体：清 app 与两种回执命名（第六轮是 <bid>.pkg，本轮是 <bid>.variant.pkg）
+  for entry in "${STALE[@]}" "${VARIANTS[@]}"; do
     name=$(field "$entry" 1); bid=$(field "$entry" 2); app="$IMD/$name.app"
     /usr/sbin/pkgutil --forget "${bid}.pkg" >/dev/null 2>&1 || true
-    if [ -d "$app" ]; then rm -rf "$app"; log "removed  $app"; fi
+    /usr/sbin/pkgutil --forget "$(variant_pkg_id "$bid")" >/dev/null 2>&1 || true
+    if [ -d "$app" ]; then rm -rf "$app"; plog "removed  $app"; fi
   done
 
-  # 正式 Durn 也一并卸掉：第四轮要验证的是「干净重装 + postinstall open」能否被接受
+  # 正式 Durn：系统级、用户级旧副本、仓库构建副本全部物理删除。
+  # 同 ID 的每一份 bundle 都会被 LaunchServices 单独登记，留一份就可能让 ID 解析到 0x86 的那份。
   /usr/sbin/pkgutil --forget "com.durn.inputmethod.pkg" >/dev/null 2>&1 || true
-  if [ -d "$PROD_APP" ]; then rm -rf "$PROD_APP"; log "removed  $PROD_APP"; fi
+  for path in "$PROD_APP" "/Users/$user/Library/Input Methods/Durn.app" \
+              "$ROOT_DIR/dist/Durn.app" "$ROOT_DIR/dist/pkgroot" \
+              "$ROOT_DIR/dist/Durn-component.pkg"; do
+    if [ -e "$path" ]; then rm -rf "$path"; plog "removed  $path"; fi
+  done
+
+  # 变体构建副本（root/ 与 stage-*）已写进 pkg，安装不需要它们。
+  # 但它们带同 ID、且在 LS 里是 launch-disabled 记录，留着会让「该 ID 是否干净」不成立。
+  for path in "$WORK/root" "$WORK"/stage-*; do
+    [ -e "$path" ] || continue
+    rm -rf "$path"; plog "removed  $path"
+  done
 
   purge_hitoolbox "$user" "$uid"
 
   dump="$WORK/.ls-before.txt"
   as_user "$uid" "$user" "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
-  # 只注销磁盘上已不存在的路径（真正的陈旧记录）。
-  # 第四轮里我们连仍然存在的 /Library/Input Methods/*.app 也一并 -u 掉，
-  # 这是本轮唯一无法排除的可疑差异，所以这里收窄到「只清死记录」。
-  awk '
-    $1 == "path:" {
-      line = $0; sub(/^path: +/, "", line); sub(/ \(0x[0-9a-fA-F]+\)$/, "", line)
-      if (line ~ /Durn|HimBaseline/) print line
-    }' "$dump" | sort -u | while IFS= read -r path; do
-      [ -n "$path" ] || continue
-      if [ -e "$path" ]; then
-        log "keep     ${path}（仍在磁盘上，不动它的登记）"
-        continue
-      fi
-      as_user "$uid" "$user" "$LSREGISTER" -u "$path" >/dev/null 2>&1 || true
-      log "ls -u    ${path}（已不存在）"
-    done
+  before_list=$(ls_paths_for_id "$dump" "$PROD_ID")
+  plog "purge    清理前 LS 中 ${PROD_ID} 的记录路径："
+  if [ -n "$before_list" ]; then
+    printf '%s\n' "$before_list" | sed 's/^/           /' >> "$PURGE_LOG" 2>/dev/null || true
+  else
+    printf '           <无>\n' >> "$PURGE_LOG" 2>/dev/null || true
+  fi
 
+  # 只注销磁盘上已不存在的路径：刚删掉的正式 app / 构建副本、前几轮的死记录。
+  # 仍存在的路径（变体自己的 app）一律不动——上一轮已证明 lsregister -u 碰活路径会让整批探针异常。
+  { ls_paths_for_id "$dump" "$PROD_ID"
+    awk '
+      $1 == "path:" {
+        line = $0; sub(/^path: +/, "", line); sub(/ \(0x[0-9a-fA-F]+\)$/, "", line)
+        if (line ~ /Durn|HimBaseline/) print line
+      }' "$dump"
+  } | sort -u | while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if [ -e "$path" ]; then
+      plog "keep     ${path}（仍在磁盘上，不动它的登记）"
+      continue
+    fi
+    as_user "$uid" "$user" "$LSREGISTER" -u "$path" >/dev/null 2>&1 || true
+    plog "ls -u    ${path}（已不存在）"
+  done
+
+  dump="$WORK/.ls-purged.txt"
   as_user "$uid" "$user" "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
-  local left
-  left=$(awk '
-    $1 == "path:" {
-      line = $0; sub(/^path: +/, "", line); sub(/ \(0x[0-9a-fA-F]+\)$/, "", line)
-      if (line ~ /Durn|HimBaseline/) print line
-    }' "$dump" | sort -u | wc -l | tr -d ' ')
-  log "purge    LaunchServices 里 Durn* 记录剩余：${left}（期望 0）"
+  left=$(ls_paths_for_id "$dump" "$PROD_ID" | wc -l | tr -d ' ')
+  plog "purge    清理后 LS 中 ${PROD_ID} 的记录：${left} 条（期望 0）"
 }
 
 # 从 com.apple.HIToolbox 的各个输入源数组里删掉引用 com.durn 的条目。
 # 这不是推断：HIToolbox 会把这些数组当「用户已启用/已选过」的权威记录，
 # 旧 ID 的残留条目会让同 ID 的新 bundle 沿用旧状态，所以实验前必须清干净。
 purge_hitoolbox() { # $1=user $2=uid
-  local user="$1" uid="$2" out backup script
-  local target="/Users/$user/Library/Preferences/com.apple.HIToolbox.plist"
-  [ -f "$target" ] || {
-    log "purge    HIToolbox 偏好不存在，跳过"
-    return 0
-  }
-  # 这个函数在 root 阶段被调用，但偏好文件必须保持登录用户属主，
-  # 所以复制与改写一律用 as_user 以该用户身份执行。
+  local user="$1" uid="$2" out backup edit script n left
   backup="/tmp/durn-hitoolbox-$user-$(date +%s).plist"
-  as_user "$uid" "$user" /bin/cp "$target" "$backup" || true
+  edit="/tmp/durn-hitoolbox-edit-$user.plist"
+
+  # 这个函数在 root 阶段被调用，但偏好必须以登录用户身份读写。
+  # 用 defaults export/import（经由 cfprefsd）而不是直接改文件——直接改会被缓存覆盖。
+  if ! as_user "$uid" "$user" /usr/bin/defaults export com.apple.HIToolbox "$backup" >/dev/null 2>&1; then
+    plog "purge    HIToolbox 偏好不存在或导出失败，跳过"
+    return 0
+  fi
   script="$WORK/.purge-hitoolbox.py"
   cat > "$script" <<'PY'
 import plistlib, sys
-path = sys.argv[1]
-with open(path, 'rb') as f:
+src, dst = sys.argv[1], sys.argv[2]
+with open(src, 'rb') as f:
     data = plistlib.load(f)
+
 def hit(v):
     if isinstance(v, str):
         return 'com.durn' in v
@@ -363,23 +405,40 @@ def hit(v):
     if isinstance(v, list):
         return any(hit(x) for x in v)
     return False
-removed = 0
+
+removed = []
 for key, val in list(data.items()):
     if isinstance(val, list):
-        kept = [x for x in val if not hit(x)]
-        removed += len(val) - len(kept)
+        kept = []
+        for x in val:
+            if hit(x):
+                removed.append('%s = %s' % (key, x))
+            else:
+                kept.append(x)
         data[key] = kept
     elif hit(val):
+        removed.append('%s = %s' % (key, val))
         del data[key]
-        removed += 1
-with open(path, 'wb') as f:
+
+with open(dst, 'wb') as f:
     plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)
-print(removed)
+for line in removed:
+    print(line)
 PY
   chmod 644 "$script"
-  out=$(as_user "$uid" "$user" /usr/bin/python3 "$script" "$target") || { log "purge    HIToolbox 清理失败（备份 ${backup}）"; return 0; }
+  out=$(as_user "$uid" "$user" /usr/bin/python3 "$script" "$backup" "$edit") \
+    || { plog "purge    HIToolbox 过滤失败（备份 ${backup}）"; return 0; }
+  as_user "$uid" "$user" /usr/bin/defaults import com.apple.HIToolbox "$edit" >/dev/null 2>&1 \
+    || { plog "purge    HIToolbox 写回失败（备份 ${backup}）"; return 0; }
+
+  n=0
+  if [ -n "$out" ]; then
+    n=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+    printf '%s\n' "$out" | sed 's/^/           removed  /' >> "$PURGE_LOG" 2>/dev/null || true
+  fi
+  left=$(as_user "$uid" "$user" /usr/bin/defaults read com.apple.HIToolbox 2>/dev/null | /usr/bin/grep -c 'com.durn' || true)
+  plog "purge    HIToolbox 删除 ${n} 条 com.durn* 条目，写回后剩余 ${left:-0}（备份 ${backup}）"
   as_user "$uid" "$user" /usr/bin/killall -HUP cfprefsd >/dev/null 2>&1 || true
-  log "purge    HIToolbox 里 com.durn.* 条目删除 ${out} 条（备份 ${backup}）"
 }
 
 # ---------------------------------------------------------------------------
@@ -390,7 +449,11 @@ announce_install() { # $1=安装目录
   local target="$1" entry
   log ""
   log "安装完成，已装入 ${target}："
-  log "  Durn.app                ${PROD_ID}（正式 pkg 安装，postinstall 负责 open 一次）"
+  if [ "$PROD_INSTALL" -eq 1 ]; then
+    log "  Durn.app                ${PROD_ID}（正式 pkg 安装，postinstall 负责 open 一次）"
+  else
+    log "  （本轮不装正式 Durn.app：PROD_INSTALL=0，避免同 ID 污染干净格）"
+  fi
   for entry in "${VARIANTS[@]}"; do log "  $(field "$entry" 1).app   $(field "$entry" 2)"; done
   log ""
   log "下一步（必须）：注销并重新登录，然后运行："
@@ -402,9 +465,12 @@ install_root() {
   [ "$(id -u)" -eq 0 ] || fail "--install-root 需要 root"
   [ -f "$PKG" ] || fail "缺少 ${PKG}（先用普通用户跑 --prepare）"
 
-  local user uid entry name action app
+  local user uid entry name action app dump
   user=$(console_user); uid=$(console_uid)
   [ "$user" != "root" ] && [ "$user" != "loginwindow" ] || fail "当前没有可用的登录用户"
+
+  # 清场取证单独落盘：--verify 在另一个进程里运行，用户需要看到「清掉了什么」才能判读
+  : > "$PURGE_LOG"; chmod 644 "$PURGE_LOG"
 
   # 记下安装开始时刻：变体先装、正式 pkg 后装，只有用「开始时刻」才能同时覆盖两批文件；
   # 若用结束时刻（$STAMP），变体的 mtime 天然早于它，会把正常安装误判成「未落地」。
@@ -429,27 +495,36 @@ install_root() {
     esac
   done
 
-  # 正式 Durn 最后装：它的 postinstall 会以登录用户身份 register + open 一次 + enable/select，
-  # 这一段是本轮要验证的「正式安装形态」。postinstall 的 stdout 落在 /var/log/install.log。
-  log ""
-  log "安装正式 pkg：${OFFICIAL_PKG}"
-  /usr/sbin/installer -pkg "$OFFICIAL_PKG" -target / >/dev/null || fail "正式 pkg 安装失败"
-  # 取证落盘：--verify 在另一个进程里运行，必须能确认「这次」的 postinstall 跑过，
-  # 而不是读到上一轮遗留的日志行。
-  /usr/bin/grep -a 'postinstall:' /var/log/install.log | tail -40 > "$EVIDENCE" || true
-  chmod 644 "$EVIDENCE"
-  log "postinstall 取证（${EVIDENCE}）："
-  tail -6 "$EVIDENCE" | sed 's/^/  /' || true
+  if [ "$PROD_INSTALL" -eq 1 ]; then
+    # 正式 Durn 最后装：它的 postinstall 会以登录用户身份 register + open 一次 + enable/select。
+    # postinstall 的 stdout 落在 /var/log/install.log。
+    log ""
+    log "安装正式 pkg：${OFFICIAL_PKG}"
+    /usr/sbin/installer -pkg "$OFFICIAL_PKG" -target / >/dev/null || fail "正式 pkg 安装失败"
+    # 取证落盘：--verify 在另一个进程里运行，必须能确认「这次」的 postinstall 跑过，
+    # 而不是读到上一轮遗留的日志行。
+    /usr/bin/grep -a 'postinstall:' /var/log/install.log | tail -40 > "$EVIDENCE" || true
+    chmod 644 "$EVIDENCE"
+    log "postinstall 取证（${EVIDENCE}）："
+    tail -6 "$EVIDENCE" | sed 's/^/  /' || true
+  else
+    # 上一轮的 postinstall 日志不能留在这里冒充本轮证据
+    rm -f "$EVIDENCE"
+    log ""
+    log "跳过   正式 pkg（PROD_INSTALL=0）：本轮没有 postinstall、没有 open"
+  fi
 
   /usr/bin/killall -HUP cfprefsd >/dev/null 2>&1 || true
   /usr/bin/killall imklaunchagent >/dev/null 2>&1 || true
   date +%s > "$STAMP"; chmod 644 "$STAMP"
 
-  local dump="$WORK/.ls-after.txt"
+  dump="$WORK/.ls-after.txt"
   as_user "$uid" "$user" "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
   log ""
   log "安装后（用户域）LaunchServices 状态："
-  printf '  %-20s %s\n' "$PROD_NAME" "$(ls_flags "$dump" "$PROD_APP")"
+  if [ "$PROD_INSTALL" -eq 1 ]; then
+    printf '  %-20s %s\n' "$PROD_NAME" "$(ls_flags "$dump" "$PROD_APP")"
+  fi
   for entry in "${VARIANTS[@]}"; do
     name=$(field "$entry" 1)
     printf '  %-20s %s\n' "$name" "$(ls_flags "$dump" "$IMD/$name.app")"
@@ -467,21 +542,23 @@ install_root() {
 #   单个 bundle 的断言失败 → 只在该行标注，不中止、不改变退出码，其它变体照常判定。
 FAILED_VARIANTS=""
 
-receipts_present() { # 输出存在的 pkg 回执数（0 到 1+变体数）
+receipts_present() { # 输出存在的 pkg 回执数（0 到 PROD_INSTALL+变体数）
   local n=0 entry bid
-  if /usr/sbin/pkgutil --pkg-info "${PROD_ID}.pkg" >/dev/null 2>&1; then n=$((n + 1)); fi
+  if [ "$PROD_INSTALL" -eq 1 ] && /usr/sbin/pkgutil --pkg-info "${PROD_ID}.pkg" >/dev/null 2>&1; then
+    n=$((n + 1))
+  fi
   for entry in "${VARIANTS[@]}"; do
     bid=$(field "$entry" 2)
-    if /usr/sbin/pkgutil --pkg-info "${bid}.pkg" >/dev/null 2>&1; then n=$((n + 1)); fi
+    if /usr/sbin/pkgutil --pkg-info "$(variant_pkg_id "$bid")" >/dev/null 2>&1; then n=$((n + 1)); fi
   done
   printf '%s' "$n"
 }
 
-global_preflight() { # 返回 1 表示安装完全没有落地（五份回执全缺）
+global_preflight() { # 返回 1 表示安装完全没有落地（回执全缺）
   local start stamp n total
   start=$(cat "$STAMP_START" 2>/dev/null || echo 0)
   stamp=$(cat "$STAMP" 2>/dev/null || echo 0)
-  total=$((1 + ${#VARIANTS[@]}))
+  total=$((PROD_INSTALL + ${#VARIANTS[@]}))
   n=$(receipts_present)
 
   log "全局前置条件："
@@ -489,7 +566,7 @@ global_preflight() { # 返回 1 表示安装完全没有落地（五份回执全
   printf '  %-14s %s\n' "安装完成" "$( [ "$stamp" -gt 0 ] && date -r "$stamp" '+%F %T' || echo 未知)"
   printf '  %-14s %s/%s\n' "pkg 回执" "$n" "$total"
   if [ "$n" -eq 0 ]; then
-    log "  五份回执全缺 → 安装没有落地，不进入变体判定。"
+    log "  回执全缺 → 安装没有落地，不进入变体判定。"
     return 1
   fi
   log ""
@@ -501,15 +578,16 @@ report_variants() { # 逐项报告；失败只影响该格结论，不中止
   start=$(cat "$STAMP_START" 2>/dev/null || echo 0)
 
   log "逐项落地断言（单行失败只影响这一格，不中止本轮）："
-  local -a pairs=("$PROD_NAME|$PROD_ID|$PROD_APP")
+  local -a pairs=()
+  if [ "$PROD_INSTALL" -eq 1 ]; then pairs+=("$PROD_NAME|$PROD_ID|$PROD_APP|${PROD_ID}.pkg"); fi
   for entry in "${VARIANTS[@]}"; do
     name=$(field "$entry" 1); bid=$(field "$entry" 2)
-    pairs+=("$name|$bid|$IMD/$name.app")
+    pairs+=("$name|$bid|$IMD/$name.app|$(variant_pkg_id "$bid")")
   done
 
-  local pair
+  local pair pkgid
   for pair in "${pairs[@]}"; do
-    name=${pair%%|*}; pair=${pair#*|}; bid=${pair%%|*}; app=${pair#*|}
+    IFS='|' read -r name bid app pkgid <<< "$pair"
     problems=""
     if [ ! -d "$app" ]; then
       problems="缺失 ${app}"
@@ -530,10 +608,10 @@ report_variants() { # 逐项报告；失败只影响该格结论，不中止
       problems="签名校验失败"
     fi
     if [ -z "$problems" ]; then
-      ver=$(/usr/sbin/pkgutil --pkg-info "${bid}.pkg" 2>/dev/null | sed -n 's/^version: //p')
-      itime=$(/usr/sbin/pkgutil --pkg-info "${bid}.pkg" 2>/dev/null | sed -n 's/^install-time: //p')
+      ver=$(/usr/sbin/pkgutil --pkg-info "$pkgid" 2>/dev/null | sed -n 's/^version: //p')
+      itime=$(/usr/sbin/pkgutil --pkg-info "$pkgid" 2>/dev/null | sed -n 's/^install-time: //p')
       if [ -z "$ver" ] || [ -z "$itime" ]; then
-        problems="缺少安装回执 ${bid}.pkg"
+        problems="缺少安装回执 ${pkgid}"
       elif [ "$start" -gt 0 ] && [ "$itime" -lt $((start - 2)) ]; then
         # 上一轮的回执同样是 version=0.1.0，只有 install-time 能区分
         problems="回执不是本次安装（install-time=$(date -r "$itime" '+%F %T')，本次开始=$(date -r "$start" '+%F %T')）"
@@ -563,14 +641,26 @@ report_variants() { # 逐项报告；失败只影响该格结论，不中止
   done
 
   log ""
-  log "postinstall 执行证据（${EVIDENCE} 最后 6 条）："
-  if [ ! -s "$EVIDENCE" ]; then
-    printf '  %-18s 无 %s（不中止；正式 Durn 这一格不打折，但需在报告里注明缺证据）\n' "postinstall" "$EVIDENCE"
+  log "安装前清场证据（${PURGE_LOG}）："
+  if [ -s "$PURGE_LOG" ]; then
+    sed 's/^/  /' "$PURGE_LOG"
   else
-    tail -6 "$EVIDENCE" | sed 's/^/  /'
-    if ! /usr/bin/grep -q 'postinstall: open exit=' "$EVIDENCE" 2>/dev/null; then
-      printf '  %-18s 缺少 "open exit=" 行（pkg 非本次构建，或 postinstall 未执行）\n' "postinstall"
+    printf '  %-18s 无 %s（--prepare 未执行清场，或清场失败）\n' "purge" "$PURGE_LOG"
+  fi
+  log ""
+
+  if [ "$PROD_INSTALL" -eq 1 ]; then
+    log "postinstall 执行证据（${EVIDENCE} 最后 6 条）："
+    if [ ! -s "$EVIDENCE" ]; then
+      printf '  %-18s 无 %s（需在报告里注明缺证据）\n' "postinstall" "$EVIDENCE"
+    else
+      tail -6 "$EVIDENCE" | sed 's/^/  /'
+      if ! /usr/bin/grep -q 'postinstall: open exit=' "$EVIDENCE" 2>/dev/null; then
+        printf '  %-18s 缺少 "open exit=" 行（pkg 非本次构建，或 postinstall 未执行）\n' "postinstall"
+      fi
     fi
+  else
+    log "postinstall：本轮 PROD_INSTALL=0，未安装正式 pkg，因此没有 postinstall、没有 open。"
   fi
   log ""
 }
@@ -588,7 +678,8 @@ verify() {
   local probe="$WORK/.tools/variant-probe"
   [ -x "$probe" ] || fail "缺少探针，请先跑 --prepare"
 
-  local ids=("$PROD_ID") entry
+  local ids=() entry
+  if [ "$PROD_INSTALL" -eq 1 ]; then ids+=("$PROD_ID"); fi
   for entry in "${VARIANTS[@]}"; do ids+=("$(field "$entry" 2)"); done
 
   local stamp_epoch stamp_text login
@@ -601,6 +692,10 @@ verify() {
   if ! global_preflight; then
     log "结论：pkg 回执全缺，安装没有落地。变体是否被系统接受，本轮不下判断。"
     exit 2
+  fi
+  # 变量后面紧跟中文标点时必须用 ${VAR}，否则 bash 会把标点的首字节并入变量名
+  if [ "$PROD_INSTALL" -eq 0 ]; then
+    log "本轮 PROD_INSTALL=0：不装正式 pkg，也不会有 postinstall 的 open（判读方式见下方）。"
   fi
 
   if [ "$stamp_epoch" -gt 0 ] && [ -n "$login" ] && [ "$login" -le "$stamp_epoch" ]; then
@@ -619,7 +714,9 @@ verify() {
   "$LSREGISTER" -dump > "$dump" 2>/dev/null || true
   log "launchservices flags（只认路径完全相等的记录）："
   local flags
-  printf '  %-18s %s\n' "$PROD_NAME" "$(ls_flags "$dump" "$PROD_APP")"
+  if [ "$PROD_INSTALL" -eq 1 ]; then
+    printf '  %-18s %s\n' "$PROD_NAME" "$(ls_flags "$dump" "$PROD_APP")"
+  fi
   for entry in "${VARIANTS[@]}"; do
     local name app
     name=$(field "$entry" 1); app="$IMD/$name.app"
@@ -634,13 +731,10 @@ verify() {
     log ""
   fi
   log "判定（只有 exact-id=yes 才算被系统接受；bundle-hits 只表示挂了来源，不算命中）："
-  log "  Durn FOUND 且 LS 无 launch-disabled → 该标志是判别条件（I9 成立），K-001 可关"
-  log "  Durn ABSENT 且 LS 无 launch-disabled → 否证 I9：0x86 不是判别条件，问题在别处"
-  log "  Durn ABSENT 且 LS 带 launch-disabled → 与第三/四轮同态；0x86 仍只是共现，I9 未检验"
-  log "  DurnTmpLoc FOUND / DurnRepoLoc ABSENT → 仓库路径副本的 LS 记录是判别条件（位置假设成立）"
-  log "  TmpLoc ABSENT / RepoLoc ABSENT        → 位置不是判别条件，回到 ID/身份字符串"
-  log "  TmpLoc FOUND / RepoLoc FOUND          → 位置与 ID 都不是，问题在 .probe.* 之外的历史状态"
-  log "  DurnHim ABSENT                        → 环境漂移，本轮其它格不解读"
+  log "  DurnCleanId FOUND / DurnHim FOUND → 干净状态下 com.durn.inputmethod 可用："
+  log "       0x86 是 postinstall 的 open 或 TIS 注册造成的（候选 b 成立）"
+  log "  DurnCleanId ABSENT / DurnHim FOUND → 该 ID 仍有本轮清场未覆盖的持久残留（候选 a 成立）"
+  log "  两格都 ABSENT                      → 环境漂移，本轮不解读"
   log "请把整段输出反馈。"
 }
 
@@ -669,22 +763,24 @@ dry_run() {
     [ -x "$app/Contents/MacOS/${exe}" ] || fail "$name.app 可执行文件缺失"
   done
 
-  # 正式 pkg 里必须有 Durn.app 与 postinstall（本轮的关键改动就在 postinstall 的 open 上）
-  pkgutil --expand-full "$OFFICIAL_PKG" "$root/official" >/dev/null || fail "正式 pkg 展开失败"
-  local oapp="$root/official/Durn-component.pkg/Payload/Durn.app"
-  [ -d "$oapp" ] || fail "正式 pkg 缺少 Durn.app"
-  /usr/bin/codesign --verify --strict "$oapp" >/dev/null 2>&1 || fail "正式 pkg 内 Durn.app 签名校验失败"
-  local oscript
-  oscript=$(find "$root/official" -name postinstall -type f | head -1)
-  [ -n "$oscript" ] || fail "正式 pkg 缺少 postinstall"
-  /usr/bin/grep -q 'launchctl asuser' "$oscript" || fail "postinstall 未以登录用户身份执行（缺 launchctl asuser）"
-  /usr/bin/grep -q 'open -g' "$oscript" || fail "postinstall 未包含 open 一次"
+  if [ "$PROD_INSTALL" -eq 1 ]; then
+    # 正式 pkg 里必须有 Durn.app 与 postinstall
+    pkgutil --expand-full "$OFFICIAL_PKG" "$root/official" >/dev/null || fail "正式 pkg 展开失败"
+    local oapp="$root/official/Durn-component.pkg/Payload/Durn.app"
+    [ -d "$oapp" ] || fail "正式 pkg 缺少 Durn.app"
+    /usr/bin/codesign --verify --strict "$oapp" >/dev/null 2>&1 || fail "正式 pkg 内 Durn.app 签名校验失败"
+    local oscript
+    oscript=$(find "$root/official" -name postinstall -type f | head -1)
+    [ -n "$oscript" ] || fail "正式 pkg 缺少 postinstall"
+    /usr/bin/grep -q 'launchctl asuser' "$oscript" || fail "postinstall 未以登录用户身份执行（缺 launchctl asuser）"
+    /usr/bin/grep -q 'open -g' "$oscript" || fail "postinstall 未包含 open 一次"
+  fi
 
   announce_install "$root/Library/Input Methods"
   rm -rf "$root"
   log ""
-  log "dry-run ok：两个 pkg 可展开、${#VARIANTS[@]} 个变体 payload 落位正确、签名与可执行文件匹配、"
-  log "           正式 pkg 含 Durn.app + postinstall（asuser + open），收尾文案无未定义变量"
+  log "dry-run ok：${#VARIANTS[@]} 个变体 pkg 可展开、payload 落位正确、签名与可执行文件匹配、收尾文案无未定义变量"
+  if [ "$PROD_INSTALL" -eq 0 ]; then log "           （PROD_INSTALL=0：本轮没有正式 pkg 需要校验）"; fi
   log "（本次没有写入 /Library/Input Methods，也没有调用 installer/launchctl）"
 }
 
@@ -697,6 +793,7 @@ cleanup() {
     [ -d "$app" ] || continue
     [ "$(id -u)" -eq 0 ] || fail "cleanup 需要 sudo（删除 ${app}）"
     pkgutil --forget "$(field "$entry" 2).pkg" >/dev/null 2>&1 || true
+    pkgutil --forget "$(variant_pkg_id "$(field "$entry" 2)")" >/dev/null 2>&1 || true
     "$LSREGISTER" -u "$app" >/dev/null 2>&1 || true
     rm -rf "$app"
     log "removed $app"
