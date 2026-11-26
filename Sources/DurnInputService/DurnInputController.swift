@@ -85,6 +85,7 @@ public final class DurnInputController: IMKInputController {
         case .native:
             let engine = DurnNativeEngine()
             injectPersonalDictionary(into: engine, runtime: runtime, settings: settings)
+            injectPersonalFrequency(into: engine)
             native = engine.isAvailable ? engine : nil
             // 词库缺失等异常情况下仍保证中文可输入，不让用户卡在无候选状态。
             chinese = engine.isAvailable ? engine : fallback
@@ -128,6 +129,18 @@ public final class DurnInputController: IMKInputController {
                  UInt32(max(1, min(row.frequency + 500, 100_000))), 1)
             }
         engine.addUserEntries(entries)
+    }
+
+    /// 个性化调频词表：随包副本 + 用户本机表，运行期直接注入原生引擎。
+    /// 编译期同一份 TSV 已被 durn-dictc 合并为 tier0 词条，两条路径结果一致；
+    /// 这里保证用户改了本机表之后无需重新编译 DDB 也能立刻生效。
+    private static func injectPersonalFrequency(into engine: DurnNativeEngine) {
+        let entries = PersonalFrequency.loadEntries()
+        guard !entries.isEmpty else { return }
+        engine.addUserEntries(entries.map { entry in
+            (word: entry.word, reading: entry.reading, abbrev: entry.abbreviation,
+             frequency: entry.frequency, type: entry.type)
+        })
     }
 
     private func wirePanel() {

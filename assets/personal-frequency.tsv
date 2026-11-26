@@ -1,0 +1,26 @@
+﻿# 启椟 Durn 个性化调频词表（Durn Personal Frequency v1）
+#
+# 用途：类似鼠须管 / Rime 的「用户词典调频」——把用户自己新增的专有名词、
+#       常用词、产品名写成最高优先（tier0）词条，编译进默认 DDB 并可在运行期
+#       动态注入原生引擎。格式与 assets/durn-base.tsv 完全一致：
+#         word \t reading \t freq \t type \t abbrev(可选)
+#
+# 两个生效通道：
+#   ① 构建期：assets/lexicon-sources.tsv 把本文件声明为 durn.personal（tier 0），
+#      scripts/build-dict.sh 合并编译进 dist/durn-base.ddb；
+#   ② 运行期：输入法启动 / 「数据 → 重载数据」时读取随包副本与
+#      ~/Library/Application Support/Durn/personal-frequency.tsv，
+#      通过 durn_engine_add_entry 注入，用户无需重新编译词库即可生效。
+#
+# 本文件由 Durn 项目与用户自行维护，不复制任何开源输入法词典；
+# 新增词条只写本机 / 随包分发，不联网、不上传。
+#
+哈希泰格	haxitaige	9000	word
+阅粒	yueli	9000	word
+意义	yiyi	9000	word
+没有意义	meiyouyiyi	9000	phrase
+策略	celve	9000	word
+修复	xiufu	9000	word
+U盘	upan	9000	word
+点击调权	dianjitiaoquan	9000	phrase
+启椟	qidu	9000	word

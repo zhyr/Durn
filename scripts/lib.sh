@@ -2,19 +2,31 @@
 # Durn 构建公共函数。
 # 本机 Command Line Tools 缺少 SwiftPM ManifestAPI 与 XCTest，因此提供基于 swiftc 的
 # 可复现构建路径；模块边界与 Package.swift 保持一致。
-
+#
+# 架构（Apple 官方《Building a universal macOS binary》）：
+#   仅 x86_64 的 app 在 Apple 芯片上必须经 Rosetta 转译，系统会弹
+#   「需要更新 App / 下个主要版本 macOS 中无法打开」。自定义构建脚本要把
+#   arm64 加进架构列表，用 -target 分别编译，再用 lipo -create 合并成
+#   universal binary；静态库、命令行工具同样需要对应架构。
+#   DURN_ARCHS="arm64 x86_64" → 双架构构建（打包默认）；缺省只编本机架构（测试快）。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_ROOT="${DURN_BUILD_DIR:-$ROOT_DIR/.build/manual}"
-MODULE_DIR="$BUILD_ROOT/modules"
-LIB_DIR="$BUILD_ROOT/lib"
-OBJ_DIR="$BUILD_ROOT/obj"
 BIN_DIR="$BUILD_ROOT/bin"
 SDK_PATH="$(xcrun --show-sdk-path --sdk macosx)"
-SWIFT_TARGET="${DURN_SWIFT_TARGET:-$(uname -m)-apple-macos12.0}"
-SWIFT_FLAGS=(-sdk "$SDK_PATH" -target "$SWIFT_TARGET" -I "$MODULE_DIR" \
-  -I "$ROOT_DIR/Sources/DurnRimeC/include" -I "$ROOT_DIR/Sources/DurnEngineC/include" -swift-version 5)
+
+DURN_HOST_ARCH="$(uname -m)"
+DURN_ARCHS="${DURN_ARCHS:-$DURN_HOST_ARCH}"
+DURN_MACOS_TARGET="${DURN_MACOS_TARGET:-12.0}"
+
+# 这些变量由 use_arch 按当前架构重设；测试与打包脚本都通过它们取路径。
+CURRENT_ARCH="$DURN_HOST_ARCH"
+MODULE_DIR=""
+LIB_DIR=""
+OBJ_DIR=""
+SWIFT_TARGET=""
+SWIFT_FLAGS=()
 SWIFT_OPT_FLAGS=()
 
 if [[ "${DURN_RELEASE:-0}" == "1" ]]; then
@@ -26,9 +38,27 @@ log() { printf "[durn] %s\n" "$*"; }
 # bash 3.2 (macOS 自带) 在 set -u 下展开空数组会报 unbound variable。
 expand_array() { if [[ $# -gt 0 ]]; then printf '%s\n' "$@"; fi; }
 
+## 切到指定架构：Swift module / 静态库 / 对象文件都放在独立的 arch 目录，
+## 避免 arm64 与 x86_64 的 .swiftmodule、.o 相互覆盖。
+use_arch() {
+  local arch="$1"
+  CURRENT_ARCH="$arch"
+  SWIFT_TARGET="${arch}-apple-macos${DURN_MACOS_TARGET}"
+  MODULE_DIR="$BUILD_ROOT/modules/$arch"
+  LIB_DIR="$BUILD_ROOT/lib/$arch"
+  OBJ_DIR="$BUILD_ROOT/obj/$arch"
+  SWIFT_FLAGS=(-sdk "$SDK_PATH" -target "$SWIFT_TARGET" \
+    -module-cache-path "$BUILD_ROOT/module-cache/$arch" \
+    -I "$MODULE_DIR" \
+    -I "$ROOT_DIR/Sources/DurnRimeC/include" -I "$ROOT_DIR/Sources/DurnEngineC/include" \
+    -swift-version 5)
+  mkdir -p "$MODULE_DIR" "$LIB_DIR" "$OBJ_DIR" "$BIN_DIR" "$BUILD_ROOT/module-cache/$arch"
+}
+
 require_toolchain() {
   command -v swiftc >/dev/null || { echo "swiftc not found" >&2; exit 127; }
   command -v ar >/dev/null || { echo "ar not found" >&2; exit 127; }
+  command -v lipo >/dev/null || { echo "lipo not found" >&2; exit 127; }
 }
 
 build_module() {
@@ -39,7 +69,7 @@ build_module() {
   local files=("$src"/*.swift)
   mkdir -p "$MODULE_DIR" "$OBJ_DIR/$name" "$LIB_DIR"
 
-  log "module $name"
+  log "module $name [$CURRENT_ARCH]"
   swiftc -parse-as-library -emit-module -module-name "$name" \
     -emit-module-path "$MODULE_DIR/$name.swiftmodule" \
     "${SWIFT_FLAGS[@]}" "${SWIFT_OPT_FLAGS[@]+"${SWIFT_OPT_FLAGS[@]}"}" "${files[@]}"
@@ -65,14 +95,15 @@ build_c_module() {
   [[ -d "$src" ]] || { echo "missing c module sources: $src" >&2; exit 1; }
 
   mkdir -p "$MODULE_DIR" "$OBJ_DIR/$name" "$LIB_DIR"
-  rm -f "$OBJ_DIR/$name"/*.o
-
-  log "module $name (c)"
+  log "module $name (c) [$CURRENT_ARCH]"
+  local objects=()
   for file in "$src"/*.c; do
-    clang -c "$file" -I "$src/include" -I "$ROOT_DIR/vendor/rime" \
-      -fPIC -O2 -o "$OBJ_DIR/$name/$(basename "${file%.c}").o"
+    local object="$OBJ_DIR/$name/$(basename "${file%.c}").o"
+    clang -arch "$CURRENT_ARCH" -c "$file" -I "$src/include" -I "$ROOT_DIR/vendor/rime" \
+      -fPIC -O2 -o "$object"
+    objects+=("$object")
   done
-  /usr/bin/libtool -static -o "$LIB_DIR/lib$name.a" "$OBJ_DIR/$name"/*.o
+  /usr/bin/libtool -static -o "$LIB_DIR/lib$name.a" "${objects[@]}"
 }
 
 # build_cpp_module <name>：编译 Sources/<name> 下的 C++17 源，头文件与 modulemap 位于 include/。
@@ -84,11 +115,12 @@ build_cpp_module() {
   [[ -d "$src" ]] || { echo "missing c++ module sources: $src" >&2; exit 1; }
 
   mkdir -p "$MODULE_DIR" "$OBJ_DIR/$name" "$LIB_DIR"
-  log "module $name (c++)"
+  log "module $name (c++) [$CURRENT_ARCH]"
   local objects=()
   for file in "$src"/*.cpp; do
     local object="$OBJ_DIR/$name/$(basename "${file%.cpp}").o"
-    clang++ -std=c++17 -O2 -fPIC -Wall -I "$src/include" -c "$file" -o "$object"
+    clang++ -arch "$CURRENT_ARCH" -std=c++17 -O2 -fPIC -Wall -I "$src/include" \
+      -c "$file" -o "$object"
     objects+=("$object")
   done
   /usr/bin/libtool -static -o "$LIB_DIR/lib$name.a" "${objects[@]}"
@@ -97,23 +129,31 @@ build_cpp_module() {
 # 所有可执行 / 测试目标都要链入 C++ 运行时与原生引擎静态库。
 NATIVE_LINK_ARGS=(-lDurnEngineC -lc++)
 
-# build_all_modules：按依赖顺序编译全部库模块。测试与打包脚本复用同一顺序。
+# build_all_modules：按依赖顺序编译全部库模块；每个架构独立目录。
 build_all_modules() {
-  build_cpp_module DurnEngineC
-  build_c_module DurnRimeC
-  build_module DurnProtocol
-  build_module DurnEngines
-  build_module DurnStorage
-  build_module DurnCore
-  build_module DurnIPC
-  build_module DurnSession
-  build_module DurnRuntime
-  build_module DurnPlugins
-  build_module DurnSync
-  build_module DurnInputService
+  local arch
+  for arch in $DURN_ARCHS; do
+    use_arch "$arch"
+    log "architecture $arch ($SWIFT_TARGET)"
+    build_cpp_module DurnEngineC
+    build_c_module DurnRimeC
+    build_module DurnProtocol
+    build_module DurnEngines
+    build_module DurnStorage
+    build_module DurnCore
+    build_module DurnIPC
+    build_module DurnSession
+    build_module DurnRuntime
+    build_module DurnPlugins
+    build_module DurnSync
+    build_module DurnInputService
+  done
+  # 后续测试二进制固定链接本机架构的静态库。
+  use_arch "$DURN_HOST_ARCH"
 }
 
 # build_executable <target-dir> <output-name> <dep1> <dep2> ... -- <extra swiftc flags...>
+# 每个架构单独编译一次，再用 lipo 合成 universal；单架构时直接复制。
 build_executable() {
   local name="$1"; shift
   local output="$1"; shift
@@ -134,14 +174,33 @@ build_executable() {
   done
   link_args+=("${NATIVE_LINK_ARGS[@]}")
 
-  log "executable $output"
-  swiftc "${src}"/*.swift \
-    "${SWIFT_FLAGS[@]}" "${SWIFT_OPT_FLAGS[@]+"${SWIFT_OPT_FLAGS[@]}"}" \
-    -L "$LIB_DIR" "${link_args[@]}" "${extra[@]+"${extra[@]}"}" \
-    -o "$BIN_DIR/$output"
+  local slices=()
+  local arch
+  for arch in $DURN_ARCHS; do
+    use_arch "$arch"
+    local slice="$BUILD_ROOT/bin/slices/$arch/$output"
+    mkdir -p "$(dirname "$slice")"
+    log "executable $output [$arch]"
+    swiftc "${src}"/*.swift \
+      "${SWIFT_FLAGS[@]}" "${SWIFT_OPT_FLAGS[@]+"${SWIFT_OPT_FLAGS[@]}"}" \
+      -L "$LIB_DIR" "${link_args[@]}" "${extra[@]+"${extra[@]}"}" \
+      -o "$slice"
+    slices+=("$slice")
+  done
+
+  if [[ ${#slices[@]} -eq 1 ]]; then
+    cp "${slices[0]}" "$BIN_DIR/$output"
+  else
+    log "lipo create $output (${slices[*]})"
+    lipo -create -output "$BIN_DIR/$output" "${slices[@]}"
+    lipo -info "$BIN_DIR/$output"
+  fi
+  chmod +x "$BIN_DIR/$output"
+  use_arch "$DURN_HOST_ARCH"
 }
 
 # build_test_binary <name> <dep...> -- <test source dirs...>
+# 测试二进制只在本机架构运行，固定链接本机静态库。
 build_test_binary() {
   local name="$1"; shift
   local deps=()
@@ -151,6 +210,7 @@ build_test_binary() {
   [[ $# -gt 0 && "$1" == "--" ]] && shift
   local dirs=("$@")
 
+  use_arch "$DURN_HOST_ARCH"
   mkdir -p "$BIN_DIR"
   local link_args=()
   for dep in "${deps[@]}"; do
@@ -164,10 +224,12 @@ build_test_binary() {
   done
   [[ ${#files[@]} -gt 0 ]] || { echo "no test sources" >&2; exit 1; }
 
-  log "tests $name"
+  log "tests $name [$DURN_HOST_ARCH]"
   swiftc "${files[@]}" \
     "${SWIFT_FLAGS[@]}" "${SWIFT_OPT_FLAGS[@]+"${SWIFT_OPT_FLAGS[@]}"}" \
     -L "$LIB_DIR" "${link_args[@]}" \
     -framework AppKit -framework MultipeerConnectivity \
     -o "$BIN_DIR/$name"
 }
+
+use_arch "$DURN_HOST_ARCH"

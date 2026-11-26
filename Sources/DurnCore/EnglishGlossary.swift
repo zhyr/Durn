@@ -56,6 +56,9 @@ public final class EnglishGlossary {
     }
 
     /// 中文候选 → 英文释义；英文候选 → 该词本身（详情区展示中文释义与例句）。
+    /// 未收录的纯 ASCII 候选（prompt / report.md / U盘 这类中英混输串）
+    /// 不再返回 nil 让详情区退化成「xiufu · 单词 · durn.native」元数据，
+    /// 而是合成一条可读的英文词条 + 例句，保证右侧永远显示「英文单词 + 例句」。
     public func gloss(for text: String) -> EnglishGloss? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return nil }
@@ -63,7 +66,18 @@ public final class EnglishGlossary {
         if let exact = reverse[trimmed.lowercased()] { return exact }
         // 长词回退：去掉尾部标点再查一次。
         let cleaned = trimmed.trimmingCharacters(in: .punctuationCharacters)
-        return entries[cleaned] ?? reverse[cleaned.lowercased()]
+        if let exact = entries[cleaned] ?? reverse[cleaned.lowercased()] { return exact }
+        // 英文 / 中英混输串：本地词表没有对应中文词条时，至少给出英文原词与例句。
+        if !cleaned.isEmpty, cleaned.unicodeScalars.allSatisfy({ $0.value < 0x80 }) {
+            return EnglishGloss(
+                primary: cleaned,
+                partOfSpeech: "English / mixed token",
+                meaning: "英文原词 · 原样上屏",
+                examples: ["Type \"\(cleaned)\" directly, or press Space to commit it."],
+                extensions: []
+            )
+        }
+        return nil
     }
 
     /// 候选行右侧的简短扩展；detailOnly 样式返回 nil（只在右侧详情区展示）。
@@ -91,8 +105,8 @@ public final class EnglishGlossary {
 
     public func exportEntries() -> [String: EnglishGloss] { entries }
 
-    /// 内置常用中英对照。覆盖产品文档示例与中文输入高频词，用户可在设置中扩充。
-    public static let builtIn: [String: EnglishGloss] = [
+    /// 基础中英对照：产品文档示例与 Prompt 词条。用户可在设置中扩充。
+    private static let baseEntries: [String: EnglishGloss] = [
         "输入法": EnglishGloss(primary: "input method", meaning: "把按键转换为文字的系统组件",
             examples: ["Durn is a personalized input method."], extensions: ["input source", "input method editor (IME)", "switch input method"]),
         "输入": EnglishGloss(primary: "input", meaning: "输入；录入",
@@ -141,4 +155,107 @@ public final class EnglishGlossary {
         "部署": EnglishGloss(primary: "deploy", meaning: "数据部署", extensions: ["deployment", "rollback"]),
         "快捷键": EnglishGloss(primary: "shortcut", meaning: "快捷键", extensions: ["hotkey", "key binding"]),
     ]
+
+    /// 右侧详情区「学单词模式」的扩展词条。
+    /// 2026-11-26 用户反馈：输入 xiufu 选中「修复」时右侧只显示
+    /// `xiufu / 单词 · durn.native · zh-CN` 这类元数据，没有英文单词和例句。
+    /// 根因是内置词表只有 ~50 条产品术语，真实词库候选几乎全部 miss。
+    /// 这里补齐高频汉语词（含用户点名的个性化词），每条都带真实例句，
+    /// 依旧是纯本地数据、不联网；用户还能在「偏好设置 → 数据管理」导入自己的表。
+    /// 格式：(中文词, 英文单词, 中文释义, 英文例句, 扩展词)
+    private static let extendedEntries: [(String, String, String, String, [String])] = [
+        ("修复", "repair", "修理；修复（软件缺陷 / 系统）", "We shipped a fix to repair the input panel.", ["fix", "repair tool", "bugfix"]),
+        ("修复工具", "repair tool", "修复工具", "Open the repair tool to rebuild the index.", ["fix utility", "recovery tool"]),
+        ("修复专家", "repair specialist", "修复专家", "Ask a repair specialist to check the device.", ["support engineer"]),
+        ("脩脯", "dried meat", "干肉（古语）", "Dried meat was stored for the winter.", ["archaic word"]),
+        ("朽腐", "decayed", "腐朽", "The decayed wood crumbled at a touch.", ["rotten", "decay"]),
+        ("策略", "strategy", "策略；计策", "Our strategy is to keep all data on device.", ["tactic", "policy", "strategic"]),
+        ("策略性", "strategic", "策略性的", "This is a strategic decision, not a quick fix.", ["strategy", "tactical"]),
+        ("意义", "meaning", "意义；含义", "What is the meaning of this candidate word?", ["sense", "significance", "meaningful"]),
+        ("异议", "objection", "不同意见", "She raised an objection to the new ranking.", ["dissent", "disagree"]),
+        ("一一", "one by one", "逐个地", "Check the candidates one by one.", ["one at a time"]),
+        ("一亿", "one hundred million", "数量一亿", "The corpus has one hundred million entries.", ["100 million"]),
+        ("依依", "reluctantly", "依依不舍", "They parted reluctantly at the station.", ["unwilling to part"]),
+        ("阅历", "experience", "阅历；经历", "His experience shows in every design decision.", ["background", "life experience"]),
+        ("乐理", "music theory", "音乐理论", "She teaches music theory on weekends.", ["harmony", "notation"]),
+        ("月历", "monthly calendar", "月历", "Pin the monthly calendar near the desk.", ["calendar"]),
+        ("月亮", "moon", "月亮", "The moon was bright above the city.", ["lunar", "moonlight"]),
+        ("阅粒", "Yueli", "产品名称：阅粒电子书阅读器", "Yueli is an e-book reader built with ArkTS.", ["YueliLibrary", "reader"]),
+        ("哈希泰格", "HaxiTAG", "公司 / 产品名称：哈希泰格", "HaxiTAG builds AI-native software tools.", ["haxitag.com", "HaxiTAG Forge"]),
+        ("U盘", "USB flash drive", "U 盘 / 优盘", "Copy the build to a USB flash drive.", ["thumb drive", "USB drive"]),
+        ("点击", "click", "点击", "Click a candidate to expand its detail.", ["tap", "click through"]),
+        ("点击调权", "click-to-reorder", "点击候选后按习惯重新调序", "Click-to-reorder learns only from explicit selections.", ["ranking", "reorder"]),
+        ("调序", "reorder", "调整顺序", "Reorder the list without touching the dictionary.", ["sort", "rank"]),
+        ("调权", "reweight", "调整权重", "We reweight candidates by local usage only.", ["weight tuning"]),
+        ("混输", "mixed input", "中英文混合输入", "Mixed input lets you type U盘 without switching modes.", ["bilingual input"]),
+        ("大写", "uppercase", "大写字母", "Shift plus a letter inserts an uppercase letter.", ["capital letter", "caps"]),
+        ("模糊音", "fuzzy pinyin", "模糊音（平翘舌 / 前后鼻音等）", "Fuzzy pinyin handles zh/z and in/ing confusions.", ["speller algebra", "fuzzy spelling"]),
+        ("平翘舌", "retroflex initials", "zh/ch/sh 与 z/c/s", "Retroflex initials are a common source of typos.", ["zh.z", "ch.c", "sh.s"]),
+        ("词频", "word frequency", "词频", "Word frequency alone cannot fix initial ranking.", ["frequency", "unigram count"]),
+        ("词库", "dictionary", "词库", "The dictionary is compiled into a memory-mapped binary.", ["lexicon", "user dictionary"]),
+        ("语料", "corpus", "语料", "The default corpus merges three open-source lexicons.", ["training data", "lexicon source"]),
+        ("面板", "panel", "候选面板", "The candidate panel stays at the bottom center of the screen.", ["window", "candidate window"]),
+        ("弹窗", "alert", "系统弹窗", "An outdated-app alert means the binary is Intel-only.", ["dialog", "warning"]),
+        ("版本", "version", "版本号", "The version string comes from scripts/VERSION.", ["build number", "release"]),
+        ("签名", "code signing", "代码签名", "Code signing must use a Developer ID certificate.", ["signature", "codesign"]),
+        ("公证", "notarization", "Apple 公证", "Notarization must report status: Accepted.", ["notarytool", "staple"]),
+        ("芯片", "chip", "芯片", "Apple silicon chips need an arm64 slice.", ["Apple silicon", "arm64"]),
+        ("构架", "architecture", "架构", "A universal binary contains both architectures.", ["system design", "arch"]),
+        ("窗口", "window", "窗口", "Keep the window clear of the bottom 123 pixels.", ["panel", "frame"]),
+        ("例句", "example sentence", "例句", "Each gloss carries at least one example sentence.", ["example", "usage sample"]),
+        ("英文", "English", "英文", "English words are committed as typed.", ["ASCII", "Latin script"]),
+        ("中文", "Chinese", "中文", "Chinese candidates are ranked by the native engine.", ["zh-CN", "Simplified Chinese"]),
+        ("简体", "Simplified Chinese", "简体中文", "Simplified Chinese is the default output script.", ["zh-CN"]),
+        ("繁体", "Traditional Chinese", "繁体中文", "Traditional Chinese uses the system ICU transform.", ["zh-TW"]),
+        ("拼音", "pinyin", "汉语拼音", "Pinyin corrections are validated against a syllable table.", ["romanization", "spelling"]),
+        ("音节", "syllable", "音节", "Every generated spelling must form valid syllables.", ["phoneme", "initial", "final"]),
+        ("习惯", "habit", "输入习惯", "Habit words are learned locally and never uploaded.", ["custom", "personalization"]),
+        ("学习", "learning", "学习", "Learning happens only after an explicit commit.", ["adaptation", "training"]),
+        ("组合串", "composition", "预编辑串", "A composition is text that has not been committed yet.", ["preedit", "marked text"]),
+        ("候选窗", "candidate window", "候选窗口", "The candidate window no longer follows the caret.", ["candidate panel"]),
+        ("相关候选", "related candidates", "相关性排序前三候选", "Related candidates occupy the right-hand column.", ["top-3", "suggestions"]),
+        ("上屏", "commit text", "把候选写入目标应用", "Press Space or a number key to commit text.", ["insert text", "commit"]),
+        ("标点", "punctuation", "标点符号", "Punctuation splits a composition into segments.", ["full stop", "period"]),
+        ("网址", "URL", "网址", "A URL needs half-width punctuation to stay valid.", ["link", "web address"]),
+        ("文件名", "filename", "文件名", "A filename keeps its original extension.", ["file name", "suffix"]),
+        ("连续输入", "continuous input", "连续输入", "Continuous input bonds single characters into new words.", ["bonding", "segment"]),
+        ("删除", "delete", "删除", "Delete and retype counts as a stronger confirmation.", ["backspace", "erase"]),
+        ("确认", "confirm", "二次确认", "A second confirmation injects the new word.", ["verify", "approve"]),
+        ("权重", "weight", "排序权重", "Weight changes apply only to the current input string.", ["score", "ranking"]),
+        ("排序", "ranking", "候选排序", "Ranking combines frequency, tier and local feedback.", ["ordering", "sort"]),
+        ("高频", "high frequency", "高频词", "High-frequency words should not be crowded out by rare ones.", ["common word"]),
+        ("生僻字", "rare character", "生僻字", "Rare characters are down-weighted in the exact group.", ["uncommon glyph"]),
+        ("离线", "offline", "离线；本机", "Everything runs offline on this Mac.", ["on-device", "local-first"]),
+        ("本机", "on-device", "本机", "On-device data never leaves the machine.", ["local", "private"]),
+        ("同步", "sync", "同步", "Sync is optional and disabled by default.", ["Localbase", "LAN sync"]),
+        ("插件", "plug-in", "插件 / 扩展", "Plug-ins can be toggled from the input source menu.", ["extension", "provider"]),
+        ("设置", "settings", "偏好设置", "Open settings to change the panel anchor.", ["preferences"]),
+        ("帮助", "help", "支持与帮助", "Help and feedback links live on the About page.", ["support", "feedback"]),
+        ("社区", "community", "社区", "Join the Durn community for discussions.", ["forum"]),
+        ("反馈", "feedback", "反馈", "Send feedback from the About page.", ["report an issue"]),
+        ("更新", "update", "更新", "Update checks are local-first and opt-in.", ["appcast", "release"]),
+        ("测试", "test", "测试", "Run the unit and replay suites before packaging.", ["unit test", "regression"]),
+        ("日志", "log", "日志", "Simulation replay logs never contain private input text.", ["event log", "trace"]),
+        ("数据", "data", "数据", "Data management lives under Preferences.", ["dataset", "storage"]),
+        ("权限", "permission", "权限", "Explicit confirmation is required for agent actions.", ["consent", "privacy"]),
+        ("代码", "code", "代码", "The engine is Durn's own C++17 code.", ["source", "implementation"]),
+        ("算法", "algorithm", "算法", "The ranking algorithm is documented in the reports folder.", ["policy", "model"]),
+        ("策略对齐", "strategy alignment", "策略对齐", "Strategy alignment keeps thresholds in one parameter set.", ["parameters"]),
+        ("例句补充", "example", "例句", "Add examples through the custom glossary JSON.", ["usage note"])
+    ]
+
+    /// 完整内置词表 = 基础表 + 扩展表；显式传入 entries 的构造仍可覆盖。
+    public static let builtIn: [String: EnglishGloss] = {
+        var table = baseEntries
+        for (word, primary, meaning, example, extensions) in extendedEntries {
+            table[word] = EnglishGloss(
+                primary: primary,
+                partOfSpeech: nil,
+                meaning: meaning,
+                examples: [example],
+                extensions: extensions
+            )
+        }
+        return table
+    }()
 }

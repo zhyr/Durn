@@ -50,7 +50,8 @@ STAMP_FILE="$ROOT_DIR/dist/.durn-dict-stamp"
 compute_stamp() {
   {
     echo "tier=$TIER manifest=$MANIFEST"
-    shasum -a 256 "$MANIFEST" "$ROOT_DIR/assets/durn-base.tsv" 2>/dev/null || true
+    shasum -a 256 "$MANIFEST" "$ROOT_DIR/assets/durn-base.tsv" \
+      "$ROOT_DIR/assets/personal-frequency.tsv" 2>/dev/null || true
     shasum -a 256 "$ROOT_DIR/vendor/lexicons/MANIFEST.txt" 2>/dev/null || true
     shasum -a 256 "$TOOL" 2>/dev/null || true
     echo "extra=${DURN_EXTRA_LEXICON:-}:${DURN_EXTRA_FORMAT:-}:${DURN_EXTRA_TIER:-}"

@@ -85,6 +85,35 @@ public enum DurnGlossStyle: String, Codable, CaseIterable, Equatable {
     }
 }
 
+/// 模糊音规则组的默认开关。定义在 DurnProtocol 是为了让设置模型
+/// 不依赖 DurnCore；DurnCore 的 FuzzyPinyinRules 读取同一份常量。
+public enum DurnFuzzyPinyin {
+    public static let defaultEnabledRules: Set<String> = [
+        "retroflex", "nasal", "umlaut", "vowel", "adjacent-key", "typo"
+    ]
+}
+
+/// 候选窗固定锚点。默认「屏幕中间底部」：横向居中 + 底部保留可配置边距，
+/// 不跟随光标 / 宿主窗口移动；`.screenCenter` 供需要真正垂直居中的场景使用。
+public enum DurnPanelAnchor: String, Codable, CaseIterable, Equatable {
+    case bottomCenter
+    case screenCenter
+
+    public var displayName: String {
+        switch self {
+        case .bottomCenter: return "屏幕中间底部（推荐）"
+        case .screenCenter: return "屏幕正中央"
+        }
+    }
+
+    public var explanatoryText: String {
+        switch self {
+        case .bottomCenter: return "横向居中，底部保留默认 123px 边距；不随光标、输入框或扩展容器漂移"
+        case .screenCenter: return "横向与纵向都相对屏幕可视区域居中"
+        }
+    }
+}
+
 public enum DurnModeSwitchShortcut: String, Codable, CaseIterable, Equatable {
     case optionSpace
     case shift
@@ -242,6 +271,10 @@ public struct DurnSettings: Codable, Equatable {
     public var pagingEnabled: Bool
     public var candidateFontSize: Double
     public var panelWidth: Double
+    /// 候选窗固定锚点：不再按 caretRect 满屏漂移。
+    public var panelAnchor: DurnPanelAnchor
+    /// 底部保留的像素边距（仅 bottomCenter 生效），默认 123。
+    public var panelBottomInset: Double
     public var modeSwitchShortcut: DurnModeSwitchShortcut
     public var defaultMode: DurnDefaultMode
 
@@ -282,6 +315,12 @@ public struct DurnSettings: Codable, Equatable {
     public var pinyinCorrectionEnabled: Bool
     /// 连续单字上屏自动粘接成新词，并按本机习惯模型展示 / 重新组词。
     public var continuousBondingEnabled: Bool
+    /// 中文输入状态下 Shift+字母键直接插入对应大写 ASCII 字母。
+    public var shiftInsertsUppercase: Bool
+    /// 中英文混输自动识别：U盘 / prompt / report.md 这类组合串给原样候选。
+    public var mixedInputEnabled: Bool
+    /// 启用的模糊音规则组 ID；空集表示全部关闭，nil 语义由 FuzzyPinyinRules 解析为默认组。
+    public var enabledFuzzyPinyinRules: Set<String>
 
     // 后续阶段能力（设置骨架，默认关闭）
     public var roadmapFeatures: [String: Bool]
@@ -306,6 +345,8 @@ public struct DurnSettings: Codable, Equatable {
         pagingEnabled: Bool = true,
         candidateFontSize: Double = 15,
         panelWidth: Double = 260,
+        panelAnchor: DurnPanelAnchor = .bottomCenter,
+        panelBottomInset: Double = 123,
         modeSwitchShortcut: DurnModeSwitchShortcut = .optionSpace,
         defaultMode: DurnDefaultMode = .chinese,
         outputScript: DurnOutputScript = .simplified,
@@ -330,6 +371,9 @@ public struct DurnSettings: Codable, Equatable {
         semanticRecallEnabled: Bool = false,
         pinyinCorrectionEnabled: Bool = true,
         continuousBondingEnabled: Bool = true,
+        shiftInsertsUppercase: Bool = true,
+        mixedInputEnabled: Bool = true,
+        enabledFuzzyPinyinRules: Set<String> = DurnFuzzyPinyin.defaultEnabledRules,
         roadmapFeatures: [String: Bool] = [:],
         syncProvider: String = "none",
         syncEndpoint: String = "",
@@ -346,6 +390,8 @@ public struct DurnSettings: Codable, Equatable {
         self.pagingEnabled = pagingEnabled
         self.candidateFontSize = candidateFontSize
         self.panelWidth = panelWidth
+        self.panelAnchor = panelAnchor
+        self.panelBottomInset = panelBottomInset
         self.modeSwitchShortcut = modeSwitchShortcut
         self.defaultMode = defaultMode
         self.outputScript = outputScript
@@ -373,6 +419,9 @@ public struct DurnSettings: Codable, Equatable {
         self.semanticRecallEnabled = semanticRecallEnabled
         self.pinyinCorrectionEnabled = pinyinCorrectionEnabled
         self.continuousBondingEnabled = continuousBondingEnabled
+        self.shiftInsertsUppercase = shiftInsertsUppercase
+        self.mixedInputEnabled = mixedInputEnabled
+        self.enabledFuzzyPinyinRules = enabledFuzzyPinyinRules
         var roadmap: [String: Bool] = [:]
         for entry in DurnFeatureID.roadmap { roadmap[entry.id] = false }
         roadmap.merge(roadmapFeatures) { _, new in new }
@@ -394,7 +443,7 @@ public struct DurnSettings: Codable, Equatable {
     /// 用户已有偏好被静默清空。这里逐键 decodeIfPresent，保证任何历史快照都能升级。
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, appearanceMode, chineseEngine, pageSize, maxCandidates, pagingEnabled
-        case candidateFontSize, panelWidth, modeSwitchShortcut, defaultMode
+        case candidateFontSize, panelWidth, panelAnchor, panelBottomInset, modeSwitchShortcut, defaultMode
         case outputScript, punctuationPolicy
         case showTypeBadge, showEnglishGloss, glossStyle, showEnglishInDetail
         case learningMode, horizontalDetail, autoExpandOnExact
@@ -402,6 +451,7 @@ public struct DurnSettings: Codable, Equatable {
         case spacePolicy, returnPolicy, digitPolicy, autoCommitExactShortcut
         case enabledProviders, fuzzyMatchEnabled, semanticRecallEnabled, roadmapFeatures
         case pinyinCorrectionEnabled, continuousBondingEnabled
+        case shiftInsertsUppercase, mixedInputEnabled, enabledFuzzyPinyinRules
         case syncProvider, syncEndpoint, modelProvider, modelName, customGlossaryPath
         case checkUpdatesOnLaunch
     }
@@ -426,6 +476,8 @@ public struct DurnSettings: Codable, Equatable {
             pagingEnabled: try field(.pagingEnabled, baseline.pagingEnabled),
             candidateFontSize: try field(.candidateFontSize, baseline.candidateFontSize),
             panelWidth: try field(.panelWidth, baseline.panelWidth),
+            panelAnchor: try enumField(.panelAnchor, baseline.panelAnchor),
+            panelBottomInset: try field(.panelBottomInset, baseline.panelBottomInset),
             modeSwitchShortcut: try enumField(.modeSwitchShortcut, baseline.modeSwitchShortcut),
             defaultMode: try enumField(.defaultMode, baseline.defaultMode),
             outputScript: try enumField(.outputScript, baseline.outputScript),
@@ -450,6 +502,9 @@ public struct DurnSettings: Codable, Equatable {
             semanticRecallEnabled: try field(.semanticRecallEnabled, baseline.semanticRecallEnabled),
             pinyinCorrectionEnabled: try field(.pinyinCorrectionEnabled, baseline.pinyinCorrectionEnabled),
             continuousBondingEnabled: try field(.continuousBondingEnabled, baseline.continuousBondingEnabled),
+            shiftInsertsUppercase: try field(.shiftInsertsUppercase, baseline.shiftInsertsUppercase),
+            mixedInputEnabled: try field(.mixedInputEnabled, baseline.mixedInputEnabled),
+            enabledFuzzyPinyinRules: try field(.enabledFuzzyPinyinRules, baseline.enabledFuzzyPinyinRules),
             roadmapFeatures: try field(.roadmapFeatures, baseline.roadmapFeatures),
             syncProvider: try field(.syncProvider, baseline.syncProvider),
             syncEndpoint: try field(.syncEndpoint, baseline.syncEndpoint),
@@ -467,6 +522,7 @@ public struct DurnSettings: Codable, Equatable {
         value.maxCandidates = min(max(value.maxCandidates, value.pageSize), 100)
         value.candidateFontSize = min(max(value.candidateFontSize, 11), 24)
         value.panelWidth = min(max(value.panelWidth, 180), 520)
+        value.panelBottomInset = min(max(value.panelBottomInset, 0), 400)
         // Prompt 是用户可编辑的自由文本，过长会撑坏第三列布局；只截长度不做语义改写。
         value.aiAssistantPrompt = String(value.aiAssistantPrompt.prefix(2000))
         value.translatePrompt = String(value.translatePrompt.prefix(2000))

@@ -18,6 +18,9 @@ public struct CandidatePanelAppearance: Equatable {
     public var showAIAssistant: Bool
     public var aiAssistantPrompt: String
     public var translatePrompt: String
+    /// 固定锚点：默认屏幕中间底部（横向居中 + 123px 底边距），不跟随 caretRect。
+    public var panelAnchor: DurnPanelAnchor
+    public var panelBottomInset: CGFloat
     public var pagingEnabled: Bool
     public var pageIndex: Int
     public var pageCount: Int
@@ -36,6 +39,8 @@ public struct CandidatePanelAppearance: Equatable {
         showAIAssistant: Bool = false,
         aiAssistantPrompt: String = "",
         translatePrompt: String = "",
+        panelAnchor: DurnPanelAnchor = .bottomCenter,
+        panelBottomInset: CGFloat = 123,
         pagingEnabled: Bool = true,
         pageIndex: Int = 0,
         pageCount: Int = 1,
@@ -53,6 +58,8 @@ public struct CandidatePanelAppearance: Equatable {
         self.showAIAssistant = showAIAssistant
         self.aiAssistantPrompt = aiAssistantPrompt
         self.translatePrompt = translatePrompt
+        self.panelAnchor = panelAnchor
+        self.panelBottomInset = panelBottomInset
         self.pagingEnabled = pagingEnabled
         self.pageIndex = pageIndex
         self.pageCount = pageCount
@@ -74,6 +81,8 @@ public struct CandidatePanelAppearance: Equatable {
             showAIAssistant: normalized.showAIAssistant,
             aiAssistantPrompt: normalized.aiAssistantPrompt,
             translatePrompt: normalized.translatePrompt,
+            panelAnchor: normalized.panelAnchor,
+            panelBottomInset: CGFloat(normalized.panelBottomInset),
             pagingEnabled: normalized.pagingEnabled,
             pageIndex: outputPageIndex,
             pageCount: outputPageCount,
@@ -275,17 +284,24 @@ final class CandidateDetailView: DSView {
         onRelatedSelect: ((Int) -> Void)? = nil,
         onRelatedCommit: ((Int) -> Void)? = nil
     ) {
-        self.actions = Array(detail.availableActions.prefix(3))
+        // 「上屏」按钮没有意义：空格 / 数字键 / 双击 / 回车已经能上屏，
+        // 详情区再放一个只会制造误触并挤占英文释义与例句的空间。
+        // 保留「复制」等真正有独立语义的动作。
+        self.actions = Array(detail.availableActions
+            .filter { $0.kind != .commitText }
+            .prefix(3))
         self.candidateNeedsConfirmation = detail.candidate.permissions.requiresUserConfirmation
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
         layer?.cornerRadius = DS.Radius.medium
 
         let candidate = detail.candidate
         var y = height - 10
+        // 动作按钮被移除后，详情区底部不再保留 46pt 空白，全部让给英文与例句。
+        let bottomReserve: CGFloat = actions.isEmpty ? 8 : 46
 
         func addLabel(_ text: String, size: CGFloat = 11, weight: NSFont.Weight = .regular, semantic: Int = 0) {
-            // 底部 46pt 留给分隔线与动作按钮，内容再多也不覆盖可点击区域。
-            guard !text.isEmpty, y - (size + 5) > 46 else { return }
+            // 底部留白给分隔线与动作按钮，内容再多也不覆盖可点击区域。
+            guard !text.isEmpty, y - (size + 5) > bottomReserve else { return }
             let lineHeight: CGFloat = size + 5
             let label = NSTextField(labelWithString: text)
             label.font = DS.Font.scaled(size, weight: weight)
@@ -314,7 +330,7 @@ final class CandidateDetailView: DSView {
             y -= 20
             let rowWidth = width - DS.Space.md * 2
             for (index, related) in relatedRows.enumerated() {
-                guard y - 24 > 46 else { break }
+                guard y - 24 > bottomReserve else { break }
                 let row = RelatedCandidateRowView(
                     index: index,
                     candidate: related,
@@ -330,21 +346,34 @@ final class CandidateDetailView: DSView {
             y -= 4
         }
 
-        // 英文扩展：默认括在括号内，样式由设置控制。
+        // 学单词模式：右侧必须是「对应英文单词 + 例句」，而不是候选元数据。
+        // 此前 gloss == nil 时回退显示 `xiufu / 单词 · durn.native · zh-CN`，
+        // 用户看到的就是一堆内部字段，没有任何英文与例句。
         if appearance.showEnglishInDetail, let gloss = gloss {
-            addLabel("(" + gloss.primary + ")", size: 13, weight: .medium, semantic: 4)
+            addLabel("英：" + gloss.primary, size: 14, weight: .semibold, semantic: 4)
             if let pos = gloss.partOfSpeech {
                 addLabel(pos + (gloss.meaning.map { " · " + $0 } ?? ""), semantic: 1)
             } else if let meaning = gloss.meaning {
                 addLabel(meaning, semantic: 1)
             }
-            for example in gloss.examples.prefix(2) { addLabel("例： " + example, semantic: 1) }
+            let examples = gloss.examples.isEmpty
+                ? ["e.g. \"\(gloss.primary)\" in a sentence."] : gloss.examples
+            for example in examples.prefix(2) { addLabel("例：" + example, semantic: 1) }
             if !gloss.extensions.isEmpty {
-                addLabel("扩展： " + gloss.extensions.prefix(3).joined(separator: " / "), semantic: 2)
+                addLabel("扩展：" + gloss.extensions.prefix(3).joined(separator: " / "), semantic: 2)
+            }
+        } else if appearance.showEnglishInDetail {
+            // 明确告诉用户「这一条本地词表还没收录」，不再用元数据伪装成释义；
+            // 并给出导入通道，避免右侧看起来像坏掉了。
+            addLabel("英文释义：本地词表暂未收录", semantic: 2)
+            addLabel("可在「偏好设置 → 数据管理」导入中英对照表", semantic: 2)
+            if let reading = candidate.content.secondary, !reading.isEmpty {
+                addLabel("读音：" + reading, semantic: 2)
             }
         } else {
-            addLabel(candidate.metadata.description ?? candidate.content.secondary ?? "无更多描述", semantic: 1)
+            addLabel("英文释义显示已关闭（可在偏好设置开启）", semantic: 2)
         }
+        addLabel(candidate.metadata.description ?? "", semantic: 2)
 
         var meta: [String] = [candidate.type.displayName, candidate.metadata.source]
         if !candidate.metadata.languages.isEmpty { meta.append(candidate.metadata.languages.joined(separator: "/")) }
@@ -356,6 +385,7 @@ final class CandidateDetailView: DSView {
             separatorLine?.layer?.backgroundColor = theme.border.cgColor
         }
         separatorLine.applyTheme()
+        separatorLine.isHidden = actions.isEmpty
         addSubview(separatorLine)
 
         var x: CGFloat = DS.Space.md
@@ -689,9 +719,11 @@ final class CandidatePanel: NSPanel {
 
         var contentHeight = bodyHeight + CandidatePanel.footerHeight + DS.Space.sm * 2
         var contentWidth = listWidth + detailW + aiW + gaps + DS.Space.sm * 2
-        // 硬性上限：任何情况下都不允许面板超过屏幕可见区域。
+        // 硬性上限：任何情况下都不允许面板超过屏幕可见区域；
+        // 底部固定 123px 边距也要预留出来，否则小屏幕上会与 Dock / 安全区重叠。
         if let screen = NSScreen.main?.visibleFrame {
-            contentHeight = min(contentHeight, screen.height - 16)
+            let reserved = max(0, appearance.panelBottomInset)
+            contentHeight = min(contentHeight, screen.height - reserved - 16)
             contentWidth = min(contentWidth, screen.width - 16)
         }
         setContentSize(NSSize(width: contentWidth, height: contentHeight))
@@ -792,13 +824,25 @@ final class CandidatePanel: NSPanel {
             height: 16
         )
 
-        let anchor = caretRect ?? NSRect(x: NSEvent.mouseLocation.x, y: NSEvent.mouseLocation.y, width: 0, height: 0)
-        var origin = NSPoint(x: anchor.minX, y: anchor.minY - contentHeight - 6)
-        if let screen = NSScreen.main?.visibleFrame {
-            origin.x = min(max(origin.x, screen.minX + 4), screen.maxX - contentWidth - 4)
-            if origin.y < screen.minY + 4 { origin.y = anchor.maxY + 6 }
-            origin.y = min(origin.y, screen.maxY - contentHeight - 4)
+        // 固定定位（2026-11-26）：候选窗固定在「屏幕中间底部」——横向居中、
+        // 底部保留 123px 边距，绝不跟随 caretRect 或鼠标 anchor 漂移。
+        // 右侧详情与 AI 第三列都是同一个 container 的 subview，主面板固定后
+        // 它们也一起固定，不会再出现「后侧扩展容器满屏乱跑」。
+        // caretRect 参数保留只为兼容既有调用方（控制器 / 面板诊断），不再参与定位。
+        _ = caretRect
+        let screen = NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var origin = NSPoint(
+            x: screen.midX - contentWidth / 2,
+            y: screen.minY + appearance.panelBottomInset
+        )
+        if appearance.panelAnchor == .screenCenter {
+            origin.y = screen.midY - contentHeight / 2
         }
+        let minY = screen.minY + 4
+        let maxY = max(minY, screen.maxY - contentHeight - 4)
+        origin.x = min(max(origin.x, screen.minX + 4), max(screen.minX + 4, screen.maxX - contentWidth - 4))
+        origin.y = min(max(origin.y, minY), maxY)
         setFrameOrigin(origin)
         orderFrontRegardless()
     }

@@ -17,7 +17,16 @@ public struct ContinuousInputParameters: Codable, Equatable {
     public var minConfirmationsForDictionary: Int
     /// 保留在滑动窗口里的片段数上限。
     public var maxSegmentsInWindow: Int
+    /// 一次自动组词允许的最大汉字数（与会话组合串上限联动）。
     public var maxBondCharacters: Int
+    /// 组词时允许拼接的最大片段数（尾部窗口长度 2…N）。
+    public var maxBondSegments: Int
+    /// 会话层组合串允许的最大字符数；拼音纠错、音节切分、混输检测共用同一口径。
+    public var maxCompositionLength: Int
+    /// 习惯词前缀召回允许的最大输入长度。
+    public var maxSuggestionInputLength: Int
+    /// 自动组词读音拼接的最大长度。
+    public var maxBondReadingLength: Int
     public var halfLifeDays: Double
     /// 删除后重输入被视为一次更强的确认。
     public var reinputConfidenceBonus: Double
@@ -29,8 +38,12 @@ public struct ContinuousInputParameters: Codable, Equatable {
         boundaryFactor: Double = 2.5,
         minSingleCharacterSegments: Int = 2,
         minConfirmationsForDictionary: Int = 2,
-        maxSegmentsInWindow: Int = 12,
-        maxBondCharacters: Int = 8,
+        maxSegmentsInWindow: Int = 32,
+        maxBondCharacters: Int = 24,
+        maxBondSegments: Int = 10,
+        maxCompositionLength: Int = 96,
+        maxSuggestionInputLength: Int = 96,
+        maxBondReadingLength: Int = 128,
         halfLifeDays: Double = 30,
         reinputConfidenceBonus: Double = 0.12
     ) {
@@ -42,6 +55,10 @@ public struct ContinuousInputParameters: Codable, Equatable {
         self.minConfirmationsForDictionary = minConfirmationsForDictionary
         self.maxSegmentsInWindow = maxSegmentsInWindow
         self.maxBondCharacters = maxBondCharacters
+        self.maxBondSegments = maxBondSegments
+        self.maxCompositionLength = maxCompositionLength
+        self.maxSuggestionInputLength = maxSuggestionInputLength
+        self.maxBondReadingLength = maxBondReadingLength
         self.halfLifeDays = halfLifeDays
         self.reinputConfidenceBonus = reinputConfidenceBonus
     }
@@ -49,7 +66,9 @@ public struct ContinuousInputParameters: Codable, Equatable {
     private enum Keys: String, CodingKey {
         case defaultBoundaryMs, minBoundaryMs, maxBoundaryMs, boundaryFactor
         case minSingleCharacterSegments, minConfirmationsForDictionary
-        case maxSegmentsInWindow, maxBondCharacters, halfLifeDays, reinputConfidenceBonus
+        case maxSegmentsInWindow, maxBondCharacters, maxBondSegments
+        case maxCompositionLength, maxSuggestionInputLength, maxBondReadingLength
+        case halfLifeDays, reinputConfidenceBonus
     }
 
     public init(from decoder: Decoder) throws {
@@ -68,6 +87,10 @@ public struct ContinuousInputParameters: Codable, Equatable {
             minConfirmationsForDictionary: value(.minConfirmationsForDictionary, base.minConfirmationsForDictionary),
             maxSegmentsInWindow: value(.maxSegmentsInWindow, base.maxSegmentsInWindow),
             maxBondCharacters: value(.maxBondCharacters, base.maxBondCharacters),
+            maxBondSegments: value(.maxBondSegments, base.maxBondSegments),
+            maxCompositionLength: value(.maxCompositionLength, base.maxCompositionLength),
+            maxSuggestionInputLength: value(.maxSuggestionInputLength, base.maxSuggestionInputLength),
+            maxBondReadingLength: value(.maxBondReadingLength, base.maxBondReadingLength),
             halfLifeDays: value(.halfLifeDays, base.halfLifeDays),
             reinputConfidenceBonus: value(.reinputConfidenceBonus, base.reinputConfidenceBonus)
         )
@@ -242,8 +265,9 @@ public struct ContinuousInputModel: Codable, Equatable {
         "\(left)→\(right)"
     }
 
-    private static func isChineseWord(_ text: String) -> Bool {
-        guard !text.isEmpty, text.count <= 12 else { return false }
+    private static func isChineseWord(_ text: String, limit: Int = 24) -> Bool {
+        // 上限由调用方传入 maxBondCharacters，与组词长度使用同一个参数口径。
+        guard !text.isEmpty, text.count <= limit else { return false }
         var hasCJK = false
         for scalar in text.unicodeScalars {
             let value = scalar.value
@@ -277,7 +301,8 @@ public struct ContinuousInputModel: Codable, Equatable {
             if keyOffsetSamplesMs.count > 240 { keyOffsetSamplesMs.removeFirst(keyOffsetSamplesMs.count - 240) }
         }
 
-        guard ContinuousInputModel.isChineseWord(cleaned), !reading.isEmpty else {
+        guard ContinuousInputModel.isChineseWord(cleaned, limit: parameters.maxBondCharacters),
+              !reading.isEmpty else {
             if boundary { markBoundary() }
             return []
         }
@@ -319,17 +344,21 @@ public struct ContinuousInputModel: Codable, Equatable {
         var singles: [CommittedSegment] = []
         for segment in segments.reversed() {
             guard segment.characterCount == 1,
-                  ContinuousInputModel.isChineseWord(segment.word) else { break }
+                  ContinuousInputModel.isChineseWord(segment.word, limit: parameters.maxBondCharacters)
+            else { break }
             singles.append(segment)
         }
         singles.reverse()
         guard singles.count >= max(2, parameters.minSingleCharacterSegments) else { return [] }
 
-        // 遍历所有长度 2…4 的尾部窗口：用户重复输入同一组单字时
+        // 遍历所有长度 2…maxBondSegments 的尾部窗口：用户重复输入同一组单字时
         // （调/权 → 调/权）必须能对同一个新词做第二次确认，而不是把
         // 四个单字拼成「调权调权」这种无意义的重复词。
+        // 长度上限随参数扩大，与 maxBondCharacters / maxCompositionLength 同步。
+        let maxWindow = min(max(2, parameters.maxBondSegments), singles.count)
+        guard maxWindow >= 2 else { return [] }
         var groups: [[CommittedSegment]] = []
-        for length in 2...min(4, singles.count) {
+        for length in 2...maxWindow {
             let window = Array(singles.suffix(length))
             groups.append(window)
             let start = segments.count - singles.count + (singles.count - length)
@@ -348,7 +377,7 @@ public struct ContinuousInputModel: Codable, Equatable {
             let word = parts.map { $0.word }.joined()
             let reading = parts.map { $0.reading }.joined()
             guard (2...max(2, parameters.maxBondCharacters)).contains(word.count),
-                  reading.count >= 4, reading.count <= 48,
+                  reading.count >= 4, reading.count <= max(8, parameters.maxBondReadingLength),
                   Set(parts.map { $0.word }).count == parts.count else { continue }
             let key = ContinuousInputModel.bondKey(reading: reading, word: word)
             var record = bonds[key] ?? BondRecord(word: word, reading: reading)
@@ -371,7 +400,8 @@ public struct ContinuousInputModel: Codable, Equatable {
     /// 按用户习惯展示：当前输入是某个已学新词读音的前缀时，优先给出该词。
     /// 权重 = 新词置信度 + 确认次数 + 与前一词共现习惯，按半衰期衰减。
     public func suggestions(for input: String, limit: Int = 3, now: Date = Date()) -> [HabitSuggestion] {
-        guard limit > 0, input.count >= 3, input.count <= 40,
+        guard limit > 0, input.count >= 3,
+              input.count <= max(8, parameters.maxSuggestionInputLength),
               input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }) else { return [] }
         let lastWord = segments.last?.word
         let elapsedDays = { (stamp: TimeInterval) -> Double in

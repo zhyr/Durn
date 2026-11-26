@@ -388,13 +388,31 @@ void refreshStatus(durn_engine *engine, double loadMicros) {
     engine->status = stream.str();
 }
 
+/// 生僻叠字降权。上游开源词库给大量「仡仡 / 屹屹 / 蛇蛇 / 裛裛」写了
+/// 900000 的封顶词频，而「意义 / 异议 / 依依」只有 65~78 万；精确组按词频
+/// 取前 8 条时，常用词会被整组挤出去（用户实测 yiyi 看不到「意义」）。
+/// 只惩罚「两个相同汉字且不在常用叠词白名单」的精确候选，不动短语与用户词条。
+bool isRareReduplication(std::string_view word) {
+    if (word.size() != 6) return false;  // 两个 UTF-8 汉字，每个 3 字节
+    if (word.substr(0, 3) != word.substr(3, 3)) return false;
+    static const std::unordered_set<std::string> kCommon = {
+        "一一", "看看", "渐渐", "慢慢", "常常", "刚刚", "仅仅", "明明",
+        "悄悄", "微微", "深深", "轻轻", "早早", "好好", "多多", "小小",
+        "天天", "年年", "人人", "处处", "事事", "时时", "白白", "牢牢",
+        "默默", "偷偷", "缓缓", "淡淡", "静静", "稳稳", "满满", "久久",
+        "依依", "奕奕", "历历", "朗朗", "茫茫", "脉脉", "津津", "洋洋"
+    };
+    return kCommon.find(std::string(word)) == kCommon.end();
+}
+
 double scoreFor(int strategy,
                 size_t inputLength,
                 size_t readingLength,
                                   uint32_t frequency,
                                   uint8_t tier,
                                   double userCount,
-                                  int segments) {
+                                  int segments,
+                                  std::string_view word = {}) {
     // 分层评分：各策略占据不重叠的分数带，避免全部被 clamp 到 1.0 后
     // Candidate.match.score 失去置信度语义（Swift 侧 RankingEngine 还会用它排序）。
     double base = 0.0;
@@ -434,7 +452,10 @@ double scoreFor(int strategy,
     const double frequencyBonus = std::min(0.06, std::log10(static_cast<double>(frequency) + 1.0) * 0.0085);
     const double tierBonus = static_cast<double>(3 - std::min<int>(tier, 3)) * 0.006;
     const double personalBonus = std::min(0.10, userCount * 0.025);
-    return std::min(1.0, base + frequencyBonus + tierBonus + personalBonus);
+    // 只对上游大词库的精确同音词降权，Durn 自有 tier0 词条与用户词条不受影响。
+    const double rarePenalty = (strategy == DURN_STRATEGY_EXACT && tier >= 1 &&
+                                isRareReduplication(word)) ? 0.09 : 0.0;
+    return std::max(0.0, std::min(1.0, base + frequencyBonus + tierBonus + personalBonus - rarePenalty));
 }
 
 void appendCandidate(std::vector<Scored> &out,
@@ -453,7 +474,7 @@ void appendCandidate(std::vector<Scored> &out,
     scored.type = entry.type;
     scored.strategy = strategy;
     scored.score = scoreFor(strategy, input.size(), entry.reading.size(),
-                            entry.frequency, entry.tier, userCount, segments);
+                            entry.frequency, entry.tier, userCount, segments, scored.word);
     (void)engine;
     out.push_back(std::move(scored));
 }
@@ -478,7 +499,7 @@ void compose(durn_engine *engine,
              double accumulated,
              std::vector<Scored> &out,
              int &budget) {
-    if (budget <= 0 || depth > 3) return;
+    if (budget <= 0 || depth > 4) return;
     if (position == input.size()) {
         if (depth < 2 || words.size() < 2) return;
         std::string joined;
@@ -493,13 +514,13 @@ void compose(durn_engine *engine,
         scored.score = std::min(0.86, scoreFor(DURN_STRATEGY_COMPOSITION, input.size(),
                                                input.size(), scored.frequency, 2,
                                                userCountFor(engine, scored.word),
-                                               static_cast<int>(words.size())));
+                                               static_cast<int>(words.size()), scored.word));
         out.push_back(std::move(scored));
         --budget;
         return;
     }
     const size_t remaining = input.size() - position;
-    const size_t upper = std::min<size_t>(remaining, 18);
+    const size_t upper = std::min<size_t>(remaining, 24);
     for (size_t length = upper; length >= 2; --length) {
         const std::string segment = input.substr(position, length);
         // 在按 reading 排序的数组中二分定位精确段。
@@ -548,10 +569,14 @@ int queryCandidates(durn_engine *engine,
         const bool exact = reading.size() == input.size();
         if (exact) {
             // 同一 reading 的精确候选按词频降序连续排列。大词库下单音节可能
-            // 有 40+ 个生僻同音字，全部收进 collected 会挤掉高频前缀词，
-            // 因此精确组限流 8 条，其余留给「你好 / 你们」这类常用候选。
+            // 有 40+ 个生僻同音字，全部收进 collected 会挤掉高频前缀词。
+            // 2026-11-26 修正：原限流 8 条会把「意义」(yiyi 第 9 位) 直接砍掉，
+            // 因为前 8 位全是封顶词频 900000 的生僻叠字。现在：
+            //   ① Durn 自有 tier0 词条不占配额，全部纳入；
+            //   ② 上游词条配额放宽到 16 条；
+            //   ③ 生僻叠字在 scoreFor 里降权，最终排序由分数决定。
             hasExactMatch = true;
-            if (++exactScanned > 8) continue;
+            if (it->tier != 0 && ++exactScanned > 16) continue;
         } else if (++prefixScanned > 128) {
             // 单字母/双字母前缀在 95 万条词库下可能覆盖十几万条；高频词由
             // 下面的短前缀索引保证，这里只做小范围字典序补充，控制每键延迟。
@@ -613,7 +638,7 @@ int queryCandidates(durn_engine *engine,
     //    已有精确命中（如 rengongzhinengzhuanxing → 人工智能转型）时，
     //    再拼出的多段组合只会变成噪音。
     if (input.size() >= 6 && !hasExactMatch) {
-        int budget = 8;
+        int budget = 12;
         std::vector<std::string> words;
         words.reserve(3);
         compose(engine, input, 0, 0, words, 0.0, collected, budget);
@@ -662,7 +687,7 @@ int queryCandidates(durn_engine *engine,
         if (item.word.empty() || !seen.insert(item.word).second) continue;
         // 组合候选最多保留 2 条，避免 DP 结果淹没真正的词库候选。
         if (item.strategy == DURN_STRATEGY_COMPOSITION) {
-            if (compositionsKept >= 2) continue;
+            if (compositionsKept >= 3) continue;
             ++compositionsKept;
         }
         durn_candidate_t *target = out + written;

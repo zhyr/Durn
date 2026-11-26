@@ -42,7 +42,7 @@ public enum PinyinSyllables {
     /// 与 C++ 切分器保持一致，避免同一串在两侧得到不同读音解释。
     public static func segmentation(_ text: String) -> [String]? {
         let value = text.lowercased()
-        guard !value.isEmpty, value.count <= 64,
+        guard !value.isEmpty, value.count <= 96,
               value.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }) else { return nil }
         let chars = Array(value)
         var previous: [[String]?] = Array(repeating: nil, count: chars.count + 1)
@@ -96,7 +96,9 @@ public struct PinyinCorrection: Codable, Equatable {
 /// `PinyinSyllables.isValidSequence` 的音节切分校验。
 ///
 /// 典型规则：v/u(ü) 输入习惯（celue → celve → 策略，以及反向容错）、平翘舌、
-/// 前后鼻音、韵母混淆、QWERTY 相邻键误触、漏字、相邻换位。
+/// 前后鼻音、韵母混淆、QWERTY 相邻键误触、漏字、相邻换位，以及
+/// `FuzzyPinyinRules` 提供的音节级模糊音组（n/l、r/l、f/h、o/uo、iang/ian…）。
+/// 全部规则按组可配置，开关见「偏好设置 → 常规 → 模糊音」。
 public enum PinyinHabitCorrector {
     /// 同音归一化键：用于「同音跨串泛化」与模糊音比较。
     /// zh→z、ch→c、sh→s、ng→n、v→u，不区分音节边界。
@@ -124,17 +126,21 @@ public enum PinyinHabitCorrector {
     public static func corrections(
         for raw: String,
         limit: Int = 4,
-        habitCounts: [String: Int] = [:]
+        habitCounts: [String: Int] = [:],
+        enabled: Set<String>? = nil
     ) -> [PinyinCorrection] {
+        let active = FuzzyPinyinRules.resolved(enabled)
         let input = raw.lowercased()
-        guard limit > 0, input.count >= 3, input.count <= 32,
+        guard limit > 0, input.count >= 3, input.count <= 96,
               input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }) else { return [] }
         let chars = Array(input)
         var seen = Set<String>()
         var generated: [PinyinCorrection] = []
 
         func add(_ value: String, rule: String, confidence: Double, note: String) {
-            guard generated.count < 96, value != input, !seen.contains(value),
+            // 每组模糊音可独立开关；历史规则与新增 fuzzy-* 规则共用同一套开关。
+            if let group = FuzzyPinyinRules.groupID(forRule: rule), !active.contains(group) { return }
+            guard generated.count < 192, value != input, !seen.contains(value),
                   PinyinSyllables.isValidSequence(value) else { return }
             seen.insert(value)
             let habit = habitCounts["\(input)|\(value)"] ?? 0
@@ -240,6 +246,21 @@ public enum PinyinHabitCorrector {
                     inserted.insert(vowel, at: index)
                     add(String(inserted), rule: "extra-vowel", confidence: 0.52,
                         note: "多打一个元音")
+                }
+            }
+        }
+
+        // ⑦ 鼠须管 / Rime 风格的音节级模糊音。按音节切分后逐音节替换，
+        //    覆盖 n/l、r/l、f/h、o/uo、ang/an、iang/ian、lu/lv 等成体系规则。
+        //    置信度低于用户已确认的拼写习惯，且每组都可在偏好设置里关闭。
+        if input.count <= 64, let syllables = PinyinSyllables.segmentation(input) {
+            for (index, syllable) in syllables.enumerated() {
+                let alternatives = FuzzyPinyinRules.variants(for: syllable, enabled: active)
+                for (variant, rule, confidence) in alternatives {
+                    var parts = syllables
+                    parts[index] = variant
+                    add(parts.joined(), rule: rule, confidence: confidence,
+                        note: "模糊音：\(syllable) → \(variant)")
                 }
             }
         }

@@ -106,6 +106,14 @@ public struct SessionConfiguration {
     public var pinyinCorrectionEnabled: Bool
     /// 连续单字上屏自动粘接成新词并按习惯模型展示。
     public var continuousBondingEnabled: Bool
+    /// Shift+字母键直接插入大写 ASCII 字母（中文输入状态下）。
+    public var shiftInsertsUppercase: Bool
+    /// 中英混输自动识别（U盘 / prompt / report.md）。
+    public var mixedInputEnabled: Bool
+    /// 启用的模糊音组；nil 表示使用 `FuzzyPinyinRules` 默认启用组。
+    public var enabledFuzzyPinyinRules: Set<String>?
+    /// 组合串最大长度，与 ContinuousInputParameters.maxCompositionLength 同源。
+    public var maxCompositionLength: Int
 
     public init(
         sessionID: String = "session_" + UUID().uuidString,
@@ -122,7 +130,11 @@ public struct SessionConfiguration {
         outputScript: DurnOutputScript = .simplified,
         punctuationPolicy: DurnPunctuationPolicy = .rawPreferred,
         pinyinCorrectionEnabled: Bool = true,
-        continuousBondingEnabled: Bool = true
+        continuousBondingEnabled: Bool = true,
+        shiftInsertsUppercase: Bool = true,
+        mixedInputEnabled: Bool = true,
+        enabledFuzzyPinyinRules: Set<String>? = nil,
+        maxCompositionLength: Int = 96
     ) {
         self.sessionID = sessionID
         self.mode = mode
@@ -139,6 +151,10 @@ public struct SessionConfiguration {
         self.punctuationPolicy = punctuationPolicy
         self.pinyinCorrectionEnabled = pinyinCorrectionEnabled
         self.continuousBondingEnabled = continuousBondingEnabled
+        self.shiftInsertsUppercase = shiftInsertsUppercase
+        self.mixedInputEnabled = mixedInputEnabled
+        self.enabledFuzzyPinyinRules = enabledFuzzyPinyinRules
+        self.maxCompositionLength = maxCompositionLength
     }
 
     /// 从用户偏好构造会话配置。设置中的 maxCandidates 是分页前的候选池上限。
@@ -158,7 +174,11 @@ public struct SessionConfiguration {
             outputScript: settings.outputScript,
             punctuationPolicy: settings.punctuationPolicy,
             pinyinCorrectionEnabled: settings.pinyinCorrectionEnabled,
-            continuousBondingEnabled: settings.continuousBondingEnabled
+            continuousBondingEnabled: settings.continuousBondingEnabled,
+            shiftInsertsUppercase: settings.shiftInsertsUppercase,
+            mixedInputEnabled: settings.mixedInputEnabled,
+            enabledFuzzyPinyinRules: settings.enabledFuzzyPinyinRules,
+            maxCompositionLength: ContinuousInputParameters().maxCompositionLength
         )
     }
 }
@@ -168,7 +188,11 @@ public struct SessionConfiguration {
 public final class InputSession {
     public private(set) var configuration: SessionConfiguration
     public private(set) var state: SessionState = .idle
+    /// 查询用的组合串：中文模式一律小写，英文模式保留原字符（引擎不区分大小写）。
     public private(set) var composition: String = ""
+    /// 用户真实敲出的组合串（保留 Shift 产生的大写字母）。
+    /// marked text / 原样上屏 / 标点分段都展示这一份，避免 `U盘` 被写成 `u盘`。
+    public private(set) var rawComposition: String = ""
     /// 当前页候选（UI 直接渲染这一份）。
     public private(set) var candidates: [Candidate] = []
     /// 本轮全部候选（分页前的有序池）。
@@ -352,6 +376,20 @@ public final class InputSession {
             return .ignored
         }
 
+        // Shift+字母：中文输入状态下直接插入对应大写 ASCII 字母。
+        // 组合串非空时按「中英混输」处理（大写字母继续参与本轮组合），
+        // 组合串为空时立即把大写字母上屏，不产生候选、不占用一轮输入。
+        // 注意：默认开启后 Shift+D 不再是「焦点移到右侧」的快捷键，
+        // → 仍然是稳定入口；关闭本开关即恢复 Shift+D 的旧行为。
+        if configuration.shiftInsertsUppercase,
+           key.modifiers.contains(.shift),
+           key.isCharacter,
+           key.key.count == 1,
+           let scalar = key.key.unicodeScalars.first,
+           (97...122 ~= scalar.value) || (65...90 ~= scalar.value) {
+            return handleShiftLetter(key.key)
+        }
+
         // 右侧相关性列表拿到焦点时，方向键 / 数字键 / 空格都作用于右侧三项；
         // 其余按键（字母、标点、退格）先退回左侧，再按正常流程处理。
         if focus == .detail {
@@ -498,8 +536,19 @@ public final class InputSession {
 
     // MARK: - Key handling
 
-    private func appendCharacter(_ character: String) -> SessionOutput {
-        if composition.count >= 64 {
+    /// Shift+字母：组合为空时直接上屏大写字母；组合非空时作为混输片段加入。
+    private func handleShiftLetter(_ letter: String) -> SessionOutput {
+        let uppercased = letter.uppercased()
+        if composition.isEmpty {
+            state = .idle
+            return output(handled: true, committedText: uppercased)
+        }
+        return appendCharacter(letter, typed: uppercased)
+    }
+
+    /// - typed: 用户真实敲出的字符（可带大小写）；nil 时按输入模式推导。
+    private func appendCharacter(_ character: String, typed: String? = nil) -> SessionOutput {
+        if composition.count >= max(16, configuration.maxCompositionLength) {
             return .ignored
         }
         if composition.isEmpty {
@@ -514,8 +563,10 @@ public final class InputSession {
         keyTimestamps.append(Date().timeIntervalSinceReferenceDate)
         // 中文拼音必须归一为小写；英文模式保留 Shift / CapsLock 产生的大小写，
         // 否则「Hello」「NASA」永远只能以小写上屏。英文引擎自己会做不区分大小写的匹配。
-        let normalized = configuration.mode == .chinese ? character.lowercased() : character
-        composition += normalized
+        let queryCharacter = configuration.mode == .chinese ? character.lowercased() : character
+        let typedCharacter = typed ?? (configuration.mode == .chinese ? character.lowercased() : character)
+        composition += queryCharacter
+        rawComposition += typedCharacter
         if let auto = requestCandidates() { return auto }
         return output(handled: true)
     }
@@ -525,7 +576,9 @@ public final class InputSession {
     /// 组合为空时不拦截标点，保持宿主应用原本的标点输入行为。
     private func handlePunctuation(_ symbol: String) -> SessionOutput {
         guard !composition.isEmpty else { return .ignored }
-        let original = ScriptNormalizer.normalizedText(composition, script: configuration.outputScript)
+        // 原样上屏用 rawComposition：URL / 文件名 / 含大写字母的混输串
+        // 必须原封不动交给宿主，不能把 `U盘` 或 `README` 压成小写。
+        let original = ScriptNormalizer.normalizedText(rawComposition, script: configuration.outputScript)
         let prefix: String
         switch configuration.punctuationPolicy {
         case .rawPreferred:
@@ -535,7 +588,7 @@ public final class InputSession {
         }
         // 英文模式是硬约束：任何情况下都不能借标点键把汉字带出去。
         let safePrefix = configuration.outputScript == .english && !ScriptNormalizer.isASCII(prefix)
-            ? composition : prefix
+            ? rawComposition : prefix
         let mapped = configuration.punctuationPolicy == .fullWidth
             ? InputSession.fullWidthPunctuation(symbol) : symbol
         // 标点强制断开粘接链：不能把 URL / 文件名两侧的中文片段粘成新词。
@@ -556,14 +609,14 @@ public final class InputSession {
         switch configuration.spacePolicy {
         case .rawComposition:
             guard !composition.isEmpty else { return .ignored }
-            return commitRaw(composition)
+            return commitRaw(rawComposition)
         case .firstCandidate:
             if let first = candidates.first { return commit(first) }
-            if !composition.isEmpty { return commitRaw(composition) }
+            if !composition.isEmpty { return commitRaw(rawComposition) }
             return .ignored
         case .selectedCandidate:
             if let candidate = selectedCandidate { return commit(candidate) }
-            if !composition.isEmpty { return commitRaw(composition) }
+            if !composition.isEmpty { return commitRaw(rawComposition) }
             return .ignored
         }
     }
@@ -572,10 +625,10 @@ public final class InputSession {
         guard !composition.isEmpty else { return .ignored }
         switch configuration.returnPolicy {
         case .rawComposition:
-            return commitRaw(composition)
+            return commitRaw(rawComposition)
         case .firstCandidate:
             if let first = candidates.first { return commit(first) }
-            return commitRaw(composition)
+            return commitRaw(rawComposition)
         case .cancel:
             resetComposition()
             state = .cancelled
@@ -607,6 +660,7 @@ public final class InputSession {
     private func handleBackspace() -> SessionOutput {
         guard !composition.isEmpty else { return .ignored }
         composition.removeLast()
+        if !rawComposition.isEmpty { rawComposition.removeLast() }
         // 删除后重输入是一次更强的确认信号：同一词被改写后再上屏应加权更多。
         compositionEdited = true
         lastEditAt = Date().timeIntervalSinceReferenceDate
@@ -784,13 +838,14 @@ public final class InputSession {
     ) -> (candidates: [Candidate], hint: String?) {
         guard configuration.pinyinCorrectionEnabled,
               configuration.mode == .chinese, configuration.outputScript != .english,
-              input.count >= 4, input.count <= 32,
+              input.count >= 4, input.count <= max(16, configuration.maxCompositionLength),
               input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }),
               !existing.contains(where: { $0.match.strategy == .exact && $0.match.score >= 0.85 }) else {
             return ([], nil)
         }
         let corrections = PinyinHabitCorrector.corrections(
-            for: input, limit: 3, habitCounts: PinyinHabitStore.snapshot()
+            for: input, limit: 4, habitCounts: PinyinHabitStore.snapshot(),
+            enabled: configuration.enabledFuzzyPinyinRules
         )
         for correction in corrections {
             let request = MatchRequest(sessionID: configuration.sessionID,
@@ -888,6 +943,14 @@ public final class InputSession {
         results.append(contentsOf: correction.candidates)
         currentCorrectionHint = correction.hint
         results.append(contentsOf: habitCandidates(for: composition))
+        // 中英混输：英文词 / 含大写字母的混合串给一个「原样上屏位」，
+        // 与词库里的 U盘 / prompt 共存，由用户显式选择。
+        if configuration.mixedInputEnabled,
+           MixedInputDetector.shouldOfferRawCandidate(raw: rawComposition, query: composition) {
+            results.append(MixedInputDetector.candidate(
+                raw: rawComposition, query: composition, sessionID: configuration.sessionID
+            ))
+        }
 
         if !configuration.fuzzyMatchEnabled {
             results.removeAll { $0.match.strategy == .fuzzy }
@@ -941,6 +1004,7 @@ public final class InputSession {
 
     private func resetComposition() {
         composition = ""
+        rawComposition = ""
         candidates = []
         allCandidates = []
         selectedIndex = 0
@@ -960,7 +1024,8 @@ public final class InputSession {
             handled: handled,
             state: state,
             mode: configuration.mode,
-            composition: composition,
+            // 面板 / marked text 展示真实大小写；查询与学习仍用 composition。
+            composition: rawComposition.isEmpty ? composition : rawComposition,
             candidates: candidates,
             selectedIndex: selectedIndex,
             detail: state == .expanded ? selectedCandidate.map(detail(for:)) : nil,

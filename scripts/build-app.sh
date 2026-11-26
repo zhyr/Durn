@@ -30,6 +30,8 @@ cp "$ROOT_DIR/packaging/Info.plist" "$APP/Contents/Info.plist"
 durn_inject_info_plist "$APP/Contents/Info.plist"
 # 自有预编译词库：Durn 不再需要 librime 或任何第三方输入引擎才能输入中文。
 cp "$ROOT_DIR/dist/durn-base.ddb" "$APP/Contents/Resources/durn-base.ddb"
+# 个性化调频词表随包分发：运行期可被用户本机表覆盖，打开菜单即可编辑。
+cp "$ROOT_DIR/assets/personal-frequency.tsv" "$APP/Contents/Resources/personal-frequency.tsv"
 
 # 默认语料合并了 GPL-3.0 覆盖的开源词库，分发时必须随包保留来源、
 # 逐源贡献统计与许可证全文（见 reports/LEXICON_SOURCES.md §4）。

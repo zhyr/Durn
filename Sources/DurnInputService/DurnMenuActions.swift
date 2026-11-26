@@ -158,6 +158,41 @@ public final class DurnMenuActions: NSObject {
         DurnEventLog.record("continuous bonding = \(settings.continuousBondingEnabled)")
     }
 
+    /// 模糊音逐组开关：写回同一份 settings，会话重建后由 FuzzyPinyinRules 读取。
+    @objc func toggleFuzzyRule(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        var settings = store.load()
+        var enabled = settings.enabledFuzzyPinyinRules
+        if enabled.contains(id) { enabled.remove(id) } else { enabled.insert(id) }
+        settings.enabledFuzzyPinyinRules = enabled
+        store.save(settings)
+        sender.state = enabled.contains(id) ? .on : .off
+        DurnEventLog.record("fuzzy rule \(id) = \(enabled.contains(id))")
+    }
+
+    @objc func toggleShiftUppercase(_ sender: NSMenuItem) {
+        var settings = store.load()
+        settings.shiftInsertsUppercase.toggle()
+        store.save(settings)
+        sender.state = settings.shiftInsertsUppercase ? .on : .off
+        DurnEventLog.record("shift uppercase = \(settings.shiftInsertsUppercase)")
+    }
+
+    @objc func toggleMixedInput(_ sender: NSMenuItem) {
+        var settings = store.load()
+        settings.mixedInputEnabled.toggle()
+        store.save(settings)
+        sender.state = settings.mixedInputEnabled ? .on : .off
+        DurnEventLog.record("mixed input = \(settings.mixedInputEnabled)")
+    }
+
+    /// 打开本机个性化调频词表；首次使用会放一份带格式说明的模板。
+    @objc func openPersonalFrequency() {
+        let url = PersonalFrequency.ensureUserTemplate()
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        DurnEventLog.record("open personal frequency table")
+    }
+
     /// 打开本机习惯模型文件供用户检查 / 手工调参（不上传、不随同步外发）。
     @objc func openBehaviorModel() {
         let url = ContinuousInputStore.fileURL
@@ -379,17 +414,32 @@ public final class DurnMenuActions: NSObject {
                  object: mode.rawValue, checked: mode == settings.appearanceMode, tip: mode.explanatoryText)
         }))
 
-        // 输入习惯学习：拼音纠错 / 连续输入粘接，以及本机模型文件入口。
+        // 输入习惯学习：拼音纠错 / 模糊音分组 / 连续输入粘接 / 中英混输。
+        let activeRules = FuzzyPinyinRules.resolved(settings.enabledFuzzyPinyinRules)
+        let fuzzyItems: [NSMenuItem] = FuzzyPinyinRules.groups.map { group in
+            item(group.name, #selector(DurnMenuActions.toggleFuzzyRule(_:)),
+                 object: group.id, checked: activeRules.contains(group.id), tip: group.note)
+        }
         menu.addItem(parent("输入习惯", [
             item("拼音习惯纠错（celue → celve）", #selector(DurnMenuActions.togglePinyinCorrection(_:)),
                  checked: settings.pinyinCorrectionEnabled,
                  tip: "按汉语音节与常见拼写错误修正读音；只在没有高置信度词条时触发"),
+            parent("模糊音规则（鼠须管风格）", fuzzyItems,
+                   tip: "逐组启停平翘舌、前后鼻音、n/l、f/h、ü/v 等模糊音"),
+            item("中英混输自动识别", #selector(DurnMenuActions.toggleMixedInput(_:)),
+                 checked: settings.mixedInputEnabled,
+                 tip: "upan → U盘；输入 prompt / report.md 时给原样英文候选"),
+            item("Shift+字母直接输入大写字母", #selector(DurnMenuActions.toggleShiftUppercase(_:)),
+                 checked: settings.shiftInsertsUppercase,
+                 tip: "开启后 Shift+D 不再作为右侧焦点快捷键，→ 仍可用"),
             item("连续输入自动组词", #selector(DurnMenuActions.toggleContinuousBonding(_:)),
                  checked: settings.continuousBondingEnabled,
                  tip: "连续单字上屏自动粘成新词，二次确认后写入本机个人词库"),
             .separator(),
             item("查看学习习惯模型…", #selector(DurnMenuActions.openBehaviorModel),
-                 tip: "打开本机 continuous-input.json，可直接调整阈值参数")
+                 tip: "打开本机 continuous-input.json，可直接调整阈值参数"),
+            item("打开个性化调频词表…", #selector(DurnMenuActions.openPersonalFrequency),
+                 tip: "打开本机 personal-frequency.tsv，改完用「重新载入用户数据」生效")
         ], tip: "全部在本机计算与保存，不联网、不上传输入内容"))
 
         // ① 的 AI 优化在主菜单也有独立入口，避免必须展开版本标题才能找到。
@@ -407,6 +457,7 @@ public final class DurnMenuActions: NSObject {
 
         // MARK: ④ 数据组：新增用户自定义词典管理与日志
         menu.addItem(item("管理用户自定义词典…", #selector(DurnMenuActions.openDictionary)))
+        menu.addItem(item("个性化调频词汇…", #selector(DurnMenuActions.openPersonalFrequency)))
         menu.addItem(item("重新载入用户数据", #selector(DurnMenuActions.reloadData)))
         menu.addItem(item("打开数据目录…", #selector(DurnMenuActions.openDataFolder)))
         menu.addItem(item("查看日志…", #selector(DurnMenuActions.openLogs)))

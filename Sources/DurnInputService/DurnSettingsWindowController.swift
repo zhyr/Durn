@@ -484,6 +484,13 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                set: { $0.candidateFontSize = Double($1) }, suffix: " pt")
         slider(page, "候选列表宽度", min: 180, max: 520, get: { Int($0.panelWidth) },
                set: { $0.panelWidth = Double($1) }, suffix: " pt")
+        popup(page, "候选窗固定位置", options: DurnPanelAnchor.allCases.map { ($0.displayName, $0.rawValue) },
+              get: { $0.panelAnchor.rawValue },
+              set: { $0.panelAnchor = DurnPanelAnchor(rawValue: $1) ?? .bottomCenter },
+              note: DurnPanelAnchor.bottomCenter.explanatoryText)
+        slider(page, "底部保留边距", min: 0, max: 320, get: { Int($0.panelBottomInset) },
+               set: { $0.panelBottomInset = Double($1) }, suffix: " px",
+               note: "默认 123 像素；候选窗不再跟随光标或输入框漂移，右侧详情与 AI 第三列一起固定。")
 
         page.section("输入习惯")
         popup(page, "中英切换快捷键", options: DurnModeSwitchShortcut.allCases.map { ($0.displayName, $0.rawValue) },
@@ -497,6 +504,28 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         checkbox(page, "连续输入自动组词", get: { $0.continuousBondingEnabled },
                  set: { $0.continuousBondingEnabled = $1 },
                  note: "连续选单字上屏会自动粘成新词；二次确认后写入本机个人词库。按按键时间偏移自适应断句。")
+        checkbox(page, "中英混输自动识别（U盘 / prompt）", get: { $0.mixedInputEnabled },
+                 set: { $0.mixedInputEnabled = $1 },
+                 note: "组合串含大写字母或不是合法拼音时，给一个保留原样大小写的 ASCII 上屏候选。")
+        checkbox(page, "Shift+字母直接输入大写字母", get: { $0.shiftInsertsUppercase },
+                 set: { $0.shiftInsertsUppercase = $1 },
+                 note: "组合串为空时直接上屏大写字母；组合串非空时按中英混输继续输入。开启后 Shift+D 不再切换右侧焦点，→ 仍可用。")
+
+        page.section("模糊音（参考鼠须管 / Rime 策略）")
+        page.paragraph("按汉语音节切分后逐音节替换，结果必须通过音节表校验；每组可独立开关，关闭后不再生成对应修正候选。", height: 30)
+        let resolvedRules = FuzzyPinyinRules.resolved(settings.enabledFuzzyPinyinRules)
+        for group in FuzzyPinyinRules.groups {
+            let ruleID = group.id
+            checkbox(page, group.name,
+                     get: { FuzzyPinyinRules.resolved($0.enabledFuzzyPinyinRules).contains(ruleID) },
+                     set: { value, enabled in
+                         var rules = FuzzyPinyinRules.resolved(value.enabledFuzzyPinyinRules)
+                         if enabled { rules.insert(ruleID) } else { rules.remove(ruleID) }
+                         value.enabledFuzzyPinyinRules = rules
+                     },
+                     note: group.note)
+        }
+        page.paragraph("当前启用 \(resolvedRules.count)/\(FuzzyPinyinRules.groups.count) 组；个性化调频词表可在「数据管理」或系统输入法菜单里打开编辑。", height: 28)
 
         page.section("输出模式（简体 / 繁体 / 英文）")
         popup(page, "输出字符脚本", options: DurnOutputScript.allCases.map { ($0.displayName, $0.rawValue) },
