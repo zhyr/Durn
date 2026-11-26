@@ -19,6 +19,8 @@
 '/Users/zhyr/work/Durn/docs/启椟Durn.png'
 '/Users/zhyr/work/Durn/docs/启椟Durn icon.png'
 
+# 请针对durn全面做配色、UI、UE、UX 的 review 和改进，# 配色 科技蓝 #165DFF、蒂芙尼蓝 #0ABAB5/#81D8D0、灰色 #F3F3f3、深色 #10141C/#1A1F2B、浅色 #FFFFFF/#F7F8FA、警告色橙红，且它本身就有完整的明暗双主题调色板。按这套色值建设计系统。使用/Users/rye/work/Skills/ui-ux-pro-max-skill这个技能检查并实现产品UI/UX/UE的实现、交互符合最佳实践，简洁清晰权威准确。请注意目前的支持浅色、深色和跟随系统配色的设置．并修复 p0、p1、p2 的 bug，完成后分别打包最新生产包，清除历史包并清理过期文件包、打包编译测试缓存和历史垃圾文件
+
 # **启椟 Durn PRD V1.0 + Technical Architecture V1.0**
 
 这份文档首先确立一个关键的产品定义：**Durn 不只是把人的想法转换成文字的输入法，而是一个理解用户表达意图、组织个性化信息，并将其转化为计算机可识别、可执行信息的个人化人机交互 Agent。**

@@ -7,7 +7,15 @@ let suites: [TestSuite] = [
     coreSuite,
     sessionSuite,
     keyEventSuite,
-    storageSuite
+    storageSuite,
+    settingsSuite,
+    designSystemSuite,
+    syncSuite,
+    nativeEngineSuite,
+    versionUpdateSuite,
+    inputBehaviorSuite,
+    menuLayoutSuite,
+    behaviorLearningSuite
 ]
 
 exit(TestRunner.run(suites))

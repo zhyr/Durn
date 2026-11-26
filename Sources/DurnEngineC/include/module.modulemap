@@ -1,0 +1,6 @@
+module DurnEngineC {
+  header "DurnEngineC.h"
+  link "DurnEngineC"
+  link "c++"
+  export *
+}

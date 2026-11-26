@@ -3,6 +3,7 @@ import Foundation
 public enum ImportFormat: String, CaseIterable, Codable {
     case json
     case csv
+    case rime
 }
 
 public enum ImportKind: String, CaseIterable, Codable {
@@ -62,7 +63,7 @@ public enum ImportError: Error, CustomStringConvertible {
 }
 
 /// 导入器负责 Parse → Validate → Normalize → Deduplicate。
-/// YAML 与 Rime 词库格式尚未实现，见 reports/KNOWN_ISSUES.md。
+/// YAML 头部由 Rime 解析器跳过；完整 YAML 语法与 schema 配置不在导入范围内。
 public enum ImportParser {
     public static func parse(fileURL: URL, kind: ImportKind, format: ImportFormat) throws -> ImportedBundle {
         let data: Data
@@ -79,6 +80,93 @@ public enum ImportParser {
                 throw ImportError.malformed("CSV 不是 UTF-8 编码")
             }
             return try parseCSV(text: text, kind: kind)
+        case .rime:
+            guard let text = String(data: data, encoding: .utf8) else {
+                throw ImportError.malformed("Rime 词库不是 UTF-8 编码")
+            }
+            return try parseRime(text: text, kind: kind)
+        }
+    }
+
+    // MARK: - Rime dict.yaml
+
+    /// 解析上游开源词库（rime-ice / luna_pinyin / terra_pinyin / 用户自有 dict.yaml）。
+    /// 数据行：`词<Tab>拼音（空格分隔，可带声调）<Tab>权重`；权重可省略。
+    /// YAML 头 `---` / `...`、注释行、`- import_tables` 列表项、注音符号反查行全部跳过。
+    public static func parseRime(text: String, kind: ImportKind) throws -> ImportedBundle {
+        guard kind == .dictionary else {
+            throw ImportError.malformed("Rime dict.yaml 只能导入为词库（dictionary）")
+        }
+        var entries: [DictionaryEntry] = []
+        var seen = Set<String>()
+        var duplicates = 0
+        var totalRows = 0
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") || line == "---" || line == "..."
+                || line.hasPrefix("- ") || line.hasPrefix("-") {
+                continue
+            }
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count >= 2 else { continue }
+            totalRows += 1
+            let word = fields[0].trimmingCharacters(in: .whitespaces)
+            let reading = rimeReading(fields[1])
+            guard !word.isEmpty, hasHanzi(word), !reading.isEmpty else { continue }
+            let key = word + "|" + reading
+            if seen.contains(key) { duplicates += 1; continue }
+            seen.insert(key)
+            let frequency = fields.count >= 3 ? Int(fields[2].trimmingCharacters(in: .whitespaces)) ?? 0 : 0
+            entries.append(DictionaryEntry(
+                id: "dict_" + stableID(key),
+                word: word,
+                reading: reading,
+                abbreviation: nil,
+                category: "rime-import",
+                frequency: frequency,
+                weight: 1.0
+            ))
+        }
+        guard !entries.isEmpty else {
+            throw ImportError.malformed("Rime 词库里没有可用的汉字词条（检查是否为 dict.yaml 数据文件）")
+        }
+        return ImportedBundle(
+            kind: kind,
+            dictionary: entries,
+            phrases: [],
+            prompts: [],
+            totalRows: totalRows,
+            duplicates: duplicates,
+            rejected: []
+        )
+    }
+
+    /// 去声调符号 / 数字声调 / 空格，把 `nǐ hǎo`、`ling2` 统一成 Durn 的无声调连写读音。
+    private static func rimeReading(_ raw: String) -> String {
+        let toneMap: [Character: Character] = [
+            "ā": "a", "á": "a", "ǎ": "a", "à": "a",
+            "ē": "e", "é": "e", "ě": "e", "è": "e",
+            "ī": "i", "í": "i", "ǐ": "i", "ì": "i",
+            "ō": "o", "ó": "o", "ǒ": "o", "ò": "o",
+            "ū": "u", "ú": "u", "ǔ": "u", "ù": "u",
+            "ǖ": "v", "ǘ": "v", "ǚ": "v", "ǜ": "v", "ü": "v",
+            "ń": "n", "ň": "n", "ǹ": "n"
+        ]
+        var result = ""
+        for character in raw {
+            if character.isASCII, character.isLetter {
+                result.append(Character(String(character).lowercased()))
+            } else if let mapped = toneMap[character] {
+                result.append(mapped)
+            }
+            // 数字声调、空格、标点直接忽略。
+        }
+        return result
+    }
+
+    private static func hasHanzi(_ word: String) -> Bool {
+        word.unicodeScalars.contains { scalar in
+            (scalar.value >= 0x3400 && scalar.value <= 0x9FFF)
         }
     }
 

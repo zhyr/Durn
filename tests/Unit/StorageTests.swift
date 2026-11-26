@@ -95,6 +95,42 @@ let storageSuite = TestSuite(name: "Storage", cases: [
         try expectEqual(bundle.dictionary[0].frequency, 3)
     },
 
+    TestCase(name: "rime_dict_yaml_import_parses_upstream_lexicons") {
+        let rime = """
+        # Rime dictionary
+        # encoding: utf-8
+        ---
+        name: sample
+        version: "1.0"
+        import_tables:
+          - cn_dicts/base
+        ...
+        你好\tnǐ hǎo\t27365
+        中国\tzhong guo\t20000
+        输入法\tshu ru fa
+        ㄓ\tzhi
+        人工智能转型\trengongzhinengzhuanxing\t100
+        """
+        let bundle = try ImportParser.parseRime(text: rime, kind: .dictionary)
+        let byWord = Dictionary(uniqueKeysWithValues: bundle.dictionary.map { ($0.word, $0.reading) })
+        try expectEqual(byWord["你好"], "nihao", "声调符号必须转成无声调 ASCII")
+        try expectEqual(byWord["中国"], "zhongguo", "空格分隔音节必须连写")
+        try expectEqual(byWord["输入法"], "shurufa", "权重列可省略")
+        try expectEqual(byWord["ㄓ"], nil, "注音符号反查行必须剔除")
+        try expectEqual(byWord["人工智能转型"], "rengongzhinengzhuanxing")
+        try expectEqual(bundle.dictionary.first(where: { $0.word == "你好" })?.frequency, 27365)
+        try expect(bundle.dictionary.allSatisfy { $0.category == "rime-import" }, "导入来源必须可追溯")
+    },
+
+    TestCase(name: "rime_dict_yaml_import_rejects_non_dictionary_and_empty_files") {
+        try expectThrows(ImportError.self, "Rime 词库不能导入成短语") {
+            _ = try ImportParser.parseRime(text: "你好\tnihao\t1\n", kind: .phrase)
+        }
+        try expectThrows(ImportError.self, "纯 YAML 头没有词条必须报错") {
+            _ = try ImportParser.parseRime(text: "---\nname: empty\n...\n", kind: .dictionary)
+        }
+    },
+
     TestCase(name: "snapshot_is_consistent_and_readable") {
         let root = makeTestRoot("snapshot")
         defer { removeTestRoot(root) }

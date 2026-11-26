@@ -4,12 +4,12 @@
     <options customize="never" require-scripts="false" rootVolumeOnly="true" hostArchitectures="x86_64,arm64"/>
     <choices-outline>
         <line choice="default">
-            <line choice="com.durn.ime.pkg"/>
+            <line choice="com.durn.inputmethod.durn.pkg"/>
         </line>
     </choices-outline>
     <choice id="default"/>
-    <choice id="com.durn.ime.pkg" visible="false">
-        <pkg-ref id="com.durn.ime.pkg"/>
+    <choice id="com.durn.inputmethod.durn.pkg" visible="false">
+        <pkg-ref id="com.durn.inputmethod.durn.pkg"/>
     </choice>
-    <pkg-ref id="com.durn.ime.pkg" onConclusion="RequireLogout">Durn-component.pkg</pkg-ref>
+    <pkg-ref id="com.durn.inputmethod.durn.pkg" onConclusion="RequireLogout">Durn-component.pkg</pkg-ref>
 </installer-gui-script>

@@ -1,0 +1,118 @@
+/*
+ * DurnEngineC — 启椟 Durn 自有中文输入引擎（C++17 运行时核心）
+ *
+ * 设计目标：Local-first、零外部引擎依赖、低延迟。
+ * 运行期不解析 YAML/JSON/CSV，只读由 Rust 编译器预生成的紧凑二进制词典。
+ *
+ * DDB v1 二进制格式（小端，固定结构，可 mmap 零拷贝）：
+ *   0..7    magic "DURNDB01"
+ *   8..11   version (u32)
+ *   12..15  entry_count (u32)
+ *   16..19  pool_size (u32)
+ *   20..23  reserved (u32)
+ *   24..    entries[entry_count]，每条 32 字节：
+ *             u32 word_off;    u16 word_len;    u16 pad;
+ *             u32 reading_off; u16 reading_len; u16 pad;
+ *             u32 abbrev_off;  u16 abbrev_len;  u16 pad;
+ *             u32 freq;        u8  type;        u8 flags; u16 pad;
+ *   ...      UTF-8 字符串池 pool[pool_size]
+ *   entries 必须按 reading 字典序升序排列，以便二分 + 前缀范围扫描。
+ *            flags = 语料层级 tier（0=Durn 自有，1=核心兜底，2=扩展，3=超大词库），
+ *            Rust 编译器写入；C++ 据此控制评分权重与模糊音索引密度。
+ *
+ * 许可证：本文件为 Durn 自有实现，不复制 librime / hallelujahIM 代码。
+ * 仅参考其公开设计思路（音节切分、词频排序、自绘候选面板）。
+ */
+#ifndef DURN_ENGINE_C_H
+#define DURN_ENGINE_C_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define DURN_MAX_WORD 128
+#define DURN_MAX_READING 128
+#define DURN_MAX_ABBREV 64
+#define DURN_DB_MAGIC "DURNDB01"
+#define DURN_DB_VERSION 1
+
+/* 候选类型：与 DurnProtocol.CandidateType 的常用子集对应 */
+enum {
+    DURN_TYPE_TEXT = 0,
+    DURN_TYPE_WORD = 1,
+    DURN_TYPE_PHRASE = 2,
+    DURN_TYPE_SENTENCE = 3,
+    DURN_TYPE_PROMPT = 4
+};
+
+/* 召回策略：与 DurnProtocol.MatchStrategy 对应 */
+enum {
+    DURN_STRATEGY_EXACT = 0,
+    DURN_STRATEGY_PREFIX = 1,
+    DURN_STRATEGY_ABBREVIATION = 2,
+    DURN_STRATEGY_FUZZY = 3,
+    DURN_STRATEGY_COMPOSITION = 4,
+    DURN_STRATEGY_ENGINE = 5
+};
+
+typedef struct {
+    char word[DURN_MAX_WORD];
+    char reading[DURN_MAX_READING];
+    char abbrev[DURN_MAX_ABBREV];
+    double score;
+    double elapsed_us;
+    uint32_t frequency;
+    int type;
+    int strategy;
+} durn_candidate_t;
+
+typedef struct durn_engine durn_engine_t;
+
+/* 载入预编译词典；失败返回 NULL，可用 durn_engine_last_error() 查看原因。 */
+durn_engine_t *durn_engine_create(const char *dict_path);
+void durn_engine_destroy(durn_engine_t *engine);
+const char *durn_engine_last_error(void);
+const char *durn_engine_version(void);
+
+int durn_engine_entry_count(durn_engine_t *engine);
+const char *durn_engine_status(durn_engine_t *engine);
+
+/* 注入个人词库 / 短语 / Prompt 词条；abbrev 传 NULL 时按音节首字母自动生成。 */
+int durn_engine_add_entry(durn_engine_t *engine,
+                          const char *word,
+                          const char *reading,
+                          const char *abbrev,
+                          uint32_t frequency,
+                          int type);
+void durn_engine_clear_user_entries(durn_engine_t *engine);
+
+/* 查询候选；返回实际写入数量。out 至少容纳 limit 个 durn_candidate_t。 */
+int durn_engine_query(durn_engine_t *engine,
+                      const char *input,
+                      durn_candidate_t *out,
+                      int limit);
+
+/* 用户选词反馈：提升该词的动态词频。 */
+void durn_engine_learn(durn_engine_t *engine, const char *word);
+/* 全局词频先验的缩放 [0,1]；0 表示不影响排序。默认 0.35（降级为弱先验）。 */
+void durn_engine_set_learn_scale(durn_engine_t *engine, double scale);
+int durn_engine_load_user_freq(durn_engine_t *engine, const char *path);
+int durn_engine_save_user_freq(durn_engine_t *engine, const char *path);
+
+/* 音节切分自检：输出 "ni hao|ni h ao|..." 形式的候选切法。 */
+int durn_engine_split(const char *input, char *out, int out_size);
+
+/* 性能自检：对同一输入重复查询，返回 avg / p50 / p95（微秒）。 */
+int durn_engine_bench(durn_engine_t *engine,
+                      const char *input,
+                      int iterations,
+                      double *avg_us,
+                      double *p50_us,
+                      double *p95_us);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* DURN_ENGINE_C_H */

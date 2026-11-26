@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Developer ID + Hardened Runtime 公证必需。
+         Durn 默认中文引擎是自有 C++17 内核，不加载任何第三方库；但可选的
+         Rime 兼容路径会通过 dlopen 打开系统 Squirrel 的 librime.1.dylib，
+         该 dylib 的签名 Team ID 与 Durn 不同。Hardened Runtime 默认启用 library
+         validation 会拒绝加载，故显式关闭这一项（只影响可选兼容路径）。 -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+</dict>
+</plist>

@@ -1,0 +1,316 @@
+import AppKit
+import DurnProtocol
+
+/// 启椟 Durn 设计系统（Design System / DS）。
+///
+/// 唯一允许出现原始色值的地方在本文件；其余 UI 代码只消费语义 token。
+/// 色板来自产品规范：科技蓝 #165DFF、蒂芙尼蓝 #0ABAB5 / #81D8D0、灰 #F3F3F3、
+/// 深色 #10141C / #1A1F2B、浅色 #FFFFFF / #F7F8FA、警告橙红。
+///
+/// 关键实现约束（来自 ui-ux-pro-max pro-rules §Light/Dark Mode Contrast）：
+/// 1. 深色主题使用**提亮 / 降饱和**的品牌变体，而不是把浅色反转；
+/// 2. 正文与背景对比 >= 4.5:1，非文本边界 / 焦点环 >= 3:1，双主题分别校验；
+/// 3. layer 的 CGColor 是 NSColor 的**快照**，主题变化必须重设，不能依赖动态色自动刷新；
+/// 4. 强制浅色 / 深色时同步设置 NSApp.appearance，让原生控件与自绘面板保持一致。
+public enum DS {
+
+    // MARK: - 原始色板
+
+    public enum Palette {
+        public static func color(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
+            NSColor(
+                srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: alpha
+            )
+        }
+
+        // 产品指定的基准色
+        public static let brand = color(0x165DFF)        // 科技蓝
+        public static let teal = color(0x0ABAB5)         // 蒂芙尼蓝（深）
+        public static let tealLight = color(0x81D8D0)    // 蒂芙尼蓝（浅）
+        public static let neutral = color(0xF3F3F3)      // 灰
+        public static let ink = color(0x10141C)          // 深色·底
+        public static let inkElevated = color(0x1A1F2B)  // 深色·面
+        public static let white = color(0xFFFFFF)        // 浅色·面
+        public static let paper = color(0xF7F8FA)        // 浅色·底
+        public static let warning = color(0xD9380B)      // 橙红警告（浅色主题，4.6:1 on white）
+
+        // 为保证 WCAG 达标而从基准色派生的语义变体，仅在本文件内使用
+        public static let textSecondaryLight = color(0x4A5262)
+        public static let textTertiaryLight = color(0x667085)
+        public static let borderLight = color(0xD8DCE5)
+        public static let borderStrongLight = color(0x8C93A1)
+        public static let brandSubtleLight = color(0xE9F0FF)
+        public static let tealSubtleLight = color(0xE3F7F6)
+        public static let tealTextLight = color(0x0A7C78)
+        public static let warningSubtleLight = color(0xFDEDE7)
+
+        public static let brandDark = color(0x6E9BFF)     // 深色主题的品牌提亮变体
+        public static let warningDark = color(0xFF8A5C)   // 深色主题的橙红提亮变体
+        public static let surfaceDark = color(0x232A38)
+        public static let borderDark = color(0x394152)
+        public static let borderStrongDark = color(0x8A93A6)
+        public static let textSecondaryDark = color(0xC7CDD9)
+        public static let textTertiaryDark = color(0x9AA3B2)
+        public static let brandSubtleDark = color(0x25314F)
+        public static let tealSubtleDark = color(0x173A3B)
+        public static let warningSubtleDark = color(0x3B2119)
+    }
+
+    // MARK: - 语义主题
+
+    public struct Theme {
+        public let isDark: Bool
+        public let window: NSColor        // 窗口 / 面板主底
+        public let surface: NSColor       // 卡片 / 详情区
+        public let surfaceAlt: NSColor    // 次级面 / 斑马纹
+        public let border: NSColor        // 分组线（低对比）
+        public let borderStrong: NSColor  // 控件边界 / 焦点（>= 3:1）
+        public let text: NSColor          // 主文本
+        public let textSecondary: NSColor // 次要文本
+        public let textTertiary: NSColor  // 辅助文本
+        public let brand: NSColor         // 品牌主色（选中 / 强调）
+        public let onBrand: NSColor       // 品牌底上的文字
+        public let brandSubtle: NSColor   // 选中行底色
+        public let teal: NSColor          // 蒂芙尼强调（图形 / 指示）
+        public let tealText: NSColor      // 蒂芙尼强调（文字，达 4.5:1）
+        public let tealSubtle: NSColor
+        public let warning: NSColor       // 橙红警告（文字 / 图标）
+        public let onWarning: NSColor
+        public let warningSubtle: NSColor // 破坏性操作提示底
+        public let focusRing: NSColor
+
+        /// 供单测与运行时自检：所有必须达标的正文 / 非文本配对。
+        public var contrastPairs: [(name: String, foreground: NSColor, background: NSColor, minimum: CGFloat)] {
+            [
+                ("主文本 / 窗口", text, window, 4.5),
+                ("主文本 / 卡片", text, surface, 4.5),
+                ("次要文本 / 窗口", textSecondary, window, 4.5),
+                ("辅助文本 / 窗口", textTertiary, window, 4.5),
+                ("选中文本 / 选中底", text, brandSubtle, 4.5),
+                ("品牌底文字", onBrand, brand, 4.5),
+                ("英文扩展文字 / 卡片", tealText, surface, 4.5),
+                ("警告文字 / 窗口", warning, window, 4.5),
+                ("焦点环 / 窗口", focusRing, window, 3.0),
+                ("控件边界 / 窗口", borderStrong, window, 3.0)
+            ]
+        }
+    }
+
+    public static func theme(for mode: DurnAppearanceMode, systemIsDark: Bool = DS.systemIsDark) -> Theme {
+        let dark = mode == .dark || (mode == .system && systemIsDark)
+        return dark ? darkTheme : lightTheme
+    }
+
+    public static let lightTheme = Theme(
+        isDark: false,
+        window: Palette.white,
+        surface: Palette.white,
+        surfaceAlt: Palette.paper,
+        border: Palette.borderLight,
+        borderStrong: Palette.borderStrongLight,
+        text: Palette.ink,
+        textSecondary: Palette.textSecondaryLight,
+        textTertiary: Palette.textTertiaryLight,
+        brand: Palette.brand,
+        onBrand: Palette.white,
+        brandSubtle: Palette.brandSubtleLight,
+        teal: Palette.teal,
+        tealText: Palette.tealTextLight,
+        tealSubtle: Palette.tealSubtleLight,
+        warning: Palette.warning,
+        onWarning: Palette.white,
+        warningSubtle: Palette.warningSubtleLight,
+        focusRing: Palette.brand
+    )
+
+    public static let darkTheme = Theme(
+        isDark: true,
+        window: Palette.ink,
+        surface: Palette.inkElevated,
+        surfaceAlt: Palette.surfaceDark,
+        border: Palette.borderDark,
+        borderStrong: Palette.borderStrongDark,
+        text: Palette.paper,
+        textSecondary: Palette.textSecondaryDark,
+        textTertiary: Palette.textTertiaryDark,
+        brand: Palette.brandDark,
+        onBrand: Palette.ink,
+        brandSubtle: Palette.brandSubtleDark,
+        teal: Palette.tealLight,
+        tealText: Palette.tealLight,
+        tealSubtle: Palette.tealSubtleDark,
+        warning: Palette.warningDark,
+        onWarning: Palette.ink,
+        warningSubtle: Palette.warningSubtleDark,
+        focusRing: Palette.tealLight
+    )
+
+    /// 当前主题（唯一入口，UI 不得自行判断明暗）。
+    public static var current: Theme { AppearanceManager.shared.theme }
+
+    /// 系统外观判断：优先用本进程 effectiveAppearance，命令行 / 测试环境回退到 AppleInterfaceStyle。
+    public static var systemIsDark: Bool {
+        if let appearance = NSApp?.effectiveAppearance {
+            return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+        return UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+    }
+
+    // MARK: - 对比度（WCAG 2.1 相对亮度）
+
+    public static func contrastRatio(_ foreground: NSColor, against background: NSColor) -> CGFloat {
+        let a = relativeLuminance(foreground)
+        let b = relativeLuminance(background)
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    private static func relativeLuminance(_ color: NSColor) -> CGFloat {
+        guard let rgb = color.usingColorSpace(NSColorSpace.sRGB) else { return 0 }
+        func linear(_ channel: CGFloat) -> CGFloat {
+            channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(rgb.redComponent)
+            + 0.7152 * linear(rgb.greenComponent)
+            + 0.0722 * linear(rgb.blueComponent)
+    }
+
+    // MARK: - 排版 / 间距 / 圆角 / 动效
+
+    public enum Font {
+        /// macOS 无 iOS 式全局 Dynamic Type；以「正文首选字号 / 13」为可解释基准，
+        /// 并保留 ≥11pt 下限（技能规则：正文不得小于 12px，辅助文字不低于 11pt）。
+        public static let minimum: CGFloat = 11
+
+        public static var scaleFactor: CGFloat {
+            let preferred = NSFont.preferredFont(forTextStyle: .body, options: [:]).pointSize
+            return min(max(preferred / 13, 1), 1.5)
+        }
+
+        public static func scaled(_ base: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+            NSFont.systemFont(ofSize: max(minimum, base * scaleFactor), weight: weight)
+        }
+
+        public static func digits(_ base: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+            NSFont.monospacedDigitSystemFont(ofSize: max(minimum, base * scaleFactor), weight: weight)
+        }
+
+        public static func bold(_ base: CGFloat) -> NSFont { scaled(base, weight: .bold) }
+    }
+
+    public enum Space {
+        public static let xxs: CGFloat = 2
+        public static let xs: CGFloat = 4
+        public static let sm: CGFloat = 6
+        public static let md: CGFloat = 10
+        public static let lg: CGFloat = 16
+        public static let xl: CGFloat = 20
+        public static let rowHeight: CGFloat = 30
+        public static let controlHeight: CGFloat = 24
+        public static let minTouchTarget: CGFloat = 28
+    }
+
+    public enum Radius {
+        public static let small: CGFloat = 5
+        public static let medium: CGFloat = 8
+        public static let large: CGFloat = 10
+    }
+
+    public enum Motion {
+        public static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+        public static var duration: TimeInterval { reduce ? 0 : 0.15 }
+    }
+}
+
+// MARK: - 外观状态
+
+/// 三态外观的唯一状态源：读设置、跟随系统主题变化、广播刷新、同步 NSApp.appearance。
+/// 输入法进程独立，设置 NSApp.appearance 只影响本进程的候选面板与偏好设置窗口。
+public final class AppearanceManager {
+    public static let shared = AppearanceManager()
+    public static let didChangeNotification = Notification.Name("com.durn.appearance.didChange")
+
+    private let store = DurnSettingsStore()
+    private var observers: [NSObjectProtocol] = []
+    private var lastStamp = ""
+    public private(set) var theme: DS.Theme
+    public private(set) var mode: DurnAppearanceMode
+
+    private init() {
+        let initialMode = DurnSettingsStore().load().appearanceMode
+        self.mode = initialMode
+        self.theme = DS.theme(for: initialMode)
+        observers.append(NotificationCenter.default.addObserver(
+            forName: DurnSettingsStore.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.refresh() })
+        observers.append(DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main
+        ) { [weak self] _ in self?.refresh() })
+    }
+
+    /// 重新解析主题、同步原生控件外观，并通知所有已挂载视图重绘 layer 颜色。
+    public func refresh() {
+        let nextMode = store.load().appearanceMode
+        let dark = nextMode == .dark || (nextMode == .system && DS.systemIsDark)
+        let stamp = "\(nextMode.rawValue)|\(dark)"
+        mode = nextMode
+        theme = DS.theme(for: nextMode)
+
+        // 系统控件（NSPopUpButton / NSButton / NSTableView / NSAlert）必须同主题，
+        // 否则强制深色时会出现「面板深色 + 控件浅色」的撕裂。
+        let appearance: NSAppearance? = {
+            switch nextMode {
+            case .system: return nil
+            case .light: return NSAppearance(named: .aqua)
+            case .dark: return NSAppearance(named: .darkAqua)
+            }
+        }()
+        let currentName = NSApp?.appearance?.name
+        let targetName = appearance?.name
+        if currentName != targetName { NSApp?.appearance = appearance }
+
+        // 去重：系统外观通知与设置变更可能连续到达，避免同一主题反复重绘。
+        guard stamp != lastStamp else { return }
+        lastStamp = stamp
+        NotificationCenter.default.post(name: AppearanceManager.didChangeNotification, object: nil)
+    }
+}
+
+// MARK: - 主题化视图基类
+
+/// 统一处理三件事：注入主题色、监听主题变更、系统外观变化时重设 CGColor 快照。
+class DSView: NSView {
+    var themeStyle: ((DS.Theme) -> Void)?
+    private var observer: NSObjectProtocol?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        observer = NotificationCenter.default.addObserver(
+            forName: AppearanceManager.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.applyTheme() }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    func applyTheme() {
+        themeStyle?(DS.current)
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        // 跟随系统时，NSApp.appearance 为 nil，系统主题变化只会走这里。
+        // 先让管理器重算缓存，再重绘，避免使用上一套颜色。
+        if AppearanceManager.shared.mode == .system {
+            AppearanceManager.shared.refresh()
+            applyTheme()
+        }
+    }
+}

@@ -1,0 +1,304 @@
+import Foundation
+
+// MARK: - 普通话音节表
+
+/// 与 `Sources/DurnEngineC/durn_engine.cpp` 的 kSyllableText 保持一致（不含声调）。
+/// Swift 侧独立一份是为了让纠错算法可脱离 C++ 引擎单测；两份表都只包含标准
+/// 音节，新增音节必须同步修改，否则 `isPinyinSequence` 会误判合法拼写为错误。
+public enum PinyinSyllables {
+    public static let all: Set<String> = {
+        let table = """
+        a ai an ang ao
+        ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu
+        ca cai can cang cao ce cen ceng cha chai chan chang chao che chen cheng chi chong chou chu
+        chuai chuan chuang chui chun chuo ci cong cou cu cuan cui cun cuo
+        da dai dan dang dao de dei den deng di dia dian diao die ding diu dong dou du duan dui dun duo
+        e ei en eng er
+        fa fan fang fei fen feng fo fou fu
+        ga gai gan gang gao ge gei gen geng gong gou gu gua guai guan guang gui gun guo
+        ha hai han hang hao he hei hen heng hong hou hu hua huai huan huang hui hun huo
+        ji jia jian jiang jiao jie jin jing jiong jiu ju juan jue jun
+        ka kai kan kang kao ke kei ken keng kong kou ku kua kuai kuan kuang kui kun kuo
+        la lai lan lang lao le lei leng li lia lian liang liao lie lin ling liu long lou lu luan lun luo lv lve
+        ma mai man mang mao me mei men meng mi mian miao mie min ming miu mo mou mu
+        na nai nan nang nao ne nei nen neng ni nian niang niao nie nin ning niu nong nou nu nuan nuo nv nve
+        o ou
+        pa pai pan pang pao pei pen peng pi pian piao pie pin ping po pou pu
+        qi qia qian qiang qiao qie qin qing qiong qiu qu quan que qun
+        ran rang rao re ren reng ri rong rou ru ruan rui run ruo
+        sa sai san sang sao se sen seng sha shai shan shang shao she shei shen sheng shi shou shu
+        shua shuai shuan shuang shui shun shuo si song sou su suan sui sun suo
+        ta tai tan tang tao te teng ti tian tiao tie ting tong tou tu tuan tui tun tuo
+        wa wai wan wang wei wen weng wo wu
+        xi xia xian xiang xiao xie xin xing xiong xiu xu xuan xue xun
+        ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun
+        za zai zan zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng zhi zhong zhou zhu
+        zhua zhuai zhuan zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo
+        """
+        return Set(table.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+    }()
+
+    /// 返回首个合法音节切分；无解返回 nil。长音节优先（xian 先于 xi|an），
+    /// 与 C++ 切分器保持一致，避免同一串在两侧得到不同读音解释。
+    public static func segmentation(_ text: String) -> [String]? {
+        let value = text.lowercased()
+        guard !value.isEmpty, value.count <= 64,
+              value.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }) else { return nil }
+        let chars = Array(value)
+        var previous: [[String]?] = Array(repeating: nil, count: chars.count + 1)
+        previous[0] = []
+        for index in 0..<chars.count {
+            guard let prefix = previous[index] else { continue }
+            let upper = min(6, chars.count - index)
+            for length in (1...upper).reversed() {
+                let syllable = String(chars[index..<(index + length)])
+                guard all.contains(syllable) else { continue }
+                if previous[index + length] == nil {
+                    previous[index + length] = prefix + [syllable]
+                }
+            }
+        }
+        return previous[chars.count]
+    }
+
+    public static func isValidSequence(_ text: String) -> Bool {
+        segmentation(text) != nil
+    }
+}
+
+// MARK: - 拼音习惯纠错
+
+public struct PinyinCorrection: Codable, Equatable {
+    /// 修正后的合法拼音串（用它去查词库）。
+    public var input: String
+    /// 触发的规则标识，用于日志与单测。
+    public var rule: String
+    /// 置信度 0…1；由规则先验 + 本机习惯计数加成得到。
+    public var confidence: Double
+    public var note: String
+
+    public init(input: String, rule: String, confidence: Double, note: String) {
+        self.input = input
+        self.rule = rule
+        self.confidence = confidence
+        self.note = note
+    }
+}
+
+/// 按「中文拼音的实际错误习惯」生成修正候选，而不是通用编辑距离。
+///
+/// 为什么不能用 Levenshtein：拼音串本来就是音节拼接，`celue` 与 `celve`
+/// 只差一个字母，但两者在汉语音节表里都合法（ce|lu|e 与 ce|lv|e），
+/// 通用编辑距离会给出一堆合法却没有词条的拼写，把候选栏塞满噪音。
+/// 本机 DDB 以 `v` 表示 ü（`celve` → 策略），用户按 `u` 输入习惯敲出的
+/// `celue` 查不到词；因此需要明确的语言学规则把它修正成 `celve`。
+/// 每条规则都有明确的汉语/键盘成因，且结果必须通过
+/// `PinyinSyllables.isValidSequence` 的音节切分校验。
+///
+/// 典型规则：v/u(ü) 输入习惯（celue → celve → 策略，以及反向容错）、平翘舌、
+/// 前后鼻音、韵母混淆、QWERTY 相邻键误触、漏字、相邻换位。
+public enum PinyinHabitCorrector {
+    /// 同音归一化键：用于「同音跨串泛化」与模糊音比较。
+    /// zh→z、ch→c、sh→s、ng→n、v→u，不区分音节边界。
+    public static func readingKey(_ value: String) -> String {
+        let lowered = value.lowercased()
+        let chars = Array(lowered)
+        var out = ""
+        var index = 0
+        while index < chars.count {
+            let ch = chars[index]
+            if (ch == "z" || ch == "c" || ch == "s"),
+               index + 1 < chars.count, chars[index + 1] == "h" {
+                out.append(ch)
+                index += 2
+                continue
+            }
+            out.append(ch == "v" ? "u" : ch)
+            index += 1
+        }
+        return out.replacingOccurrences(of: "ng", with: "n")
+    }
+
+    /// 生成修正候选。`habitCounts` 的键格式是 `原始串|修正串`，由
+    /// `PinyinHabitStore` 提供；传入空字典即为纯规则模式（单测用）。
+    public static func corrections(
+        for raw: String,
+        limit: Int = 4,
+        habitCounts: [String: Int] = [:]
+    ) -> [PinyinCorrection] {
+        let input = raw.lowercased()
+        guard limit > 0, input.count >= 3, input.count <= 32,
+              input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }) else { return [] }
+        let chars = Array(input)
+        var seen = Set<String>()
+        var generated: [PinyinCorrection] = []
+
+        func add(_ value: String, rule: String, confidence: Double, note: String) {
+            guard generated.count < 96, value != input, !seen.contains(value),
+                  PinyinSyllables.isValidSequence(value) else { return }
+            seen.insert(value)
+            let habit = habitCounts["\(input)|\(value)"] ?? 0
+            let bonus = min(0.18, Double(max(0, habit)) * 0.04)
+            generated.append(PinyinCorrection(
+                input: value, rule: rule,
+                confidence: min(0.98, confidence + bonus), note: note
+            ))
+        }
+
+        // ① v / u(ü) 输入习惯：本机词库用 v 表示 ü（lve / nve），
+        //    用户按普通 u 敲出 celue 时查不到「策略」，需修正成 celve。
+        //    反向把 v 还原成 u 也保留，用于词库采用 u 拼写的情况。
+        for (index, ch) in chars.enumerated() where ch == "u" && index > 0
+                    && (chars[index - 1] == "l" || chars[index - 1] == "n") {
+            var replaced = chars
+            replaced[index] = "v"
+            add(String(replaced), rule: "u-to-v", confidence: 0.90,
+                note: "l/n 后的 u 常对应词库里的 v（ü）")
+        }
+        if input.contains("v") {
+            add(input.replacingOccurrences(of: "v", with: "u"), rule: "v-to-u",
+                confidence: 0.86, note: "ü 输入习惯：v 还原为 u")
+        }
+
+        // ② 平翘舌：zh/z、ch/c、sh/s。全局收敛 + 逐处插入 h，覆盖部分误触。
+        let flattened = input
+            .replacingOccurrences(of: "zh", with: "z")
+            .replacingOccurrences(of: "ch", with: "c")
+            .replacingOccurrences(of: "sh", with: "s")
+        add(flattened, rule: "retroflex-flat", confidence: 0.80, note: "平翘舌：翘舌收敛为平舌")
+        var insertions = 0
+        for (index, ch) in chars.enumerated() where insertions < 4
+                    && (ch == "z" || ch == "c" || ch == "s")
+                    && (index + 1 >= chars.count || chars[index + 1] != "h") {
+            var inserted = chars
+            inserted.insert("h", at: index + 1)
+            add(String(inserted), rule: "retroflex-insert", confidence: 0.78,
+                note: "平翘舌：漏打 h")
+            insertions += 1
+        }
+
+        // ③ 前后鼻音：zh eng / zh en、in/ing、an/ang。
+        add(input.replacingOccurrences(of: "ng", with: "n"), rule: "nasal-flat",
+            confidence: 0.78, note: "前后鼻音：ng 收敛为 n")
+        for (plain, nasal) in [("in", "ing"), ("en", "eng"), ("an", "ang")] {
+            if input.contains(plain) {
+                add(input.replacingOccurrences(of: plain, with: nasal), rule: "nasal-add",
+                    confidence: 0.76, note: "前后鼻音：\(plain) → \(nasal)")
+            }
+        }
+
+        // ④ 韵母混淆：都是汉语母语者实际高频的拼写错误，不是任意字母替换。
+        let vowelPairs: [(String, String)] = [
+            ("iu", "ui"), ("ui", "iu"),
+            ("ian", "iang"), ("iang", "ian"),
+            ("uan", "uang"), ("uang", "uan"),
+            ("ie", "ei"), ("ei", "ie"),
+            ("ou", "uo"), ("uo", "ou")
+        ]
+        for (from, to) in vowelPairs where input.contains(from) {
+            add(input.replacingOccurrences(of: from, with: to), rule: "vowel-confusion",
+                confidence: 0.72, note: "韵母习惯：\(from) → \(to)")
+        }
+
+        // ⑤ QWERTY 相邻键误触。只覆盖常见字母，避免组合爆炸。
+        let neighbors: [Character: String] = [
+            "a": "qws", "b": "vgn", "c": "xdv", "d": "sfc", "e": "wrd", "f": "dgt",
+            "g": "fht", "h": "gjy", "i": "uok", "j": "hkn", "k": "jlm", "l": "kmo",
+            "m": "njk", "n": "bhj", "o": "ipl", "p": "ol", "q": "wa", "r": "etf",
+            "s": "awed", "t": "rfg", "u": "yij", "v": "cfb", "w": "qea", "x": "zsc",
+            "y": "tuh", "z": "xsa"
+        ]
+        for (index, ch) in chars.enumerated() {
+            guard let alternatives = neighbors[ch] else { continue }
+            for replacement in alternatives.prefix(3) {
+                var replaced = chars
+                replaced[index] = replacement
+                add(String(replaced), rule: "adjacent-key", confidence: 0.60,
+                    note: "键位相邻：\(ch) → \(replacement)")
+            }
+        }
+
+        // ⑥ 漏字 / 相邻换位 / 多打一个元音。这些是低置信度兜底，
+        //    只在音节切分仍然成立时才保留（否则会把英文缩写误判成拼音）。
+        if input.count <= 16 {
+            for index in chars.indices {
+                var removed = chars
+                removed.remove(at: index)
+                add(String(removed), rule: "missing-letter", confidence: 0.56,
+                    note: "漏打一个字母")
+            }
+            for index in 0..<max(0, chars.count - 1) {
+                var swapped = chars
+                swapped.swapAt(index, index + 1)
+                if swapped == chars { continue }
+                add(String(swapped), rule: "transposition", confidence: 0.60,
+                    note: "相邻字母换位")
+            }
+            for index in 0...chars.count {
+                for vowel in "aeiou" {
+                    var inserted = chars
+                    inserted.insert(vowel, at: index)
+                    add(String(inserted), rule: "extra-vowel", confidence: 0.52,
+                        note: "多打一个元音")
+                }
+            }
+        }
+
+        return generated.sorted { lhs, rhs in
+            if lhs.confidence != rhs.confidence { return lhs.confidence > rhs.confidence }
+            let leftDelta = abs(lhs.input.count - input.count)
+            let rightDelta = abs(rhs.input.count - input.count)
+            if leftDelta != rightDelta { return leftDelta < rightDelta }
+            return lhs.input < rhs.input
+        }.prefix(limit).map { $0 }
+    }
+}
+
+// MARK: - 本机习惯计数（Local-first）
+
+/// 记录 `原始串|修正串` 被用户上屏确认的次数。只写本机 Application Support，
+/// 不联网、不随同步上传；`snapshot()` 带进程内缓存，避免每次按键读盘。
+public enum PinyinHabitStore {
+    private static let lock = NSLock()
+    private static var cached: [String: Int]?
+
+    public static var fileURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory())
+        return base.appendingPathComponent("Durn/pinyin-habit.json", isDirectory: false)
+    }
+
+    public static func key(raw: String, corrected: String) -> String {
+        "\(raw.lowercased())|\(corrected.lowercased())"
+    }
+
+    public static func snapshot() -> [String: Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached = cached { return cached }
+        let loaded = (try? Data(contentsOf: fileURL))
+            .flatMap { try? JSONDecoder().decode([String: Int].self, from: $0) } ?? [:]
+        cached = loaded
+        return loaded
+    }
+
+    public static func record(raw: String, corrected: String) {
+        guard !raw.isEmpty, !corrected.isEmpty, raw != corrected else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        var counts = cached ?? snapshotUnlocked()
+        let entry = key(raw: raw, corrected: corrected)
+        counts[entry] = min(999, (counts[entry] ?? 0) + 1)
+        cached = counts
+        guard let data = try? JSONEncoder().encode(counts) else { return }
+        let url = fileURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                  withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+
+    private static func snapshotUnlocked() -> [String: Int] {
+        (try? Data(contentsOf: fileURL))
+            .flatMap { try? JSONDecoder().decode([String: Int].self, from: $0) } ?? [:]
+    }
+}

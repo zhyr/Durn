@@ -10,10 +10,14 @@ let keyEventSuite = TestSuite(name: "KeyEvents", cases: [
         try expect(input?.modifiers.isEmpty == true, "plain letter must not carry modifiers")
     },
 
-    TestCase(name: "maps_digits_but_rejects_punctuation") {
+    TestCase(name: "maps_digits_and_punctuation_for_url_and_filename_input") {
         let digit = KeyEventMapper.keyInput(keyCode: 18, charactersIgnoringModifiers: "1")
         try expectEqual(digit?.key, "1")
-        try expect(KeyEventMapper.keyInput(keyCode: 0, charactersIgnoringModifiers: ",") == nil, "punctuation must be ignored")
+        // 组合串中间输入标点必须进入会话，不能再被事件层丢掉。
+        try expectEqual(KeyEventMapper.keyInput(keyCode: 0, charactersIgnoringModifiers: ",")?.key, ",")
+        try expectEqual(KeyEventMapper.keyInput(keyCode: 0, charactersIgnoringModifiers: "/")?.key, "/")
+        try expectEqual(KeyEventMapper.keyInput(keyCode: 18, charactersIgnoringModifiers: "1",
+                                                characters: "!", modifiers: [.shift])?.key, "!")
         try expect(KeyEventMapper.keyInput(keyCode: 0, charactersIgnoringModifiers: "ab") == nil, "multi-character must be ignored")
         try expect(KeyEventMapper.keyInput(keyCode: 0, charactersIgnoringModifiers: nil) == nil, "nil characters must be ignored")
     },

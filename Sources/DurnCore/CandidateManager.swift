@@ -51,7 +51,11 @@ public final class CandidateManager {
         lock.unlock()
     }
 
-    public func query(_ request: MatchRequest, limit: Int = 30) -> CandidateResult {
+    public func query(
+        _ request: MatchRequest,
+        limit: Int = 30,
+        allowedProviders: Set<String>? = nil
+    ) -> CandidateResult {
         let started = DispatchTime.now().uptimeNanoseconds
         lock.lock()
         let currentProviders = providers
@@ -59,6 +63,8 @@ public final class CandidateManager {
 
         var merged: [Candidate] = []
         for provider in currentProviders {
+            // 设置页关闭的 Provider 不参与召回；nil 表示全部启用（单元测试默认路径）。
+            if let allowed = allowedProviders, !allowed.contains(provider.identifier) { continue }
             merged.append(contentsOf: provider.match(request))
         }
 

@@ -31,13 +31,23 @@ public enum KeyEventMapper {
         125: "down",
         123: "left",
         124: "right",
-        48: "tab"
+        48: "tab",
+        // 候选分页：Rime / Squirrel 通用习惯 -/= 与 PageUp/PageDown。
+        27: "prevpage",
+        24: "nextpage",
+        116: "pageup",
+        121: "pagedown"
     ]
 
+    /// - preserveCase: nil 表示沿用「传入 characters 就用 characters」的旧行为（单元测试依赖）；
+    ///   true 用于英文模式保留 Shift / CapsLock 大小写；false 用于中文模式把字母归一为小写。
+    ///   标点始终取事件的真实字符（Shift+1 → "!"、Shift+. → ">"），否则网址与文件名会丢符号。
     public static func keyInput(
         keyCode: UInt16,
         charactersIgnoringModifiers: String?,
-        modifiers: KeyEventModifiers = []
+        characters: String? = nil,
+        modifiers: KeyEventModifiers = [],
+        preserveCase: Bool? = nil
     ) -> KeyInput? {
         var mapped: Set<KeyModifier> = []
         if modifiers.contains(.shift) { mapped.insert(.shift) }
@@ -50,11 +60,28 @@ public enum KeyEventMapper {
             return KeyInput(key: special, modifiers: mapped)
         }
 
-        guard let characters = charactersIgnoringModifiers?.lowercased(),
-              characters.count == 1,
-              characters.rangeOfCharacter(from: CharacterSet.letters.union(.decimalDigits)) != nil else {
+        // 标点优先于字母 / 数字判定：event.characters 保留 Shift 后的真实符号。
+        // 没有 characters 时退回 charactersIgnoringModifiers（中文键盘布局的全角标点）。
+        for symbol in [characters, charactersIgnoringModifiers] {
+            guard let value = symbol, value.count == 1 else { continue }
+            if KeyInput(key: value).isPunctuation {
+                return KeyInput(key: value, modifiers: mapped)
+            }
+        }
+
+        let literal = (characters?.isEmpty == false ? characters : nil)
+        let ignoring = charactersIgnoringModifiers?.lowercased()
+        let raw: String?
+        if preserveCase == false {
+            raw = ignoring ?? literal
+        } else {
+            raw = literal ?? ignoring
+        }
+        guard let candidate = raw,
+              candidate.count == 1,
+              candidate.rangeOfCharacter(from: CharacterSet.letters.union(.decimalDigits)) != nil else {
             return nil
         }
-        return KeyInput(key: characters, modifiers: mapped)
+        return KeyInput(key: candidate, modifiers: mapped)
     }
 }

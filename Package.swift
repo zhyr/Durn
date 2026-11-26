@@ -5,6 +5,7 @@ let package = Package(
     name: "Durn",
     platforms: [.macOS(.v12)],
     products: [
+        .library(name: "DurnEngineC", targets: ["DurnEngineC"]),
         .library(name: "DurnProtocol", targets: ["DurnProtocol"]),
         .library(name: "DurnStorage", targets: ["DurnStorage"]),
         .library(name: "DurnEngines", targets: ["DurnEngines"]),
@@ -12,6 +13,8 @@ let package = Package(
         .library(name: "DurnIPC", targets: ["DurnIPC"]),
         .library(name: "DurnSession", targets: ["DurnSession"]),
         .library(name: "DurnRuntime", targets: ["DurnRuntime"]),
+        .library(name: "DurnPlugins", targets: ["DurnPlugins"]),
+        .library(name: "DurnSync", targets: ["DurnSync"]),
         .library(name: "DurnInputService", targets: ["DurnInputService"]),
         .executable(name: "durn-imk", targets: ["DurnIMK"]),
         .executable(name: "durn-core-service", targets: ["DurnCoreService"]),
@@ -19,6 +22,13 @@ let package = Package(
         .executable(name: "durn-data", targets: ["DurnDataCLI"])
     ],
     targets: [
+        .target(
+            name: "DurnEngineC",
+            path: "Sources/DurnEngineC",
+            publicHeadersPath: "include",
+            cxxSettings: [.headerSearchPath("include")],
+            linkerSettings: [.linkedLibrary("c++")]
+        ),
         .target(
             name: "DurnRimeC",
             path: "Sources/DurnRimeC",
@@ -31,17 +41,23 @@ let package = Package(
             dependencies: ["DurnProtocol"],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
-        .target(name: "DurnEngines", dependencies: ["DurnProtocol", "DurnRimeC"]),
+        .target(name: "DurnEngines", dependencies: ["DurnProtocol", "DurnRimeC", "DurnEngineC"]),
         .target(name: "DurnCore", dependencies: ["DurnProtocol", "DurnEngines"]),
         .target(name: "DurnIPC", dependencies: ["DurnProtocol"]),
         .target(name: "DurnSession", dependencies: ["DurnProtocol", "DurnEngines", "DurnCore"]),
         .target(name: "DurnRuntime", dependencies: ["DurnProtocol", "DurnEngines", "DurnCore", "DurnStorage", "DurnSession"]),
+        .target(name: "DurnPlugins", dependencies: ["DurnProtocol"]),
+        .target(
+            name: "DurnSync",
+            linkerSettings: [.linkedFramework("MultipeerConnectivity")]
+        ),
         .target(
             name: "DurnInputService",
-            dependencies: ["DurnProtocol", "DurnEngines", "DurnCore", "DurnSession", "DurnIPC"],
+            dependencies: ["DurnProtocol", "DurnEngines", "DurnCore", "DurnSession", "DurnIPC", "DurnRuntime", "DurnStorage", "DurnPlugins", "DurnSync"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("InputMethodKit")
+                .linkedFramework("InputMethodKit"),
+                .linkedFramework("MultipeerConnectivity")
             ]
         ),
         .executableTarget(
@@ -50,11 +66,12 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("InputMethodKit"),
-                .linkedFramework("Carbon")
+                .linkedFramework("Carbon"),
+                .linkedFramework("MultipeerConnectivity")
             ]
         ),
-        .executableTarget(name: "DurnCoreService", dependencies: ["DurnIPC", "DurnRuntime", "DurnCore", "DurnStorage", "DurnEngines"]),
-        .executableTarget(name: "DurnReplayCLI", dependencies: ["DurnSession", "DurnRuntime", "DurnStorage", "DurnEngines"]),
-        .executableTarget(name: "DurnDataCLI", dependencies: ["DurnStorage"])
+        .executableTarget(name: "DurnCoreService", dependencies: ["DurnIPC", "DurnRuntime", "DurnCore", "DurnStorage", "DurnEngines", "DurnSession", "DurnProtocol"]),
+        .executableTarget(name: "DurnReplayCLI", dependencies: ["DurnSession", "DurnRuntime", "DurnStorage", "DurnCore", "DurnEngines", "DurnProtocol"]),
+        .executableTarget(name: "DurnDataCLI", dependencies: ["DurnStorage", "DurnProtocol"])
     ]
 )

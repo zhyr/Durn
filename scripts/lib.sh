@@ -13,7 +13,8 @@ OBJ_DIR="$BUILD_ROOT/obj"
 BIN_DIR="$BUILD_ROOT/bin"
 SDK_PATH="$(xcrun --show-sdk-path --sdk macosx)"
 SWIFT_TARGET="${DURN_SWIFT_TARGET:-$(uname -m)-apple-macos12.0}"
-SWIFT_FLAGS=(-sdk "$SDK_PATH" -target "$SWIFT_TARGET" -I "$MODULE_DIR" -I "$ROOT_DIR/Sources/DurnRimeC/include" -swift-version 5)
+SWIFT_FLAGS=(-sdk "$SDK_PATH" -target "$SWIFT_TARGET" -I "$MODULE_DIR" \
+  -I "$ROOT_DIR/Sources/DurnRimeC/include" -I "$ROOT_DIR/Sources/DurnEngineC/include" -swift-version 5)
 SWIFT_OPT_FLAGS=()
 
 if [[ "${DURN_RELEASE:-0}" == "1" ]]; then
@@ -43,12 +44,18 @@ build_module() {
     -emit-module-path "$MODULE_DIR/$name.swiftmodule" \
     "${SWIFT_FLAGS[@]}" "${SWIFT_OPT_FLAGS[@]+"${SWIFT_OPT_FLAGS[@]}"}" "${files[@]}"
 
+  # 整模块一次编译（同模块内部类型可见），但不再 `rm -f ./*.o`：
+  # 批量删除会在受限环境里被安全钩子拦截；残留旧 .o 则由下面的显式对象列表排除，
+  # 不会被通配符一起链进生产包。
   (
     cd "$OBJ_DIR/$name"
-    rm -f ./*.o
     swiftc -parse-as-library -c -module-name "$name" "${SWIFT_FLAGS[@]}" "${SWIFT_OPT_FLAGS[@]+"${SWIFT_OPT_FLAGS[@]}"}" "${files[@]}"
   )
-  ar rcs "$LIB_DIR/lib$name.a" "$OBJ_DIR/$name"/*.o
+  local objects=()
+  for file in "${files[@]}"; do
+    objects+=("$OBJ_DIR/$name/$(basename "${file%.swift}").o")
+  done
+  /usr/bin/libtool -static -o "$LIB_DIR/lib$name.a" "${objects[@]}"
 }
 
 # build_c_module <name>：编译 Sources/<name> 下的 C 源文件，头文件与 module.modulemap 位于 include/。
@@ -65,11 +72,34 @@ build_c_module() {
     clang -c "$file" -I "$src/include" -I "$ROOT_DIR/vendor/rime" \
       -fPIC -O2 -o "$OBJ_DIR/$name/$(basename "${file%.c}").o"
   done
-  ar rcs "$LIB_DIR/lib$name.a" "$OBJ_DIR/$name"/*.o
+  /usr/bin/libtool -static -o "$LIB_DIR/lib$name.a" "$OBJ_DIR/$name"/*.o
 }
+
+# build_cpp_module <name>：编译 Sources/<name> 下的 C++17 源，头文件与 modulemap 位于 include/。
+# 显式对象列表，不批量删除 .o：批量 rm 在受限环境会被安全钩子拦截，
+# 而残留旧 .o 又会被通配符链进生产包。
+build_cpp_module() {
+  local name="$1"
+  local src="$ROOT_DIR/Sources/$name"
+  [[ -d "$src" ]] || { echo "missing c++ module sources: $src" >&2; exit 1; }
+
+  mkdir -p "$MODULE_DIR" "$OBJ_DIR/$name" "$LIB_DIR"
+  log "module $name (c++)"
+  local objects=()
+  for file in "$src"/*.cpp; do
+    local object="$OBJ_DIR/$name/$(basename "${file%.cpp}").o"
+    clang++ -std=c++17 -O2 -fPIC -Wall -I "$src/include" -c "$file" -o "$object"
+    objects+=("$object")
+  done
+  /usr/bin/libtool -static -o "$LIB_DIR/lib$name.a" "${objects[@]}"
+}
+
+# 所有可执行 / 测试目标都要链入 C++ 运行时与原生引擎静态库。
+NATIVE_LINK_ARGS=(-lDurnEngineC -lc++)
 
 # build_all_modules：按依赖顺序编译全部库模块。测试与打包脚本复用同一顺序。
 build_all_modules() {
+  build_cpp_module DurnEngineC
   build_c_module DurnRimeC
   build_module DurnProtocol
   build_module DurnEngines
@@ -78,6 +108,8 @@ build_all_modules() {
   build_module DurnIPC
   build_module DurnSession
   build_module DurnRuntime
+  build_module DurnPlugins
+  build_module DurnSync
   build_module DurnInputService
 }
 
@@ -100,6 +132,7 @@ build_executable() {
   for dep in "${deps[@]}"; do
     link_args+=("-l$dep")
   done
+  link_args+=("${NATIVE_LINK_ARGS[@]}")
 
   log "executable $output"
   swiftc "${src}"/*.swift \
@@ -123,6 +156,7 @@ build_test_binary() {
   for dep in "${deps[@]}"; do
     link_args+=("-l$dep")
   done
+  link_args+=("${NATIVE_LINK_ARGS[@]}")
 
   local files=()
   for dir in "${dirs[@]}"; do
@@ -134,5 +168,6 @@ build_test_binary() {
   swiftc "${files[@]}" \
     "${SWIFT_FLAGS[@]}" "${SWIFT_OPT_FLAGS[@]+"${SWIFT_OPT_FLAGS[@]}"}" \
     -L "$LIB_DIR" "${link_args[@]}" \
+    -framework AppKit -framework MultipeerConnectivity \
     -o "$BIN_DIR/$name"
 }

@@ -1,0 +1,38 @@
+{
+  "case_id": "behavior_learning_bond",
+  "description": "连续单字上屏自动粘接：点击 + 调 + 权 → 点击调权，下次输入 dianji 按习惯优先展示",
+  "mode": "chinese",
+  "dictionary": [
+    { "word": "点击", "reading": "dianji", "weight": 1.0 },
+    { "word": "调", "reading": "tiao", "weight": 1.0 },
+    { "word": "权", "reading": "quan", "weight": 1.0 }
+  ],
+  "events": [
+    { "event_id": "b1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "d", "modifiers": [], "input_mode": "chinese", "composition_after": "d" },
+    { "event_id": "b2", "sequence": 2, "timestamp_ms": 60, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "di" },
+    { "event_id": "b3", "sequence": 3, "timestamp_ms": 110, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "dia" },
+    { "event_id": "b4", "sequence": 4, "timestamp_ms": 160, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "dian" },
+    { "event_id": "b5", "sequence": 5, "timestamp_ms": 210, "event_type": "key_down", "key": "j", "modifiers": [], "input_mode": "chinese", "composition_after": "dianj" },
+    { "event_id": "b6", "sequence": 6, "timestamp_ms": 260, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "dianji" },
+    { "event_id": "b7", "sequence": 7, "timestamp_ms": 310, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "点击" },
+
+    { "event_id": "b8", "sequence": 8, "timestamp_ms": 360, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese", "composition_after": "t" },
+    { "event_id": "b9", "sequence": 9, "timestamp_ms": 410, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "ti" },
+    { "event_id": "b10", "sequence": 10, "timestamp_ms": 460, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "tia" },
+    { "event_id": "b11", "sequence": 11, "timestamp_ms": 510, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese", "composition_after": "tiao" },
+    { "event_id": "b12", "sequence": 12, "timestamp_ms": 560, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "调" },
+
+    { "event_id": "b13", "sequence": 13, "timestamp_ms": 610, "event_type": "key_down", "key": "q", "modifiers": [], "input_mode": "chinese", "composition_after": "q" },
+    { "event_id": "b14", "sequence": 14, "timestamp_ms": 660, "event_type": "key_down", "key": "u", "modifiers": [], "input_mode": "chinese", "composition_after": "qu" },
+    { "event_id": "b15", "sequence": 15, "timestamp_ms": 710, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "qua" },
+    { "event_id": "b16", "sequence": 16, "timestamp_ms": 760, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "quan" },
+    { "event_id": "b17", "sequence": 17, "timestamp_ms": 810, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "权", "note": "连续单字选择在此形成新词 点击调权 / dianjitiaoquan" },
+
+    { "event_id": "b18", "sequence": 18, "timestamp_ms": 860, "event_type": "key_down", "key": "d", "modifiers": [], "input_mode": "chinese", "composition_after": "d" },
+    { "event_id": "b19", "sequence": 19, "timestamp_ms": 910, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "di" },
+    { "event_id": "b20", "sequence": 20, "timestamp_ms": 960, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "dia" },
+    { "event_id": "b21", "sequence": 21, "timestamp_ms": 1010, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "dian" },
+    { "event_id": "b22", "sequence": 22, "timestamp_ms": 1060, "event_type": "key_down", "key": "j", "modifiers": [], "input_mode": "chinese", "composition_after": "dianj" },
+    { "event_id": "b23", "sequence": 23, "timestamp_ms": 1110, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "dianji", "expected_candidates": ["点击调权"], "note": "按离线习惯模型重新组词并优先展示" }
+  ]
+}

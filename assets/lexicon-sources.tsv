@@ -1,0 +1,35 @@
+﻿# 启椟 Durn 开放语料清单（Durn Open Lexicon Manifest v1）
+#
+# 用途：声明「默认基础语料」由哪些开源词库合并转换而来，以及每个源的
+#       格式、层级、许可证。tools/durn-dictc 按本清单编译 dist/durn-base.ddb。
+#
+# 列（Tab 分隔）：
+#   id          源标识，写进 dist/durn-base.sources.json 便于追溯
+#   project     上游开源项目
+#   license     上游许可证（详见 reports/LEXICON_SOURCES.md）
+#   format      解析器：tsv / rime / rime-freq / rime-auto / rime-en / rime-phrase / rime-cnen
+#   tier        语料层级：0=Durn 自有（最高优先） 1=核心兜底 2=扩展 3=超大可选词库
+#   path        相对仓库根目录的文件路径；非 Durn 自有的源由 scripts/fetch-lexicons.sh 落到 vendor/lexicons/
+#   note        备注
+#
+# 以 # 开头的行和空行忽略。用户可用 DURN_LEXICON_MANIFEST=/path/to/mine.tsv
+# 指向自己的清单，或在清单末尾追加自己的源来扩展默认语料（开放语料生态）。
+#
+# 默认只编译 tier <= 2；DURN_LEXICON_TIER=3 才会把 tencent/41448/terra 等超大词库并入。
+# DURN_LEXICON_TIER=0 可回到「仅 Durn 自有 574 条」的纯自有词库（合规 / 体积兜底）。
+#
+#id	project	license	format	tier	path	note
+durn.base	durn	self-authored	tsv	0	assets/durn-base.tsv	Durn 自建：常用字/词/短语/句子/Prompt/自定义缩写，权重最高
+squirrel.luna	rime/squirrel + rime-luna-pinyin	GPL-3.0	rime	1	vendor/lexicons/squirrel/luna_pinyin.dict.yaml	朙月拼音，hallelujahIM 拼音模式同源基础数据
+squirrel.essay	rime/rime-essay	GPL-3.0	rime-freq	2	vendor/lexicons/squirrel/essay.txt	八股文词频，只给已有词条加权，不新增词条
+squirrel.custom_phrase	rime/rime-prelude	GPL-3.0	rime-phrase	2	vendor/lexicons/squirrel/custom_phrase.txt	自定义编码短语（u/i/ig 等），对应 Durn 快捷码
+squirrel.terra	rime/terra-pinyin	GPL-3.0	rime	3	vendor/lexicons/squirrel/terra_pinyin.dict.yaml	带声调数字注音，tier3 可选
+ice.8105	iDvel/rime-ice	GPL-3.0	rime	1	vendor/lexicons/rime-ice/cn_dicts/8105.dict.yaml	《通用规范汉字表》8105 字表 + 字频
+ice.base	iDvel/rime-ice	GPL-3.0	rime	1	vendor/lexicons/rime-ice/cn_dicts/base.dict.yaml	基础词库（华宇野风 / THUOCL / 常用词表 / 腾讯词向量）
+ice.ext	iDvel/rime-ice	GPL-3.0	rime	2	vendor/lexicons/rime-ice/cn_dicts/ext.dict.yaml	三字以上扩展词库
+ice.others	iDvel/rime-ice	GPL-3.0	rime	2	vendor/lexicons/rime-ice/cn_dicts/others.dict.yaml	杂项 / 多音字校正
+ice.tencent	iDvel/rime-ice	GPL-3.0	rime-auto	3	vendor/lexicons/rime-ice/cn_dicts/tencent.dict.yaml	腾讯词向量无注音大词库，靠字表自动注音，tier3 可选
+ice.41448	iDvel/rime-ice	GPL-3.0	rime	3	vendor/lexicons/rime-ice/cn_dicts/41448.dict.yaml	大字表，tier3 可选
+ice.en	iDvel/rime-ice	GPL-3.0	rime-en	2	vendor/lexicons/rime-ice/en_dicts/en.dict.yaml	英文主词库（约 2 万词）
+ice.en_ext	iDvel/rime-ice	GPL-3.0	rime-en	2	vendor/lexicons/rime-ice/en_dicts/en_ext.dict.yaml	英文缩写 / 互联网词
+ice.cn_en	iDvel/rime-ice	GPL-3.0	rime-cnen	2	vendor/lexicons/rime-ice/en_dicts/cn_en.txt	中英混输（X光 / T恤），同时作为拼音原样上屏位补充

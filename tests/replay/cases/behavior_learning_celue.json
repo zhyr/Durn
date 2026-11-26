@@ -1,0 +1,21 @@
+{
+  "case_id": "behavior_learning_celue",
+  "description": "拼音习惯纠错：词库以 v 表示 ü（celve→策略），用户输入 celue 时按汉语拼写习惯修正并上屏",
+  "mode": "chinese",
+  "dictionary": [
+    { "word": "策略", "reading": "celve", "weight": 1.0 }
+  ],
+  "events": [
+    { "event_id": "c1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "c", "modifiers": [], "input_mode": "chinese", "composition_after": "c" },
+    { "event_id": "c2", "sequence": 2, "timestamp_ms": 60, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "ce" },
+    { "event_id": "c3", "sequence": 3, "timestamp_ms": 110, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "chinese", "composition_after": "cel" },
+    { "event_id": "c4", "sequence": 4, "timestamp_ms": 160, "event_type": "key_down", "key": "u", "modifiers": [], "input_mode": "chinese", "composition_after": "celu" },
+    { "event_id": "c5", "sequence": 5, "timestamp_ms": 210, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "celue", "expected_candidates": ["策略"], "note": "celue → celve 的修正候选，排在正常词条之后" },
+    { "event_id": "c6", "sequence": 6, "timestamp_ms": 260, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "策略", "note": "上屏确认后写入本机拼音习惯计数" },
+    { "event_id": "c7", "sequence": 7, "timestamp_ms": 310, "event_type": "key_down", "key": "c", "modifiers": [], "input_mode": "chinese", "composition_after": "c" },
+    { "event_id": "c8", "sequence": 8, "timestamp_ms": 360, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "ce" },
+    { "event_id": "c9", "sequence": 9, "timestamp_ms": 410, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "chinese", "composition_after": "cel" },
+    { "event_id": "c10", "sequence": 10, "timestamp_ms": 460, "event_type": "key_down", "key": "v", "modifiers": [], "input_mode": "chinese", "composition_after": "celv" },
+    { "event_id": "c11", "sequence": 11, "timestamp_ms": 510, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "celve", "expected_candidates": ["策略"], "note": "直接按词库拼写输入时不触发纠错，结果一致" }
+  ]
+}

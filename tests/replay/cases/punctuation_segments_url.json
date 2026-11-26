@@ -1,0 +1,322 @@
+{
+  "case_id": "punctuation_segments_url",
+  "description": "组合串中间标点分段提交：www → . → baidu → . → com，并验证右侧相关候选焦点不破坏组合",
+  "mode": "chinese",
+  "events": [
+    {
+      "event_id": "e1",
+      "sequence": 1,
+      "timestamp_ms": 10,
+      "event_type": "key_down",
+      "key": "w",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "w"
+    },
+    {
+      "event_id": "e2",
+      "sequence": 2,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "w",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ww"
+    },
+    {
+      "event_id": "e3",
+      "sequence": 3,
+      "timestamp_ms": 110,
+      "event_type": "key_down",
+      "key": "w",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "www"
+    },
+    {
+      "event_id": "e4",
+      "sequence": 4,
+      "timestamp_ms": 160,
+      "event_type": "key_down",
+      "key": ".",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "www.",
+      "expected_handled": true,
+      "note": "未显式选词 → 原始组合串 + 半角标点，组合段结束"
+    },
+    {
+      "event_id": "e5",
+      "sequence": 5,
+      "timestamp_ms": 210,
+      "event_type": "key_down",
+      "key": "b",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "b"
+    },
+    {
+      "event_id": "e6",
+      "sequence": 6,
+      "timestamp_ms": 260,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ba"
+    },
+    {
+      "event_id": "e7",
+      "sequence": 7,
+      "timestamp_ms": 310,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "bai"
+    },
+    {
+      "event_id": "e8",
+      "sequence": 8,
+      "timestamp_ms": 360,
+      "event_type": "key_down",
+      "key": "d",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "baid"
+    },
+    {
+      "event_id": "e9",
+      "sequence": 9,
+      "timestamp_ms": 410,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "baidu"
+    },
+    {
+      "event_id": "e10",
+      "sequence": 10,
+      "timestamp_ms": 460,
+      "event_type": "key_down",
+      "key": ".",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "baidu."
+    },
+    {
+      "event_id": "e11",
+      "sequence": 11,
+      "timestamp_ms": 510,
+      "event_type": "key_down",
+      "key": "c",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "c"
+    },
+    {
+      "event_id": "e12",
+      "sequence": 12,
+      "timestamp_ms": 560,
+      "event_type": "key_down",
+      "key": "o",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "co"
+    },
+    {
+      "event_id": "e13",
+      "sequence": 13,
+      "timestamp_ms": 610,
+      "event_type": "key_down",
+      "key": "m",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "com"
+    },
+    {
+      "event_id": "e14",
+      "sequence": 14,
+      "timestamp_ms": 660,
+      "event_type": "key_down",
+      "key": "return",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "com",
+      "note": "回车按原始串上屏最后一段，拼起来即 www.baidu.com"
+    },
+    {
+      "event_id": "e15",
+      "sequence": 15,
+      "timestamp_ms": 710,
+      "event_type": "key_down",
+      "key": "r",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "r"
+    },
+    {
+      "event_id": "e16",
+      "sequence": 16,
+      "timestamp_ms": 760,
+      "event_type": "key_down",
+      "key": "e",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "re"
+    },
+    {
+      "event_id": "e17",
+      "sequence": 17,
+      "timestamp_ms": 810,
+      "event_type": "key_down",
+      "key": "p",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "rep"
+    },
+    {
+      "event_id": "e18",
+      "sequence": 18,
+      "timestamp_ms": 860,
+      "event_type": "key_down",
+      "key": "o",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "repo"
+    },
+    {
+      "event_id": "e19",
+      "sequence": 19,
+      "timestamp_ms": 910,
+      "event_type": "key_down",
+      "key": "r",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "repor"
+    },
+    {
+      "event_id": "e20",
+      "sequence": 20,
+      "timestamp_ms": 960,
+      "event_type": "key_down",
+      "key": "t",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "report"
+    },
+    {
+      "event_id": "e21",
+      "sequence": 21,
+      "timestamp_ms": 1010,
+      "event_type": "key_down",
+      "key": ".",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "report.",
+      "note": "文件名 + 后缀场景第一段"
+    },
+    {
+      "event_id": "e22",
+      "sequence": 22,
+      "timestamp_ms": 1060,
+      "event_type": "key_down",
+      "key": "m",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "m"
+    },
+    {
+      "event_id": "e23",
+      "sequence": 23,
+      "timestamp_ms": 1110,
+      "event_type": "key_down",
+      "key": "d",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "md"
+    },
+    {
+      "event_id": "e24",
+      "sequence": 24,
+      "timestamp_ms": 1160,
+      "event_type": "key_down",
+      "key": "return",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "md"
+    },
+    {
+      "event_id": "e25",
+      "sequence": 25,
+      "timestamp_ms": 1210,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "n"
+    },
+    {
+      "event_id": "e26",
+      "sequence": 26,
+      "timestamp_ms": 1260,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "e27",
+      "sequence": 27,
+      "timestamp_ms": 1310,
+      "event_type": "key_down",
+      "key": "right",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni",
+      "expected_handled": true,
+      "note": "→ 把焦点移到右侧相关性第一项，组合串不丢失"
+    },
+    {
+      "event_id": "e28",
+      "sequence": 28,
+      "timestamp_ms": 1360,
+      "event_type": "key_down",
+      "key": "left",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni",
+      "expected_handled": true
+    },
+    {
+      "event_id": "e29",
+      "sequence": 29,
+      "timestamp_ms": 1410,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_handled": true
+    },
+    {
+      "event_id": "e30",
+      "sequence": 30,
+      "timestamp_ms": 1460,
+      "event_type": "key_down",
+      "key": ".",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_handled": false,
+      "note": "空组合时标点交还原应用"
+    }
+  ]
+}

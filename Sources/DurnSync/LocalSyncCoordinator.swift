@@ -1,0 +1,478 @@
+import Foundation
+
+public struct SyncPendingRequest: Equatable {
+    public var kind: String          // "pair" | "sync" | "transfer"
+    public var deviceID: String
+    public var deviceName: String
+    public var detail: String
+    public var preview: String
+    public var payload: [SyncRecord]
+    /// 配对请求里对方自己的串码摘要，确认后写入配对表用于后续报文校验。
+    public var digest: String
+}
+
+public struct SyncStatus: Equatable {
+    public var running: Bool
+    public var lanRunning: Bool
+    public var bluetoothRunning: Bool
+    public var deviceCode: String
+    public var deviceName: String
+    public var discoveredCount: Int
+    public var pairedCount: Int
+    public var localRecordCount: Int
+    public var lastSyncDescription: String
+}
+
+/// 本地跨设备同步编排器。
+///
+/// 设计约束（来自 PRD 8.2 / 13.1 / Phase 4）：
+/// - 只在用户主动打开「设备与同步」设置页时启动，输入进程不持有它，
+///   任何网络行为都不在输入事件的同步关键路径上；
+/// - 串码明文永不上线，只传 FNV 摘要；
+/// - 配对、数据写入、隔空传送都必须经过接收端确认；
+/// - 同步失败不影响本地数据，冲突保留两份不静默覆盖。
+public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, BluetoothTransportDelegate {
+    private let identityStore: DeviceIdentityStore
+    private let store: SyncStore
+    private let identity: DeviceIdentity
+    private let lan: LANTransport
+    private let bluetooth: BluetoothTransport
+    private let lock = NSLock()
+
+    private var lanPeers: [SyncPeer] = []
+    private var bluetoothPeers: [SyncPeer] = []
+    private var lastReceivedFrom: [String: SyncChannel] = [:]
+
+    /// UI 回调：发现设备、状态变化、收到需要人工确认的请求。
+    public var onChange: (() -> Void)?
+    public var onPendingRequest: ((SyncPendingRequest) -> Void)?
+    public private(set) var pending: SyncPendingRequest?
+    public private(set) var lastMessage: String = "尚未启动同步"
+
+    public init(
+        identityStore: DeviceIdentityStore = DeviceIdentityStore(),
+        store: SyncStore = SyncStore()
+    ) {
+        self.identityStore = identityStore
+        self.store = store
+        self.identity = identityStore.load()
+        self.lan = LANTransport(identity: identity)
+        self.bluetooth = BluetoothTransport(identity: identity)
+        super.init()
+        lan.delegate = self
+        bluetooth.delegate = self
+    }
+
+    public var deviceCode: String { identity.pairCode }
+    public var deviceName: String { identity.deviceName }
+    public var deviceID: String { identity.deviceID }
+    public var syncStore: SyncStore { store }
+
+    // MARK: - 生命周期
+
+    public func start() {
+        let state = store.state()
+        guard state.enabled else {
+            lastMessage = "同步未启用（默认关闭）"
+            onChange?()
+            return
+        }
+        if state.lanEnabled { lan.start() }
+        if state.bluetoothEnabled { bluetooth.start() }
+        lastMessage = "已启动：\(state.lanEnabled ? "局域网 " : "")\(state.bluetoothEnabled ? "蓝牙" : "")"
+        onChange?()
+    }
+
+    public func restart() {
+        lan.stop()
+        bluetooth.stop()
+        start()
+    }
+
+    public func stop() {
+        lan.stop()
+        bluetooth.stop()
+        lastMessage = "同步已停止"
+        onChange?()
+    }
+
+    public func updateState(_ mutate: (inout SyncState) -> Void) {
+        store.updateState(mutate)
+        restart()
+    }
+
+    // MARK: - 状态查询
+
+    public var discoveredPeers: [SyncPeer] {
+        lock.lock(); defer { lock.unlock() }
+        var merged: [String: SyncPeer] = [:]
+        for peer in lanPeers + bluetoothPeers { merged[peer.key] = peer }
+        return Array(merged.values).sorted { $0.name < $1.name }
+    }
+
+    public func isPaired(_ deviceID: String) -> Bool {
+        store.state().pairedDevices.contains { $0.deviceID == deviceID && $0.trusted }
+    }
+
+    public func status() -> SyncStatus {
+        let state = store.state()
+        var last = "尚未同步"
+        if let date = state.lastSyncAt {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "MM-dd HH:mm:ss"
+            last = formatter.string(from: Date(timeIntervalSince1970: date))
+        }
+        return SyncStatus(
+            running: lan.isRunning || bluetooth.isRunning,
+            lanRunning: lan.isRunning,
+            bluetoothRunning: bluetooth.isRunning,
+            deviceCode: identity.pairCode,
+            deviceName: identity.deviceName,
+            discoveredCount: discoveredPeers.count,
+            pairedCount: state.pairedDevices.count,
+            localRecordCount: store.records().count,
+            lastSyncDescription: last
+        )
+    }
+
+    // MARK: - 本地数据接入
+
+    public func ingestLocal(_ records: [SyncRecord]) {
+        store.ingest(records)
+        onChange?()
+    }
+
+    // MARK: - 主动动作
+
+    /// 向一台已发现的设备发起配对。code 是**对方设备上显示的串码**。
+    public func pair(peerKey: String, code: String) {
+        guard let peer = discoveredPeers.first(where: { $0.key == peerKey }) else {
+            lastMessage = "设备不在线"
+            onChange?()
+            return
+        }
+        let digest = DeviceCode.digest(code)
+        let envelope = SyncEnvelope(
+            kind: .pairRequest,
+            deviceID: identity.deviceID,
+            deviceName: identity.deviceName,
+            pairDigest: identity.digest,
+            channel: peer.channel,
+            note: digest
+        )
+        send(envelope, to: peer)
+        lastMessage = "已向 \(peer.name) 发送配对请求，等待对方确认"
+        store.appendAudit(SyncAuditEntry(
+            timestamp: Date().timeIntervalSince1970, kind: .pairRequest, channel: peer.channel,
+            peerName: peer.name, scopeNames: [], recordCount: 0, confirmed: true,
+            result: "本机发起，串码摘要校验由接收端完成"))
+        onChange?()
+    }
+
+    /// 向所有已配对且在线的设备发送本地快照。
+    public func syncNow() {
+        let state = store.state()
+        let records = store.export(scopes: state.scopes)
+        var sent = 0
+        for peer in discoveredPeers where isPaired(peer.deviceID) {
+            let envelope = SyncEnvelope(
+                kind: .snapshot,
+                deviceID: identity.deviceID,
+                deviceName: identity.deviceName,
+                pairDigest: identity.digest,
+                channel: peer.channel,
+                scopes: Array(state.scopes).sorted { $0.rawValue < $1.rawValue },
+                records: records
+            )
+            send(envelope, to: peer)
+            sent += 1
+        }
+        store.updateState { $0.lastSyncAt = Date().timeIntervalSince1970 }
+        lastMessage = sent == 0 ? "没有在线的已配对设备，本地数据未受影响" : "已向 \(sent) 台设备发送 \(records.count) 条记录"
+        onChange?()
+    }
+
+    /// 剪贴板同步 / 隔空传送：都作为需接收端确认的 transferRequest。
+    public func sendText(_ text: String, scope: SyncScope = .clipboard, note: String = "剪贴板同步") {
+        guard !text.isEmpty else { return }
+        let record = SyncRecord(id: "transfer_\(UUID().uuidString)", scope: scope,
+                                content: text, deviceID: identity.deviceID)
+        let peers = discoveredPeers.filter { isPaired($0.deviceID) }
+        guard !peers.isEmpty else {
+            lastMessage = "没有在线的已配对设备"
+            onChange?()
+            return
+        }
+        for peer in peers {
+            let envelope = SyncEnvelope(
+                kind: .transferRequest,
+                deviceID: identity.deviceID,
+                deviceName: identity.deviceName,
+                pairDigest: identity.digest,
+                channel: peer.channel,
+                scopes: [scope],
+                records: [record],
+                note: note
+            )
+            send(envelope, to: peer)
+        }
+        lastMessage = "已发送 \(note)，等待接收端确认"
+        store.appendAudit(SyncAuditEntry(
+            timestamp: Date().timeIntervalSince1970, kind: .transferRequest, channel: .lan,
+            peerName: peers.map(\.name).joined(separator: ","), scopeNames: [scope.displayName],
+            recordCount: 1, confirmed: true, result: "本机主动发送"))
+        onChange?()
+    }
+
+    // MARK: - 接收与确认
+
+    private func receive(_ envelope: SyncEnvelope, deviceID: String, channel: SyncChannel) {
+        guard envelope.isValid else {
+            lastMessage = "丢弃校验失败的报文"
+            onChange?()
+            return
+        }
+        guard envelope.protocolVersion == 1 else {
+            lastMessage = "丢弃不兼容协议版本"
+            onChange?()
+            return
+        }
+        lock.lock()
+        lastReceivedFrom[deviceID] = channel
+        lock.unlock()
+
+        switch envelope.kind {
+        case .pairRequest:
+            handlePairRequest(envelope, channel: channel)
+        case .pairAccept:
+            handlePairAccept(envelope)
+        case .pairReject:
+            lastMessage = "\(envelope.deviceName) 拒绝了配对"
+            appendAudit(envelope, result: lastMessage, confirmed: false)
+        case .snapshot, .delta:
+            handleSnapshot(envelope, channel: channel)
+        case .transferRequest:
+            handleTransfer(envelope, channel: channel)
+        case .transferAccept:
+            lastMessage = "\(envelope.deviceName) 已接收内容"
+            appendAudit(envelope, result: lastMessage, confirmed: true)
+        case .transferReject:
+            lastMessage = "\(envelope.deviceName) 拒绝了接收"
+            appendAudit(envelope, result: lastMessage, confirmed: false)
+        case .hello, .ping, .ack:
+            lastMessage = "收到 \(envelope.deviceName) 的 \(envelope.kind.rawValue)"
+        }
+        onChange?()
+    }
+
+    private func handlePairRequest(_ envelope: SyncEnvelope, channel: SyncChannel) {
+        // note 是发起方输入的串码摘要，必须等于本机串码摘要。
+        guard envelope.note == identity.digest else {
+            reply(.pairReject, to: envelope, channel: channel)
+            lastMessage = "拒绝 \(envelope.deviceName) 的配对：串码不匹配"
+            appendAudit(envelope, result: lastMessage, confirmed: false)
+            return
+        }
+        let request = SyncPendingRequest(
+            kind: "pair", deviceID: envelope.deviceID, deviceName: envelope.deviceName,
+            detail: "对方已正确输入本机串码，是否信任这台设备？",
+            preview: "", payload: [], digest: envelope.pairDigest
+        )
+        if store.state().requireReceiveConfirmation {
+            pending = request
+            onPendingRequest?(request)
+            lastMessage = "收到 \(envelope.deviceName) 的配对请求，等待你确认"
+        } else {
+            commitPair(deviceID: envelope.deviceID, name: envelope.deviceName,
+                       digest: envelope.pairDigest, envelope: envelope, channel: channel)
+        }
+    }
+
+    private func handlePairAccept(_ envelope: SyncEnvelope) {
+        store.updateState { state in
+            if let index = state.pairedDevices.firstIndex(where: { $0.deviceID == envelope.deviceID }) {
+                state.pairedDevices[index].pairDigest = envelope.pairDigest
+                state.pairedDevices[index].trusted = true
+                state.pairedDevices[index].lastSeen = Date().timeIntervalSince1970
+            } else {
+                state.pairedDevices.append(PairedDevice(
+                    deviceID: envelope.deviceID, name: envelope.deviceName,
+                    pairDigest: envelope.pairDigest, lastSeen: Date().timeIntervalSince1970,
+                    trusted: true))
+            }
+        }
+        lastMessage = "已与 \(envelope.deviceName) 完成配对"
+        appendAudit(envelope, result: lastMessage, confirmed: true)
+    }
+
+    private func handleSnapshot(_ envelope: SyncEnvelope, channel: SyncChannel) {
+        guard isTrusted(envelope) else {
+            lastMessage = "拒绝未配对设备的同步数据"
+            appendAudit(envelope, result: lastMessage, confirmed: false)
+            return
+        }
+        let state = store.state()
+        let allowed = Set(envelope.scopes).intersection(state.scopes)
+        let filtered = envelope.records.filter { allowed.contains($0.scope) }
+        if state.requireReceiveConfirmation {
+            pending = SyncPendingRequest(
+                kind: "sync", deviceID: envelope.deviceID, deviceName: envelope.deviceName,
+                detail: "收到 \(filtered.count) 条记录，是否合并到本地？冲突记录会保留两份。",
+                preview: "", payload: filtered, digest: envelope.pairDigest)
+            onPendingRequest?(pending!)
+            lastMessage = "收到 \(envelope.deviceName) 的同步数据，等待你确认"
+        } else {
+            _ = applyRecords(filtered, peerName: envelope.deviceName, channel: channel, confirmed: false)
+        }
+    }
+
+    private func handleTransfer(_ envelope: SyncEnvelope, channel: SyncChannel) {
+        guard isTrusted(envelope) else {
+            lastMessage = "拒绝未配对设备的传送内容"
+            appendAudit(envelope, result: lastMessage, confirmed: false)
+            return
+        }
+        let preview = envelope.records.first?.content.prefix(60).description ?? ""
+        pending = SyncPendingRequest(
+            kind: "transfer", deviceID: envelope.deviceID, deviceName: envelope.deviceName,
+            detail: envelope.note ?? "隔空传送",
+            preview: String(preview), payload: envelope.records, digest: envelope.pairDigest)
+        onPendingRequest?(pending!)
+        lastMessage = "收到 \(envelope.deviceName) 的内容，等待你确认接收"
+    }
+
+    /// UI 对用户确认 / 拒绝的回应。
+    public func confirmPending(accept: Bool) {
+        guard let request = pending else { return }
+        pending = nil
+        let channel: SyncChannel = {
+            lock.lock(); defer { lock.unlock() }
+            return lastReceivedFrom[request.deviceID] ?? .lan
+        }()
+        guard accept else {
+            let kind: SyncMessageKind = request.kind == "pair" ? .pairReject : .transferReject
+            let envelope = SyncEnvelope(kind: kind, deviceID: identity.deviceID,
+                                        deviceName: identity.deviceName, pairDigest: identity.digest,
+                                        channel: channel)
+            sendToDevice(envelope, deviceID: request.deviceID)
+            lastMessage = "已拒绝 \(request.deviceName) 的请求"
+            onChange?()
+            return
+        }
+
+        switch request.kind {
+        case "pair":
+            commitPair(deviceID: request.deviceID, name: request.deviceName,
+                       digest: request.digest, envelope: nil, channel: channel)
+        case "sync":
+            _ = applyRecords(request.payload, peerName: request.deviceName, channel: channel, confirmed: true)
+            lastMessage = "已合并 \(request.payload.count) 条记录"
+        case "transfer":
+            store.ingest(request.payload)
+            let envelope = SyncEnvelope(kind: .transferAccept, deviceID: identity.deviceID,
+                                        deviceName: identity.deviceName, pairDigest: identity.digest,
+                                        channel: channel)
+            sendToDevice(envelope, deviceID: request.deviceID)
+            lastMessage = "已接收 \(request.deviceName) 的内容"
+            // 实际写入剪贴板由设置窗口执行（DurnSync 不依赖 AppKit）。
+            NotificationCenter.default.post(
+                name: LocalSyncCoordinator.didAcceptTransferNotification,
+                object: nil,
+                userInfo: ["text": request.payload.first?.content ?? "", "from": request.deviceName])
+        default:
+            break
+        }
+        onChange?()
+    }
+
+    private func commitPair(deviceID: String, name: String, digest: String,
+                            envelope: SyncEnvelope?, channel: SyncChannel) {
+        let remoteDigest = envelope?.pairDigest ?? digest
+        store.updateState { state in
+            if let index = state.pairedDevices.firstIndex(where: { $0.deviceID == deviceID }) {
+                state.pairedDevices[index].pairDigest = remoteDigest
+                state.pairedDevices[index].trusted = true
+                state.pairedDevices[index].lastSeen = Date().timeIntervalSince1970
+            } else {
+                state.pairedDevices.append(PairedDevice(
+                    deviceID: deviceID, name: name, pairDigest: remoteDigest,
+                    lastSeen: Date().timeIntervalSince1970, trusted: true))
+            }
+        }
+        let reply = SyncEnvelope(kind: .pairAccept, deviceID: identity.deviceID,
+                                 deviceName: identity.deviceName, pairDigest: identity.digest,
+                                 channel: channel)
+        sendToDevice(reply, deviceID: deviceID)
+        lastMessage = "已与 \(name) 完成配对"
+        store.appendAudit(SyncAuditEntry(
+            timestamp: Date().timeIntervalSince1970, kind: .pairAccept, channel: channel,
+            peerName: name, scopeNames: [], recordCount: 0, confirmed: true,
+            result: lastMessage))
+    }
+
+    private func applyRecords(_ records: [SyncRecord], peerName: String,
+                              channel: SyncChannel, confirmed: Bool) -> MergeResult {
+        let result = store.apply(remote: records, peerName: peerName,
+                                 channel: channel, confirmed: confirmed)
+        store.updateState { $0.lastSyncAt = Date().timeIntervalSince1970 }
+        lastMessage = "应用 \(result.appliedRemote) 条，冲突 \(result.conflicts.count) 条（已保留两份）"
+        return result
+    }
+
+    // MARK: - 传输辅助
+
+    private func isTrusted(_ envelope: SyncEnvelope) -> Bool {
+        guard let device = store.state().pairedDevices.first(where: { $0.deviceID == envelope.deviceID }),
+              device.trusted else { return false }
+        // 空摘要只可能来自旧版本配对记录，必须重新配对，不放宽校验。
+        return !device.pairDigest.isEmpty && device.pairDigest == envelope.pairDigest
+    }
+
+    private func reply(_ kind: SyncMessageKind, to envelope: SyncEnvelope, channel: SyncChannel) {
+        let response = SyncEnvelope(kind: kind, deviceID: identity.deviceID,
+                                    deviceName: identity.deviceName, pairDigest: identity.digest,
+                                    channel: channel)
+        sendToDevice(response, deviceID: envelope.deviceID)
+    }
+
+    private func send(_ envelope: SyncEnvelope, to peer: SyncPeer) {
+        switch peer.channel {
+        case .lan: lan.send(envelope, to: peer.endpoint)
+        case .bluetooth: bluetooth.send(envelope, to: peer.endpoint)
+        }
+    }
+
+    private func sendToDevice(_ envelope: SyncEnvelope, deviceID: String) {
+        guard let peer = discoveredPeers.first(where: { $0.deviceID == deviceID }) else { return }
+        send(envelope, to: peer)
+    }
+
+    private func appendAudit(_ envelope: SyncEnvelope, result: String, confirmed: Bool) {
+        store.appendAudit(SyncAuditEntry(
+            timestamp: Date().timeIntervalSince1970, kind: envelope.kind, channel: envelope.channel,
+            peerName: envelope.deviceName, scopeNames: envelope.scopes.map(\.displayName),
+            recordCount: envelope.records.count, confirmed: confirmed, result: result))
+    }
+
+    // MARK: - Delegate
+
+    public func lanTransport(_ transport: LANTransport, didReceive envelope: SyncEnvelope, fromDeviceID deviceID: String) {
+        receive(envelope, deviceID: deviceID, channel: .lan)
+    }
+
+    public func lanTransport(_ transport: LANTransport, didUpdatePeers peers: [SyncPeer]) {
+        lock.lock(); lanPeers = peers; lock.unlock()
+        onChange?()
+    }
+
+    public func bluetoothTransport(_ transport: BluetoothTransport, didReceive envelope: SyncEnvelope, fromDeviceID deviceID: String) {
+        receive(envelope, deviceID: deviceID, channel: .bluetooth)
+    }
+
+    public func bluetoothTransport(_ transport: BluetoothTransport, didUpdatePeers peers: [SyncPeer]) {
+        lock.lock(); bluetoothPeers = peers; lock.unlock()
+        onChange?()
+    }
+
+    public static let didAcceptTransferNotification = Notification.Name("com.durn.sync.transferAccepted")
+}

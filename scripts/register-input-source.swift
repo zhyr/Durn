@@ -50,8 +50,10 @@ case "find":
         print("WARNING 探针不可信：枚举不到对照输入法 \(missingRefs.joined(separator: ", "))，本次结论不可用")
     }
 
+    // family 只用于展示；判定不能依赖它，否则过滤条件本身会制造漏判。
     let family = all.filter {
         stringProperty($0, kTISPropertyBundleID) == bundleID
+            || stringProperty($0, kTISPropertyInputSourceID) == bundleID
             || stringProperty($0, kTISPropertyInputSourceID).hasPrefix(bundleID + ".")
     }
     print("bundle=\(bundleID) sources=\(family.count)")
@@ -61,7 +63,8 @@ case "find":
             + " selectable=\(boolProperty(source, kTISPropertyInputSourceIsSelectCapable))")
     }
 
-    if family.contains(where: { stringProperty($0, kTISPropertyInputSourceID) == target }) {
+    // 直接在 includeAllInstalled=true 的全量列表里精确匹配 source ID。
+    if all.contains(where: { stringProperty($0, kTISPropertyInputSourceID) == target }) {
         print("found id=\(target)")
     } else {
         print("NOT_FOUND \(target)")

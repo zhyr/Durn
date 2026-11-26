@@ -1444,3 +1444,96 @@ FAIL
 - 改动已本地提交；正式安装 PASS/FAIL 待用户在沙箱外执行
   `sudo ./scripts/install-dev.sh` → 注销重登 → `./scripts/install-dev.sh --verify`。
 - 在观测到 PASS 之前，不把 H-postinstall 写成已证实结论，也不改写 K-001 的根因结论。
+
+## 22. 根因定位：CFBundleIdentifier 缺少非末段的 `.inputmethod.` 子域（2026-11-25 14:50）
+
+**本节推翻 §20/§21 的两个阶段性结论**：「现代 `ComponentInputModeDict` 形态不被接受」与
+「postinstall 抢跑 TIS 注册」都不是根因。两者都是**自变量与 bundle ID 混淆**造成的误归因。
+
+### 22.1 苹果开发者文档依据（主判据）
+
+| 出处 | 原文要点 | 对本案的意义 |
+|---|---|---|
+| `Carbon/HIToolbox/TextInputSources.h` §1348–1360 | 输入法必须是 `<domain>/Library/Input Methods/` 下的 app bundle；`TISInputSourceID` 未指定时**用 BundleID 作为 InputSourceID** | 输入源 ID 直接由 `CFBundleIdentifier` 决定，ID 不是一个可随意取名的字符串 |
+| 同文件 §1362–1382 | 「若未指定 `TISInputSourceID`，将由 **BundleID 与 InputModeID 后缀**组合构造，后缀由**删除匹配 BundleID 或以 `.inputmethod.` 结尾的前缀**形成」 | 苹果把 `.inputmethod.` 当作输入法 ID 的**结构性分隔符**，不是普通子串；这是官方头文件里唯一直接出现该规则的地方 |
+| 同文件 §1313–1317 | 键盘布局 bundle 的 `CFBundleIdentifier` **必须**包含 `.keyboardlayout.` | 苹果对「按 ID 结构识别 bundle 类别」有明文先例；输入法侧同一规则未写进在线文档 |
+| 同文件 §1199–1254 `TISRegisterInputSource` | 只接受 `/Library/Input Methods/` 或 `~/Library/Input Methods/` 下的 bundle；会触发 cache rebuild；无法注册时返回 `paramErr` | 注册发生在 HIToolbox 层，**不需要** postinstall 调用它；登录扫描也可完成 |
+| 同文件 §1207–1214 / §730–752 | `TISCreateInputSourceList(..., true)` = 所有**已安装**源；`false` = 仅已启用源 | `--verify` 用 `true` 的 259 个作判据是正确的 |
+| `IMKServer init(name:bundleIdentifier:)` 在线文档 | 只检查 5 个 plist 键（`LSBackgroundOnly`、`InputMethodConnectionName`、`InputMethodServerControllerClass`、`tsInputMethodIconFileKey`、`tsInputMethodCharacterRepertoireKey`），「加载类名但不实例化」 | IMK 层与「是否出现在 TIS 列表」无关，签名/公证/控制器实现都不是注册门槛 |
+| QA1810 | `~/Library/Input Methods` 与 `/Library/Input Methods` 都是合法安装目录；Mavericks 起 input modes 作为独立输入源 | **纠正 §2 的推断**：「必须系统级 pkg 安装」不是苹果要求，只是两个上游的选择 |
+
+**结论**：苹果在线文档没有明文写「输入法 bundle ID 必须含 `.inputmethod.`」，但
+`TextInputSources.h` 的 ID 构造规则明确把 `.inputmethod.` 定义为结构分隔符，且对同类
+bundle（键盘布局）有明文命名要求。这是**唯一与全部实测数据相容**的规则。
+
+### 22.2 上游与本机对照（旁证）
+
+| 输入法 | CFBundleIdentifier | `.inputmethod.` 非末段 | 本机 TIS 是否可见 |
+|---|---|---|---|
+| Squirrel 0.16.2 | `im.rime.inputmethod.Squirrel` | 是 | 是（3 个源） |
+| WeType 3.0.2 | `com.tencent.inputmethod.wetype` | 是 | 是（2 个源） |
+| HallelujahIM | `github.dongyuwei.inputmethod.hallelujahInputMethod`（pkg 回执） | 是 | 历史安装过 |
+| KEYI（开源，README 明文） | `com.keyi.inputmethod.keyi` | 是 | README 明确记载「`.inputmethod.` 段不能是末段，是 macOS 注册第三方输入法的硬性要求；旧写法 `com.keyi.input-method` 从不出现在任何 TIS 枚举」 |
+| **Durn（§21 交付形态）** | `com.durn.ime` | **否** | **否** |
+
+本机 `TISCreateInputSourceList(nil, true)` 的 259 个源中，非 Apple 且带 bundleID 的只有 5 个，
+全部来自 Squirrel/WeType；`durn`/`qidu` 命中 **0** 个。
+`~/Library/Preferences/com.apple.HIToolbox.plist` 中 `com.durn` 残留 **0** 条
+→ 进一步否证 §18 「该 ID 存在某种持久污染」。
+
+### 22.3 用一条规则重算全部 21 轮实验（无例外）
+
+判据：`CFBundleIdentifier` 中 `inputmethod` 是否为**非末段**的子域段。
+
+| 轮次 | 格 | bundle ID | 合规 | 实测 |
+|---|---|---|---|---|
+| 3 | DurnHim | `com.durn.inputmethod.him` | ✅ | FOUND |
+| 3 | DurnTrusted（**现代形态**） | `com.durn.inputmethod.trusted` | ✅ | FOUND |
+| 4/5 | DurnProbe{Morn,Legacy,Binary,Flagged} | `com.durn.probe.*` | ❌ | 全 ABSENT |
+| 4/7 | 正式 Durn / DurnCleanId | `com.durn.inputmethod`（末段） | ❌ | ABSENT |
+| 6 | DurnTmpLoc / DurnRepoLoc | `com.durn.inputmethod.tmploc` / `.repoloc` | ✅ | FOUND |
+| 8 | DurnIdIme / DurnIdQidu | `com.durn.ime` / `com.qidu.durn` | ❌ | ABSENT |
+| 8 | DurnIdImeIm | `com.durn.ime.inputmethod`（末段） | ❌ | ABSENT |
+| 9 | DurnImeSolo | `com.durn.ime` | ❌ | ABSENT |
+| 21 | 正式 Durn（传统形态） | `com.durn.ime` | ❌ | ABSENT |
+
+- **第 3 轮 `DurnTrusted` 是现代 `ComponentInputModeDict` 且 FOUND** → §20「现代形态不被接受」被直接否证。
+- **第 7 轮无 postinstall、无 open、清场彻底仍 ABSENT**，而合规 ID 的格从未需要 postinstall → §21 的 H-postinstall 不成立；去 TIS 化既不是原因也不是必要条件。
+- 位置、签名、架构、连接名、标识重复、LS `0x86` 等此前候选，均与本表无相关性（§20.2 已逐项排除）。
+
+### 22.4 当前现场的两个具体故障
+
+1. **ID 不合规**：已安装的 `/Library/Input Methods/Durn.app` 为 `com.durn.ime`，HIToolbox 不登记。
+2. **同 ID 双份残留**：第九轮实验留下的 `/Library/Input Methods/DurnImeSolo.app` 也是 `com.durn.ime`
+   （现代 `.zh` 形态），`sudo install-dev.sh` 从未清理它。两个 app 共用一个 bundle ID，
+   使扫描结果更加不确定。这是 21 轮实验一直没被记录的现场事实。
+
+### 22.5 已落地改动（单变量：只换 ID + 增强诊断）
+
+| 文件 | 改动 |
+|---|---|
+| `packaging/Info.plist` | `CFBundleIdentifier` → `com.durn.inputmethod.durn`（与 Squirrel 同结构，且与 4 个已验证 FOUND 的 `com.durn.inputmethod.<suffix>` 同族）；补注释说明依据。形态仍为传统单模式，连接名不变 |
+| `packaging/Distribution`、`scripts/build-pkg.sh`、`scripts/install-dev.sh` | pkg 标识 → `com.durn.inputmethod.durn.pkg`（4 处 + identifier + PKG_ID） |
+| `scripts/install-dev.sh` | 新增 `bundle_id_compliant()` 与 `duplicate_bundle_paths()`；`--verify` 在枚举**之前**打印 ID 合规性诊断与同 ID 残留清单，FAIL 时指出首要原因 |
+| `scripts/register-input-source.swift` | `find` 改为在 `includeAllInstalled=true` 全量列表中精确匹配 source ID，不再依赖 family 过滤；接收安装后的真实 bundle ID 作为第 4 参数 |
+
+本地已验证：所有脚本 `bash -n` 通过、`plutil -lint`/`xmllint` 通过、探针 Swift 编译通过；
+`build-app.sh` + `build-pkg.sh` 成功，展开 pkg 核对
+`PackageInfo identifier="com.durn.inputmethod.durn.pkg"`、`install-location="/Library/Input Methods"`、
+payload `CFBundleIdentifier=com.durn.inputmethod.durn`、签名严格校验通过。
+对**旧安装**执行 `--verify` 已能复现用户现象并直接打印两条根因诊断。
+
+### 22.6 待用户执行（代理无 sudo，未代跑）
+
+```bash
+cd /Users/rye/work/durn
+sudo rm -rf "/Library/Input Methods/DurnImeSolo.app"     # 清理同 ID 残留
+sudo ./scripts/install-dev.sh                            # 安装新 ID 的正式 pkg
+# 注销并重新登录（或重启）
+./scripts/install-dev.sh --verify                         # 期望 PASS: com.durn.inputmethod.durn
+```
+
+PASS 后到「系统设置 → 键盘 → 输入法 → 编辑」添加「简体中文 → 启椟 Durn」，再做 K-006 的真实应用回归。
+
+**状态**：根因已定位（苹果头文件 + 上游 ID + 21 轮实验全量吻合），**修复效果待一次重登的 PASS 验证**；
+在观测到 PASS 前不写成「已修复」。§21 的 postinstall 单一变量实验已无判读价值，K-020 实验脚本保持停用。

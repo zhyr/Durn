@@ -1,0 +1,308 @@
+import Foundation
+import DurnCore
+import DurnEngines
+import DurnInputService
+import DurnProtocol
+import DurnSession
+
+// MARK: - 测试替身
+
+/// 固定候选引擎：让排序 / 输出模式 / 右侧关联的断言不受真实词库波动影响。
+private final class FixedEngine: InputEngine {
+    let identifier = "test.fixed"
+    let isAvailable = true
+    var statusMessage: String { "fixed test engine" }
+    private let words: [String]
+
+    init(_ words: [String]) { self.words = words }
+
+    func candidates(for request: MatchRequest, limit: Int) -> [Candidate] {
+        words.enumerated().prefix(limit).map { index, word in
+            Candidate(
+                candidateID: "cand_fixed_\(index)_\(word)",
+                sessionID: request.sessionID,
+                type: .word,
+                content: CandidateContent(primary: word, secondary: "ceshi"),
+                metadata: CandidateMetadata(source: "test.fixed", languages: ["zh-CN"]),
+                match: CandidateMatch(strategy: .exact, trigger: request.input,
+                                      score: 0.92 - Double(index) * 0.04),
+                ranking: CandidateRanking(priority: 50)
+            )
+        }
+    }
+
+    func reset() {}
+}
+
+private func type(_ session: InputSession, _ text: String) -> SessionOutput {
+    var last = SessionOutput.ignored
+    for character in text { last = session.handle(KeyInput(key: String(character))) }
+    return last
+}
+
+private func fixedCandidate(_ word: String, id: String, score: Double, reading: String = "ceshi") -> Candidate {
+    Candidate(
+        candidateID: id,
+        sessionID: "test",
+        type: .word,
+        content: CandidateContent(primary: word, secondary: reading),
+        metadata: CandidateMetadata(source: "test.fixed", languages: ["zh-CN"]),
+        match: CandidateMatch(strategy: .exact, trigger: "abc", score: score),
+        ranking: CandidateRanking(priority: 50)
+    )
+}
+
+let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
+    // MARK: 组合串中间标点
+
+    TestCase(name: "punctuation_commits_raw_composition_for_url") {
+        let session = InputSession()
+        _ = type(session, "www")
+        let dot = session.handle(KeyInput(key: "."))
+        try expectEqual(dot.committedText, "www.")
+        try expectEqual(dot.composition, "")
+        try expectEqual(dot.handled, true)
+    },
+
+    TestCase(name: "punctuation_splits_segments_into_full_url") {
+        let session = InputSession()
+        var text = ""
+        for part in ["www", ".", "baidu", ".", "com"] {
+            let output = type(session, part)
+            text += output.committedText ?? ""
+        }
+        text += session.handle(KeyInput(key: "return")).committedText ?? ""
+        try expectEqual(text, "www.baidu.com")
+    },
+
+    TestCase(name: "punctuation_uses_explicitly_selected_candidate") {
+        let session = InputSession()
+        _ = type(session, "ni")
+        let moved = session.handle(KeyInput(key: "down"))
+        guard moved.selectedIndex < session.candidates.count else {
+            throw AssertionFailure(message: "no second candidate", file: #file, line: #line)
+        }
+        let expected = session.candidates[moved.selectedIndex].content.primary
+        let dot = session.handle(KeyInput(key: "."))
+        try expectEqual(dot.committedText, expected + ".")
+    },
+
+    TestCase(name: "punctuation_selected_candidate_and_fullwidth_policies") {
+        let half = InputSession(configuration: SessionConfiguration(punctuationPolicy: .selectedCandidate))
+        _ = type(half, "nihao")
+        try expectEqual(half.handle(KeyInput(key: ",")).committedText, "你好,")
+
+        let full = InputSession(configuration: SessionConfiguration(punctuationPolicy: .fullWidth))
+        _ = type(full, "nihao")
+        try expectEqual(full.handle(KeyInput(key: ",")).committedText, "你好，")
+    },
+
+    TestCase(name: "punctuation_passes_through_when_composition_is_empty") {
+        let session = InputSession()
+        let dot = session.handle(KeyInput(key: "."))
+        try expectEqual(dot.handled, false)
+        try expect(dot.committedText == nil, "idle punctuation must not insert text")
+    },
+
+    TestCase(name: "punctuation_maps_symbols_and_hyphen_in_url") {
+        try expect(KeyInput(key: "-").isPunctuation, "hyphen must be punctuation")
+        try expect(KeyInput(key: "/").isPunctuation, "slash must be punctuation")
+        try expect(!KeyInput(key: "space").isPunctuation, "special keys are not punctuation")
+        try expectEqual(KeyEventMapper.keyInput(keyCode: 18, charactersIgnoringModifiers: "1",
+                                              characters: "!", modifiers: [.shift])?.key, "!")
+        try expectEqual(KeyEventMapper.keyInput(keyCode: 0, charactersIgnoringModifiers: "/")?.key, "/")
+        let session = InputSession()
+        _ = type(session, "my")
+        try expectEqual(session.handle(KeyInput(key: "-")).committedText, "my-")
+    },
+
+    // MARK: 简体 / 繁体 / 英文输出模式
+
+    TestCase(name: "script_normalizer_converts_both_directions") {
+        try expectEqual(ScriptNormalizer.normalizedText("简体中文", script: .traditional), "簡體中文")
+        try expectEqual(ScriptNormalizer.normalizedText("簡體中文", script: .simplified), "简体中文")
+        try expectEqual(ScriptNormalizer.normalizedText("report.md", script: .traditional), "report.md")
+        try expect(ScriptNormalizer.isASCII("www.baidu.com"), "URL must be ASCII")
+    },
+
+    TestCase(name: "traditional_mode_only_outputs_traditional_characters") {
+        let engine = FixedEngine(["无尾无柄轮虫", "简体中文", "测试"])
+        let session = InputSession(
+            configuration: SessionConfiguration(outputScript: .traditional),
+            chineseEngine: engine)
+        _ = type(session, "ceshi")
+        try expect(!session.candidates.isEmpty, "traditional mode must keep candidates")
+        for candidate in session.candidates {
+            try expectEqual(candidate.content.primary,
+                            ScriptNormalizer.normalizedText(candidate.content.primary, script: .traditional))
+            try expectEqual(candidate.metadata.languages, ["zh-TW"])
+        }
+        let committed = session.handle(KeyInput(key: "space")).committedText ?? ""
+        try expect(!committed.contains("无") && !committed.contains("简"), "simplified char leaked: \(committed)")
+    },
+
+    TestCase(name: "english_mode_filters_cjk_and_commits_ascii") {
+        let engine = FixedEngine(["无尾无柄轮虫", "简体中文"])
+        let session = InputSession(
+            configuration: SessionConfiguration(outputScript: .english),
+            chineseEngine: engine)
+        _ = type(session, "abc")
+        for candidate in session.candidates {
+            try expect(ScriptNormalizer.isASCII(candidate.content.primary),
+                       "CJK candidate leaked into english mode: \(candidate.content.primary)")
+        }
+        let committed = session.handle(KeyInput(key: "space")).committedText ?? ""
+        try expectEqual(committed, "abc")
+    },
+
+    TestCase(name: "switching_output_script_normalizes_current_candidates") {
+        let engine = FixedEngine(["简体中文"])
+        let session = InputSession(chineseEngine: engine)
+        _ = type(session, "ceshi")
+        try expect(session.candidates.contains { $0.content.primary == "简体中文" }, "simplified baseline missing")
+        session.apply(SessionConfiguration(outputScript: .traditional))
+        try expect(session.candidates.contains { $0.content.primary == "簡體中文" }, "live candidates were not converted")
+    },
+
+    TestCase(name: "legacy_settings_defaults_to_simplified_and_raw_punctuation") {
+        let legacy = """
+        {"schemaVersion":1,"pageSize":6,"defaultMode":"chinese","spacePolicy":"selectedCandidate"}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(DurnSettings.self, from: legacy)
+        try expectEqual(decoded.outputScript, .simplified)
+        try expectEqual(decoded.punctuationPolicy, .rawPreferred)
+        try expectEqual(decoded.pageSize, 6, "existing preferences must survive the upgrade")
+    },
+
+    // MARK: 选中重排策略
+
+    TestCase(name: "selection_policy_records_confidence_and_decay") {
+        var policy = SelectionRankingPolicy()
+        let start = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        policy.record(.commit, input: "abc", word: "目标", rank: 4, now: start)
+        let once = policy.boost(input: "abc", word: "目标", now: start)
+        policy.record(.commit, input: "abc", word: "目标", rank: 4, now: start.addingTimeInterval(60))
+        let twice = policy.boost(input: "abc", word: "目标", now: start.addingTimeInterval(120))
+        try expect(twice > once, "repeated confirmation must strengthen the boost")
+        let stale = policy.boost(input: "abc", word: "目标", now: start.addingTimeInterval(365 * 86_400))
+        try expect(stale < twice / 2, "old feedback must decay")
+        try expectEqual(policy.records[SelectionRankingPolicy.key(input: "abc", word: "目标")]?.hits, 2)
+    },
+
+    TestCase(name: "selection_policy_promotes_with_position_cap") {
+        let candidates = (0..<6).map {
+            fixedCandidate("词\($0)", id: "c\($0)", score: 0.92 - Double($0) * 0.05)
+        }
+        var policy = SelectionRankingPolicy()
+        for _ in 0..<4 {
+            policy.record(.commit, input: "abc", word: "词5", rank: 5)
+        }
+        let reordered = policy.reorder(candidates, input: "abc")
+        let index = reordered.firstIndex { $0.content.primary == "词5" } ?? -1
+        try expect(index >= 2, "promotion exceeded maxPromotion=3: \(index)")
+        try expect(index < 5, "feedback did not promote the chosen word")
+        try expectEqual(policy.reorder(candidates, input: "xyz"), candidates,
+                       "feedback must be conditioned on the input string")
+    },
+
+    TestCase(name: "session_commit_feedback_changes_next_query_order") {
+        let engine = FixedEngine(["甲词", "乙词", "丙词", "丁词", "戊词"])
+        let session = InputSession(chineseEngine: engine)
+        _ = type(session, "abc")
+        let initial = session.candidates.firstIndex { $0.content.primary == "丁词" } ?? -1
+        try expect(initial == 3, "unexpected baseline order")
+        _ = session.handle(KeyInput(key: "escape"))
+
+        for _ in 0..<3 {
+            _ = type(session, "abc")
+            _ = session.select(at: 3)
+            guard let candidate = session.selectedCandidate else {
+                throw AssertionFailure(message: "missing selected candidate", file: #file, line: #line)
+            }
+            _ = session.commit(candidate)
+        }
+        _ = type(session, "abc")
+        let promoted = session.candidates.firstIndex { $0.content.primary == "丁词" } ?? -1
+        try expect(promoted < initial, "user feedback did not correct the initial ranking")
+    },
+
+    TestCase(name: "selection_policy_json_roundtrip") {
+        var policy = SelectionRankingPolicy()
+        policy.record(.select, input: "abc", word: "甲词", rank: 2)
+        policy.record(.commit, input: "abc", word: "甲词", rank: 2)
+        let data = try JSONEncoder().encode(policy)
+        let restored = try JSONDecoder().decode(SelectionRankingPolicy.self, from: data)
+        try expectEqual(restored, policy)
+    },
+
+    // MARK: 右侧相关性前三与焦点
+
+    TestCase(name: "related_selector_prefers_same_reading_and_excludes_anchor") {
+        let anchor = fixedCandidate("你好", id: "anchor", score: 0.9, reading: "nihao")
+        let pool = [
+            anchor,
+            fixedCandidate("你豪", id: "r1", score: 0.5, reading: "nihao"),
+            fixedCandidate("测试", id: "r2", score: 0.8, reading: "ceshi"),
+            fixedCandidate("拟好", id: "r3", score: 0.4, reading: "nihao"),
+            fixedCandidate("无关", id: "r4", score: 0.3, reading: "wuguan"),
+            fixedCandidate("好你", id: "r5", score: 0.2, reading: "haoni")
+        ]
+        let related = RelatedCandidateSelector.top(3, anchor: anchor, from: pool)
+        try expectEqual(related.count, 3)
+        try expect(!related.contains { $0.content.primary == "你好" }, "anchor must be excluded")
+        try expectEqual(related.first?.content.primary, "你豪", "same reading should rank first")
+    },
+
+    TestCase(name: "right_key_and_shift_d_focus_first_related_candidate") {
+        let session = InputSession()
+        _ = type(session, "ni")
+        try expect(!session.relatedCandidates.isEmpty, "need related candidates for this case")
+        let right = session.handle(KeyInput(key: "right"))
+        try expectEqual(right.focus, .detail)
+        try expectEqual(right.relatedSelectedIndex, 0)
+        try expectEqual(right.relatedCandidates.count, session.relatedCandidates.count)
+
+        let shifted = InputSession()
+        _ = type(shifted, "ni")
+        let shiftD = shifted.handle(KeyInput(key: "d", modifiers: [.shift]))
+        try expectEqual(shiftD.focus, .detail)
+        try expectEqual(shiftD.relatedSelectedIndex, 0)
+    },
+
+    TestCase(name: "related_focus_moves_returns_and_commits") {
+        let session = InputSession(chineseEngine: FixedEngine(["甲词", "乙词", "丙词", "丁词", "戊词"]))
+        _ = type(session, "abc")
+        let related = session.relatedCandidates
+        try expect(related.count >= 2, "need at least two related candidates")
+        _ = session.handle(KeyInput(key: "right"))
+        let down = session.handle(KeyInput(key: "down"))
+        try expectEqual(down.relatedSelectedIndex, 1)
+        let committed = session.handle(KeyInput(key: "space"))
+        try expectEqual(committed.committedText, related[1].content.primary)
+        try expectEqual(committed.focus, .list)
+        try expectEqual(committed.composition, "")
+    },
+
+    TestCase(name: "left_or_escape_returns_to_list_without_cancelling") {
+        let session = InputSession()
+        _ = type(session, "ni")
+        _ = session.handle(KeyInput(key: "right"))
+        let left = session.handle(KeyInput(key: "left"))
+        try expectEqual(left.focus, .list)
+        try expectEqual(left.composition, "ni")
+        _ = session.handle(KeyInput(key: "right"))
+        let escaped = session.handle(KeyInput(key: "escape"))
+        try expectEqual(escaped.focus, .list)
+        try expectEqual(escaped.composition, "ni")
+    },
+
+    TestCase(name: "digit_key_commits_related_candidate_by_number") {
+        let session = InputSession(chineseEngine: FixedEngine(["甲词", "乙词", "丙词", "丁词", "戊词"]))
+        _ = type(session, "abc")
+        let related = session.relatedCandidates
+        try expect(related.count >= 2, "need at least two related candidates")
+        _ = session.handle(KeyInput(key: "right"))
+        let committed = session.handle(KeyInput(key: "2"))
+        try expectEqual(committed.committedText, related[1].content.primary)
+    }
+])

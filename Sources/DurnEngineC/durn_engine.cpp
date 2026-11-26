@@ -1,0 +1,858 @@
+// DurnEngineC — 启椟 Durn 自有中文输入引擎（C++17 运行时核心）
+//
+// 参考 rime/librime 与 hallelujahIM 的公开设计思路（音节切分、词频排序、
+// 自定义快捷码、自绘候选面板），但不链接、不复制其代码或词典数据。
+// 引擎只读 Rust 编译器预生成的 DDB 二进制，运行期零文本解析、零网络、零外部进程。
+
+#include "DurnEngineC.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <fcntl.h>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace {
+
+thread_local std::string g_lastError;
+
+void setError(const std::string &message) { g_lastError = message; }
+
+// ---------------------------------------------------------------- 音节表 / 切分
+
+// 普通话标准音节（不含声调）。用于：判断输入是否为合法拼音、生成简拼首字母、
+// 短语与句子组合时的合法切分点。与 Rust 编译器解耦：编译器只写词条，
+// 缩写由本引擎在加载时用同一张表统一生成，避免两份表不一致。
+const char *kSyllableText =
+    "a ai an ang ao "
+    "ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu "
+    "ca cai can cang cao ce cen ceng cha chai chan chang chao che chen cheng chi chong chou chu "
+    "chuai chuan chuang chui chun chuo ci cong cou cu cuan cui cun cuo "
+    "da dai dan dang dao de dei den deng di dia dian diao die ding diu dong dou du duan dui dun duo "
+    "e ei en eng er "
+    "fa fan fang fei fen feng fo fou fu "
+    "ga gai gan gang gao ge gei gen geng gong gou gu gua guai guan guang gui gun guo "
+    "ha hai han hang hao he hei hen heng hong hou hu hua huai huan huang hui hun huo "
+    "ji jia jian jiang jiao jie jin jing jiong jiu ju juan jue jun "
+    "ka kai kan kang kao ke kei ken keng kong kou ku kua kuai kuan kuang kui kun kuo "
+    "la lai lan lang lao le lei leng li lia lian liang liao lie lin ling liu long lou lu luan lun luo lv lve "
+    "ma mai man mang mao me mei men meng mi mian miao mie min ming miu mo mou mu "
+    "na nai nan nang nao ne nei nen neng ni nian niang niao nie nin ning niu nong nou nu nuan nuo nv nve "
+    "o ou "
+    "pa pai pan pang pao pei pen peng pi pian piao pie pin ping po pou pu "
+    "qi qia qian qiang qiao qie qin qing qiong qiu qu quan que qun "
+    "ran rang rao re ren reng ri rong rou ru ruan rui run ruo "
+    "sa sai san sang sao se sen seng sha shai shan shang shao she shei shen sheng shi shou shu "
+    "shua shuai shuan shuang shui shun shuo si song sou su suan sui sun suo "
+    "ta tai tan tang tao te teng ti tian tiao tie ting tong tou tu tuan tui tun tuo "
+    "wa wai wan wang wei wen weng wo wu "
+    "xi xia xian xiang xiao xie xin xing xiong xiu xu xuan xue xun "
+    "ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun "
+    "za zai zan zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng zhi zhong zhou zhu "
+    "zhua zhuai zhuan zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo";
+
+std::unordered_set<std::string> &syllables() {
+    static std::unordered_set<std::string> table = [] {
+        std::unordered_set<std::string> set;
+        std::istringstream stream(kSyllableText);
+        std::string item;
+        while (stream >> item) set.insert(item);
+        return set;
+    }();
+    return table;
+}
+
+constexpr size_t kMaxSyllableLength = 6;  // zhuang / chuang
+constexpr size_t kMaxSplitResults = 24;
+constexpr size_t kShortPrefixMaxLength = 3;  // 短前缀高频索引覆盖 1~3 字母输入
+constexpr size_t kShortPrefixTopK = 24;
+
+void splitDFS(const std::string &input,
+              size_t position,
+              std::vector<std::string> &current,
+              std::vector<std::vector<std::string>> &results) {
+    if (results.size() >= kMaxSplitResults) return;
+    if (position == input.size()) {
+        results.push_back(current);
+        return;
+    }
+    const size_t upper = std::min(kMaxSyllableLength, input.size() - position);
+    // 长音节优先：xian 先按 xian 切，再考虑 xi/an，符合用户直觉。
+    for (size_t length = upper; length >= 1; --length) {
+        std::string syllable = input.substr(position, length);
+        if (syllables().count(syllable) == 0) continue;
+        current.push_back(syllable);
+        splitDFS(input, position + length, current, results);
+        current.pop_back();
+        if (results.size() >= kMaxSplitResults) return;
+    }
+}
+
+std::vector<std::vector<std::string>> splitAll(const std::string &input) {
+    std::vector<std::vector<std::string>> results;
+    if (input.empty() || input.size() > 96) return results;
+    std::vector<std::string> current;
+    splitDFS(input, 0, current, results);
+    return results;
+}
+
+std::string initialsOf(const std::string &reading) {
+    auto cuts = splitAll(reading);
+    if (cuts.empty()) return "";
+    std::string result;
+    for (const auto &syllable : cuts.front()) result.push_back(syllable.front());
+    return result;
+}
+
+std::string normalizeLower(const char *raw) {
+    std::string result;
+    if (raw == nullptr) return result;
+    for (const char *p = raw; *p != '\0'; ++p) {
+        unsigned char ch = static_cast<unsigned char>(*p);
+        if (ch >= 'A' && ch <= 'Z') result.push_back(static_cast<char>(ch + 32));
+        else if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) result.push_back(static_cast<char>(ch));
+    }
+    return result;
+}
+
+// 平翘舌 + 前后鼻音归一化，提供轻量的模糊音召回（不引入编辑距离，避免误召回）。
+std::string fuzzyKey(std::string_view value) {
+    std::string out;
+    for (size_t i = 0; i < value.size(); ++i) {
+        char ch = value[i];
+        if ((ch == 'z' || ch == 'c' || ch == 's') && i + 1 < value.size() && value[i + 1] == 'h') {
+            out.push_back(ch);
+            ++i;
+        } else {
+            out.push_back(ch);
+        }
+    }
+    if (!out.empty() && out.back() == 'g') out.pop_back();
+    return out;
+}
+
+void copyBounded(char *destination, size_t capacity, std::string_view source) {
+    if (capacity == 0) return;
+    const size_t length = std::min(capacity - 1, source.size());
+    if (length > 0) std::memcpy(destination, source.data(), length);
+    destination[length] = '\0';
+}
+
+// ---------------------------------------------------------------- 词典结构
+
+struct EntryView {
+    std::string_view word;
+    std::string_view reading;
+    std::string_view abbrev;
+    uint32_t frequency = 0;
+    uint8_t type = DURN_TYPE_TEXT;
+    uint8_t tier = 0;  // DDB flags：0=Durn 自有，1=核心，2=扩展，3=超大词库
+    bool userSupplied = false;
+};
+
+struct Scored {
+    std::string word;
+    std::string reading;
+    std::string abbrev;
+    double score = 0.0;
+    uint32_t frequency = 0;
+    int type = DURN_TYPE_TEXT;
+    int strategy = DURN_STRATEGY_EXACT;
+};
+
+uint32_t readU32(const uint8_t *p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+uint16_t readU16(const uint8_t *p) {
+    return static_cast<uint16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
+}
+
+constexpr size_t kHeaderSize = 24;
+constexpr size_t kEntrySize = 32;
+
+}  // namespace
+
+struct durn_engine {
+    int fd = -1;
+    void *mapping = nullptr;
+    size_t mappingSize = 0;
+    const uint8_t *base = nullptr;
+    const char *pool = nullptr;
+    uint32_t poolSize = 0;
+    std::string dictPath;
+
+    std::vector<EntryView> entries;
+    // deque 保证插入不会让已有元素地址失效，EntryView 的 string_view 可长期指向它。
+    // 两者必须分开：清理用户词条时只能释放 ownedUser，否则静态词典自动生成的
+    // 简拼缩写会悬空（rebuildIndexes 会读到已释放内存）。
+    std::deque<std::string> staticOwned;  // 加载期自动生成的简拼
+    std::deque<std::string> ownedUser;    // 运行期注入的个人词条
+    // 简拼索引必须是「按 key 排序的连续数组」：早期用 unordered_map + 全表遍历，
+    // 957k 条词库下每次按键要扫近百万个 key（几十 ms）。现在二分到前缀区间，
+    // 复杂度 O(logN + K)，且只存 string_view，不复制 90 万个字符串。
+    std::vector<std::pair<std::string_view, uint32_t>> abbrevKeys;
+    std::unordered_map<std::string, std::vector<uint32_t>> fuzzyIndex;
+    // 1~3 字母短前缀的「全库高频 top-K」索引。按 reading 字典序做前缀范围扫描
+    // 时，ni 的 512 条预算会全耗在 nia* 组里，漏掉 nihao→你好。这里在加载期
+    // 为每个短前缀预选最高频的 24 条，使常用词不受字典序扫描预算影响。
+    std::unordered_map<std::string, std::vector<uint32_t>> shortPrefixIndex;
+    std::unordered_map<std::string, uint32_t> userFrequency;
+    // 全局词频学习的缩放系数。条件化选词策略（input|word）是主要排序修正，
+    // C++ 的全局 learn 只作为弱先验，默认 0.35；设为 0 等于关闭。
+    double learnScale = 0.35;
+    std::string status;
+    bool sorted = false;
+    bool needsSort = false;  // DDB 自带有序，只有注入个人词条后才需要重排
+
+    ~durn_engine() {
+        if (mapping != nullptr && mapping != MAP_FAILED) munmap(mapping, mappingSize);
+        if (fd >= 0) close(fd);
+    }
+};
+
+namespace {
+
+bool loadDictionary(durn_engine *engine, const char *path) {
+    engine->fd = open(path, O_RDONLY);
+    if (engine->fd < 0) {
+        setError(std::string("cannot open dictionary: ") + path);
+        return false;
+    }
+    struct stat info {};
+    if (fstat(engine->fd, &info) != 0 || info.st_size < static_cast<off_t>(kHeaderSize)) {
+        setError("dictionary is too small or stat failed");
+        return false;
+    }
+    engine->mappingSize = static_cast<size_t>(info.st_size);
+    engine->mapping = mmap(nullptr, engine->mappingSize, PROT_READ, MAP_PRIVATE, engine->fd, 0);
+    if (engine->mapping == MAP_FAILED) {
+        setError("mmap failed");
+        return false;
+    }
+    engine->base = static_cast<const uint8_t *>(engine->mapping);
+    if (std::memcmp(engine->base, DURN_DB_MAGIC, 8) != 0) {
+        setError("bad DDB magic");
+        return false;
+    }
+    const uint32_t version = readU32(engine->base + 8);
+    const uint32_t count = readU32(engine->base + 12);
+    engine->poolSize = readU32(engine->base + 16);
+    if (version != DURN_DB_VERSION) {
+        setError("unsupported DDB version");
+        return false;
+    }
+    const size_t expected = kHeaderSize + static_cast<size_t>(count) * kEntrySize + engine->poolSize;
+    if (expected > engine->mappingSize) {
+        setError("truncated DDB payload");
+        return false;
+    }
+    engine->pool = reinterpret_cast<const char *>(engine->base + kHeaderSize +
+                                                  static_cast<size_t>(count) * kEntrySize);
+    engine->entries.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint8_t *p = engine->base + kHeaderSize + static_cast<size_t>(i) * kEntrySize;
+        EntryView view;
+        const uint32_t wordOff = readU32(p);
+        const uint16_t wordLen = readU16(p + 4);
+        const uint32_t readingOff = readU32(p + 8);
+        const uint16_t readingLen = readU16(p + 12);
+        const uint32_t abbrevOff = readU32(p + 16);
+        const uint16_t abbrevLen = readU16(p + 20);
+        view.frequency = readU32(p + 24);
+        view.type = p[28];
+        view.tier = p[29];  // DDB v1 flags：Rust 编译器写入的语料层级
+        if (view.tier > 3) view.tier = 3;
+        if (wordOff + wordLen > engine->poolSize ||
+            readingOff + readingLen > engine->poolSize ||
+            abbrevOff + abbrevLen > engine->poolSize) {
+            setError("DDB string pool offset out of range");
+            return false;
+        }
+        view.word = std::string_view(engine->pool + wordOff, wordLen);
+        view.reading = std::string_view(engine->pool + readingOff, readingLen);
+        view.abbrev = std::string_view(engine->pool + abbrevOff, abbrevLen);
+        engine->entries.push_back(view);
+    }
+    return true;
+}
+
+void rebuildIndexes(durn_engine *engine) {
+    // DDB 契约：Rust 编译器已按 (reading, freq desc) 排好序，启动时不再对
+    // 957k 条做 stable_sort（省下 1~2 秒冷启动）。只有注入个人词条后才重排。
+    if (engine->needsSort) {
+        // 用户词条总是 push_back 在末尾：静态区仍有序，只需排序用户区后
+        // 与静态区做一次 inplace_merge，避免对 95 万条做全量 stable_sort。
+        const auto readingLess = [](const EntryView &a, const EntryView &b) {
+            if (a.reading != b.reading) return a.reading < b.reading;
+            return a.frequency > b.frequency;
+        };
+        auto firstUser = std::find_if(engine->entries.begin(), engine->entries.end(),
+                                      [](const EntryView &entry) { return entry.userSupplied; });
+        if (firstUser != engine->entries.end()) {
+            std::stable_sort(firstUser, engine->entries.end(), readingLess);
+            std::inplace_merge(engine->entries.begin(), firstUser,
+                               engine->entries.end(), readingLess);
+        }
+        engine->needsSort = false;
+    }
+    engine->abbrevKeys.clear();
+    engine->fuzzyIndex.clear();
+    engine->shortPrefixIndex.clear();
+    engine->abbrevKeys.reserve(engine->entries.size());
+    for (uint32_t i = 0; i < engine->entries.size(); ++i) {
+        const auto &entry = engine->entries[i];
+        // 只存 string_view，指向 mmap 字符串池或 staticOwned/ownedUser，不复制。
+        if (!entry.abbrev.empty()) engine->abbrevKeys.emplace_back(entry.abbrev, i);
+        // 模糊音只覆盖核心高频语料：给 95 万条全建索引会吃掉上百 MB 与
+        // 数百毫秒启动时间，而模糊音只在候选不足时兜底，长尾词条无召回价值。
+        if (entry.tier <= 1 && entry.frequency >= 300000) {
+            std::string key = fuzzyKey(entry.reading);
+            if (!key.empty()) engine->fuzzyIndex[key].push_back(i);
+        }
+        // 短前缀高频索引：bucket 始终按 frequency 降序，只保留 top K。
+        // tier2/3 的词频永远低于 tier0/1，不可能进入 top K，跳过可省下
+        // 约 36 万条 × 3 次哈希查找（加载时间从 1.29s 回落到 ~0.8s）。
+        if (entry.tier <= 1) {
+            const size_t maxLength = std::min(kShortPrefixMaxLength, entry.reading.size());
+            for (size_t length = 1; length <= maxLength; ++length) {
+                std::string key(entry.reading.substr(0, length));
+                auto &bucket = engine->shortPrefixIndex[key];
+                const uint32_t frequency = entry.frequency;
+                if (bucket.size() < kShortPrefixTopK) {
+                    bucket.push_back(i);
+                } else if (frequency <= engine->entries[bucket.back()].frequency) {
+                    continue;
+                } else {
+                    bucket.back() = i;
+                }
+                size_t position = bucket.size() - 1;
+                while (position > 0 &&
+                       engine->entries[bucket[position - 1]].frequency <
+                           engine->entries[bucket[position]].frequency) {
+                    std::swap(bucket[position - 1], bucket[position]);
+                    --position;
+                }
+            }
+        }
+    }
+    std::sort(engine->abbrevKeys.begin(), engine->abbrevKeys.end(),
+              [](const std::pair<std::string_view, uint32_t> &a,
+                 const std::pair<std::string_view, uint32_t> &b) {
+                  if (a.first != b.first) return a.first < b.first;
+                  return a.second < b.second;
+              });
+    engine->sorted = true;
+}
+
+std::string_view ownString(std::deque<std::string> &store, std::string value) {
+    store.push_back(std::move(value));
+    const std::string &stored = store.back();
+    return std::string_view(stored.data(), stored.size());
+}
+
+void ensureAbbreviations(durn_engine *engine) {
+    // 编译器未显式给出缩写时，用音节首字母生成简拼（rgzn ← rengongzhineng）。
+    // Rust 编译器已从 Rime 的空格分隔拼音直接生成了 93 万条简拼，这里只补
+    // Durn 自有 / 个人词条；对大词库里的英文与自动注音词条跳过音节切分。
+    for (auto &entry : engine->entries) {
+        if (entry.userSupplied || !entry.abbrev.empty() || entry.reading.empty()) continue;
+        if (entry.tier > 1) continue;
+        std::string initials = initialsOf(std::string(entry.reading));
+        if (initials.empty() || initials == entry.reading) continue;
+        entry.abbrev = ownString(engine->staticOwned, std::move(initials));
+    }
+}
+
+void refreshStatus(durn_engine *engine, double loadMicros) {
+    std::ostringstream stream;
+    stream << "DurnNative/1.0 · C++17 · entries=" << engine->entries.size()
+           << " · abbrev=" << engine->abbrevKeys.size()
+           << " · fuzzy=" << engine->fuzzyIndex.size()
+           << " · dict=" << (engine->dictPath.empty() ? "memory" : engine->dictPath)
+           << " · mmap=yes · load=" << static_cast<uint64_t>(loadMicros) << "us";
+    engine->status = stream.str();
+}
+
+double scoreFor(int strategy,
+                size_t inputLength,
+                size_t readingLength,
+                                  uint32_t frequency,
+                                  uint8_t tier,
+                                  double userCount,
+                                  int segments) {
+    // 分层评分：各策略占据不重叠的分数带，避免全部被 clamp 到 1.0 后
+    // Candidate.match.score 失去置信度语义（Swift 侧 RankingEngine 还会用它排序）。
+    double base = 0.0;
+    switch (strategy) {
+        case DURN_STRATEGY_EXACT:
+            base = 0.90;
+            break;
+        case DURN_STRATEGY_PREFIX: {
+            // 同前缀候选完全由词频决定顺序。早期版本加了「前缀长度比例」修正，
+            // 实际效果是让 nin/nian 这类短词条压过 nihao→「你好」，与注释
+            // 意图相反；合并大词库后该副作用会被放大，故移除。
+            base = 0.70;
+            // 合并 95 万条语料后，单个音节会命中几十个生僻同音字（兒/擬/膩…），
+            // 它们的 EXACT 分数高于所有前缀候选。给 Durn 自有高频词一个附加权，
+            // 让「你好 / 你们」这类常用词能进入候选列表，而不是被生僻字淹没。
+            if (tier == 0) base += 0.12;
+            break;
+        }
+        case DURN_STRATEGY_ABBREVIATION:
+            // Durn 自有的自定义缩写 / Prompt 快捷码（code / aif / rgzn）以及
+            // 运行期注入的个人词条，优先级高于普通简拼与英文原词上屏。
+            base = (tier == 0) ? 0.90 : 0.80;
+            break;
+        case DURN_STRATEGY_FUZZY:
+            base = 0.48;
+            break;
+        case DURN_STRATEGY_COMPOSITION:
+            base = 0.55 + 0.03 * static_cast<double>(std::max(0, 3 - segments));
+            break;
+        default:
+            base = 0.50;
+            break;
+    }
+    // 合并 95 万条语料后词频跨越 1k~10M：原来的 log10*0.024 + clamp(0.10)
+    // 会让几乎所有候选撞到 0.10 上限，tier 分层与高频词排序都失去语义。
+    // 降低系数保留区分度，再按 DDB flags 的 tier 给 Durn 自有语料显式加分。
+    const double frequencyBonus = std::min(0.06, std::log10(static_cast<double>(frequency) + 1.0) * 0.0085);
+    const double tierBonus = static_cast<double>(3 - std::min<int>(tier, 3)) * 0.006;
+    const double personalBonus = std::min(0.10, userCount * 0.025);
+    return std::min(1.0, base + frequencyBonus + tierBonus + personalBonus);
+}
+
+void appendCandidate(std::vector<Scored> &out,
+                     const durn_engine *engine,
+                     const EntryView &entry,
+                     const std::string &input,
+                     int strategy,
+                     double userCount,
+                     int segments,
+                     const std::string &overrideWord = "") {
+    Scored scored;
+    scored.word = overrideWord.empty() ? std::string(entry.word) : overrideWord;
+    scored.reading = std::string(entry.reading);
+    scored.abbrev = std::string(entry.abbrev);
+    scored.frequency = entry.frequency;
+    scored.type = entry.type;
+    scored.strategy = strategy;
+    scored.score = scoreFor(strategy, input.size(), entry.reading.size(),
+                            entry.frequency, entry.tier, userCount, segments);
+    (void)engine;
+    out.push_back(std::move(scored));
+}
+
+double userCountFor(const durn_engine *engine, const std::string &word) {
+    // 绝大多数会话没有学习记录，短路掉 512 次 string 构造 + 哈希查找。
+    if (engine->userFrequency.empty()) return 0;
+    auto found = engine->userFrequency.find(word);
+    if (found == engine->userFrequency.end()) return 0;
+    // 全局词频只作为弱先验：同一词在所有输入串下都加分，容易让生僻词乱窜。
+    // 缩放系数由 Swift 侧的条件化选词策略统一下发（默认 0.35）。
+    return static_cast<double>(found->second) * engine->learnScale;
+}
+
+// 短语 / 句子组合：把整串输入按词典词条做多段 DP 切分，拼成更长的表达。
+// 例如 rengongzhinengzhuanxing → 人工智能 + 转型。
+void compose(durn_engine *engine,
+             const std::string &input,
+             size_t position,
+             int depth,
+             std::vector<std::string> &words,
+             double accumulated,
+             std::vector<Scored> &out,
+             int &budget) {
+    if (budget <= 0 || depth > 3) return;
+    if (position == input.size()) {
+        if (depth < 2 || words.size() < 2) return;
+        std::string joined;
+        for (const auto &part : words) joined += part;
+        if (joined.empty()) return;
+        Scored scored;
+        scored.word = std::move(joined);
+        scored.reading = input;
+        scored.strategy = DURN_STRATEGY_COMPOSITION;
+        scored.type = joined.size() >= 24 ? DURN_TYPE_SENTENCE : DURN_TYPE_PHRASE;
+        scored.frequency = static_cast<uint32_t>(std::max(1.0, accumulated));
+        scored.score = std::min(0.86, scoreFor(DURN_STRATEGY_COMPOSITION, input.size(),
+                                               input.size(), scored.frequency, 2,
+                                               userCountFor(engine, scored.word),
+                                               static_cast<int>(words.size())));
+        out.push_back(std::move(scored));
+        --budget;
+        return;
+    }
+    const size_t remaining = input.size() - position;
+    const size_t upper = std::min<size_t>(remaining, 18);
+    for (size_t length = upper; length >= 2; --length) {
+        const std::string segment = input.substr(position, length);
+        // 在按 reading 排序的数组中二分定位精确段。
+        auto low = std::lower_bound(engine->entries.begin(), engine->entries.end(), segment,
+                                    [](const EntryView &entry, const std::string &value) {
+                                        return entry.reading < value;
+                                    });
+        int taken = 0;
+        for (auto it = low; it != engine->entries.end() &&
+                            it->reading == std::string_view(segment) && taken < 2; ++it) {
+            // 组合段必须是双字以上的词。允许单字会拼出「输入发」「人工智能专型」
+            // 这类看似合法、实际毫无价值的短语，挤占竖向候选列表。
+            if (it->word.size() < 6) continue;  // UTF-8 汉字 3 字节 → 至少 2 个汉字
+            ++taken;
+            words.push_back(std::string(it->word));
+            compose(engine, input, position + length, depth + 1, words,
+                    accumulated + std::log10(static_cast<double>(it->frequency) + 1.0), out, budget);
+            words.pop_back();
+            if (budget <= 0) return;
+        }
+    }
+}
+
+int queryCandidates(durn_engine *engine,
+                    const std::string &input,
+                    durn_candidate_t *out,
+                    int limit) {
+    if (engine == nullptr || out == nullptr || limit <= 0 || input.empty()) return 0;
+    if (!engine->sorted) rebuildIndexes(engine);
+    const auto started = std::chrono::steady_clock::now();
+    std::vector<Scored> collected;
+    collected.reserve(8192);
+
+    // 1) 全拼精确 + 前缀：二分定位下界后只扫前缀区间。
+    auto lower = std::lower_bound(engine->entries.begin(), engine->entries.end(), input,
+                                  [](const EntryView &entry, const std::string &value) {
+                                      return entry.reading < value;
+                                  });
+    size_t scanned = 0;
+    size_t prefixScanned = 0;
+    size_t exactScanned = 0;
+    bool hasExactMatch = false;
+    for (auto it = lower; it != engine->entries.end(); ++it) {
+        const std::string_view reading = it->reading;
+        if (reading.size() < input.size() || reading.substr(0, input.size()) != input) break;
+        const bool exact = reading.size() == input.size();
+        if (exact) {
+            // 同一 reading 的精确候选按词频降序连续排列。大词库下单音节可能
+            // 有 40+ 个生僻同音字，全部收进 collected 会挤掉高频前缀词，
+            // 因此精确组限流 8 条，其余留给「你好 / 你们」这类常用候选。
+            hasExactMatch = true;
+            if (++exactScanned > 8) continue;
+        } else if (++prefixScanned > 128) {
+            // 单字母/双字母前缀在 95 万条词库下可能覆盖十几万条；高频词由
+            // 下面的短前缀索引保证，这里只做小范围字典序补充，控制每键延迟。
+            break;
+        }
+        if (++scanned > 4096) break;
+        appendCandidate(collected, engine, *it, input,
+                        exact ? DURN_STRATEGY_EXACT : DURN_STRATEGY_PREFIX,
+                        userCountFor(engine, std::string(it->word)), 1);
+    }
+
+    // 1b) 短前缀高频索引：1~3 字母输入时，补入全库该前缀下最高频的 24 条。
+    //     纯字典序扫描会卡在 nia* / sha* 这类大分组里，漏掉 nihao→「你好」。
+    if (input.size() <= kShortPrefixMaxLength) {
+        auto found = engine->shortPrefixIndex.find(input);
+        if (found != engine->shortPrefixIndex.end()) {
+            for (uint32_t index : found->second) {
+                if (index >= engine->entries.size()) continue;
+                const auto &entry = engine->entries[index];
+                // 精确项由 1) 的连续区间负责，这里只补前缀词，
+                // 避免把被限流的生僻同音字重新塞回列表。
+                if (entry.reading.size() <= input.size()) continue;
+                appendCandidate(collected, engine, entry, input, DURN_STRATEGY_PREFIX,
+                                userCountFor(engine, std::string(entry.word)), 1);
+            }
+        }
+    }
+
+    // 2) 自定义缩写 / 简拼：排序数组上二分定位前缀区间。
+    //    早期实现遍历 unordered_map 全表，词库到 95 万条时单次按键要几十毫秒。
+    const std::string_view inputView(input);
+    auto abbrevLow = std::lower_bound(
+        engine->abbrevKeys.begin(), engine->abbrevKeys.end(), inputView,
+        [](const std::pair<std::string_view, uint32_t> &pair, const std::string_view &value) {
+            return pair.first < value;
+        });
+    // 2a) 精确缩写（key == input）
+    for (auto it = abbrevLow; it != engine->abbrevKeys.end() && it->first == inputView; ++it) {
+        if (it->second >= engine->entries.size()) continue;
+        const auto &entry = engine->entries[it->second];
+        appendCandidate(collected, engine, entry, input, DURN_STRATEGY_ABBREVIATION,
+                        userCountFor(engine, std::string(entry.word)), 1);
+    }
+    // 2b) 缩写前缀（严格长于输入）。排序后以 input 开头的 key 是连续区间，
+    //     遇到第一个非前缀即 break，不必扫全表。
+    size_t abbrevHits = 0;
+    for (auto it = abbrevLow; it != engine->abbrevKeys.end(); ++it) {
+        const std::string_view key = it->first;
+        if (key.size() <= input.size()) continue;  // 精确项已在 2a 处理
+        if (key.substr(0, input.size()) != inputView) break;
+        if (++abbrevHits > 64) break;
+        if (it->second >= engine->entries.size()) continue;
+        const auto &entry = engine->entries[it->second];
+        appendCandidate(collected, engine, entry, input, DURN_STRATEGY_ABBREVIATION,
+                        userCountFor(engine, std::string(entry.word)), 1);
+    }
+
+    // 3) 短语 / 句子组合：只在整串没有精确词条时做 DP。
+    //    已有精确命中（如 rengongzhinengzhuanxing → 人工智能转型）时，
+    //    再拼出的多段组合只会变成噪音。
+    if (input.size() >= 6 && !hasExactMatch) {
+        int budget = 8;
+        std::vector<std::string> words;
+        words.reserve(3);
+        compose(engine, input, 0, 0, words, 0.0, collected, budget);
+    }
+
+    // 4) 模糊音兜底：结果不足时补充，避免抢占正常候选。
+    if (static_cast<int>(collected.size()) < limit) {
+        auto fuzzy = engine->fuzzyIndex.find(fuzzyKey(input));
+        int added = 0;
+        if (fuzzy != engine->fuzzyIndex.end()) {
+            for (uint32_t index : fuzzy->second) {
+                if (index >= engine->entries.size() || added >= 4) break;
+                const auto &entry = engine->entries[index];
+                if (entry.reading == input) continue;
+                appendCandidate(collected, engine, entry, input, DURN_STRATEGY_FUZZY,
+                                userCountFor(engine, std::string(entry.word)), 1);
+                ++added;
+            }
+        }
+    }
+
+    // 5) 拼音原样上屏位（参考 hallelujahIM 的 raw pinyin candidate）：
+    //    自建精简词库下同音词较少，若候选不足且整串是合法拼音，追加一个低分候选，
+    //    让用户能把 nihao 这类串原样上屏，而不是被迫选择中文词。
+    //    非拼音串（如 code / aif 这类快捷码）不追加，避免污染意图入口。
+    if (collected.size() < 3 && !splitAll(input).empty()) {
+        Scored raw;
+        raw.word = input;
+        raw.reading = input;
+        raw.strategy = DURN_STRATEGY_ENGINE;
+        raw.type = DURN_TYPE_TEXT;
+        raw.frequency = 1;
+        raw.score = 0.35;
+        collected.push_back(std::move(raw));
+    }
+
+    // 6) 按词去重 → 稳定排序 → 截断。
+    std::stable_sort(collected.begin(), collected.end(),
+                     [](const Scored &a, const Scored &b) { return a.score > b.score; });
+    std::unordered_set<std::string> seen;
+    int written = 0;
+    int compositionsKept = 0;
+    const double elapsedUs = 0.0;
+    for (auto &item : collected) {
+        if (written >= limit) break;
+        if (item.word.empty() || !seen.insert(item.word).second) continue;
+        // 组合候选最多保留 2 条，避免 DP 结果淹没真正的词库候选。
+        if (item.strategy == DURN_STRATEGY_COMPOSITION) {
+            if (compositionsKept >= 2) continue;
+            ++compositionsKept;
+        }
+        durn_candidate_t *target = out + written;
+        std::memset(target, 0, sizeof(durn_candidate_t));
+        copyBounded(target->word, DURN_MAX_WORD, item.word);
+        copyBounded(target->reading, DURN_MAX_READING, item.reading);
+        copyBounded(target->abbrev, DURN_MAX_ABBREV, item.abbrev);
+        target->score = item.score;
+        target->frequency = item.frequency;
+        target->type = item.type;
+        target->strategy = item.strategy;
+        target->elapsed_us = elapsedUs;
+        ++written;
+    }
+    const auto ended = std::chrono::steady_clock::now();
+    const double totalUs = std::chrono::duration<double, std::micro>(ended - started).count();
+    for (int i = 0; i < written; ++i) out[i].elapsed_us = totalUs;
+    return written;
+}
+
+}  // namespace
+
+extern "C" {
+
+const char *durn_engine_version(void) { return "DurnNative/1.0 (C++17, DDB v1)"; }
+
+const char *durn_engine_last_error(void) { return g_lastError.c_str(); }
+
+durn_engine_t *durn_engine_create(const char *dict_path) {
+    const auto started = std::chrono::steady_clock::now();
+    g_lastError.clear();
+    if (dict_path == nullptr || dict_path[0] == '\0') {
+        setError("dictionary path is empty");
+        return nullptr;
+    }
+    auto *engine = new durn_engine();
+    engine->dictPath = dict_path;
+    if (!loadDictionary(engine, dict_path)) {
+        delete engine;
+        return nullptr;
+    }
+    ensureAbbreviations(engine);
+    rebuildIndexes(engine);
+    const auto ended = std::chrono::steady_clock::now();
+    refreshStatus(engine, std::chrono::duration<double, std::micro>(ended - started).count());
+    return engine;
+}
+
+void durn_engine_destroy(durn_engine_t *engine) { delete engine; }
+
+int durn_engine_entry_count(durn_engine_t *engine) {
+    return engine == nullptr ? 0 : static_cast<int>(engine->entries.size());
+}
+
+const char *durn_engine_status(durn_engine_t *engine) {
+    if (engine == nullptr) return "engine not created";
+    return engine->status.c_str();
+}
+
+int durn_engine_add_entry(durn_engine_t *engine,
+                          const char *word,
+                          const char *reading,
+                          const char *abbrev,
+                          uint32_t frequency,
+                          int type) {
+    if (engine == nullptr || word == nullptr || reading == nullptr) return 0;
+    const std::string normalizedReading = normalizeLower(reading);
+    if (word[0] == '\0' || normalizedReading.empty()) return 0;
+    EntryView view;
+    view.word = ownString(engine->ownedUser, word);
+    view.reading = ownString(engine->ownedUser, normalizedReading);
+    if (abbrev != nullptr && abbrev[0] != '\0') {
+        view.abbrev = ownString(engine->ownedUser, normalizeLower(abbrev));
+    } else {
+        view.abbrev = ownString(engine->ownedUser, initialsOf(normalizedReading));
+    }
+    view.frequency = frequency == 0 ? 100 : frequency;
+    view.type = static_cast<uint8_t>(type);
+    view.userSupplied = true;
+    engine->entries.push_back(view);
+    // 批量注入个人词库时不能每条都全量重建索引；延迟到下一次查询一次性完成。
+    // 注入会破坏 DDB 的 reading 有序性，因此必须标记 needsSort。
+    engine->sorted = false;
+    engine->needsSort = true;
+    return 1;
+}
+
+void durn_engine_clear_user_entries(durn_engine_t *engine) {
+    if (engine == nullptr) return;
+    // 只清用户注入项；静态词典的 string_view 指向 mmap，不能删。
+    std::vector<EntryView> kept;
+    kept.reserve(engine->entries.size());
+    for (const auto &entry : engine->entries) {
+        if (!entry.userSupplied) kept.push_back(entry);
+    }
+    engine->entries.swap(kept);
+    engine->ownedUser.clear();
+    // staticOwned 保留：静态条目的自动简拼仍被 string_view 引用。
+    engine->sorted = false;
+    engine->needsSort = true;
+}
+
+int durn_engine_query(durn_engine_t *engine, const char *input, durn_candidate_t *out, int limit) {
+    return queryCandidates(engine, normalizeLower(input), out, limit);
+}
+
+void durn_engine_learn(durn_engine_t *engine, const char *word) {
+    if (engine == nullptr || word == nullptr || word[0] == '\0') return;
+    uint32_t &count = engine->userFrequency[word];
+    if (count < 100000) ++count;
+}
+
+void durn_engine_set_learn_scale(durn_engine_t *engine, double scale) {
+    if (engine == nullptr) return;
+    if (scale < 0.0) scale = 0.0;
+    if (scale > 1.0) scale = 1.0;
+    engine->learnScale = scale;
+}
+
+int durn_engine_load_user_freq(durn_engine_t *engine, const char *path) {
+    if (engine == nullptr || path == nullptr) return 0;
+    std::ifstream input(path);
+    if (!input.is_open()) return 0;
+    std::string line;
+    int loaded = 0;
+    while (std::getline(input, line)) {
+        const size_t tab = line.find('\t');
+        if (tab == std::string::npos) continue;
+        const std::string word = line.substr(0, tab);
+        const uint32_t count = static_cast<uint32_t>(std::strtoul(line.c_str() + tab + 1, nullptr, 10));
+        if (!word.empty() && count > 0) {
+            engine->userFrequency[word] = count;
+            ++loaded;
+        }
+    }
+    return loaded;
+}
+
+int durn_engine_save_user_freq(durn_engine_t *engine, const char *path) {
+    if (engine == nullptr || path == nullptr) return 0;
+    std::ofstream output(path, std::ios::trunc);
+    if (!output.is_open()) return 0;
+    for (const auto &pair : engine->userFrequency) {
+        output << pair.first << '\t' << pair.second << '\n';
+    }
+    return static_cast<int>(engine->userFrequency.size());
+}
+
+int durn_engine_split(const char *input, char *out, int out_size) {
+    if (out == nullptr || out_size <= 0) return 0;
+    out[0] = '\0';
+    const std::string normalized = normalizeLower(input);
+    auto cuts = splitAll(normalized);
+    std::string joined;
+    for (size_t i = 0; i < cuts.size(); ++i) {
+        if (i > 0) joined += "|";
+        for (size_t j = 0; j < cuts[i].size(); ++j) {
+            if (j > 0) joined += " ";
+            joined += cuts[i][j];
+        }
+    }
+    copyBounded(out, static_cast<size_t>(out_size), joined);
+    return static_cast<int>(cuts.size());
+}
+
+int durn_engine_bench(durn_engine_t *engine,
+                      const char *input,
+                      int iterations,
+                      double *avg_us,
+                      double *p50_us,
+                      double *p95_us) {
+    if (engine == nullptr || iterations <= 0) return 0;
+    std::vector<double> samples;
+    samples.reserve(iterations);
+    std::vector<durn_candidate_t> buffer(32);
+    // 预热，避免把首次冷启动计入。
+    queryCandidates(engine, normalizeLower(input), buffer.data(), 9);
+    for (int i = 0; i < iterations; ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        queryCandidates(engine, normalizeLower(input), buffer.data(), 9);
+        const auto end = std::chrono::steady_clock::now();
+        samples.push_back(std::chrono::duration<double, std::micro>(end - start).count());
+    }
+    std::sort(samples.begin(), samples.end());
+    double sum = 0.0;
+    for (double value : samples) sum += value;
+    if (avg_us != nullptr) *avg_us = sum / samples.size();
+    if (p50_us != nullptr) *p50_us = samples[samples.size() / 2];
+    if (p95_us != nullptr) *p95_us = samples[std::min(samples.size() - 1, samples.size() * 95 / 100)];
+    return static_cast<int>(samples.size());
+}
+
+}  // extern "C"

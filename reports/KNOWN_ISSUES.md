@@ -126,6 +126,21 @@
     注：第 7 轮 `DurnCleanId`（无 scripts）仍 ABSENT，说明去 postinstall 不保证所有格通过，
     因此本轮只检验「正式 pkg 的 postinstall 是否为拒绝的充分原因」。
 
+- **2026-11-25 14:50 根因定位（`INSTALL_MECHANISM.md` §22，取代上面两项阶段性推断）**：
+  - **根因**：`CFBundleIdentifier` 缺少一个「非末段」的 `.inputmethod.` 子域。苹果 `TextInputSources.h`
+    把 `.inputmethod.` 定义为输入法 ID 的结构分隔符，且 `TISInputSourceID` 缺省就等于 BundleID；
+    本机 Squirrel / WeType / HallelujahIM 及开源 KEYI 的 ID 全部符合，Durn 的 `com.durn.ime` 不符合。
+    一条规则重算 21 轮实验全部命中，无例外，包括第 3 轮**现代形态**的 `DurnTrusted` FOUND
+    （否证「现代形态被拒」）与第 7 轮无 postinstall 仍 ABSENT（否证 H-postinstall）。
+  - **现场污染**：`/Library/Input Methods/DurnImeSolo.app` 是第九轮残留，与 `Durn.app` 共用
+    `com.durn.ime`，此前从未被记录/清理。
+  - **改动**：ID 改为 `com.durn.inputmethod.durn`；pkg 标识同步；`--verify` 增加 ID 合规性与
+    同 ID 冲突诊断；TIS 探针改为全量精确匹配。已本地构建并静态校验通过。
+  - **状态**：根因已定位，修复效果待用户执行
+    `sudo rm -rf "/Library/Input Methods/DurnImeSolo.app"` → `sudo ./scripts/install-dev.sh`
+    → 注销重登 → `./scripts/install-dev.sh --verify` 的 PASS 验证；PASS 前不写成已修复。
+  - §21 的「postinstall 去 TIS 化」实验已无判读价值，不要再围绕它设计新轮次。
+
 ### K-020 变体对照实验（第九轮：只装一格，现代形态 + 唯一连接名）
 
 - **第八轮回传（事实，`INSTALL_MECHANISM.md` §19.1）**：`DurnHim`（传统）`exact-id=yes`；
@@ -328,3 +343,199 @@
 - 候选面板每次重建行视图，候选数增大时需优化。
 - Rime 会话每次 `InputSession.reset()` 调用引擎 reset（清空组合），避免重建会话；bench 从 P50 76.853ms 降至 15.854ms。
 - Rime 引擎首次查询有 ~24ms 冷启动峰值（bench max），属会话/数据懒加载。
+
+## K-021 P0：候选列表不显示（`hidesOnDeactivate` 让窗口永不映射）
+
+- **现象（用户实机截图）**：输入 `shuru` 后菜单栏图标、组合文本（下划线 marked text）都正常，
+  说明事件流、Rime/拼音引擎、IMK 组合文本三段均正常；唯独候选面板完全看不到。
+- **候选数据链路单独取证**：用真实 `RimeInputEngine(fallback: PinyinEngine())` 查询截图里的
+  `shuru`，得到 6 个候选（输入 / 书 / 📖 / 📚 …），fallback 另有 2 个；`nihao` 5 个、
+  `fy` 5 个、`code` 5 个、`aif` 命中「人工智能转型」。由此排除「引擎返回空候选」，
+  问题只会落在窗口显示段。（探针输出见本条，重跑 `scripts/test-all.sh` 亦可复现。）
+- **实证方法**：不是从代码猜测，而是构造真实 `CandidatePanel` 在 `NSApplication.run()` 主循环里显示，
+  用 `screencapture` 取屏幕像素，并逐项改写窗口属性做对照（`/tmp/durn-probe/probe4,5`）。
+  对照结果：单独改 `level` / `collectionBehavior` / `becomesKeyOnlyIfNeeded` / `isFloatingPanel` 都无效，
+  **只有把 `hidesOnDeactivate` 改为 `false` 的窗口能被截屏捕获**。
+- **根因**：输入法进程是 `LSUIElement` / `NSApplication.setActivationPolicy(.accessory)`，
+  永远不会成为 active app。`NSPanel.hidesOnDeactivate = true` 会让 WindowServer 在非 active 状态
+  直接隐藏窗口。迷惑点在于：此时 `panel.isVisible == true`、`CGWindowListCopyWindowInfo` 里
+  仍能查到 `layer=101`，只有 `CGWindowListCreateImage(..., .optionIncludingWindow, windowNumber, [])`
+  返回 `nil` —— 常规「窗口是否显示」自检全部误报为正常。
+- **修复**：`Sources/DurnInputService/CandidatePanel.swift` 设置 `hidesOnDeactivate = false`，
+  候选生命周期仍由 `show/hidePanel` 与 `IMKInputController` 的组合状态控制；
+  `collectionBehavior` 保留 `.canJoinAllSpaces / .transient / .fullScreenAuxiliary` 以覆盖全屏应用。
+- **长期回归资产**（避免后续迭代重新踩坑）：
+  - `Sources/DurnInputService/DurnPanelDiagnostics.swift`：以 `CGWindowListCreateImage` 判定真实映射，
+    输出 `candidatesGenerated / engineIdentifier / dictionaryEntries / hidesOnDeactivate /
+    panelIsVisible / windowMapped / frame / conclusion`。2026-11-26 起候选改由生产默认引擎
+    `DurnNativeEngine`（C++17 + Bundle 内 `durn-base.ddb`）产出，仅在词库缺失时退回
+    `PinyinEngine`；报告里 `engineIdentifier != "durn.native"` 直接判 FAIL，
+    避免「兜底引擎能出候选」掩盖自有引擎或词库没进包。
+  - `.build/manual/bin/durn-imk --diagnose-panel`：可直接在已安装 app 上自检，失败退出码 1。
+    对打包后的 `dist/Durn.app/Contents/MacOS/Durn` 实测：
+    `candidatesGenerated=5`、`engineIdentifier=durn.native`、`dictionaryEntries=957867`、
+    `windowMapped=true`（K-023 合并语料后复测），证明随包词库与原生内核在 app 内可用。
+  - `scripts/test-panel.sh` + `scripts/test-all.sh` 第 5 步：默认严格断言；
+    无 GUI 的 CI 用 `DURN_SKIP_PANEL_PROBE=1` 显式跳过。注意不能用 `screencapture`
+    探测窗口服务器可用性：全屏截屏额外依赖「屏幕录制」权限，未授权时会失败，
+    但 `CGWindowListCreateImage(按窗口号)` 仍可成功（本机实测：截屏失败而诊断 PASS）。
+  - 单测 `LocalSync.candidate_panel_window_configuration_is_safe`：无窗口服务器环境下兜底断言配置。
+- **状态**：FIXED（本机 `--diagnose-panel` 与单测均 PASS；最终视觉确认仍需用户
+  `sudo ./scripts/install-dev.sh` → 注销重登 → `--verify`）。
+
+## K-022 中文引擎自研替换：不再以 librime 为主引擎
+
+> **后续变更（2026-11-26，K-023）**：用户随后要求把 squirrel / hallelujahIM /
+> rime-ice 的默认基础词库合并转换成 Durn 的默认语料。因此本条中
+> 「不打包第三方词典」「不随包分发任何第三方词库」「默认包只有 574 条，不受影响」
+> 等结论**已被 K-023 覆盖**；本条保留为 2026-11-26 上午的状态记录与性能基线，
+> 不作为当前交付包的描述。许可证义务见 `reports/LEXICON_SOURCES.md`。
+
+- **用户指出的真实状态**：此前 Durn 的中文主引擎是 `RimeInputEngine`，
+  通过 `dlopen` 加载系统已安装 Squirrel 的 `librime.1.dylib` 与 `rime_ice` 方案；
+  Durn 自有代码只有 `PinyinEngine` 这个 60 条词表的兜底。这与 Local-first、
+  数据自主权、可编程可扩展的产品定义不符，也不该把「候选能出来」当成自有引擎的证据。
+- **参考结论**：hallelujahIM 的中文拼音同样调用 librime（英文侧是 SQLite 前缀召回 +
+  自绘网格候选面板），Squirrel 是 librime 的 macOS 前端；两者都不提供可直接使用的
+  自有中文引擎内核。因此按其公开设计思路自研，不复制代码、不打包第三方词典。
+- **实现（2026-11-26）**：
+  - `Sources/DurnEngineC/`（C++17）：音节表与歧义切分 DP、全拼精确/前缀、
+    自动简拼与自定义缩写、短语/句子组合 DP、平翘舌模糊音、词频与用户上屏学习、
+    分层评分与去重；通过 C ABI 暴露给 Swift，词典用 `mmap` 零拷贝加载。
+  - `tools/durn-dictc/`（Rust，纯 std 无第三方 crate）：构建期把 TSV / 用户自有的
+    Rime `dict.yaml` 编译为 DDB v1（固定 32 字节条目 + UTF-8 字符串池，按 reading 排序），
+    带 `--verify` 回读校验。运行期不解析任何文本词库。
+  - `assets/durn-base.tsv`：Durn 自建基础词库（574 条：单字 / 常用词 / 短语 / 句子 /
+    Prompt 快捷码），编译成 `durn-base.ddb` 随 app 放进 `Contents/Resources`。
+    **不随包分发任何第三方词库**；用户可用 `durn-dictc --format rime` 导入自己拥有的词典。
+  - `DurnNativeEngine.swift`：Swift 侧薄封装（Candidate Object 映射、个人词库注入、
+    词频持久化）。`DurnSettings.chineseEngine` 默认 `.native`；Rime 降为可选兼容项，
+    偏好设置「常规 → 中文输入引擎」可切换，切换时重建会话。
+  - 导入词库 / 回滚 / 删除记录会广播 `reloadDataNotification` → 控制器重建原生引擎并
+    重新注入 SQLite 个人词库，形成「导入 → 部署 → 生效」闭环。
+- **本轮收尾修复（2026-11-26）**：
+  - C++ 内核增加「拼音原样上屏位」：自建 574 条精简词库下，若整串是合法拼音且候选不足 3 条，
+    追加一条低分（0.35）原样候选，如 `nihao → 你好 / nihao`、`shurufa → 输入法 / shurufa`；
+    `code`、`aif` 等非拼音快捷码不追加，避免污染意图入口。新增单测
+    `NativeEngine.raw_pinyin_candidate_is_low_priority_and_pinyin_only`。
+  - Rust `durn-dictc` 解析 Rime `dict.yaml` 修正：`...` 是 YAML 头结束符而不是文件结束，
+    初版在此 `break` 导致解析 0 条；改为跳过 `---` / `...` / `-` 行、只收含 tab 的数据行，
+    并用 `has_hanzi()` 过滤注音符号反查行。实测导入用户自有 `luna_pinyin.dict.yaml`
+    得 54926 条，与默认词库合并 55099 条，`--verify` 回读通过。
+  - `scripts/build-dict.sh` 增加 `DURN_EXTRA_LEXICON` / `DURN_EXTRA_FORMAT` 可选入口；
+    大词库验证产物只写 `/tmp`，不进入默认包、不随包分发第三方词典。
+  - `durn-replay --bench` 增加 `durn_native_engine_query_nihao` 场景，并把
+    `rimeBenchmark` 结果合并进 `dist/bench-report.json`（此前只打印、不写进报告）。
+- **性能证据（2026-11-26，同机实测，见 `PERFORMANCE_REPORT.md` 第三轮）**：
+  - C ABI 直接查询 `nihao`，默认 574 条词库：`bench(nihao,3000)`
+    `avg=5.11µs / P50=3.26µs / P95=5.69µs`；长串 `rengongzhinengzhuanxing`
+    `P50=7.64µs`；`mmap` 载入 `2.05ms`。
+  - Swift 封装 `DurnNativeEngine.candidates(for:limit:)`（`durn-replay --bench 200`）：
+    `P50=21.41µs / P95=23.34µs / P99=115.61µs`，含 Swift↔C 桥接与 Candidate 构造。
+  - 同机 librime 1.8.5 / `rime_ice` 对照：单次查询 `nihao`
+    `avg=199.87µs / P50=97.01µs / P95=394.82µs`；`durn-replay` 的
+    `rime_engine_query_ceshi` `P50=45.22µs`，整句 11 字符会话 `P50=16.34ms`
+    （含每键 `process_key`）。**口径不同不可直接相除**：同为单次查询时原生内核约快 30 倍，
+    整句会话是另一条链路，不能拿 µs 与 ms 比。
+  - 用户自有 55099 条大词库：`bench(nihao,3000)` `P50=122.23µs / P95=850.03µs`，
+    `mmap` 载入 `193ms`。规模上来后前缀线性扫描成为瓶颈，属已知可优化项
+    （倒排索引 / trie）；默认包只有 574 条，不受影响。
+- **全量回归（上述改动后重跑）**：`scripts/test-all.sh` → 单测 `89 passed / 0 failed`、
+  集成 `4 passed / 0 failed`、仿真重放 `8/8`、候选窗 `windowMapped: true`；
+  `scripts/bench.sh 200` 重新生成 `dist/bench-report.json`。日志里的
+  `rime_ice.userdb/LOCK: Resource temporarily unavailable` 来自系统 Squirrel 占用用户库，
+  不影响兼容路径回归。
+- **口径说明**：`RELEASE_READINESS.md`、`REQUIREMENT_TRACEABILITY.md`、
+  `REPLAY_REPORT.md`、`PROJECT_ASSESSMENT.md` 中「中文引擎 = 真实 librime 会话」
+  是 2026-11-24 当时的状态记录，自本条起已被 Durn 自研内核取代；
+  Rime 相关单测/重放用例保留为兼容路径回归。
+- **状态**：IMPLEMENTED（单测、集成回归、重放、窗口自检、性能基准均已产出证据）。
+
+## K-023 默认语料生态：合并三个开源项目的基础词库 + 大词库索引重构
+
+- **用户要求**：Durn 要建立开放的语料生态、支持用户导入，但「一定有一个基础数据兜底」；
+  把 squirrel / hallelujahIM / `iDvel/rime-ice` 的默认基础词库合并转换成 Durn 的默认输入法语料。
+  此前默认词库只有 574 条 Durn 自建词条，覆盖不了日常全拼输入。
+- **来源辨析**：hallelujahIM 的中文候选**不自带独立词库**，其拼音模式直接用
+  librime + rime-luna-pinyin + rime-essay，与 Squirrel SharedSupport 的
+  `luna_pinyin.dict.yaml` / `essay.txt` 同源；因此三源在数据层是同源去重，不重复计数。
+  它的中英释义来自 `dictionary/cedict.json`（CC-CEDICT），是另一种语料。
+- **实现**：
+  - `assets/lexicon-sources.tsv`：声明 14 个源的格式 / tier / 许可证 / 路径；
+    `scripts/fetch-lexicons.sh` 从本机已安装的 Rime / Squirrel 定位到
+    `vendor/lexicons/`（git 忽略）并输出 SHA256 清单，保证换机器可复现。
+  - `tools/durn-dictc`（Rust）重写为多源编译器：新增 `rime` / `rime-freq` /
+    `rime-auto` / `rime-en` / `rime-phrase` / `rime-cnen` 六种解析器；
+    去声调与数字声调、空格拼音连写并生成简拼、无注音词条按单字表自动注音；
+    按源做 `ln` 词频压缩并映射到互不重叠的 tier 频段（上游量纲差 7 个数量级）；
+    按 `(reading, word)` 去重且高 tier 优先；DDB flags 写入 tier；
+    输出 `dist/durn-base.sources.json` 逐源贡献统计。
+  - `scripts/build-dict.sh`：默认 `DURN_LEXICON_TIER=2`；`=0` 回退纯 Durn 自有词库
+    （合规 / 体积兜底），`=3` 并入 tencent / 41448 / terra 超大词库；
+    支持 `DURN_LEXICON_MANIFEST` 自定义清单与 `DURN_EXTRA_LEXICON` 单文件导入。
+  - `ImportFormat.rime`：偏好设置 → 数据管理 → 导入词库现可直接导入上游
+    `dict.yaml`（去声调、跳过 YAML 头与注音符号反查行），走版本化部署与回滚。
+  - `build-app.sh` 随包分发 `LEXICON-SOURCES.md` / `GPL-3.0.txt` /
+    `durn-base.sources.json`，满足 GPL-3.0 的署名与许可证随附义务。
+- **大词库索引重构（`Sources/DurnEngineC/durn_engine.cpp`）**：
+  - 简拼索引从 `unordered_map` + 每键全表遍历，改为按 key 排序的
+    `vector<pair<string_view,uint32_t>>` + `lower_bound` 前缀区间（O(logN+K)）；
+    只存 `string_view`，不复制 93 万个字符串。
+  - DDB 契约保证按 reading 有序，启动跳过全量 `stable_sort`；注入个人词条后
+    只对用户区排序并 `inplace_merge`。模糊音索引只覆盖 tier<=1 高频词条。
+  - 新增 1~3 字母「全库高频 top-24」短前缀索引：纯字典序扫描会让 `ni` 的预算
+    全耗在 `nia*` 组里、漏掉 `nihao→你好`；精确组限流 8 条，避免几十个生僻
+    同音字（兒/擬/膩/暱…）挤掉常用词。
+  - 评分：`log10(freq)*0.024 + clamp(0.10)` 在 1k~10M 的新词频区间会让所有候选
+    撞到上限，改为 `*0.0085 + clamp(0.06)` 并按 tier 加成；tier0 的自定义缩写 /
+    Prompt 快捷码 / 个人词条在缩写策略上优先于英文原词与词库简拼。
+- **默认产物**：957,867 条 / 52.76 MB，Rust 编译 5.4s；
+  `tier0=574, tier1=594303, tier2=362990`。逐源贡献见 `dist/durn-base.sources.json`。
+  原始上游文本 51 MB 不进 git，只提交清单与转换脚本。
+- **性能证据（2026-11-26，同机 C ABI `durn_engine_bench`，见 `PERFORMANCE_REPORT.md` 第四轮）**：
+  `mmap` 载入 806ms / RSS 169MB；`nihao` P50 `8.67µs`、`shurufa` `4.44µs`、
+  `ni` `19.14µs`、`a` `69.33µs`、`zongguo` `4.98µs`。
+  重构前 `a` P50 `902µs`、`ni` `782µs`（前缀全表扫描），分别改善 13× / 40×。
+- **候选质量回归**：`nihao→你好`、`code→代码审查 Prompt`（第 1 位）、
+  `aif→人工智能转型`、`rgzn→人工智能`、`ni→你好`（第 9 位，不再被生僻同音字挤出）、
+  `zongguo→中国` 模糊音、个人词条 `qdc→启椟测试` 注入后回到首位。
+  精简词库下的「拼音原样上屏位」改用 `dist/durn-minimal.ddb` 单独回归，
+  避免该能力随默认大词库合并失去测试覆盖。
+- **全量回归**：`scripts/test-all.sh` → 单测 `91 passed / 0 failed`（新增 2 个
+  Rime 导入用例）、集成 `4/0`、仿真重放 `8/8`、候选窗 `windowMapped=true`。
+- **合规提示**：GPL-3.0 词库数据进入默认包会触发 copyleft 义务，当前交付包是
+  **未做许可证结论的开发/评估产物**，pkg 亦为 ad-hoc 未签名包，不应直接对外分发。
+  正式分发前需法务评估，或改用 `DURN_LEXICON_TIER=0` / 仅用户自行导入。
+- **状态**：IMPLEMENTED（工程与回归完成；许可证结论与用户实机视觉验收待办）。
+
+## K-024 版本 / 更新 / Apple 签名公证链路（参考 DAGit）
+
+- **需求**：参考 DAGit 的版本号、更新与公证方法；环境变量文件与数据流程由工程提供，
+  参数由维护者填写；关于页增加版本号、社区 `https://haxitag.com/community/durn`、
+  帮助支持与反馈。
+- **实现**（详见 `reports/RELEASE.md`）：
+  - 版本真源 `scripts/VERSION` → `sync-version.sh` 同步 `packaging/Info.plist` 模板与
+    `Sources/DurnProtocol/DurnReleaseConfig.swift`；`build-app.sh` 注入动态
+    `CFBundleVersion` / commit / 渠道 / 各 URL；`DurnBuildInfo.current` 运行时读取。
+  - `scripts/release/`：`.env`（gitignore + chmod 600）、`env.example`、`common.sh`、
+    `check-config.sh`、`sign.sh`、`notarize.sh`、`release.sh`、`make-appcast.sh`、`publish.sh`。
+  - 更新：`appcast.json` → `DurnUpdateChecker` 纯 HTTPS GET + 语义化版本比较，
+    不上传本机数据、不自动下载/安装；`DurnSettings.checkUpdatesOnLaunch` 默认 `false`。
+  - 关于页：版本标签、社区 / 帮助 / 反馈三个入口（留空回退社区）、复制诊断信息、
+    检查更新；CLI 新增 `--print-version` 与 `--check-update`。
+- **事故与修复（务必保留）**：首次探测 `notarize.sh --app` 时维护者已填好 Apple ID 组凭据，
+  而 app 仍是 ad-hoc 签名；脚本只校验「凭据齐备」就真的向 Apple 提交了一次，
+  返回 `status: Invalid`，`notarytool submit --wait` 却退出 0，导致脚本继续 staple 并以
+  Error 65 失败。修复三层：① 提交前检查 app 必须 `Developer ID Application` 签名、
+  pkg 必须 `Developer ID Installer` 签名；② 解析提交日志，必须出现 `status: Accepted`
+  才 staple；③ 增加 `--preflight`（只检查、不提交）。**任何会触发 Apple 服务的脚本，
+  都必须提供不联网的 preflight，并且不能把 notarytool 的退出码等同于公证通过。**
+- **签名顺序约束**：app 公证 staple 之后，`build-pkg.sh` / `package.sh` 必须用
+  `DURN_REUSE_APP=1` 复用同一个 app；重建会用 ad-hoc 二进制覆盖签名与 ticket。
+- **回归证据（2026-11-26）**：`release.sh` ad-hoc 全链路 exit 0；单测 `98 passed / 0 failed`
+  （新增 `VersionUpdate` 7 例）、集成 `4/0`、重放 `8/8`、候选窗 `windowMapped=true`、
+  `--print-version` 注入值正确、`appcast.json` 回读校验通过。
+- **待办**：维护者填 `DURN_SIGN_IDENTITY` / `DURN_PKG_SIGN_IDENTITY` /
+  `DURN_UPDATE_FEED_URL` / `DURN_DOWNLOAD_BASE_URL` 后运行 `release.sh --notarize`；
+  真实签名、公证与线上更新源回包本次未验证（本机无 Developer ID 证书）。
+- **状态**：IMPLEMENTED（ad-hoc 链路与客户端逻辑已验证；正式签名公证待参数）。

@@ -28,6 +28,21 @@ public struct KeyInput: Codable, Equatable {
     public var isDigit: Bool {
         key.count == 1 && key.rangeOfCharacter(from: .decimalDigits) != nil
     }
+
+    /// 组合串中按下标点的判定：ASCII 可见标点 / 符号（URL、文件名、后缀必需）
+    /// 加上常见全角中文标点。字母、数字、空格与特殊键都不属于标点。
+    /// 注意 - / = 在事件层默认映射成翻页键，控制器会在组合串非空时优先按标点处理。
+    public var isPunctuation: Bool {
+        guard key.count == 1, let scalar = key.unicodeScalars.first else { return false }
+        let value = scalar.value
+        let asciiRanges: [ClosedRange<UInt32>] = [
+            0x21...0x2F, 0x3A...0x40, 0x5B...0x60, 0x7B...0x7E
+        ]
+        if asciiRanges.contains(where: { $0.contains(value) }) { return true }
+        if 0x3000...0x303F ~= value { return true }
+        if 0xFF01...0xFF65 ~= value { return true }
+        return false
+    }
 }
 
 /// 仿真日志重放的单条事件。

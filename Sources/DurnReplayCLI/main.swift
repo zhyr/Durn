@@ -177,6 +177,16 @@ if let benchRaw = argumentValue("--bench") {
     measure("pinyin_engine_query_cold_path", iterations) {
         _ = engine.candidates(for: request, limit: 9)
     }
+    // Durn 自有 C++17 引擎与兜底 PinyinEngine 同机对照，纳入长期基准报告。
+    let nativeEngine = DurnNativeEngine()
+    if nativeEngine.isAvailable {
+        let nativeRequest = MatchRequest(sessionID: "bench", input: "nihao", mode: .chinese)
+        measure("durn_native_engine_query_nihao", iterations) {
+            _ = nativeEngine.candidates(for: nativeRequest, limit: 9)
+        }
+    } else {
+        print("durn_native_engine_bench skipped: \(nativeEngine.statusMessage)")
+    }
     let managerRequest = MatchRequest(sessionID: "bench", input: "ceshi")
     measure("candidate_manager_sqlite_lookup", iterations) {
         _ = runtime.query(managerRequest, limit: 9)
@@ -195,17 +205,16 @@ if let benchRaw = argumentValue("--bench") {
         _ = session.handle(KeyInput(key: "space"))
     }
 
+    if let rime = rimeBenchmark(iterations: iterations) {
+        scenarios.append(contentsOf: rime)
+    } else {
+        print("rime_engine_bench skipped: librime unavailable")
+    }
+
     let report = BenchReport(scenarios: scenarios, generatedAt: DurnClock.now())
     print("== durn-replay bench ==")
     for scenario in scenarios {
         print("\(scenario.name) n=\(scenario.iterations) p50=\(String(format: "%.3f", scenario.p50Ms))ms p95=\(String(format: "%.3f", scenario.p95Ms))ms p99=\(String(format: "%.3f", scenario.p99Ms))ms max=\(String(format: "%.3f", scenario.maxMs))ms")
-    }
-    if let rime = rimeBenchmark(iterations: iterations) {
-        for scenario in rime {
-            print("\(scenario.name) n=\(scenario.iterations) p50=\(String(format: "%.3f", scenario.p50Ms))ms p95=\(String(format: "%.3f", scenario.p95Ms))ms p99=\(String(format: "%.3f", scenario.p99Ms))ms max=\(String(format: "%.3f", scenario.maxMs))ms")
-        }
-    } else {
-        print("rime_engine_bench skipped: librime unavailable")
     }
     writeJSON(report, to: argumentValue("--json"))
     runtime.close()

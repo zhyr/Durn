@@ -1,0 +1,536 @@
+import Foundation
+
+// MARK: - 外观模式
+
+/// 外观三态：跟随系统 / 强制浅色 / 强制深色。
+/// 输入法进程是独立的 LSUIElement 进程，设置 NSApp.appearance 只影响本进程窗口，
+/// 不会改变宿主 App 或系统外观；因此三态可以安全地在设置窗口与候选面板中共存。
+public enum DurnAppearanceMode: String, Codable, CaseIterable, Equatable {
+    case system
+    case light
+    case dark
+
+    public var displayName: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    public var explanatoryText: String {
+        switch self {
+        case .system: return "随 macOS 外观自动切换，主题变化时候选窗口与偏好设置即时刷新"
+        case .light: return "始终使用浅色配色，不受系统外观影响"
+        case .dark: return "始终使用深色配色，不受系统外观影响"
+        }
+    }
+}
+
+// MARK: - 设置枚举
+
+/// 空格键上屏策略。默认沿用传统输入法习惯：上屏当前选中候选。
+public enum DurnSpacePolicy: String, Codable, CaseIterable, Equatable {
+    case selectedCandidate
+    case firstCandidate
+    case rawComposition
+
+    public var displayName: String {
+        switch self {
+        case .selectedCandidate: return "上屏当前选中候选"
+        case .firstCandidate: return "总是上屏第一个候选"
+        case .rawComposition: return "上屏原始输入串"
+        }
+    }
+}
+
+public enum DurnReturnPolicy: String, Codable, CaseIterable, Equatable {
+    case rawComposition
+    case firstCandidate
+    case cancel
+
+    public var displayName: String {
+        switch self {
+        case .rawComposition: return "上屏原始输入串"
+        case .firstCandidate: return "上屏第一个候选"
+        case .cancel: return "取消当前组合"
+        }
+    }
+}
+
+public enum DurnDigitPolicy: String, Codable, CaseIterable, Equatable {
+    case commit
+    case selectOnly
+
+    public var displayName: String {
+        switch self {
+        case .commit: return "数字键直接上屏"
+        case .selectOnly: return "数字键仅移动选中"
+        }
+    }
+}
+
+/// 选中候选后英文扩展的展示方式。
+public enum DurnGlossStyle: String, Codable, CaseIterable, Equatable {
+    case parentheses
+    case plain
+    case detailOnly
+
+    public var displayName: String {
+        switch self {
+        case .parentheses: return "括在括号内 (English)"
+        case .plain: return "直接显示英文"
+        case .detailOnly: return "只在右侧详情显示"
+        }
+    }
+}
+
+public enum DurnModeSwitchShortcut: String, Codable, CaseIterable, Equatable {
+    case optionSpace
+    case shift
+    case capsLock
+    case controlSpace
+
+    public var displayName: String {
+        switch self {
+        case .optionSpace: return "Option + Space（推荐）"
+        case .shift: return "单击 Shift"
+        case .capsLock: return "Caps Lock"
+        case .controlSpace: return "Control + Space（与系统冲突，慎用）"
+        }
+    }
+}
+
+public enum DurnDefaultMode: String, Codable, CaseIterable, Equatable {
+    case chinese
+    case english
+
+    public var displayName: String {
+        self == .chinese ? "中文" : "英文"
+    }
+}
+
+/// 输出字符脚本：选中后是硬约束，候选列表与「上屏文本」都只输出该模式的编码。
+/// 简体 / 繁体由系统 ICU 简繁转换实现；英文模式只保留 ASCII 候选。
+public enum DurnOutputScript: String, Codable, CaseIterable, Equatable {
+    case simplified
+    case traditional
+    case english
+
+    public var displayName: String {
+        switch self {
+        case .simplified: return "简体中文"
+        case .traditional: return "繁体中文"
+        case .english: return "英文"
+        }
+    }
+
+    public var explanatoryText: String {
+        switch self {
+        case .simplified: return "所有候选统一转为简体字，繁体词条不会以繁体字形上屏"
+        case .traditional: return "所有候选统一转为繁体字，简体词条不会以简体字形上屏"
+        case .english: return "只输出 ASCII 英文字母、数字与符号，汉字候选不进入列表（网址、文件名场景）"
+        }
+    }
+
+    public var languageTag: String {
+        switch self {
+        case .simplified: return "zh-CN"
+        case .traditional: return "zh-TW"
+        case .english: return "en"
+        }
+    }
+}
+
+/// 组合串尚未上屏时按下标点的处理策略。
+/// 网址 / 文件名 + 后缀要求「www」+「.」→「www.」，因此默认是 rawPreferred。
+public enum DurnPunctuationPolicy: String, Codable, CaseIterable, Equatable {
+    case rawPreferred
+    case selectedCandidate
+    case fullWidth
+
+    public var displayName: String {
+        switch self {
+        case .rawPreferred: return "未选词时原样上屏 + 半角标点（推荐）"
+        case .selectedCandidate: return "总是上屏选中候选 + 半角标点"
+        case .fullWidth: return "总是上屏选中候选 + 中文全角标点"
+        }
+    }
+
+    public var explanatoryText: String {
+        switch self {
+        case .rawPreferred: return "未用上下键 / 数字键 / 鼠标显式选词时，组合串原样与半角标点一起上屏，保证 www.baidu.com、report.md 正确；显式选词后则上屏该候选"
+        case .selectedCandidate: return "传统中文输入法习惯：先上屏当前选中候选，再插入半角标点"
+        case .fullWidth: return "先上屏当前选中候选，再把 , . ? ! : ; 等映射为中文全角标点"
+        }
+    }
+}
+
+/// 候选面板焦点：左侧主候选列表 / 右侧相关性扩展列表。
+public enum CandidateFocus: String, Codable, Equatable {
+    case list
+    case detail
+}
+
+/// 中文输入引擎选择。默认使用 Durn 自有的 C++17 内核，
+/// 不再依赖系统里安装的 librime / Squirrel 才能输入中文。
+public enum DurnChineseEngine: String, Codable, CaseIterable, Equatable {
+    case native
+    case rime
+    case fallback
+
+    public var displayName: String {
+        switch self {
+        case .native: return "Durn 原生引擎（C++17，推荐）"
+        case .rime: return "Rime 兼容引擎（需本机 librime）"
+        case .fallback: return "内置极简全拼兜底"
+        }
+    }
+
+    public var explanatoryText: String {
+        switch self {
+        case .native: return "自有词库 + 音节切分 + 全拼/简拼/自定义缩写 + 短语组合，词库由 Rust 预编译并 mmap 加载，零外部依赖"
+        case .rime: return "调用本机 Squirrel 的 librime 与 rime_ice 方案，仅作兼容对照；未安装时自动回退"
+        case .fallback: return "仅用于诊断的极小词表，覆盖度有限"
+        }
+    }
+}
+
+/// Provider / 扩展功能标识集中定义，避免 UI 与会话层各写一套字符串。
+public enum DurnFeatureID {
+    public static let providers: [(id: String, name: String, note: String)] = [
+        ("durn.native", "Durn 原生中文引擎", "C++17 内核 + 预编译词库，默认启用，不依赖任何第三方引擎"),
+        ("rime", "Rime 兼容引擎", "仅在「中文输入引擎」选择 Rime 时生效；需本机 librime"),
+        ("pinyin.fallback", "内置全拼兜底", "诊断用极小词表，不是主引擎"),
+        ("english.offline", "离线英文补全", "本地词表，无网络请求"),
+        ("dictionary.personal", "个人词库", "user_dictionary 精确读音 / 缩写"),
+        ("phrase.personal", "常用短语与句子", "trigger_code 快捷码召回"),
+        ("prompt.library", "Prompt 与意图召回", "触发词 / 关键词 / 模糊匹配"),
+    ]
+
+    /// PRD 3.2：后续阶段能力。开关默认关闭，UI 明确标注「规划中」，不伪装成已实现。
+    public static let roadmap: [(id: String, name: String, phase: String)] = [
+        ("semanticRecall", "本地向量语义召回", "Phase 2"),
+        ("translation", "边写边译", "Phase 2"),
+        ("vocabularyLearning", "学单词模式（增强释义）", "Phase 2"),
+        ("voiceInput", "语音输入", "Phase 3"),
+        ("aiRecorder", "Fn+A AI 录音笔", "Phase 3"),
+        ("clipboard", "剪贴板同步与召回", "Phase 3"),
+        ("aiAssistant", "AI 助手与文本改写", "Phase 3"),
+        ("promptExecution", "Prompt 执行 / Agent 调用", "Phase 3"),
+        ("sync", "自定义同步服务", "Phase 4"),
+        ("airTransfer", "隔空传送", "Phase 4"),
+        ("pluginEcosystem", "第三方插件与 Agent Connector", "Phase 5"),
+    ]
+
+    public static let syncProviders = ["none", "icloud", "webdav", "https", "s3", "lan"]
+}
+
+// MARK: - 设置模型
+
+/// Durn V1.0 全部用户偏好。纯值类型，可 JSON 序列化、可单测、可跨进程共享。
+public struct DurnSettings: Codable, Equatable {
+    public var schemaVersion: Int
+
+    // 外观
+    public var appearanceMode: DurnAppearanceMode
+
+    // 常规 / 候选窗口
+    public var chineseEngine: DurnChineseEngine
+    public var pageSize: Int
+    public var maxCandidates: Int
+    public var pagingEnabled: Bool
+    public var candidateFontSize: Double
+    public var panelWidth: Double
+    public var modeSwitchShortcut: DurnModeSwitchShortcut
+    public var defaultMode: DurnDefaultMode
+
+    // 输出脚本与标点
+    public var outputScript: DurnOutputScript
+    public var punctuationPolicy: DurnPunctuationPolicy
+
+    // 候选内容与扩展
+    public var showTypeBadge: Bool
+    public var showEnglishGloss: Bool
+    public var glossStyle: DurnGlossStyle
+    public var showEnglishInDetail: Bool
+    public var learningMode: Bool
+    public var horizontalDetail: Bool
+    public var autoExpandOnExact: Bool
+
+    // AI 优化第三列（候选列表 / 相关详情之外的第三列）
+    /// 默认不显示：当前版本未接入任何远程或本地模型，第三列只承载本地配置骨架，
+    /// 不伪造 AI 输出，也不发起网络请求。用户可在菜单或偏好设置里显式开启。
+    public var showAIOptimizationColumn: Bool
+    public var showAIAssistant: Bool
+    public var aiAssistantPrompt: String
+    public var translatePrompt: String
+
+    // 上屏策略
+    public var spacePolicy: DurnSpacePolicy
+    public var returnPolicy: DurnReturnPolicy
+    public var digitPolicy: DurnDigitPolicy
+    public var autoCommitExactShortcut: Bool
+
+    // 数据源与召回
+    public var enabledProviders: [String: Bool]
+    public var fuzzyMatchEnabled: Bool
+    public var semanticRecallEnabled: Bool
+
+    // 输入习惯学习（Local-first）
+    /// 按汉语拼音错误习惯修正拼写（celue → celve → 策略）；只在弱结果时触发。
+    public var pinyinCorrectionEnabled: Bool
+    /// 连续单字上屏自动粘接成新词，并按本机习惯模型展示 / 重新组词。
+    public var continuousBondingEnabled: Bool
+
+    // 后续阶段能力（设置骨架，默认关闭）
+    public var roadmapFeatures: [String: Bool]
+    public var syncProvider: String
+    public var syncEndpoint: String
+    public var modelProvider: String
+    public var modelName: String
+
+    // 用户自定义中英对照表（JSON 文件路径，留空则只用内置词表）
+    public var customGlossaryPath: String
+
+    /// 打开偏好设置时自动检查更新。默认关闭：Local-first 原则下，
+    /// Durn 不会在用户没有明确同意前发起任何网络请求。
+    public var checkUpdatesOnLaunch: Bool
+
+    public init(
+        schemaVersion: Int = 1,
+        appearanceMode: DurnAppearanceMode = .system,
+        chineseEngine: DurnChineseEngine = .native,
+        pageSize: Int = 5,
+        maxCandidates: Int = 30,
+        pagingEnabled: Bool = true,
+        candidateFontSize: Double = 15,
+        panelWidth: Double = 260,
+        modeSwitchShortcut: DurnModeSwitchShortcut = .optionSpace,
+        defaultMode: DurnDefaultMode = .chinese,
+        outputScript: DurnOutputScript = .simplified,
+        punctuationPolicy: DurnPunctuationPolicy = .rawPreferred,
+        showTypeBadge: Bool = true,
+        showEnglishGloss: Bool = true,
+        glossStyle: DurnGlossStyle = .parentheses,
+        showEnglishInDetail: Bool = true,
+        learningMode: Bool = false,
+        horizontalDetail: Bool = true,
+        autoExpandOnExact: Bool = false,
+        showAIOptimizationColumn: Bool = false,
+        showAIAssistant: Bool = false,
+        aiAssistantPrompt: String = "请改写并优化下面这段文字，保持原意：{text}",
+        translatePrompt: String = "把下面这段中文翻译为英文，保持语气：{text}",
+        spacePolicy: DurnSpacePolicy = .selectedCandidate,
+        returnPolicy: DurnReturnPolicy = .rawComposition,
+        digitPolicy: DurnDigitPolicy = .commit,
+        autoCommitExactShortcut: Bool = false,
+        enabledProviders: [String: Bool] = [:],
+        fuzzyMatchEnabled: Bool = true,
+        semanticRecallEnabled: Bool = false,
+        pinyinCorrectionEnabled: Bool = true,
+        continuousBondingEnabled: Bool = true,
+        roadmapFeatures: [String: Bool] = [:],
+        syncProvider: String = "none",
+        syncEndpoint: String = "",
+        modelProvider: String = "none",
+        modelName: String = "",
+        customGlossaryPath: String = "",
+        checkUpdatesOnLaunch: Bool = false
+    ) {
+        self.schemaVersion = schemaVersion
+        self.appearanceMode = appearanceMode
+        self.chineseEngine = chineseEngine
+        self.pageSize = pageSize
+        self.maxCandidates = maxCandidates
+        self.pagingEnabled = pagingEnabled
+        self.candidateFontSize = candidateFontSize
+        self.panelWidth = panelWidth
+        self.modeSwitchShortcut = modeSwitchShortcut
+        self.defaultMode = defaultMode
+        self.outputScript = outputScript
+        self.punctuationPolicy = punctuationPolicy
+        self.showTypeBadge = showTypeBadge
+        self.showEnglishGloss = showEnglishGloss
+        self.glossStyle = glossStyle
+        self.showEnglishInDetail = showEnglishInDetail
+        self.learningMode = learningMode
+        self.horizontalDetail = horizontalDetail
+        self.autoExpandOnExact = autoExpandOnExact
+        self.showAIOptimizationColumn = showAIOptimizationColumn
+        self.showAIAssistant = showAIAssistant
+        self.aiAssistantPrompt = aiAssistantPrompt
+        self.translatePrompt = translatePrompt
+        self.spacePolicy = spacePolicy
+        self.returnPolicy = returnPolicy
+        self.digitPolicy = digitPolicy
+        self.autoCommitExactShortcut = autoCommitExactShortcut
+        var providers: [String: Bool] = [:]
+        for entry in DurnFeatureID.providers { providers[entry.id] = true }
+        providers.merge(enabledProviders) { _, new in new }
+        self.enabledProviders = providers
+        self.fuzzyMatchEnabled = fuzzyMatchEnabled
+        self.semanticRecallEnabled = semanticRecallEnabled
+        self.pinyinCorrectionEnabled = pinyinCorrectionEnabled
+        self.continuousBondingEnabled = continuousBondingEnabled
+        var roadmap: [String: Bool] = [:]
+        for entry in DurnFeatureID.roadmap { roadmap[entry.id] = false }
+        roadmap.merge(roadmapFeatures) { _, new in new }
+        self.roadmapFeatures = roadmap
+        self.syncProvider = syncProvider
+        self.syncEndpoint = syncEndpoint
+        self.modelProvider = modelProvider
+        self.modelName = modelName
+        self.customGlossaryPath = customGlossaryPath
+        self.checkUpdatesOnLaunch = checkUpdatesOnLaunch
+    }
+
+    public static let `default` = DurnSettings()
+
+    // MARK: - 向前兼容解码
+
+    /// 旧版本 settings.v1 JSON 没有后续新增的键（例如 appearanceMode）。
+    /// Swift 合成解码器对非 Optional 属性缺键会直接抛错，导致 load() 回退到默认值、
+    /// 用户已有偏好被静默清空。这里逐键 decodeIfPresent，保证任何历史快照都能升级。
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, appearanceMode, chineseEngine, pageSize, maxCandidates, pagingEnabled
+        case candidateFontSize, panelWidth, modeSwitchShortcut, defaultMode
+        case outputScript, punctuationPolicy
+        case showTypeBadge, showEnglishGloss, glossStyle, showEnglishInDetail
+        case learningMode, horizontalDetail, autoExpandOnExact
+        case showAIOptimizationColumn, showAIAssistant, aiAssistantPrompt, translatePrompt
+        case spacePolicy, returnPolicy, digitPolicy, autoCommitExactShortcut
+        case enabledProviders, fuzzyMatchEnabled, semanticRecallEnabled, roadmapFeatures
+        case pinyinCorrectionEnabled, continuousBondingEnabled
+        case syncProvider, syncEndpoint, modelProvider, modelName, customGlossaryPath
+        case checkUpdatesOnLaunch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func field<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T {
+            (try container.decodeIfPresent(T.self, forKey: key)) ?? fallback
+        }
+        /// 枚举字段额外容错：历史 plist 里的非法 rawValue 不应让用户整套偏好回退默认。
+        func enumField<E: RawRepresentable>(_ key: CodingKeys, _ fallback: E) throws -> E where E.RawValue == String {
+            guard let raw = try container.decodeIfPresent(String.self, forKey: key) else { return fallback }
+            return E(rawValue: raw) ?? fallback
+        }
+        let baseline = DurnSettings.default
+        self.init(
+            schemaVersion: try field(.schemaVersion, baseline.schemaVersion),
+            appearanceMode: try enumField(.appearanceMode, baseline.appearanceMode),
+            chineseEngine: try enumField(.chineseEngine, baseline.chineseEngine),
+            pageSize: try field(.pageSize, baseline.pageSize),
+            maxCandidates: try field(.maxCandidates, baseline.maxCandidates),
+            pagingEnabled: try field(.pagingEnabled, baseline.pagingEnabled),
+            candidateFontSize: try field(.candidateFontSize, baseline.candidateFontSize),
+            panelWidth: try field(.panelWidth, baseline.panelWidth),
+            modeSwitchShortcut: try enumField(.modeSwitchShortcut, baseline.modeSwitchShortcut),
+            defaultMode: try enumField(.defaultMode, baseline.defaultMode),
+            outputScript: try enumField(.outputScript, baseline.outputScript),
+            punctuationPolicy: try enumField(.punctuationPolicy, baseline.punctuationPolicy),
+            showTypeBadge: try field(.showTypeBadge, baseline.showTypeBadge),
+            showEnglishGloss: try field(.showEnglishGloss, baseline.showEnglishGloss),
+            glossStyle: try enumField(.glossStyle, baseline.glossStyle),
+            showEnglishInDetail: try field(.showEnglishInDetail, baseline.showEnglishInDetail),
+            learningMode: try field(.learningMode, baseline.learningMode),
+            horizontalDetail: try field(.horizontalDetail, baseline.horizontalDetail),
+            autoExpandOnExact: try field(.autoExpandOnExact, baseline.autoExpandOnExact),
+            showAIOptimizationColumn: try field(.showAIOptimizationColumn, baseline.showAIOptimizationColumn),
+            showAIAssistant: try field(.showAIAssistant, baseline.showAIAssistant),
+            aiAssistantPrompt: try field(.aiAssistantPrompt, baseline.aiAssistantPrompt),
+            translatePrompt: try field(.translatePrompt, baseline.translatePrompt),
+            spacePolicy: try enumField(.spacePolicy, baseline.spacePolicy),
+            returnPolicy: try enumField(.returnPolicy, baseline.returnPolicy),
+            digitPolicy: try enumField(.digitPolicy, baseline.digitPolicy),
+            autoCommitExactShortcut: try field(.autoCommitExactShortcut, baseline.autoCommitExactShortcut),
+            enabledProviders: try field(.enabledProviders, baseline.enabledProviders),
+            fuzzyMatchEnabled: try field(.fuzzyMatchEnabled, baseline.fuzzyMatchEnabled),
+            semanticRecallEnabled: try field(.semanticRecallEnabled, baseline.semanticRecallEnabled),
+            pinyinCorrectionEnabled: try field(.pinyinCorrectionEnabled, baseline.pinyinCorrectionEnabled),
+            continuousBondingEnabled: try field(.continuousBondingEnabled, baseline.continuousBondingEnabled),
+            roadmapFeatures: try field(.roadmapFeatures, baseline.roadmapFeatures),
+            syncProvider: try field(.syncProvider, baseline.syncProvider),
+            syncEndpoint: try field(.syncEndpoint, baseline.syncEndpoint),
+            modelProvider: try field(.modelProvider, baseline.modelProvider),
+            modelName: try field(.modelName, baseline.modelName),
+            customGlossaryPath: try field(.customGlossaryPath, baseline.customGlossaryPath),
+            checkUpdatesOnLaunch: try field(.checkUpdatesOnLaunch, baseline.checkUpdatesOnLaunch)
+        )
+    }
+
+    /// 所有数值在持久化前统一钳制，避免异常值把候选窗口撑坏。
+    public func normalized() -> DurnSettings {
+        var value = self
+        value.pageSize = min(max(value.pageSize, 1), 10)
+        value.maxCandidates = min(max(value.maxCandidates, value.pageSize), 100)
+        value.candidateFontSize = min(max(value.candidateFontSize, 11), 24)
+        value.panelWidth = min(max(value.panelWidth, 180), 520)
+        // Prompt 是用户可编辑的自由文本，过长会撑坏第三列布局；只截长度不做语义改写。
+        value.aiAssistantPrompt = String(value.aiAssistantPrompt.prefix(2000))
+        value.translatePrompt = String(value.translatePrompt.prefix(2000))
+        if !DurnFeatureID.syncProviders.contains(value.syncProvider) { value.syncProvider = "none" }
+        return value
+    }
+
+    public func isProviderEnabled(_ id: String) -> Bool {
+        enabledProviders[id] ?? true
+    }
+
+    public var enabledProviderIDs: Set<String> {
+        Set(enabledProviders.filter { $0.value }.map { $0.key })
+    }
+
+    public func isRoadmapEnabled(_ id: String) -> Bool {
+        roadmapFeatures[id] ?? false
+    }
+}
+
+// MARK: - 存储
+
+/// Local-first：设置写入 ~/Library/Preferences/com.durn.inputmethod.durn.plist。
+/// 使用 UserDefaults suite 而非自建文件，符合 macOS 输入法偏好惯例，且可用 defaults 命令诊断。
+public final class DurnSettingsStore {
+    public static let suiteName = "com.durn.inputmethod.durn"
+    public static let storageKey = "settings.v1"
+    public static let didChangeNotification = Notification.Name("com.durn.settings.didChange")
+
+    private let defaults: UserDefaults
+
+    public init(suiteName: String = DurnSettingsStore.suiteName) {
+        self.defaults = UserDefaults(suiteName: suiteName) ?? .standard
+    }
+
+    public func load() -> DurnSettings {
+        guard let data = defaults.data(forKey: DurnSettingsStore.storageKey),
+              let decoded = try? JSONDecoder().decode(DurnSettings.self, from: data) else {
+            return .default
+        }
+        return decoded.normalized()
+    }
+
+    public func save(_ settings: DurnSettings) {
+        let normalized = settings.normalized()
+        guard let data = try? JSONEncoder().encode(normalized) else { return }
+        defaults.set(data, forKey: DurnSettingsStore.storageKey)
+        defaults.synchronize()
+        NotificationCenter.default.post(name: DurnSettingsStore.didChangeNotification, object: nil)
+    }
+
+    public func reset() {
+        defaults.removeObject(forKey: DurnSettingsStore.storageKey)
+        defaults.synchronize()
+        NotificationCenter.default.post(name: DurnSettingsStore.didChangeNotification, object: nil)
+    }
+
+    /// 用户自定义中英对照表路径：未配置时落在 Application Support/Durn/glossary.json。
+    public func customGlossaryURL(_ settings: DurnSettings) -> URL {
+        if !settings.customGlossaryPath.isEmpty {
+            return URL(fileURLWithPath: (settings.customGlossaryPath as NSString).expandingTildeInPath)
+        }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory())
+        return base.appendingPathComponent("Durn/glossary.json", isDirectory: false)
+    }
+}

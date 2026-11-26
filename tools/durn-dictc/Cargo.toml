@@ -1,0 +1,13 @@
+[package]
+name = "durn-dictc"
+version = "0.1.0"
+edition = "2021"
+description = "Durn local-first dictionary compiler (TSV / Rime dict.yaml -> DDB v1)"
+
+# 刻意不引入任何第三方 crate：词库编译是构建期工具，必须可离线、可审计、无供应链依赖。
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

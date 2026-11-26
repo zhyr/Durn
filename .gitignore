@@ -8,3 +8,10 @@ dist/
 DerivedData/
 reports/*.local.json
 tests/.tmp/
+# 上游开源词库原始文件由 scripts/fetch-lexicons.sh 落盘，不进 git
+vendor/lexicons/
+# 发布配置含 Apple 凭据与 App 专用密码，只允许本地存在；模板 env.example 可提交
+scripts/release/.env
+*.p8
+*.p12
+*.keychain-db

@@ -38,3 +38,125 @@
 ## 4. 结论
 
 性能未回归到不可接受区间；Rime 接入带来的整句延迟仍满足 Phase 0 的 50ms 目标。后续优化优先级：Rime 每键查询合并（当前每键一次 process_key + get_context）、面板行视图复用。
+
+---
+
+# 第三轮 — 自研 C++17 输入引擎（2026-11-26）
+
+> 以上第 1–4 节是 2026-11-24 的历史基线，当时中文主引擎仍是 librime。
+> 本节为 K-022 自研内核落地后的复测；`dist/bench-report.json` 已由本轮覆盖。
+
+- 命令：`./scripts/bench.sh 200`、`/tmp/durn-engine-check/bench`、
+  `/tmp/durn-engine-check/probe <ddb>`、`./scripts/test-all.sh`
+- 环境：同机 macOS、Intel x86_64、librime 1.8.5（方案 `rime_ice`）
+- 词库：默认 `dist/durn-base.ddb` 574 条（23,823 字节）；
+  大词库 `/tmp/durn-with-rime.ddb` 55,099 条（仅验证导入能力，不随包分发）
+
+## 1. 正式基准（`durn-replay --bench 200`）
+
+| 场景 | n | P50 | P95 | P99 | 备注 |
+|---|---:|---:|---:|---:|---|
+| `durn_native_engine_query_nihao` | 200 | 21.41µs | 23.34µs | 115.61µs | 经 Swift 封装 + Candidate 构造 |
+| `pinyin_engine_query_cold_path` | 200 | 28.79µs | 29.30µs | 42.49µs | 60 条词表兜底 |
+| `candidate_manager_sqlite_lookup` | 200 | 573.30µs | 756.48µs | 1,088.43µs | 真实 SQLite 链路 |
+| `fts5_search` | 200 | 103.38µs | 108.66µs | 171.92µs | |
+| `session_full_pinyin_11_chars_commit` | 40 | 5,208.43µs | 7,022.92µs | 8,765.44µs | 兜底引擎会话 |
+| `rime_engine_query_ceshi` | 200 | 45.22µs | 59.80µs | 148.57µs | Max 23.40ms 冷启动 |
+| `rime_session_full_pinyin_11_chars_commit` | 40 | 16,338.34µs | 19,666.80µs | 21,007.11µs | 每键 process_key |
+
+本轮起 `rimeBenchmark` 的场景也写进 JSON 报告（此前只在终端打印）。
+
+## 2. C ABI 内核直测（`durn_engine_bench`）
+
+| 词库 | 输入 | avg | P50 | P95 | mmap 载入 |
+|---|---|---:|---:|---:|---:|
+| 默认 574 条 | `nihao` ×3000 | 5.11µs | 3.26µs | 5.69µs | 2.05ms |
+| 默认 574 条 | `rengongzhinengzhuanxing` ×1000 | 11.06µs | 7.64µs | 13.39µs | — |
+| 用户自有 55,099 条 | `nihao` ×3000 | 262.96µs | 122.23µs | 850.03µs | 193ms |
+| 用户自有 55,099 条 | 长串 ×1000 | 255.20µs | 119.84µs | 791.33µs | — |
+
+同机 librime `nihao` 单次查询：`avg=199.87µs / P50=97.01µs / P95=394.82µs`
+（Swift 侧 `DispatchTime` 计时，输入与原生内核一致）。
+
+## 3. 判读
+
+- 同一口径（单次查询）下，默认词库的 C++ 内核 P50 3.26µs，比 librime 的 97.01µs
+  快约 30 倍；Swift 封装后 21.41µs，仍低于 librime。**不要把 µs 级单次查询与
+  ms 级整句会话相除**得出「10⁴ 倍」这类错误结论。
+- 大词库下 P50 升到 122µs、P95 850µs：当前按 `reading` 排序 + 前缀区间线性扫描，
+  规模线性相关。后续若要把用户自有大词库作为常态，应补倒排索引或 trie；
+  默认包 574 条不受影响。
+- 大词库候选质量未退化：`shuru → 输入/输入法/输入效率/宿儒`、
+  `zhongguo → 中国/中國大陸/中國內地/…`；精确命中仍跳过组合 DP。
+- 自建精简词库同音词少，新增低分「拼音原样上屏位」：`nihao → 你好/nihao`，
+  非拼音快捷码 `code` / `aif` 不追加。
+- 全量回归 `scripts/test-all.sh`：单测 89/0、集成 4/0、重放 8/8、候选窗
+  `windowMapped: true`。日志中 `rime_ice.userdb/LOCK` 报错是系统 Squirrel 占用用户库，
+  兼容路径用例仍全部 PASS。
+
+---
+
+## 第四轮：合并 95 万条默认语料后的索引重构（K-023）
+
+> 第三轮的「默认包只有 574 条，不受大词库影响」是当时的状态。
+> 本轮按用户要求把 squirrel / hallelujahIM / rime-ice 的基础词库合并成默认语料，
+> 规模从 574 条跃升到 957,867 条，因此**大词库性能从「可优化项」变成必须解决的问题**。
+> 来源与许可证见 `reports/LEXICON_SOURCES.md`。
+
+- 命令：`/tmp/durn-lex/probe dist/durn-base.ddb`（C ABI 直测 + `/usr/bin/time -l`）、
+  `./scripts/bench.sh 200`、`./scripts/test-all.sh`
+- 词库：`dist/durn-base.ddb` 957,867 条 / 52.76 MB；
+  `tier0=574 / tier1=594,303 / tier2=362,990`；Rust 编译 5.4s
+
+### 1. C ABI 单次查询（`durn_engine_bench`，同机 ×2000）
+
+| 输入 | 重构前 P50 | 重构后 P50 | 重构后 P95 | 说明 |
+|---|---:|---:|---:|---|
+| `nihao` | 9.51µs | **8.67µs** | 15.27µs | 精确命中 |
+| `shurufa` | 4.65µs | **4.44µs** | 7.56µs | 精确命中 |
+| `zongguo` | 5.00µs | **4.98µs** | 5.30µs | 模糊音兜底 |
+| `ni` | 781.92µs | **19.14µs** | 31.71µs | 短前缀高频索引，约 40× |
+| `a` | 902.78µs | **69.33µs** | 154.48µs | 单字母最坏情况，约 13× |
+
+「重构前」= 首次合并语料、尚未改索引时的实测（简拼仍走全表遍历、
+前缀按字典序扫 4096 条）。三项剪枝共同起效：简拼索引改排序数组 + 二分、
+精确组限流 8 条、前缀扫描预算 512→128 并用短前缀高频索引兜底。
+
+### 2. 载入与内存
+
+| 指标 | 值 |
+|---|---:|
+| `durn_engine_create` 冷启动 | **805.7ms** |
+| 最大常驻内存 RSS | 168.99 MB |
+| peak memory footprint | 113.21 MB |
+| 简拼索引 | 933,890 个 key（只存 `string_view`） |
+| 模糊音索引 | 357,321 个 key（仅 tier<=1 且 freq>=300k） |
+
+冷启动主要花在建索引；DDB 契约保证按 reading 有序，已跳过全量 `stable_sort`。
+一次性 0.8s 的输入法进程启动可接受；若后续要压到 200ms 内，可把短前缀索引
+在 Rust 编译期预生成并随 DDB 分发。
+
+### 3. 正式基准（`durn-replay --bench 200`）
+
+| 场景 | P50 | P95 | 备注 |
+|---|---:|---:|---|
+| `durn_native_engine_query_nihao` | **76.75µs** | 118.11µs | Swift 封装 + Candidate 构造，词库变大后比第三轮 21.41µs 高 |
+| `pinyin_engine_query_cold_path` | 26.46µs | 26.90µs | 兜底引擎 |
+| `candidate_manager_sqlite_lookup` | 572.40µs | 715.82µs | 真实 SQLite 链路 |
+| `rime_engine_query_ceshi` | 44.73µs | 74.86µs | 兼容路径 |
+| `rime_session_full_pinyin_11_chars_commit` | 17,348.74µs | 27,313.66µs | 每键 process_key，整句会话口径 |
+
+Swift 封装 P50 76.75µs 仍低于同机 librime 单次查询 97.01µs（第三轮同机基线），
+但差距从 30× 收窄到约 1.3×；瓶颈已从 C++ 查询转移到 Swift 侧 Candidate 构造
+与数组拷贝，是下一轮可优化点。**口径仍然分开**：µs 级单次查询不得与 ms 级
+整句会话、SQLite 链路相除。
+
+### 4. 候选质量与回归
+
+`nihao→你好`、`code→代码审查 Prompt`（首位）、`aif→人工智能转型`、
+`rgzn→人工智能`、`ni→你好`（第 9 位）、`zongguo→中国`、
+个人词条 `qdc→启椟测试` 注入后回到首位。精简词库下的拼音原样上屏位
+改用 `dist/durn-minimal.ddb` 单独回归。
+
+`scripts/test-all.sh`：单测 **91/0**、集成 **4/0**、重放 **8/8**（49 events）、
+候选窗 `dictionaryEntries=957867 / windowMapped=true`、`== all checks passed ==`。

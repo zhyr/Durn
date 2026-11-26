@@ -1,0 +1,284 @@
+import Foundation
+import DurnEngineC
+import DurnProtocol
+
+/// 启椟 Durn 自有中文输入引擎（Swift 侧薄封装）。
+///
+/// 真正的召回、排序、切分、学习都在 `DurnEngineC` 的 C++17 内核里完成，
+/// 词库由 Rust 工具 `durn-dictc` 预编译成 DDB 二进制并 mmap 加载。
+/// 这里只负责：C ABI 生命周期、Candidate Object 映射、个人词库注入与持久化。
+///
+/// 与 `RimeInputEngine` 的关系：Rime 现在只是可选的兼容引擎（默认关闭），
+/// Durn 不再依赖任何第三方输入法运行时或词库才能输入中文。
+public final class DurnNativeEngine: InputEngine {
+    public let identifier = "durn.native"
+    public private(set) var isAvailable = false
+    public var statusMessage: String {
+        guard let engine = handle else { return "原生引擎未加载：\(failureReason)" }
+        return String(cString: durn_engine_status(engine))
+    }
+
+    private var handle: OpaquePointer?
+    private var failureReason = ""
+    private var dictionaryURL: URL
+    private let userFrequencyURL: URL
+    private var sequence: UInt64 = 0
+    private let lock = NSLock()
+
+    // MARK: - 词典定位
+
+    /// 查找顺序：显式环境变量 → app bundle Resources → 环境变量指定的项目 dist（开发/测试态）。
+    public static func resolveDictionaryURL() -> URL? {
+        let environment = ProcessInfo.processInfo.environment
+        if let override = environment["DURN_DICT"], !override.isEmpty,
+           FileManager.default.fileExists(atPath: override) {
+            return URL(fileURLWithPath: override)
+        }
+        if let bundled = Bundle.main.url(forResource: "durn-base", withExtension: "ddb") {
+            return bundled
+        }
+        if let projectRoot = environment["DURN_PROJECT_ROOT"], !projectRoot.isEmpty {
+            let candidate = URL(fileURLWithPath: projectRoot)
+                .appendingPathComponent("dist/durn-base.ddb")
+            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+        }
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("dist/durn-base.ddb")
+        if FileManager.default.fileExists(atPath: cwd.path) { return cwd }
+        // 单元测试可执行文件位于 <root>/.build/manual/bin，需要回退四级才到项目根。
+        let fromBinary = URL(fileURLWithPath: CommandLine.arguments.first ?? "")
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("dist/durn-base.ddb")
+        if FileManager.default.fileExists(atPath: fromBinary.path) { return fromBinary }
+        return nil
+    }
+
+    private static func userFrequencyURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory())
+        let directory = base.appendingPathComponent("Durn", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appendingPathComponent("native-user-freq.tsv")
+    }
+
+    public init(dictionaryURL: URL? = nil, userFrequencyURL: URL? = nil) {
+        self.dictionaryURL = dictionaryURL ?? DurnNativeEngine.resolveDictionaryURL()
+            ?? URL(fileURLWithPath: "/nonexistent/durn-base.ddb")
+        self.userFrequencyURL = userFrequencyURL ?? DurnNativeEngine.userFrequencyURL()
+        createHandle()
+    }
+
+    deinit {
+        if let engine = handle {
+            _ = userFrequencyURL.path.withCString { path in
+                durn_engine_save_user_freq(engine, path)
+            }
+            durn_engine_destroy(engine)
+        }
+    }
+
+    private func createHandle() {
+        guard FileManager.default.fileExists(atPath: dictionaryURL.path) else {
+            failureReason = "缺少预编译词库 \(dictionaryURL.path)，请运行 scripts/build-dict.sh"
+            return
+        }
+        guard let created = dictionaryURL.path.withCString({ path in durn_engine_create(path) }) else {
+            failureReason = String(cString: durn_engine_last_error())
+            return
+        }
+        handle = created
+        isAvailable = true
+        _ = userFrequencyURL.path.withCString { path in
+            durn_engine_load_user_freq(created, path)
+        }
+    }
+
+    // MARK: - InputEngine
+
+    public func activate() throws {
+        guard isAvailable else { throw EngineError.unavailable(failureReason) }
+    }
+
+    public func deactivate() {
+        guard let engine = handle else { return }
+        _ = userFrequencyURL.path.withCString { path in
+            durn_engine_save_user_freq(engine, path)
+        }
+    }
+
+    /// C++ 引擎本身无组合状态（组合文本由 InputSession 管理），reset 只清缓存索引状态。
+    public func reset() {}
+
+    public func candidates(for request: MatchRequest, limit: Int) -> [Candidate] {
+        guard let engine = handle, limit > 0, !request.input.isEmpty else { return [] }
+        let normalized = request.input.lowercased()
+        var buffer = [durn_candidate_t](repeating: durn_candidate_t(), count: max(1, limit))
+        let count = buffer.withUnsafeMutableBufferPointer { pointer -> Int32 in
+            normalized.withCString { input in
+                durn_engine_query(engine, input, pointer.baseAddress, Int32(limit))
+            }
+        }
+        guard count > 0 else { return [] }
+        return (0..<Int(count)).map { index in
+            makeCandidate(buffer[index], sessionID: request.sessionID, input: request.input)
+        }
+    }
+
+    // MARK: - 个性化
+
+    /// 注入个人词库 / 短语 / 自定义快捷码。批量注入，索引只在下次查询时重建一次。
+    public func addUserEntries(_ entries: [(word: String, reading: String, abbrev: String?, frequency: UInt32, type: Int32)]) {
+        guard let engine = handle else { return }
+        for entry in entries {
+            let abbrev = entry.abbrev
+            _ = entry.word.withCString { word in
+                entry.reading.withCString { reading in
+                    if let abbrev = abbrev {
+                        return abbrev.withCString {
+                            durn_engine_add_entry(engine, word, reading, $0, entry.frequency, entry.type)
+                        }
+                    }
+                    return durn_engine_add_entry(engine, word, reading, nil, entry.frequency, entry.type)
+                }
+            }
+        }
+    }
+
+    public func clearUserEntries() {
+        guard let engine = handle else { return }
+        durn_engine_clear_user_entries(engine)
+    }
+
+    public func learn(word: String) {
+        guard let engine = handle, !word.isEmpty else { return }
+        word.withCString { durn_engine_learn(engine, $0) }
+    }
+
+    /// 条件化选词策略下，全局词频只保留弱先验；系数由策略参数下发。
+    public func setLearnScale(_ scale: Double) {
+        guard let engine = handle else { return }
+        durn_engine_set_learn_scale(engine, min(max(scale, 0), 1))
+    }
+
+    public func reload(dictionaryURL: URL) {
+        guard let engine = handle else { return }
+        // 词库重新部署：读新的 DDB 需要重建句柄，当前实现通过销毁并重建完成。
+        _ = userFrequencyURL.path.withCString { durn_engine_save_user_freq(engine, $0) }
+        durn_engine_destroy(engine)
+        handle = nil
+        isAvailable = false
+        let override = dictionaryURL
+        self.dictionaryURL = override
+        createHandle()
+    }
+
+    // MARK: - 自检 / 基准
+
+    public var entryCount: Int {
+        guard let engine = handle else { return 0 }
+        return Int(durn_engine_entry_count(engine))
+    }
+
+    public func split(_ input: String) -> [String] {
+        var buffer = [CChar](repeating: 0, count: 1024)
+        let count = buffer.withUnsafeMutableBufferPointer { pointer -> Int32 in
+            input.withCString { durn_engine_split($0, pointer.baseAddress, 1024) }
+        }
+        guard count > 0 else { return [] }
+        let joined = buffer.withUnsafeBufferPointer { pointer -> String in
+            guard let base = pointer.baseAddress else { return "" }
+            return String(cString: base)
+        }
+        return joined.split(separator: "|").map(String.init)
+    }
+
+    public struct Benchmark: Equatable {
+        public var averageMicros: Double
+        public var p50Micros: Double
+        public var p95Micros: Double
+    }
+
+    public func benchmark(input: String, iterations: Int = 1000) -> Benchmark? {
+        guard let engine = handle else { return nil }
+        var average = 0.0
+        var p50 = 0.0
+        var p95 = 0.0
+        let result = input.withCString { text in
+            durn_engine_bench(engine, text, Int32(iterations), &average, &p50, &p95)
+        }
+        guard result > 0 else { return nil }
+        return Benchmark(averageMicros: average, p50Micros: p50, p95Micros: p95)
+    }
+
+    // MARK: - Candidate 映射
+
+    private func decodeField<T>(_ field: T) -> String {
+        var copy = field
+        return withUnsafeBytes(of: &copy) { raw -> String in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var length = 0
+            while length < bytes.count, bytes[length] != 0 { length += 1 }
+            return String(bytes: Array(bytes.prefix(length)), encoding: .utf8) ?? ""
+        }
+    }
+
+    private func makeCandidate(_ raw: durn_candidate_t, sessionID: String, input: String) -> Candidate {
+        lock.lock()
+        sequence += 1
+        let id = sequence
+        lock.unlock()
+
+        let word = decodeField(raw.word)
+        let reading = decodeField(raw.reading)
+        let type: CandidateType
+        switch Int(raw.type) {
+        case DURN_TYPE_WORD: type = .word
+        case DURN_TYPE_PHRASE: type = .phrase
+        case DURN_TYPE_SENTENCE: type = .sentence
+        case DURN_TYPE_PROMPT: type = .prompt
+        default: type = .text
+        }
+        let strategy: MatchStrategy
+        switch Int(raw.strategy) {
+        case DURN_STRATEGY_EXACT: strategy = .exact
+        case DURN_STRATEGY_PREFIX: strategy = .prefix
+        case DURN_STRATEGY_ABBREVIATION: strategy = .abbreviation
+        case DURN_STRATEGY_FUZZY: strategy = .fuzzy
+        default: strategy = .engine
+        }
+        let priority: Int
+        switch Int(raw.strategy) {
+        case DURN_STRATEGY_EXACT: priority = 88
+        case DURN_STRATEGY_ABBREVIATION: priority = 82
+        case DURN_STRATEGY_PREFIX: priority = 72
+        case DURN_STRATEGY_COMPOSITION: priority = 60
+        default: priority = 55
+        }
+        return Candidate(
+            candidateID: "cand_native_\(id)",
+            sessionID: sessionID,
+            type: type,
+            content: CandidateContent(primary: word, secondary: reading.isEmpty ? nil : reading, raw: input),
+            metadata: CandidateMetadata(
+                title: word,
+                description: reading.isEmpty ? nil : reading,
+                source: "durn.native",
+                languages: ["zh-CN"]
+            ),
+            match: CandidateMatch(
+                strategy: strategy,
+                trigger: input,
+                score: raw.score,
+                confidence: raw.score >= 0.85 ? "high" : (raw.score >= 0.65 ? "medium" : "low")
+            ),
+            ranking: CandidateRanking(
+                priority: priority,
+                personalWeight: 0.2,
+                usageWeight: min(1.0, Double(raw.frequency) / 10000.0)
+            )
+        )
+    }
+}

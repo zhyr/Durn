@@ -1,0 +1,182 @@
+import Foundation
+import DurnEngines
+import DurnProtocol
+
+// 原生引擎测试直接用 Rust 编译器产出的真实 DDB，不使用任何 mock 词库。
+// 测试前置：scripts/test-unit.sh 会先执行 scripts/build-dict.sh。
+
+private func request(_ input: String) -> MatchRequest {
+    MatchRequest(sessionID: "native-test", input: input, mode: .chinese)
+}
+
+private func primary(_ candidates: [Candidate]) -> [String] {
+    candidates.map(\.content.primary)
+}
+
+private func isolatedEngine() -> (DurnNativeEngine, URL) {
+    let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("durn-native-tests-\(UUID().uuidString).tsv")
+    return (DurnNativeEngine(userFrequencyURL: temp), temp)
+}
+
+let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
+    TestCase(name: "ddb_dictionary_loads_without_librime") {
+        let engine = DurnNativeEngine()
+        try expect(engine.isAvailable, "原生引擎必须能独立加载 DDB：\(engine.statusMessage)")
+        try expect(engine.entryCount >= 400, "基础词库至少应包含数百条词条，实际 \(engine.entryCount)")
+        try expect(engine.statusMessage.contains("C++17"), "状态必须标明 C++17 内核")
+    },
+
+    TestCase(name: "syllable_split_handles_ambiguous_xian") {
+        let engine = DurnNativeEngine()
+        let cuts = engine.split("xian")
+        try expect(cuts.contains("xian"), "xian 优先按整体音节切分")
+        try expect(cuts.contains("xi an"), "xian 也应保留 xi/an 的歧义切法")
+        try expect(engine.split("nihao").contains("ni hao"), "nihao 应切为 ni hao")
+        try expect(engine.split("123").isEmpty, "非法拼音不得产出切分")
+    },
+
+    TestCase(name: "full_pinyin_exact_match") {
+        let engine = DurnNativeEngine()
+        let result = engine.candidates(for: request("nihao"), limit: 9)
+        try expectEqual(result.first?.content.primary, "你好")
+        try expect(result.first?.match.strategy == .exact, "整串全拼必须是精确召回")
+        try expect((result.first?.match.score ?? 0) > 0.9, "精确召回置信度应高于 0.9")
+    },
+
+    TestCase(name: "raw_pinyin_candidate_is_low_priority_and_pinyin_only") {
+        // 默认语料已合并 squirrel / rime-ice 的 95 万条基础词库，nihao 有充足
+        // 真实候选，不应再占用「候选不足时的拼音原样兜底位」。
+        let engine = DurnNativeEngine()
+        let result = engine.candidates(for: request("nihao"), limit: 9)
+        try expectEqual(result.first?.content.primary, "你好")
+        try expect(!primary(result).contains("nihao"),
+                   "真实候选充足时不得追加拼音原样兜底位")
+
+        // 兜底能力本身仍要回归：用 test-unit.sh 生成的「仅 Durn 自有 574 条」
+        // 精简词库验证，避免它随默认大词库合并而失去测试覆盖。
+        guard let defaultURL = DurnNativeEngine.resolveDictionaryURL() else {
+            try expect(false, "无法定位默认 DDB")
+            return
+        }
+        let minimalURL = defaultURL.deletingLastPathComponent()
+            .appendingPathComponent("durn-minimal.ddb")
+        try expect(FileManager.default.fileExists(atPath: minimalURL.path),
+                   "test-unit.sh 必须生成精简词库 \(minimalURL.path)")
+        let minimal = DurnNativeEngine(dictionaryURL: minimalURL)
+        try expect(minimal.isAvailable, "精简词库必须可独立加载")
+        let fallback = minimal.candidates(for: request("nihao"), limit: 9)
+        try expectEqual(fallback.first?.content.primary, "你好")
+        let rawIndex = fallback.firstIndex(where: { $0.content.primary == "nihao" })
+        try expect(rawIndex != nil, "精简词库下应提供拼音原样上屏位")
+        if let index = rawIndex {
+            try expect(index > 0, "原样上屏位不得抢占中文候选首位")
+            try expect(fallback[index].match.score < 0.5, "原样上屏位必须是低分兜底")
+        }
+        // 非拼音快捷码不得追加原样候选，避免污染意图入口。
+        let shortcut = primary(engine.candidates(for: request("aif"), limit: 9))
+        try expect(!shortcut.contains("aif"), "非拼音快捷码不得追加原样候选")
+    },
+
+    TestCase(name: "prefix_recall_prefers_frequent_words") {
+        let engine = DurnNativeEngine()
+        let result = primary(engine.candidates(for: request("ni"), limit: 9))
+        try expectEqual(result.first, "你")
+        try expect(result.contains("你好"), "高频词「你好」必须进入 ni 的候选")
+        if let index = result.firstIndex(of: "你好") {
+            // 合并 95 万条语料后，ni 的精确组有几十个生僻同音字（兒/擬/膩…），
+            // 引擎用「精确组限流 8 条 + 短前缀高频索引」保证常用词不被完全挤出。
+            try expect(index < 9, "「你好」不应被生僻同音字挤出候选列表，实际位置 \(index + 1)")
+        }
+    },
+
+    TestCase(name: "generated_initials_recall") {
+        let engine = DurnNativeEngine()
+        let result = primary(engine.candidates(for: request("rgzn"), limit: 9))
+        try expect(result.contains("人工智能"), "简拼 rgzn 应命中「人工智能」")
+    },
+
+    TestCase(name: "custom_shortcut_recalls_phrase") {
+        let engine = DurnNativeEngine()
+        let result = engine.candidates(for: request("aif"), limit: 9)
+        try expectEqual(result.first?.content.primary, "人工智能转型")
+        try expect(result.first?.type == .phrase, "自定义快捷码应保留短语类型")
+        try expect(result.first?.match.strategy == .abbreviation, "aif 属于自定义缩写召回")
+    },
+
+    TestCase(name: "prompt_shortcut_is_not_executed") {
+        let engine = DurnNativeEngine()
+        let result = engine.candidates(for: request("code"), limit: 9)
+        try expect(result.first?.type == .prompt, "code 应召回代码审查 Prompt")
+        try expect(result.first?.permissions.networkRequired == false,
+                   "Prompt 候选只上屏，不得声明网络依赖或自动执行")
+    },
+
+    TestCase(name: "fuzzy_zh_z_recall") {
+        let engine = DurnNativeEngine()
+        let result = primary(engine.candidates(for: request("zongguo"), limit: 9))
+        try expect(result.contains("中国"), "平翘舌模糊音 zongguo 应召回中国")
+    },
+
+    TestCase(name: "composition_does_not_pollute_exact_hits") {
+        let engine = DurnNativeEngine()
+        let exact = primary(engine.candidates(for: request("rengongzhinengzhuanxing"), limit: 9))
+        try expectEqual(exact.first, "人工智能转型")
+        try expect(!exact.contains("人工智能转行"), "已有精确词条时不得再拼出噪音短语")
+        let shurufa = primary(engine.candidates(for: request("shurufa"), limit: 9))
+        try expectEqual(shurufa.first, "输入法")
+        try expect(!shurufa.contains("输入发"), "单字组合必须被禁止")
+    },
+
+    TestCase(name: "user_dictionary_injection_and_clear") {
+        let (engine, _) = isolatedEngine()
+        // 用自定义缩写 qdc 检查：长度 3 不会触发短语组合，才能干净地验证注入前后。
+        try expect(!primary(engine.candidates(for: request("qdc"), limit: 9)).contains("启椟测试"),
+                   "注入前自定义缩写不应命中该词条")
+        engine.addUserEntries([
+            (word: "启椟测试", reading: "qiduceshi", abbrev: "qdc", frequency: 9000, type: 1)
+        ])
+        let byShortcut = primary(engine.candidates(for: request("qdc"), limit: 9))
+        try expect(byShortcut.contains("启椟测试"), "个人词条的自定义缩写必须参与召回")
+        let byReading = primary(engine.candidates(for: request("qiduceshi"), limit: 9))
+        try expect(byReading.contains("启椟测试"), "个人词条的全拼必须精确命中")
+        engine.clearUserEntries()
+        try expect(!primary(engine.candidates(for: request("qdc"), limit: 9)).contains("启椟测试"),
+                   "清理后个人词条必须退出召回")
+        try expect(engine.candidates(for: request("nihao"), limit: 9).first?.content.primary == "你好",
+                   "清理用户词条不得破坏静态词典")
+    },
+
+    TestCase(name: "learning_boosts_selected_word") {
+        let (engine, temp) = isolatedEngine()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let before = engine.candidates(for: request("nihao"), limit: 9).first?.match.score ?? 0
+        for _ in 0..<6 { engine.learn(word: "你好") }
+        let after = engine.candidates(for: request("nihao"), limit: 9).first?.match.score ?? 0
+        try expect(after > before, "用户上屏反馈必须提升词频得分：\(before) -> \(after)")
+    },
+
+    TestCase(name: "query_latency_is_sub_millisecond") {
+        let engine = DurnNativeEngine()
+        let bench = engine.benchmark(input: "nihao", iterations: 500)
+        try expect(bench != nil, "benchmark 必须返回结果")
+        if let bench = bench {
+            try expect(bench.p50Micros < 500,
+                       "单轮查询 P50 应低于 500us，实测 \(bench.p50Micros)us")
+        }
+    },
+
+    TestCase(name: "default_chinese_engine_is_native") {
+        try expect(DurnSettings.default.chineseEngine == .native,
+                   "默认中文引擎必须是 Durn 自有内核，而不是 librime")
+    },
+
+    TestCase(name: "legacy_settings_json_defaults_to_native") {
+        let legacy = """
+        {"schemaVersion":1,"pageSize":7,"enabledProviders":{"rime":true}}
+        """
+        let decoded = try JSONDecoder().decode(DurnSettings.self, from: Data(legacy.utf8))
+        try expect(decoded.chineseEngine == .native, "旧偏好快照升级后应使用原生引擎")
+        try expectEqual(decoded.pageSize, 7, "升级不得丢弃已有偏好")
+    }
+])

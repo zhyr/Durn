@@ -26,6 +26,19 @@ public struct SessionOutput: Equatable {
     public var detail: CandidateDetail?
     public var committedText: String?
     public var errorMessage: String?
+    /// 当前页序号（从 0 开始）、总页数、本轮候选总数。默认单页，兼容既有调用与断言。
+    public var pageIndex: Int
+    public var pageCount: Int
+    public var totalCandidateCount: Int
+    /// 焦点：左侧主列表 / 右侧相关性扩展列表。
+    public var focus: CandidateFocus
+    /// 右侧相关性排序前三的候选项（不含左侧锚点自身）。
+    public var relatedCandidates: [Candidate]
+    public var relatedSelectedIndex: Int
+    /// 本轮采用了拼音习惯修正时的提示（例如「celue → celve」）。
+    public var correctionHint: String?
+    /// 本轮因连续单字上屏而自动粘接成的新词（供日志 / 调试，不含输入内容）。
+    public var bondedWord: String?
 
     public init(
         handled: Bool,
@@ -36,7 +49,15 @@ public struct SessionOutput: Equatable {
         selectedIndex: Int = 0,
         detail: CandidateDetail? = nil,
         committedText: String? = nil,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        pageIndex: Int = 0,
+        pageCount: Int = 1,
+        totalCandidateCount: Int = 0,
+        focus: CandidateFocus = .list,
+        relatedCandidates: [Candidate] = [],
+        relatedSelectedIndex: Int = 0,
+        correctionHint: String? = nil,
+        bondedWord: String? = nil
     ) {
         self.handled = handled
         self.state = state
@@ -47,6 +68,14 @@ public struct SessionOutput: Equatable {
         self.detail = detail
         self.committedText = committedText
         self.errorMessage = errorMessage
+        self.pageIndex = pageIndex
+        self.pageCount = pageCount
+        self.totalCandidateCount = totalCandidateCount
+        self.focus = focus
+        self.relatedCandidates = relatedCandidates
+        self.relatedSelectedIndex = relatedSelectedIndex
+        self.correctionHint = correctionHint
+        self.bondedWord = bondedWord
     }
 
     public static let ignored = SessionOutput(handled: false, state: .idle)
@@ -55,24 +84,124 @@ public struct SessionOutput: Equatable {
 public struct SessionConfiguration {
     public var sessionID: String
     public var mode: InputMode
+    /// 一轮输入允许保留的全部候选数（分页前的池大小）。
     public var maxCandidates: Int
+    /// 每页显示的候选数；默认等于 maxCandidates，保持单页行为。
+    public var pageSize: Int
+    /// 允许参与召回的 Provider 标识；nil 表示全部启用。
+    public var enabledProviderIDs: Set<String>?
+    public var spacePolicy: DurnSpacePolicy
+    public var returnPolicy: DurnReturnPolicy
+    public var digitPolicy: DurnDigitPolicy
+    /// 精确快捷码命中唯一候选时直接上屏（PRD 4.3.2，默认关闭）。
+    public var autoCommitExactShortcut: Bool
+    /// 精确快捷码命中时自动展开右侧详情（默认关闭）。
+    public var autoExpandOnExact: Bool
+    public var fuzzyMatchEnabled: Bool
+    /// 输出脚本硬约束：所有候选与上屏文本都归一到该模式。
+    public var outputScript: DurnOutputScript
+    /// 组合串中间输入标点时的分段提交策略。
+    public var punctuationPolicy: DurnPunctuationPolicy
+    /// 按汉语拼音错误习惯修正拼写（celue → celve）。
+    public var pinyinCorrectionEnabled: Bool
+    /// 连续单字上屏自动粘接成新词并按习惯模型展示。
+    public var continuousBondingEnabled: Bool
 
-    public init(sessionID: String = "session_" + UUID().uuidString, mode: InputMode = .chinese, maxCandidates: Int = 9) {
+    public init(
+        sessionID: String = "session_" + UUID().uuidString,
+        mode: InputMode = .chinese,
+        maxCandidates: Int = 9,
+        pageSize: Int = 9,
+        enabledProviderIDs: Set<String>? = nil,
+        spacePolicy: DurnSpacePolicy = .selectedCandidate,
+        returnPolicy: DurnReturnPolicy = .rawComposition,
+        digitPolicy: DurnDigitPolicy = .commit,
+        autoCommitExactShortcut: Bool = false,
+        autoExpandOnExact: Bool = false,
+        fuzzyMatchEnabled: Bool = true,
+        outputScript: DurnOutputScript = .simplified,
+        punctuationPolicy: DurnPunctuationPolicy = .rawPreferred,
+        pinyinCorrectionEnabled: Bool = true,
+        continuousBondingEnabled: Bool = true
+    ) {
         self.sessionID = sessionID
         self.mode = mode
         self.maxCandidates = maxCandidates
+        self.pageSize = pageSize
+        self.enabledProviderIDs = enabledProviderIDs
+        self.spacePolicy = spacePolicy
+        self.returnPolicy = returnPolicy
+        self.digitPolicy = digitPolicy
+        self.autoCommitExactShortcut = autoCommitExactShortcut
+        self.autoExpandOnExact = autoExpandOnExact
+        self.fuzzyMatchEnabled = fuzzyMatchEnabled
+        self.outputScript = outputScript
+        self.punctuationPolicy = punctuationPolicy
+        self.pinyinCorrectionEnabled = pinyinCorrectionEnabled
+        self.continuousBondingEnabled = continuousBondingEnabled
+    }
+
+    /// 从用户偏好构造会话配置。设置中的 maxCandidates 是分页前的候选池上限。
+    /// 输出脚本选「英文」时默认进入英文输入模式，避免汉字候选被过滤后列表为空。
+    public static func applying(_ settings: DurnSettings) -> SessionConfiguration {
+        SessionConfiguration(
+            mode: (settings.outputScript == .english || settings.defaultMode == .english) ? .english : .chinese,
+            maxCandidates: settings.normalized().maxCandidates,
+            pageSize: settings.pagingEnabled ? settings.normalized().pageSize : settings.normalized().maxCandidates,
+            enabledProviderIDs: settings.enabledProviderIDs,
+            spacePolicy: settings.spacePolicy,
+            returnPolicy: settings.returnPolicy,
+            digitPolicy: settings.digitPolicy,
+            autoCommitExactShortcut: settings.autoCommitExactShortcut,
+            autoExpandOnExact: settings.autoExpandOnExact,
+            fuzzyMatchEnabled: settings.fuzzyMatchEnabled,
+            outputScript: settings.outputScript,
+            punctuationPolicy: settings.punctuationPolicy,
+            pinyinCorrectionEnabled: settings.pinyinCorrectionEnabled,
+            continuousBondingEnabled: settings.continuousBondingEnabled
+        )
     }
 }
 
-/// 输入会话：组合文本、候选、选择与上屏的唯一状态源。
+/// 输入会话：组合文本、候选、分页、选择与上屏的唯一状态源。
 /// IMK 控制器与 Replay 测试都只通过本类驱动，保证真实输入与仿真重放走同一条链路。
 public final class InputSession {
     public private(set) var configuration: SessionConfiguration
     public private(set) var state: SessionState = .idle
     public private(set) var composition: String = ""
+    /// 当前页候选（UI 直接渲染这一份）。
     public private(set) var candidates: [Candidate] = []
+    /// 本轮全部候选（分页前的有序池）。
+    public private(set) var allCandidates: [Candidate] = []
     public private(set) var selectedIndex: Int = 0
+    public private(set) var pageIndex: Int = 0
     public private(set) var currentRequestID: String?
+    /// 右侧相关候选与焦点状态，UI 只渲染这一份，重放测试也读同一份。
+    public private(set) var focus: CandidateFocus = .list
+    public private(set) var relatedCandidates: [Candidate] = []
+    public private(set) var relatedSelectedIndex: Int = 0
+    /// 条件化选词学习：key 是 input|word，只修正该输入串下的排序。
+    public private(set) var selectionPolicy: SelectionRankingPolicy
+    /// 连续上屏片段、粘接新词与按键时间偏移统计（离线习惯模型）。
+    public private(set) var continuousInput: ContinuousInputModel
+    /// 交给控制器写回本机文件的拼音修正确认事件（会话层不直接写盘）。
+    public private(set) var pendingCorrectionLearnings: [CorrectionLearning] = []
+    /// 本轮组合周期内用户是否用上下键 / 数字键 / 鼠标显式选过词。
+    /// 决定标点键该上屏「选中候选」还是「原始组合串」。
+    private var userExplicitlySelected = false
+    /// 删除后重输入：本轮组合串是否被退格改过。
+    private var compositionEdited = false
+    /// 最近一次退格时刻，用于跨「删空后重新输入」的短时确认。
+    private var lastEditAt: TimeInterval?
+    /// 本轮组合串内的按键时间戳，用于计算连续输入的 offset。
+    private var keyTimestamps: [TimeInterval] = []
+    private var currentCorrectionHint: String?
+    private var currentBondedWord: String?
+
+    public var pageCount: Int {
+        let size = max(1, configuration.pageSize)
+        return max(1, (allCandidates.count + size - 1) / size)
+    }
 
     private let chineseEngine: InputEngine
     private let englishEngine: InputEngine
@@ -84,13 +213,37 @@ public final class InputSession {
         configuration: SessionConfiguration = SessionConfiguration(),
         chineseEngine: InputEngine = PinyinEngine(),
         englishEngine: InputEngine = EnglishEngine(),
-        candidateManager: CandidateManager = CandidateManager()
+        candidateManager: CandidateManager = CandidateManager(),
+        selectionPolicy: SelectionRankingPolicy = SelectionRankingPolicy(),
+        continuousInput: ContinuousInputModel = ContinuousInputModel()
     ) {
         self.configuration = configuration
         self.chineseEngine = chineseEngine
         self.englishEngine = englishEngine
         self.candidateManager = candidateManager
+        self.selectionPolicy = selectionPolicy
+        self.continuousInput = continuousInput
         self.configuration.mode = configuration.mode
+    }
+
+    public func setSelectionPolicy(_ policy: SelectionRankingPolicy) {
+        selectionPolicy = policy
+    }
+
+    public func setContinuousInput(_ model: ContinuousInputModel) {
+        continuousInput = model
+    }
+
+    /// 取出待注入个人词库的新词（控制器调用，避免会话层依赖原生引擎实例）。
+    public func takeBondInjections() -> [BondInjection] {
+        continuousInput.takePendingInjections()
+    }
+
+    /// 取出待持久化的拼音修正确认事件。
+    public func takeCorrectionLearnings() -> [CorrectionLearning] {
+        let items = pendingCorrectionLearnings
+        pendingCorrectionLearnings.removeAll()
+        return items
     }
 
     public var currentEngine: InputEngine {
@@ -102,16 +255,79 @@ public final class InputSession {
         return candidates[selectedIndex]
     }
 
+    public func apply(_ configuration: SessionConfiguration) {
+        let keepSessionID = self.configuration.sessionID
+        var next = configuration
+        next.sessionID = keepSessionID
+        // 切换输出脚本时，当前已渲染的候选也必须立即归一，不能等下一轮输入才生效。
+        if next.outputScript != self.configuration.outputScript {
+            allCandidates = ScriptNormalizer.normalize(allCandidates, script: next.outputScript)
+        }
+        self.configuration = next
+        applyPage()
+    }
+
     public func setMode(_ mode: InputMode) {
         guard configuration.mode != mode else { return }
         currentEngine.reset()
+        continuousInput.markBoundary()
         resetComposition()
         configuration.mode = mode
         state = .idle
     }
 
+    /// 指针选中：只移动选中项并展开右侧详情，绝不自动上屏。
+    /// 候选面板单击调用此方法；上屏仍由双击、空格、数字键或详情区按钮显式触发。
+    /// 同时把这次点击记为一次弱选词信号，供后续同串输入重排使用。
+    public func select(at index: Int) -> SessionOutput {
+        guard candidates.indices.contains(index) else { return .ignored }
+        selectedIndex = index
+        focus = .list
+        userExplicitlySelected = true
+        state = .expanded
+        let candidate = candidates[index]
+        selectionPolicy.record(.select, input: composition, word: candidate.content.primary,
+                               rank: globalRank(of: candidate))
+        // ① 立即重排是可选行为（默认关）：开启时列表会跳动，因此必须把选中项
+        //    重新定位，避免用户刚点中的行跑掉。
+        if selectionPolicy.parameters.immediateReorder {
+            reorderRendered(keeping: candidate.candidateID)
+        }
+        refreshRelated()
+        return output(handled: true)
+    }
+
+    /// 在本轮已渲染的池上应用选词修正，并保持当前选中项可见。
+    private func reorderRendered(keeping candidateID: String) {
+        guard !allCandidates.isEmpty else { return }
+        allCandidates = selectionPolicy.reorder(allCandidates, input: composition)
+        let size = max(1, configuration.pageSize)
+        if let global = allCandidates.firstIndex(where: { $0.candidateID == candidateID }) {
+            pageIndex = min(global / size, max(0, (allCandidates.count - 1) / size))
+            applyPage(resetSelection: false)
+            selectedIndex = global % size
+        } else {
+            applyPage(resetSelection: false)
+        }
+    }
+
+    /// 右侧相关候选：单击只选中，双击 / 空格 / 回车上屏。
+    public func selectRelated(at index: Int) -> SessionOutput {
+        guard relatedCandidates.indices.contains(index) else { return .ignored }
+        focus = .detail
+        relatedSelectedIndex = index
+        state = .expanded
+        return output(handled: true)
+    }
+
+    public func commitRelated(at index: Int) -> SessionOutput {
+        guard relatedCandidates.indices.contains(index) else { return .ignored }
+        return commit(relatedCandidates[index], signal: .relatedCommit)
+    }
+
     public func reset() {
         resetComposition()
+        continuousInput.markBoundary()
         committedCandidateIDs.removeAll()
         currentEngine.reset()
         candidateManager.reset()
@@ -136,6 +352,19 @@ public final class InputSession {
             return .ignored
         }
 
+        // 右侧相关性列表拿到焦点时，方向键 / 数字键 / 空格都作用于右侧三项；
+        // 其余按键（字母、标点、退格）先退回左侧，再按正常流程处理。
+        if focus == .detail {
+            if let handled = handleDetailFocus(key) { return handled }
+            focus = .list
+        }
+
+        // → 与 Shift+D：选中右侧相关性列表的第一项。
+        if key.key == "right"
+            || (key.key.lowercased() == "d" && key.modifiers.contains(.shift)) {
+            return focusDetail()
+        }
+
         switch key.key {
         case "space":
             return handleSpace()
@@ -151,7 +380,18 @@ public final class InputSession {
             return moveSelection(by: 1)
         case "tab":
             return expandSelection()
+        case "left":
+            // 组合串存在时吞掉 ←，避免宿主把光标移进 marked text 破坏本轮输入；
+            // 右侧焦点下的 ← 已在 handleDetailFocus 里拦截为「返回左侧」。
+            return composition.isEmpty ? .ignored : output(handled: true)
+        case "pageup", "prevpage":
+            return changePage(by: -1)
+        case "pagedown", "nextpage":
+            return changePage(by: 1)
         default:
+            if key.isPunctuation {
+                return handlePunctuation(key.key)
+            }
             if key.isDigit, !candidates.isEmpty {
                 return selectCandidate(number: Int(key.key) ?? 0)
             }
@@ -160,6 +400,72 @@ public final class InputSession {
             }
             return .ignored
         }
+    }
+
+    // MARK: - 右侧相关性列表
+
+    private func handleDetailFocus(_ key: KeyInput) -> SessionOutput? {
+        switch key.key {
+        case "left", "escape":
+            return leaveDetail()
+        case "up":
+            return moveRelatedSelection(by: -1)
+        case "down":
+            return moveRelatedSelection(by: 1)
+        case "right", "tab":
+            return output(handled: true)
+        case "space", "return", "enter":
+            return commitSelectedRelated()
+        default:
+            if key.isDigit {
+                let number = Int(key.key) ?? 0
+                if number >= 1, number <= relatedCandidates.count {
+                    return commitRelated(at: number - 1)
+                }
+                return output(handled: true)
+            }
+            return nil
+        }
+    }
+
+    private func focusDetail() -> SessionOutput {
+        guard !relatedCandidates.isEmpty else {
+            // 无相关候选时：组合中吞掉按键避免 → 移动宿主光标；空组合则交还宿主。
+            return composition.isEmpty ? .ignored : output(handled: true)
+        }
+        focus = .detail
+        relatedSelectedIndex = 0
+        state = .expanded
+        return output(handled: true)
+    }
+
+    private func leaveDetail() -> SessionOutput {
+        focus = .list
+        relatedSelectedIndex = 0
+        state = candidates.isEmpty ? .composing : .presenting
+        return output(handled: true)
+    }
+
+    private func moveRelatedSelection(by delta: Int) -> SessionOutput {
+        guard !relatedCandidates.isEmpty else { return leaveDetail() }
+        relatedSelectedIndex = min(max(relatedSelectedIndex + delta, 0), relatedCandidates.count - 1)
+        return output(handled: true)
+    }
+
+    private func commitSelectedRelated() -> SessionOutput {
+        guard relatedCandidates.indices.contains(relatedSelectedIndex) else { return leaveDetail() }
+        return commitRelated(at: relatedSelectedIndex)
+    }
+
+    /// 以左侧选中项为锚，从本轮全部候选里取相关性前三。
+    private func refreshRelated() {
+        guard let anchor = selectedCandidate else {
+            relatedCandidates = []
+            relatedSelectedIndex = 0
+            return
+        }
+        relatedCandidates = RelatedCandidateSelector.top(3, anchor: anchor, from: allCandidates)
+        relatedSelectedIndex = min(relatedSelectedIndex, max(0, relatedCandidates.count - 1))
     }
 
     /// 异步候选结果回填。request_id 与当前输入不一致时丢弃，避免旧结果覆盖新输入。
@@ -172,15 +478,18 @@ public final class InputSession {
               !composition.isEmpty else {
             return false
         }
-        var merged = candidates
-        let existing = Set(candidates.map { "\($0.type.rawValue)|\($0.content.primary)" })
-        for candidate in result.candidates where CandidateValidator.isValid(candidate) {
+        let existing = Set(allCandidates.map { "\($0.type.rawValue)|\($0.content.primary)" })
+        let normalized = ScriptNormalizer.normalize(result.candidates, script: configuration.outputScript)
+        for candidate in normalized where CandidateValidator.isValid(candidate) {
             let key = "\(candidate.type.rawValue)|\(candidate.content.primary)"
             if !existing.contains(key) {
-                merged.append(candidate)
+                allCandidates.append(candidate)
             }
         }
-        candidates = Array(merged.prefix(configuration.maxCandidates))
+        allCandidates = Array(selectionPolicy
+            .reorder(allCandidates, input: composition)
+            .prefix(configuration.maxCandidates))
+        applyPage(resetSelection: false)
         if state == .matching {
             state = candidates.isEmpty ? .composing : .presenting
         }
@@ -194,27 +503,86 @@ public final class InputSession {
             return .ignored
         }
         if composition.isEmpty {
-            // 新的组合周期开始，清除上一轮的提交幂等标记。
+            // 新的组合周期开始，清除上一轮的提交幂等标记与显式选词标记。
             committedCandidateIDs.removeAll()
+            userExplicitlySelected = false
+            currentCorrectionHint = nil
+            currentBondedWord = nil
+            keyTimestamps.removeAll()
         }
-        composition += character.lowercased()
-        requestCandidates()
+        // 连续输入 offset：记录本轮组合串内每次按键的时间戳。
+        keyTimestamps.append(Date().timeIntervalSinceReferenceDate)
+        // 中文拼音必须归一为小写；英文模式保留 Shift / CapsLock 产生的大小写，
+        // 否则「Hello」「NASA」永远只能以小写上屏。英文引擎自己会做不区分大小写的匹配。
+        let normalized = configuration.mode == .chinese ? character.lowercased() : character
+        composition += normalized
+        if let auto = requestCandidates() { return auto }
         return output(handled: true)
     }
 
+    /// 组合串中间输入标点：把当前段提交（候选或原串）+ 标点，一次 insertText 完成，
+    /// 然后本轮组合结束，用户可以继续输入下一段（www → . → baidu → . → com）。
+    /// 组合为空时不拦截标点，保持宿主应用原本的标点输入行为。
+    private func handlePunctuation(_ symbol: String) -> SessionOutput {
+        guard !composition.isEmpty else { return .ignored }
+        let original = ScriptNormalizer.normalizedText(composition, script: configuration.outputScript)
+        let prefix: String
+        switch configuration.punctuationPolicy {
+        case .rawPreferred:
+            prefix = (userExplicitlySelected ? selectedCandidate?.content.primary : nil) ?? original
+        case .selectedCandidate, .fullWidth:
+            prefix = selectedCandidate?.content.primary ?? original
+        }
+        // 英文模式是硬约束：任何情况下都不能借标点键把汉字带出去。
+        let safePrefix = configuration.outputScript == .english && !ScriptNormalizer.isASCII(prefix)
+            ? composition : prefix
+        let mapped = configuration.punctuationPolicy == .fullWidth
+            ? InputSession.fullWidthPunctuation(symbol) : symbol
+        // 标点强制断开粘接链：不能把 URL / 文件名两侧的中文片段粘成新词。
+        return finishCommit(safePrefix + mapped, recordWord: safePrefix, boundary: true)
+    }
+
+    /// 中文全角标点映射，仅在 fullWidth 策略下使用；URL / 文件名策略一律保持半角原样。
+    private static func fullWidthPunctuation(_ symbol: String) -> String {
+        let table: [String: String] = [
+            ",": "，", ".": "。", "?": "？", "!": "！", ":": "：", ";": "；",
+            "(": "（", ")": "）", "[": "【", "]": "】", "<": "《", ">": "》",
+            "\\": "、", "\"": "“", "'": "‘", "_": "——", "-": "－"
+        ]
+        return table[symbol] ?? symbol
+    }
+
     private func handleSpace() -> SessionOutput {
-        if let candidate = selectedCandidate {
-            return commit(candidate)
-        }
-        if !composition.isEmpty {
+        switch configuration.spacePolicy {
+        case .rawComposition:
+            guard !composition.isEmpty else { return .ignored }
             return commitRaw(composition)
+        case .firstCandidate:
+            if let first = candidates.first { return commit(first) }
+            if !composition.isEmpty { return commitRaw(composition) }
+            return .ignored
+        case .selectedCandidate:
+            if let candidate = selectedCandidate { return commit(candidate) }
+            if !composition.isEmpty { return commitRaw(composition) }
+            return .ignored
         }
-        return .ignored
     }
 
     private func handleReturn() -> SessionOutput {
         guard !composition.isEmpty else { return .ignored }
-        return commitRaw(composition)
+        switch configuration.returnPolicy {
+        case .rawComposition:
+            return commitRaw(composition)
+        case .firstCandidate:
+            if let first = candidates.first { return commit(first) }
+            return commitRaw(composition)
+        case .cancel:
+            resetComposition()
+            state = .cancelled
+            let result = output(handled: true)
+            state = .idle
+            return result
+        }
     }
 
     private func handleEscape() -> SessionOutput {
@@ -223,6 +591,12 @@ public final class InputSession {
             return output(handled: true)
         }
         guard !composition.isEmpty || !candidates.isEmpty else { return .ignored }
+        // ③ 负反馈：放弃本轮组合时，对首位候选记一次弱降权；用户没显式选过词
+        //    才记，避免把「只是浏览候选后取消」误判成对该词的否定。
+        if !userExplicitlySelected, let first = candidates.first, !composition.isEmpty {
+            selectionPolicy.record(.abandon, input: composition, word: first.content.primary, rank: 0)
+        }
+        continuousInput.markBoundary()
         resetComposition()
         state = .cancelled
         let result = output(handled: true)
@@ -233,18 +607,59 @@ public final class InputSession {
     private func handleBackspace() -> SessionOutput {
         guard !composition.isEmpty else { return .ignored }
         composition.removeLast()
+        // 删除后重输入是一次更强的确认信号：同一词被改写后再上屏应加权更多。
+        compositionEdited = true
+        lastEditAt = Date().timeIntervalSinceReferenceDate
+        // 组合串变了，上一轮的显式选词不再有效，标点键应重新按「未选词」处理。
+        userExplicitlySelected = false
         if composition.isEmpty {
             resetComposition()
             state = .idle
             return output(handled: true)
         }
-        requestCandidates()
+        if let auto = requestCandidates() { return auto }
         return output(handled: true)
     }
 
+    /// 上下键跨页连续移动：到页首/页尾时自动翻到相邻页，符合 PRD 4.1「支持键盘上下选择」。
     private func moveSelection(by delta: Int) -> SessionOutput {
         guard !candidates.isEmpty else { return .ignored }
-        selectedIndex = min(max(selectedIndex + delta, 0), candidates.count - 1)
+        let target = selectedIndex + delta
+        if target < 0 {
+            if pageIndex > 0 {
+                pageIndex -= 1
+                applyPage(resetSelection: false)
+                selectedIndex = max(0, candidates.count - 1)
+            } else {
+                selectedIndex = 0
+            }
+        } else if target >= candidates.count {
+            if pageIndex < pageCount - 1 {
+                pageIndex += 1
+                applyPage(resetSelection: false)
+                selectedIndex = 0
+            } else {
+                selectedIndex = candidates.count - 1
+            }
+        } else {
+            selectedIndex = target
+        }
+        userExplicitlySelected = true
+        focus = .list
+        refreshRelated()
+        state = .presenting
+        return output(handled: true)
+    }
+
+    private func changePage(by delta: Int) -> SessionOutput {
+        guard allCandidates.count > 0 else { return .ignored }
+        let next = pageIndex + delta
+        guard next >= 0, next < pageCount else {
+            // 边界处消费按键，不让翻页键泄漏到目标应用。
+            return output(handled: true)
+        }
+        pageIndex = next
+        applyPage()
         state = .presenting
         return output(handled: true)
     }
@@ -258,21 +673,62 @@ public final class InputSession {
 
     private func selectCandidate(number: Int) -> SessionOutput {
         guard number >= 1, number <= candidates.count else { return .ignored }
-        let candidate = candidates[number - 1]
-        return commit(candidate)
+        if configuration.digitPolicy == .selectOnly {
+            selectedIndex = number - 1
+            userExplicitlySelected = true
+            focus = .list
+            let candidate = candidates[number - 1]
+            selectionPolicy.record(.select, input: composition, word: candidate.content.primary,
+                                   rank: globalRank(of: candidate))
+            if selectionPolicy.parameters.immediateReorder {
+                reorderRendered(keeping: candidate.candidateID)
+            }
+            refreshRelated()
+            state = .presenting
+            return output(handled: true)
+        }
+        return commit(candidates[number - 1])
     }
 
     // MARK: - Commit
 
     public func commit(_ candidate: Candidate) -> SessionOutput {
+        commit(candidate, signal: .commit)
+    }
+
+    private func commit(_ candidate: Candidate, signal: SelectionRankingPolicy.Signal) -> SessionOutput {
         // 幂等保护：同一组合代次内同一个 candidate 不得重复上屏。
         if committedCandidateIDs.contains(candidate.candidateID) {
             return output(handled: true)
         }
         committedCandidateIDs.insert(candidate.candidateID)
+        let rank = globalRank(of: candidate)
+        // ③ 负反馈：用户越过排在前面的候选选了后面这项，说明前面的不是他要的。
+        //    只惩罚最靠前的 3 项，并且用 skipWeight（比上屏信号弱得多）。
+        if rank > 0, selectionPolicy.parameters.skipWeight < 0 {
+            for index in 0..<min(rank, 3) where allCandidates.indices.contains(index) {
+                let skipped = allCandidates[index]
+                selectionPolicy.record(.skip, input: composition, word: skipped.content.primary,
+                                       rank: index)
+            }
+        }
+        // 上屏是最强的排序反馈：必须在 resetComposition() 清空组合串之前记录。
+        selectionPolicy.record(signal, input: composition, word: candidate.content.primary,
+                               rank: rank)
+        // 拼音习惯修正确认：把「原始串 → 修正串」交给控制器写本机计数，
+        // 会话层与单测都不直接写用户目录。
+        if candidate.metadata.tags.contains("pinyin-correction"),
+           let corrected = candidate.content.raw, !corrected.isEmpty, corrected != composition {
+            pendingCorrectionLearnings.append(CorrectionLearning(raw: composition, corrected: corrected))
+        }
         state = .committing
-        let text = candidate.content.primary
-        return finishCommit(text)
+        return finishCommit(candidate.content.primary)
+    }
+
+    private func globalRank(of candidate: Candidate) -> Int {
+        allCandidates.firstIndex(where: { $0.candidateID == candidate.candidateID })
+            ?? candidates.firstIndex(where: { $0.candidateID == candidate.candidateID })
+            ?? 0
     }
 
     private func commitRaw(_ text: String) -> SessionOutput {
@@ -280,16 +736,136 @@ public final class InputSession {
         return finishCommit(text)
     }
 
-    private func finishCommit(_ text: String) -> SessionOutput {
+    private func finishCommit(
+        _ text: String,
+        recordWord: String? = nil,
+        boundary: Bool = false
+    ) -> SessionOutput {
+        // 输出脚本是硬约束：即使是从 Provider / 原始串 / 详情动作来的文本也统一归一。
+        let committed = ScriptNormalizer.normalizedText(text, script: configuration.outputScript)
+        let now = Date()
+        let edited = compositionEdited
+            || (now.timeIntervalSinceReferenceDate - (lastEditAt ?? 0) < 5)
+        // 「连续输入的 offset」：本轮组合串内相邻按键的平均时间偏移（毫秒）。
+        var keyOffsetMs: Double? = nil
+        if keyTimestamps.count >= 2 {
+            var total = 0.0
+            for index in 1..<keyTimestamps.count {
+                total += (keyTimestamps[index] - keyTimestamps[index - 1]) * 1_000
+            }
+            keyOffsetMs = total / Double(keyTimestamps.count - 1)
+        }
+        // 连续输入粘接：只记录用户显式上屏的中文片段，跨轮次形成新词。
+        if configuration.continuousBondingEnabled, configuration.mode == .chinese,
+           configuration.outputScript != .english, !composition.isEmpty {
+            let canonical = ScriptNormalizer.normalizedText(recordWord ?? text, script: .simplified)
+            let proposals = continuousInput.recordCommit(
+                word: canonical, reading: composition,
+                editedBeforeCommit: edited, keyOffsetMs: keyOffsetMs,
+                now: now, boundary: boundary
+            )
+            if let longest = proposals.max(by: { $0.word.count < $1.word.count }) {
+                currentBondedWord = longest.word
+            }
+        }
         // committedCandidateIDs 保留到下一轮输入开始，保证同一候选的连续提交请求不会重复上屏。
         resetComposition()
         state = .idle
-        return output(handled: true, committedText: text)
+        return output(handled: true, committedText: committed)
+    }
+
+    // MARK: - 拼音习惯纠错 / 离线习惯候选
+
+    /// 用汉语拼音错误习惯生成修正读音，再查一次引擎。只有「原串没有高置信度精确
+    /// 词条」时才触发，避免 `ni hao` 这类正常前缀每键都多跑几次查询。
+    private func correctionCandidates(
+        for input: String,
+        existing: [Candidate]
+    ) -> (candidates: [Candidate], hint: String?) {
+        guard configuration.pinyinCorrectionEnabled,
+              configuration.mode == .chinese, configuration.outputScript != .english,
+              input.count >= 4, input.count <= 32,
+              input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }),
+              !existing.contains(where: { $0.match.strategy == .exact && $0.match.score >= 0.85 }) else {
+            return ([], nil)
+        }
+        let corrections = PinyinHabitCorrector.corrections(
+            for: input, limit: 3, habitCounts: PinyinHabitStore.snapshot()
+        )
+        for correction in corrections {
+            let request = MatchRequest(sessionID: configuration.sessionID,
+                                       input: correction.input, mode: configuration.mode)
+            // 修正读音要和原串走同一批数据源：个人词库 / Provider 里的词条
+            // 也必须能被纠错命中，不能只查内置引擎。
+            var hits = currentEngine.candidates(for: request, limit: 6)
+            hits.append(contentsOf: candidateManager.query(
+                request, limit: 6, allowedProviders: configuration.enabledProviderIDs
+            ).candidates)
+            var mapped: [Candidate] = []
+            for hit in hits where hit.match.score >= 0.80
+                        && (hit.match.strategy == .exact || hit.match.strategy == .abbreviation) {
+                var candidate = hit
+                candidate.candidateID = hit.candidateID + "_corrected_\(correction.input)"
+                candidate.content.raw = correction.input
+                candidate.metadata.description = "拼音习惯修正：\(input) → \(correction.input)"
+                candidate.metadata.tags = Array(Set(candidate.metadata.tags
+                    + ["pinyin-correction", correction.rule])).sorted()
+                candidate.match = CandidateMatch(
+                    strategy: .engine, trigger: input,
+                    score: min(0.84, hit.match.score * correction.confidence),
+                    confidence: "medium", matchedTerms: [correction.input]
+                )
+                // 低于精确词条、高于模糊兜底：修正候选不能抢占正常输入的结果。
+                candidate.ranking = CandidateRanking(priority: 66, personalWeight: 0.2, usageWeight: 0)
+                mapped.append(candidate)
+            }
+            if !mapped.isEmpty {
+                return (mapped, "拼音修正 \(input) → \(correction.input)")
+            }
+        }
+        return ([], nil)
+    }
+
+    /// 连续输入粘接产生的新词：按用户已确认的习惯优先展示，不调用模型、不联网。
+    private func habitCandidates(for input: String) -> [Candidate] {
+        guard configuration.continuousBondingEnabled,
+              configuration.mode == .chinese, configuration.outputScript != .english,
+              input.count >= 3 else { return [] }
+        return continuousInput.suggestions(for: input, limit: 3).map { suggestion in
+            Candidate(
+                candidateID: "cand_habit_\(suggestion.reading)_\(suggestion.word)",
+                sessionID: configuration.sessionID,
+                type: suggestion.word.count > 3 ? .phrase : .word,
+                content: CandidateContent(primary: suggestion.word,
+                                          secondary: suggestion.reading, raw: input),
+                metadata: CandidateMetadata(
+                    title: suggestion.word,
+                    description: "按连续输入习惯组词 · 已确认 \(suggestion.confirmations) 次",
+                    source: "durn.habit", tags: ["continuous-bond"], languages: ["zh-CN"]
+                ),
+                match: CandidateMatch(
+                    strategy: .engine, trigger: input,
+                    score: min(0.95, 0.78 + suggestion.score * 0.15),
+                    confidence: "medium", matchedTerms: [suggestion.reading]
+                ),
+                ranking: CandidateRanking(priority: 92, personalWeight: 0.9, usageWeight: 0)
+            )
+        }
+    }
+
+    /// 已确认的连续输入新词置顶（最多 2 条），其余保持原有相对顺序。
+    private static func prioritizeHabitWords(_ candidates: [Candidate], limit: Int) -> [Candidate] {
+        guard limit > 0 else { return candidates }
+        let habits = Array(candidates.filter { $0.metadata.source == "durn.habit" }.prefix(limit))
+        guard !habits.isEmpty else { return candidates }
+        let identifiers = Set(habits.map { $0.candidateID })
+        return habits + candidates.filter { !identifiers.contains($0.candidateID) }
     }
 
     // MARK: - Query
 
-    private func requestCandidates() {
+    /// 返回非 nil 表示「精确快捷码自动上屏」已产生提交结果。
+    private func requestCandidates() -> SessionOutput? {
         let request = MatchRequest(
             sessionID: configuration.sessionID,
             input: composition,
@@ -298,9 +874,24 @@ public final class InputSession {
         currentRequestID = request.requestID
         latestQuery = (request.requestID, composition)
         state = .matching
+        pageIndex = 0
+        currentCorrectionHint = nil
 
         var results = currentEngine.candidates(for: request, limit: configuration.maxCandidates)
-        results.append(contentsOf: candidateManager.query(request, limit: configuration.maxCandidates).candidates)
+        results.append(contentsOf: candidateManager.query(
+            request,
+            limit: configuration.maxCandidates,
+            allowedProviders: configuration.enabledProviderIDs
+        ).candidates)
+        // 拼音习惯纠错与原串的离线习惯词：两者都只在中文模式下参与召回。
+        let correction = correctionCandidates(for: composition, existing: results)
+        results.append(contentsOf: correction.candidates)
+        currentCorrectionHint = correction.hint
+        results.append(contentsOf: habitCandidates(for: composition))
+
+        if !configuration.fuzzyMatchEnabled {
+            results.removeAll { $0.match.strategy == .fuzzy }
+        }
 
         // 同一候选只保留最高排序位置。
         var seen = Set<String>()
@@ -312,17 +903,56 @@ public final class InputSession {
             merged.append(candidate)
         }
         let ranked = RankingEngine().rank(merged)
-        candidates = Array(ranked.prefix(configuration.maxCandidates))
-        selectedIndex = 0
+        // 输出脚本归一化（简 / 繁 / 英）→ 条件化选词提权 → 习惯新词置顶 → 截断。
+        let normalized = ScriptNormalizer.normalize(ranked, script: configuration.outputScript)
+        let reordered = selectionPolicy.reorder(normalized, input: composition)
+        // 用户自己反复确认过的词应该排第一。个人词库候选带 priority 95 +
+        // usageWeight，纯靠评分无法稳定压过；用显式置顶而不是把分数调到荒谬的高。
+        let prioritized = InputSession.prioritizeHabitWords(reordered, limit: 2)
+        allCandidates = Array(prioritized.prefix(configuration.maxCandidates))
+        applyPage()
         state = candidates.isEmpty ? .composing : .presenting
+
+        if configuration.autoCommitExactShortcut,
+           allCandidates.count == 1,
+           let exact = allCandidates.first,
+           exact.match.strategy == .abbreviation,
+           exact.match.score >= 0.95 {
+            state = .committing
+            return finishCommit(exact.content.primary)
+        }
+        if configuration.autoExpandOnExact,
+           allCandidates.contains(where: { $0.match.strategy == .abbreviation && $0.match.score >= 0.95 }) {
+            state = .expanded
+        }
+        return nil
+    }
+
+    private func applyPage(resetSelection: Bool = true) {
+        let size = max(1, configuration.pageSize)
+        let pages = max(1, (allCandidates.count + size - 1) / size)
+        pageIndex = min(max(pageIndex, 0), pages - 1)
+        let start = pageIndex * size
+        let end = min(start + size, allCandidates.count)
+        candidates = start < end ? Array(allCandidates[start..<end]) : []
+        if resetSelection { selectedIndex = 0 }
+        refreshRelated()
     }
 
     private func resetComposition() {
         composition = ""
         candidates = []
+        allCandidates = []
         selectedIndex = 0
+        pageIndex = 0
         currentRequestID = nil
         latestQuery = nil
+        focus = .list
+        relatedCandidates = []
+        relatedSelectedIndex = 0
+        userExplicitlySelected = false
+        compositionEdited = false
+        keyTimestamps.removeAll()
     }
 
     private func output(handled: Bool, committedText: String? = nil) -> SessionOutput {
@@ -334,7 +964,15 @@ public final class InputSession {
             candidates: candidates,
             selectedIndex: selectedIndex,
             detail: state == .expanded ? selectedCandidate.map(detail(for:)) : nil,
-            committedText: committedText
+            committedText: committedText,
+            pageIndex: pageIndex,
+            pageCount: pageCount,
+            totalCandidateCount: allCandidates.count,
+            focus: focus,
+            relatedCandidates: relatedCandidates,
+            relatedSelectedIndex: relatedSelectedIndex,
+            correctionHint: currentCorrectionHint,
+            bondedWord: currentBondedWord
         )
     }
 

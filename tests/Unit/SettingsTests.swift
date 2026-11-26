@@ -1,0 +1,185 @@
+import Foundation
+import DurnCore
+import DurnEngines
+import DurnProtocol
+import DurnSession
+
+private final class FixedCandidatesEngine: InputEngine {
+    let identifier = "test.fixed"
+    var isAvailable: Bool { true }
+    var statusMessage: String { "test fixed candidates" }
+    private let words: [String]
+
+    init(_ words: [String]) { self.words = words }
+
+    func candidates(for request: MatchRequest, limit: Int) -> [Candidate] {
+        Array(words.prefix(limit)).enumerated().map { index, word in
+            Candidate(
+                candidateID: "cand_fixed_\(index)",
+                sessionID: request.sessionID,
+                type: .text,
+                content: CandidateContent(primary: word, raw: request.input),
+                metadata: CandidateMetadata(source: "test", languages: ["zh-CN"]),
+                match: CandidateMatch(strategy: .prefix, trigger: request.input, score: 0.9),
+                actions: [.insertTextDefault],
+                ranking: CandidateRanking(priority: 50)
+            )
+        }
+    }
+}
+
+private final class StubProvider: CandidateProvider {
+    let identifier: String
+    private let word: String
+    init(identifier: String, word: String) { self.identifier = identifier; self.word = word }
+
+    func match(_ request: MatchRequest) -> [Candidate] {
+        [Candidate(
+            candidateID: "cand_\(identifier)",
+            sessionID: request.sessionID,
+            type: .text,
+            content: CandidateContent(primary: word),
+            metadata: CandidateMetadata(source: identifier),
+            match: CandidateMatch(strategy: .exact, trigger: request.input, score: 1.0),
+            actions: [.insertTextDefault],
+            ranking: CandidateRanking(priority: 50)
+        )]
+    }
+}
+
+let settingsSuite = TestSuite(name: "Settings", cases: [
+    TestCase(name: "default_settings_are_normalized_and_clamped") {
+        let defaults = DurnSettings.default
+        try expectEqual(defaults.pageSize, 5)
+        try expectEqual(defaults.maxCandidates, 30)
+        try expect(defaults.isProviderEnabled("dictionary.personal"), "personal dictionary must be enabled by default")
+        try expect(!defaults.isRoadmapEnabled("voiceInput"), "roadmap capabilities must be off by default")
+        var invalid = defaults
+        invalid.pageSize = 999
+        invalid.maxCandidates = -1
+        invalid.candidateFontSize = 999
+        invalid.syncProvider = "unknown"
+        let fixed = invalid.normalized()
+        try expectEqual(fixed.pageSize, 10)
+        try expect(fixed.maxCandidates >= fixed.pageSize, "candidate pool must cover one page")
+        try expectEqual(fixed.candidateFontSize, 24)
+        try expectEqual(fixed.syncProvider, "none")
+    },
+
+    TestCase(name: "settings_store_roundtrip_and_notification") {
+        let suite = "com.durn.tests." + UUID().uuidString
+        let store = DurnSettingsStore(suiteName: suite)
+        var value = DurnSettings.default
+        value.pageSize = 7
+        value.spacePolicy = .rawComposition
+        value.glossStyle = .plain
+        value.enabledProviders["phrase.personal"] = false
+        value.roadmapFeatures["translation"] = true
+        var notified = false
+        let token = NotificationCenter.default.addObserver(
+            forName: DurnSettingsStore.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in notified = true }
+        store.save(value)
+        let loaded = store.load()
+        NotificationCenter.default.removeObserver(token)
+        try expectEqual(loaded.pageSize, 7)
+        try expectEqual(loaded.spacePolicy, .rawComposition)
+        try expectEqual(loaded.glossStyle, .plain)
+        try expect(!loaded.isProviderEnabled("phrase.personal"), "provider switch must persist")
+        try expect(loaded.isRoadmapEnabled("translation"), "roadmap preference must persist")
+        try expect(notified, "save must notify running input controllers")
+        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+    },
+
+    TestCase(name: "english_glossary_formats_parenthesized_brief") {
+        let glossary = EnglishGlossary()
+        let hit = glossary.gloss(for: "输入法")
+        try expectEqual(hit?.primary, "input method")
+        try expectEqual(glossary.brief(for: "输入法", style: .parentheses), "(input method)")
+        try expectEqual(glossary.brief(for: "输入法", style: .plain), "input method")
+        try expect(glossary.brief(for: "输入法", style: .detailOnly) == nil, "detailOnly must not render inline")
+        try expectEqual(glossary.gloss(for: "input method")?.primary, "input method")
+        try expect(glossary.brief(for: "不存在的词", style: .parentheses) == nil, "unknown words must not produce fake gloss")
+        var custom = glossary
+        custom.merge(["自定义": EnglishGloss(primary: "custom term", examples: ["example"])])
+        try expectEqual(custom.brief(for: "自定义", style: .parentheses), "(custom term)")
+    },
+
+    TestCase(name: "candidate_paging_keeps_selection_and_commit_consistent") {
+        let words = (1...12).map { "词\($0)" }
+        let session = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 20, pageSize: 5),
+            chineseEngine: FixedCandidatesEngine(words)
+        )
+        let first = session.handle(KeyInput(key: "a"))
+        try expectEqual(first.candidates.count, 5)
+        try expectEqual(first.pageCount, 3)
+        try expectEqual(first.totalCandidateCount, 12)
+        try expectEqual(first.candidates.first?.content.primary, "词1")
+
+        let second = session.handle(KeyInput(key: "nextpage"))
+        try expectEqual(second.pageIndex, 1)
+        try expectEqual(second.candidates.first?.content.primary, "词6")
+
+        let third = session.handle(KeyInput(key: "prevpage"))
+        try expectEqual(third.pageIndex, 0)
+
+        // 上下键在页尾自动翻页，数字键只作用于当前页。
+        for _ in 0..<5 { _ = session.handle(KeyInput(key: "down")) }
+        try expectEqual(session.pageIndex, 1)
+        let committed = session.handle(KeyInput(key: "1"))
+        try expectEqual(committed.committedText, "词6")
+    },
+
+    TestCase(name: "commit_policies_change_space_return_and_digits") {
+        var rawSpace = SessionConfiguration(maxCandidates: 20, pageSize: 5)
+        rawSpace.spacePolicy = .rawComposition
+        let sessionA = InputSession(configuration: rawSpace, chineseEngine: FixedCandidatesEngine(["甲", "乙"]))
+        _ = sessionA.handle(KeyInput(key: "p"))
+        try expectEqual(sessionA.handle(KeyInput(key: "space")).committedText, "p")
+
+        var selectOnly = SessionConfiguration(maxCandidates: 20, pageSize: 5)
+        selectOnly.digitPolicy = .selectOnly
+        let sessionB = InputSession(configuration: selectOnly, chineseEngine: FixedCandidatesEngine(["甲", "乙"]))
+        _ = sessionB.handle(KeyInput(key: "p"))
+        let selected = sessionB.handle(KeyInput(key: "2"))
+        try expect(selected.committedText == nil, "selectOnly must not commit")
+        try expectEqual(selected.selectedIndex, 1)
+        try expectEqual(sessionB.handle(KeyInput(key: "space")).committedText, "乙")
+
+        var cancelReturn = SessionConfiguration(maxCandidates: 20, pageSize: 5)
+        cancelReturn.returnPolicy = .cancel
+        let sessionC = InputSession(configuration: cancelReturn, chineseEngine: FixedCandidatesEngine(["甲", "乙"]))
+        _ = sessionC.handle(KeyInput(key: "p"))
+        let cancelled = sessionC.handle(KeyInput(key: "return"))
+        try expect(cancelled.committedText == nil, "cancel must not commit")
+        try expectEqual(cancelled.composition, "")
+    },
+
+    TestCase(name: "disabled_providers_are_excluded_from_recall") {
+        let manager = CandidateManager(providers: [
+            StubProvider(identifier: "dict", word: "甲"),
+            StubProvider(identifier: "prompt", word: "乙")
+        ])
+        let request = MatchRequest(sessionID: "s1", input: "x", mode: .chinese)
+        let all = manager.query(request).candidates
+        try expectEqual(all.count, 2)
+        let filtered = manager.query(request, allowedProviders: ["dict"]).candidates
+        try expectEqual(filtered.count, 1)
+        try expectEqual(filtered.first?.content.primary, "甲")
+    },
+
+    TestCase(name: "exact_shortcut_can_autocommit_when_enabled") {
+        var config = SessionConfiguration(maxCandidates: 20, pageSize: 5)
+        config.autoCommitExactShortcut = true
+        let engine = PinyinEngine(lexicon: [
+            PinyinLexiconEntry(word: "人工智能转型", reading: "rengongzhinengzhuanxing", abbreviation: "aif", type: .phrase)
+        ])
+        let session = InputSession(configuration: config, chineseEngine: engine)
+        var last = SessionOutput.ignored
+        for character in "aif" { last = session.handle(KeyInput(key: String(character))) }
+        try expectEqual(last.committedText, "人工智能转型")
+    }
+])
