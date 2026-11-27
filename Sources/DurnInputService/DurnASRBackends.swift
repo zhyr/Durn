@@ -1,0 +1,374 @@
+import AVFoundation
+import Foundation
+import Speech
+import DurnCore
+import DurnProtocol
+
+// MARK: - 后端状态（UI 与诊断都读这一份真源）
+
+public struct DurnASRBackendStatus: Equatable, Codable {
+    /// "system" | "local" | "unavailable"
+    public var identifier: String
+    public var displayName: String
+    public var available: Bool
+    /// 真实原因，直接展示给用户；不允许写「已启用」这类无依据的措辞。
+    public var detail: String
+    public var binaryPath: String?
+    public var modelPath: String?
+}
+
+public protocol DurnASRBackend: AnyObject {
+    var identifier: String { get }
+    var status: DurnASRBackendStatus { get }
+    /// 开始一段录音 / 识别。返回真实写盘的音频 URL。
+    /// `onPartial` 只有流式后端会触发；离线模型只在结束时给一次 `onFinal`。
+    func start(
+        noteID: String,
+        onPartial: @escaping (String) -> Void,
+        onFinal: @escaping (String) -> Void,
+        onError: @escaping (String) -> Void,
+        onLevel: @escaping (Float) -> Void
+    ) throws -> URL
+    func stop() -> (transcript: String, asrStatus: String)
+}
+
+// MARK: - 系统 ASR 后端（macOS 首选）
+
+/// 复用 K-028 的真实 `AVAudioEngine + SFSpeechRecognizer` 会话。
+/// 与 YueliLibrary tools/rn-asr/Voice.m 一致的三个关键设置：
+/// `shouldReportPartialResults`、`addsPunctuation`（macOS 13+）、`taskHint = .dictation`，
+/// 并且直喂硬件采样率（不强制 48k→16k，否则 tap format 不匹配）。
+public final class DurnSystemASRBackend: DurnASRBackend {
+    public let identifier = "system"
+    private let session = DurnRecorderSession()
+    private let store: DurnRecorderStore
+    private let capability: DurnRecorderCapability
+
+    public init(store: DurnRecorderStore = DurnRecorderStore(),
+                capability: DurnRecorderCapability? = nil) {
+        self.store = store
+        self.capability = capability ?? DurnRecorderEnvironment.probe(store: store)
+    }
+
+    public var status: DurnASRBackendStatus {
+        let caps = DurnRecorderEnvironment.probe(store: store)
+        let ok = caps.canTranscribe
+        return DurnASRBackendStatus(
+            identifier: "system",
+            displayName: "macOS 系统语音识别（设备端）",
+            available: ok,
+            detail: ok
+                ? "麦克风已授权 · 中文识别器可用 · 仅设备端模型，音频不离开本机"
+                : "系统 ASR 不可用：麦克风 \(caps.microphoneStatus)、语音识别 \(caps.speechStatus)、本机模型 \(caps.onDeviceASRAvailable ? "可用" : "不可用")",
+            binaryPath: nil,
+            modelPath: nil
+        )
+    }
+
+    public func start(
+        noteID: String,
+        onPartial: @escaping (String) -> Void,
+        onFinal: @escaping (String) -> Void,
+        onError: @escaping (String) -> Void,
+        onLevel: @escaping (Float) -> Void
+    ) throws -> URL {
+        session.onLevel = onLevel
+        session.onError = onError
+        session.onTranscript = { text, final in
+            if final { onFinal(text) } else { onPartial(text) }
+        }
+        return try session.start(noteID: noteID, store: store, capability: capability)
+    }
+
+    public func stop() -> (transcript: String, asrStatus: String) {
+        let result = session.stop()
+        return (result.transcript, result.asrStatus)
+    }
+}
+
+// MARK: - 本地离线模型兜底（可插拔，不随包）
+
+/// 真实实现：调用本机已安装的 whisper.cpp 风格 CLI + ggml 模型做离线推理。
+///
+/// **不随包分发模型**（用户在 K-030 明确选择「可插拔通道，不随包」）。
+/// 缺少二进制或模型时 `status.available == false` 且 detail 给出安装入口，
+/// `stop()` 返回空文本 + `localUnavailable`，绝不用占位字符串冒充转写结果。
+///
+/// 支持环境变量 `DURN_LOCAL_ASR_BINARY` / `DURN_LOCAL_ASR_MODEL` 覆盖，
+/// 默认在 `~/Library/Application Support/Durn/{bin,models}` 与 PATH 里查找。
+public final class DurnLocalASRBackend: DurnASRBackend {
+    public let identifier = "local"
+
+    private let fileManager = FileManager.default
+    private var audioEngine = AVAudioEngine()
+    private var audioFile: AVAudioFile?
+    private var audioURL: URL?
+    private var converter: AVAudioConverter?
+    private var outputFormat: AVAudioFormat?
+    private var isRunning = false
+    private var startedAt: Date?
+    private var didFail = false
+    private var onFinal: ((String) -> Void)?
+    private var onError: ((String) -> Void)?
+    private var onLevel: ((Float) -> Void)?
+
+    public init() {}
+
+    public var supportDirectory: URL {
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory())
+        return base.appendingPathComponent("Durn", isDirectory: true)
+    }
+
+    private func existingFile(_ path: String) -> URL? {
+        let expanded = NSString(string: path).expandingTildeInPath
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: expanded, isDirectory: &isDirectory),
+              !isDirectory.boolValue, fileManager.isReadableFile(atPath: expanded) else { return nil }
+        return URL(fileURLWithPath: expanded)
+    }
+
+    private func executableOnPATH(_ names: [String]) -> URL? {
+        let env = ProcessInfo.processInfo.environment
+        let paths = (env["PATH"] ?? "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin").split(separator: ":")
+        for name in names {
+            for dir in paths {
+                let candidate = URL(fileURLWithPath: String(dir)).appendingPathComponent(name)
+                if fileManager.isExecutableFile(atPath: candidate.path) { return candidate }
+            }
+        }
+        return nil
+    }
+
+    public var binaryURL: URL? {
+        if let override = ProcessInfo.processInfo.environment["DURN_LOCAL_ASR_BINARY"],
+           let url = existingFile(override), fileManager.isExecutableFile(atPath: url.path) { return url }
+        let bundled = supportDirectory.appendingPathComponent("bin/whisper-cli", isDirectory: false)
+        if fileManager.isExecutableFile(atPath: bundled.path) { return bundled }
+        let legacy = supportDirectory.appendingPathComponent("bin/main", isDirectory: false)
+        if fileManager.isExecutableFile(atPath: legacy.path) { return legacy }
+        return executableOnPATH(["whisper-cli", "whisper-cpp", "main"])
+    }
+
+    public var modelURL: URL? {
+        if let override = ProcessInfo.processInfo.environment["DURN_LOCAL_ASR_MODEL"],
+           let url = existingFile(override) { return url }
+        let dir = supportDirectory.appendingPathComponent("models", isDirectory: true)
+        let names = (try? fileManager.contentsOfDirectory(atPath: dir.path)) ?? []
+        for name in names.sorted() where name.hasSuffix(".bin") || name.hasSuffix(".ggml") {
+            return dir.appendingPathComponent(name, isDirectory: false)
+        }
+        if let bundled = Bundle.main.url(forResource: "models", withExtension: nil) {
+            let names = (try? fileManager.contentsOfDirectory(atPath: bundled.path)) ?? []
+            for name in names.sorted() where name.hasSuffix(".bin") {
+                return bundled.appendingPathComponent(name, isDirectory: false)
+            }
+        }
+        return nil
+    }
+
+    public var status: DurnASRBackendStatus {
+        let binary = binaryURL
+        let model = modelURL
+        let available = binary != nil && model != nil
+        let detail: String
+        if available {
+            detail = "本机离线模型可用：\((model?.lastPathComponent) ?? "")；系统 ASR 失败时由 \((binary?.lastPathComponent) ?? "") 在设备端推理，不联网"
+        } else if binary == nil && model == nil {
+            detail = "本地兜底未安装：缺少 whisper.cpp CLI 与 ggml 中文模型。运行 scripts/install-local-asr.sh 后可启用"
+        } else if binary == nil {
+            detail = "本地兜底未安装：模型已在 \(model?.lastPathComponent ?? "")，但缺少 whisper.cpp CLI。运行 scripts/install-local-asr.sh"
+        } else {
+            detail = "本地兜底未安装：CLI 已就绪，但缺少 ggml 中文模型。运行 scripts/install-local-asr.sh"
+        }
+        return DurnASRBackendStatus(
+            identifier: "local", displayName: "本地离线模型（whisper.cpp 可插拔）",
+            available: available, detail: detail,
+            binaryPath: binary?.path, modelPath: model?.path
+        )
+    }
+
+    public func start(
+        noteID: String,
+        onPartial: @escaping (String) -> Void,
+        onFinal: @escaping (String) -> Void,
+        onError: @escaping (String) -> Void,
+        onLevel: @escaping (Float) -> Void
+    ) throws -> URL {
+        guard !isRunning else { return audioURL ?? supportDirectory }
+        // 缺 CLI / 模型时**仍然真实录音**（录音不依赖模型），但停止时明确返回
+        // localUnavailable、不产出任何伪造文本；UI 会显示「本地兜底未安装」。
+        let canTranscribe = status.available
+
+        let directory = supportDirectory.appendingPathComponent("voice", isDirectory: true)
+        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("\(noteID).wav", isDirectory: false)
+        try? fileManager.removeItem(at: url)
+
+        // whisper.cpp 要求 16kHz / 单声道 PCM；麦克风硬件通常是 48kHz，
+        // 必须用 AVAudioConverter 真实重采样，直接写硬件格式会得到无法识别的 wav。
+        let input = audioEngine.inputNode
+        let inputFormat = input.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0,
+              let target = AVAudioFormat(commonFormat: .pcmFormatInt16,
+                                        sampleRate: 16_000, channels: 1, interleaved: true),
+              let converter = AVAudioConverter(from: inputFormat, to: target) else {
+            throw DurnLocalASRFailure.noInputDevice
+        }
+        self.converter = converter
+        self.outputFormat = target
+        audioFile = try? AVAudioFile(forWriting: url, settings: target.settings,
+                                    commonFormat: .pcmFormatInt16, interleaved: true)
+        guard audioFile != nil else { throw DurnLocalASRFailure.audioFile(url.path) }
+
+        self.onFinal = onFinal
+        self.onError = onError
+        self.onLevel = onLevel
+        didFail = false
+        audioURL = url
+
+        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+            guard let self = self, let target = self.outputFormat,
+                  let converter = self.converter else { return }
+            let ratio = 16_000 / inputFormat.sampleRate
+            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+            guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+            var supplied = false
+            var conversionError: NSError?
+            converter.convert(to: converted, error: &conversionError) { _, outStatus in
+                if supplied { outStatus.pointee = .noDataNow; return nil }
+                supplied = true
+                outStatus.pointee = .haveData
+                return buffer
+            }
+            if conversionError == nil, converted.frameLength > 0 {
+                try? self.audioFile?.write(from: converted)
+            }
+            let rms = DurnRecorderSession.rms(buffer)
+            DispatchQueue.main.async { self.onLevel?(rms) }
+        }
+
+        audioEngine.prepare()
+        do {
+            try audioEngine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            throw DurnLocalASRFailure.engineStart(error.localizedDescription)
+        }
+        isRunning = true
+        startedAt = Date()
+        // 离线模型没有流式 partial：明确告知 UI，不伪造「实时转写」。
+        onPartial(canTranscribe
+                  ? "离线模型整段识别中…（停止录音后出结果）"
+                  : "本地兜底未安装 · 本次只录音，可手动编辑文字")
+        return url
+    }
+
+    public func stop() -> (transcript: String, asrStatus: String) {
+        guard isRunning else { return ("", "localUnavailable") }
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        audioFile = nil           // 关闭 wav，确保 header 与数据完整落盘
+        isRunning = false
+        let url = audioURL
+        let binary = binaryURL
+        let model = modelURL
+        audioURL = nil
+
+        guard let url, let binary, let model else {
+            onError?("本地兜底未安装，本次只保存了录音")
+            return ("", "localUnavailable")
+        }
+        let outputPrefix = url.deletingPathExtension().appendingPathExtension("local").path
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = [
+            "-m", model.path, "-f", url.path, "-l", "zh",
+            "--no-timestamps", "-otxt", "-of", outputPrefix,
+        ]
+        let stderr = Pipe()
+        process.standardError = stderr
+        // stdout 继承父进程（whisper 的进度日志），避免管道缓冲把 waitUntilExit 卡死；
+        // stderr 用 readabilityHandler 异步收集，同样不产生死锁。
+        process.standardOutput = nil
+        let errorHandle = stderr.fileHandleForReading
+        var captured = Data()
+        let lock = NSLock()
+        errorHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else { return }
+            lock.lock(); captured.append(chunk); lock.unlock()
+        }
+        do {
+            try process.run()
+        } catch {
+            errorHandle.readabilityHandler = nil
+            onError?("本地模型启动失败：\(error.localizedDescription)")
+            return ("", "localFailed")
+        }
+        process.waitUntilExit()
+        errorHandle.readabilityHandler = nil
+        guard process.terminationStatus == 0 else {
+            lock.lock(); let message = String(data: captured, encoding: .utf8) ?? ""; lock.unlock()
+            onError?("本地模型推理失败（exit \(process.terminationStatus)）：\(message.prefix(180))")
+            return ("", "localFailed")
+        }
+        let text = (try? String(contentsOfFile: outputPrefix + ".txt", encoding: .utf8)) ?? ""
+        let cleaned = DurnASRTextSanitizer.sanitizeOfflineLine(text).text
+        if cleaned.isEmpty {
+            onError?("本地模型未输出可识别文本；录音已保存，可手动编辑")
+            return ("", "localEmpty")
+        }
+        onFinal?(cleaned)
+        return (cleaned, "localOnDevice")
+    }
+}
+
+public enum DurnLocalASRFailure: Error, LocalizedError {
+    case notInstalled(String)
+    case noInputDevice
+    case audioFile(String)
+    case engineStart(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notInstalled(let detail): return detail
+        case .noInputDevice: return "未检测到可用的音频输入设备"
+        case .audioFile(let path): return "无法写入 16kHz 录音文件：\(path)"
+        case .engineStart(let message): return "音频引擎启动失败：\(message)"
+        }
+    }
+}
+
+// MARK: - 路由：系统优先，失败回本地，都不可用则如实降级
+
+public enum DurnASRRouter {
+    public struct Resolution: Equatable {
+        public var backend: DurnASRBackendStatus
+        public var system: DurnASRBackendStatus
+        public var local: DurnASRBackendStatus
+        /// "system" | "local-fallback" | "unavailable"
+        public var route: String
+        public var reason: String
+    }
+
+    /// 只做能力解析，不启动麦克风；UI / 诊断共用同一份判定。
+    public static func resolve(store: DurnRecorderStore = DurnRecorderStore()) -> Resolution {
+        let system = DurnSystemASRBackend(store: store).status
+        let local = DurnLocalASRBackend().status
+        if system.available {
+            return Resolution(backend: system, system: system, local: local, route: "system",
+                              reason: "macOS 系统语音识别可用，优先走设备端识别")
+        }
+        if local.available {
+            return Resolution(backend: local, system: system, local: local, route: "local-fallback",
+                              reason: "系统 ASR 不可用，改走本机离线模型兜底：\(local.detail)")
+        }
+        let unavailable = DurnASRBackendStatus(
+            identifier: "unavailable", displayName: "无可用识别引擎", available: false,
+            detail: "\(system.detail)；\(local.detail)。本次仍可录音并手动编辑文本，不生成伪造转写。",
+            binaryPath: nil, modelPath: nil)
+        return Resolution(backend: unavailable, system: system, local: local, route: "unavailable",
+                          reason: unavailable.detail)
+    }
+}

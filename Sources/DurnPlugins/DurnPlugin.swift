@@ -9,6 +9,7 @@ public enum DurnPluginPermission: String, Codable, CaseIterable, Equatable {
     case none
     case clipboardRead
     case microphone
+    case screenCapture
     case localNetwork
     case bluetooth
     case remoteModel
@@ -19,6 +20,7 @@ public enum DurnPluginPermission: String, Codable, CaseIterable, Equatable {
         case .none: return "无"
         case .clipboardRead: return "读取剪贴板（需授权）"
         case .microphone: return "麦克风（需授权）"
+        case .screenCapture: return "屏幕录制（需系统授权）"
         case .localNetwork: return "本地网络"
         case .bluetooth: return "蓝牙 / 点对点"
         case .remoteModel: return "远程模型（需授权）"
@@ -104,6 +106,13 @@ public enum DurnBuiltInPlugins {
             defaultEnabled: true,
             entryHint: "候选与扩展页开启「学单词模式」；词表为内置 + 自定义 JSON"),
         DurnPluginDescriptor(
+            id: "programmingAssist", name: "编程优化",
+            summary: "中英文输入状态下补全 CLI / Git / 运维指令、网址与邮箱；数据参考 base 与 Agus 的内置清单及行业实践，选中即整条上屏，输入过的邮箱域名自动计入个性化特征",
+            phase: "本轮交付", permission: .none, availability: .available,
+            providerIDs: DurnTextAssistProviderIDs.all,
+            defaultEnabled: false,
+            entryHint: "偏好设置 → 插件 → 编程优化；启用后输入 git / gst / rye@ / www. 即出现候选，选中一次上屏完整文本。菜单「编程优化…」可查看数据集、试输入与已学特征"),
+        DurnPluginDescriptor(
             id: "dataImport", name: "词库导入与重新部署",
             summary: "JSON / CSV 导入、事务式部署、索引构建与回滚",
             phase: "V1.0", permission: .none, availability: .available,
@@ -117,28 +126,28 @@ public enum DurnBuiltInPlugins {
             entryHint: "偏好设置 → 设备与同步；需双方确认串码后才会传输"),
         DurnPluginDescriptor(
             id: "clipboard", name: "剪贴板同步与召回",
-            summary: "仅在用户主动触发时读取剪贴板，通过本地通道发送到已配对设备",
+            summary: "复用 Perch 剪贴板历史（列表 / 保存 / 搜索）；采集需用户显式授权，发送走本地通道且需接收端确认",
             phase: "本轮交付", permission: .clipboardRead, availability: .requiresSetup,
             defaultEnabled: false,
-            entryHint: "设备与同步页 → 发送剪贴板；接收端需确认后才写入"),
+            entryHint: "菜单 → 剪贴板历史…；窗口内可复制 / 上屏 / 发送到已配对设备，开关真实控制 SyncState.enabled"),
         DurnPluginDescriptor(
             id: "airTransfer", name: "隔空传送",
-            summary: "选中文本经本地通道即时发送到另一台设备，接收端确认后接收",
+            summary: "列出真实发现的协作设备与可用功能；6 位连接码 5 分钟内有效，配对需接收端人工确认",
             phase: "本轮交付", permission: .localNetwork, availability: .requiresSetup,
             defaultEnabled: false,
-            entryHint: "设备与同步页 → 发送文本；接收端明确确认，绝不静默写入"),
+            entryHint: "菜单 → 隔空传送…；界面 1 看设备与功能，界面 2 生成/输入连接码；开关真实控制 SyncState.enabled"),
         DurnPluginDescriptor(
             id: "voiceInput", name: "语音输入",
-            summary: "预留 Apple Speech / 本地 Whisper 接口；当前版本未接入 ASR 模型",
-            phase: "Phase 3", permission: .microphone, availability: .planned,
+            summary: "composer 内整体切换语音输入；macOS 系统 ASR 优先，本机离线模型可插拔兜底，需麦克风/语音识别授权",
+            phase: "本轮交付", permission: .microphone, availability: .requiresSetup,
             defaultEnabled: false,
-            entryHint: "需要本地 ASR 模型与麦克风授权后才可用"),
+            entryHint: "菜单 → 语音输入；左栏实时转译、右栏本次会话累积结果，支持编辑/复制/发送/清空"),
         DurnPluginDescriptor(
-            id: "aiRecorder", name: "Fn+A AI 录音笔",
-            summary: "录音笔快捷键与状态骨架；录音默认不上传，转录模型尚未接入",
-            phase: "Phase 3", permission: .microphone, availability: .planned,
+            id: "aiRecorder", name: "AI 录音笔",
+            summary: "本机录音与中文转写笔记；需麦克风与语音识别授权，AI 总结未接入模型",
+            phase: "本轮交付", permission: .microphone, availability: .requiresSetup,
             defaultEnabled: false,
-            entryHint: "Fn+A；录音与转录不得运行在输入进程"),
+            entryHint: "菜单 → 录音笔…；界面 1 真实检测权限 / 设备 / 本机转写模型，音频与文本只存本机"),
         DurnPluginDescriptor(
             id: "aiAssistant", name: "AI 助手与文本改写",
             summary: "远程模型请求需展示实际发送内容并获得用户授权",
@@ -170,17 +179,17 @@ public enum DurnBuiltInPlugins {
             defaultEnabled: false,
             entryHint: "远程翻译需 L5 授权并展示发送内容"),
         DurnPluginDescriptor(
-            id: "screenshot", name: "截图",
-            summary: "截图入口与权限骨架；屏幕录制权限尚未申请，当前版本不采集任何屏幕内容",
-            phase: "Phase 3", permission: .none, availability: .planned,
+            id: "screenshot", name: "截图与标注",
+            summary: "CGDisplayCreateImage 真抓屏、透明 overlay 区域选区、七种标注烧进像素；PNG 只存本机",
+            phase: "Phase 3", permission: .screenCapture, availability: .requiresSetup,
             defaultEnabled: false,
-            entryHint: "需要屏幕录制授权与独立进程，不能在输入进程里截图"),
+            entryHint: "菜单 → 截图 / 翻译 / 录屏…；权限归 Durn 输入进程（CGPreflight/CGRequest），不另起 helper、不上传内容"),
         DurnPluginDescriptor(
             id: "screenRecording", name: "录屏",
-            summary: "录屏入口与权限骨架；当前版本未申请权限、不产生录制文件",
-            phase: "Phase 3", permission: .none, availability: .planned,
+            summary: "系统 /usr/sbin/screencapture -v 真录制，停止后校验 MOV 真实字节数；文件只存本机",
+            phase: "Phase 3", permission: .screenCapture, availability: .requiresSetup,
             defaultEnabled: false,
-            entryHint: "需要屏幕录制授权与独立进程，不能在输入进程里录制"),
+            entryHint: "菜单 → 截图 / 翻译 / 录屏… → 开始 / 停止录屏；可选麦克风"),
     ]
 
     public static func descriptor(id: String) -> DurnPluginDescriptor? {
@@ -190,11 +199,24 @@ public enum DurnBuiltInPlugins {
 
 // MARK: - 注册表
 
-/// 插件开关直接复用 DurnSettings.roadmapFeatures，与偏好设置共用同一份存储，
-/// 保存时会广播 config.changed（DurnSettingsStore.didChangeNotification），
-/// 输入法控制器据此重建会话，不需要另建一套同步机制。
+/// 部分插件的真实开关不在偏好文件里（例如本地同步由 DurnSync 的 SyncState.enabled 控制）。
+/// 宿主注入这个适配器后，注册表就不再把状态写进 roadmapFeatures 假装生效。
+/// 返回 nil / false 表示该插件仍由 roadmapFeatures 管理。
+public protocol DurnPluginRuntimeState: AnyObject {
+    func runtimeIsEnabled(_ id: String) -> Bool?
+    @discardableResult
+    func runtimeSetEnabled(_ id: String, _ enabled: Bool) -> Bool
+}
+
+/// 插件开关默认复用 DurnSettings.roadmapFeatures，与偏好设置共用同一份存储，
+/// 保存时会广播 config.changed（DurnSettingsStore.didChangeNotification）。
+/// 有 runtimeState 的插件优先走真实运行状态，避免「点了开关什么都没发生」。
 public final class DurnPluginRegistry {
     private let store: DurnSettingsStore
+    /// 必须强引用：宿主通常直接注入一个临时构造的适配器，
+    /// weak 会让它在赋值后立刻释放，插件开关又退回「只写偏好标志位」的假实现。
+    /// 适配器只持有 SyncStore，不反向持有注册表，不存在循环引用。
+    public var runtimeState: DurnPluginRuntimeState?
 
     public init(store: DurnSettingsStore = DurnSettingsStore()) {
         self.store = store
@@ -204,6 +226,7 @@ public final class DurnPluginRegistry {
 
     public func isEnabled(_ id: String, settings: DurnSettings? = nil) -> Bool {
         guard let descriptor = DurnBuiltInPlugins.descriptor(id: id) else { return false }
+        if let real = runtimeState?.runtimeIsEnabled(id) { return real }
         let value = settings ?? store.load()
         return value.roadmapFeatures[id] ?? descriptor.defaultEnabled
     }
@@ -212,6 +235,7 @@ public final class DurnPluginRegistry {
     public func setEnabled(_ id: String, _ enabled: Bool) {
         guard let descriptor = DurnBuiltInPlugins.descriptor(id: id),
               descriptor.availability != .planned else { return }
+        if runtimeState?.runtimeSetEnabled(id, enabled) == true { return }
         var value = store.load()
         value.roadmapFeatures[id] = enabled
         store.save(value)

@@ -12,7 +12,17 @@ APP="$ROOT_DIR/dist/Durn.app"
 codesign --verify --strict "$APP" >/dev/null 2>&1 || { echo "app signature invalid" >&2; exit 1; }
 
 VERSION="$DURN_VERSION"
-ARCH="$(uname -m)"
+# 归档名由**产物实际架构**决定，不再用 uname -m 冒充（K-025）。
+# 同时把 zip 里的三个辅助 CLI 一并纳入门禁：它们随包分发，缺 arm64 slice
+# 同样会让 Apple Silicon 用户在 Rosetta 下看到告警。
+APP_BINARY="$APP/Contents/MacOS/Durn"
+CLI_BINARIES=(
+  "$ROOT_DIR/.build/manual/bin/durn-core-service"
+  "$ROOT_DIR/.build/manual/bin/durn-data"
+  "$ROOT_DIR/.build/manual/bin/durn-replay"
+)
+"$ROOT_DIR/scripts/verify-universal.sh" "$APP_BINARY" "${CLI_BINARIES[@]}"
+ARCH="$(durn_arch_label "$APP_BINARY")"
 STAGE="$ROOT_DIR/dist/Durn-$VERSION"
 ZIP_NAME="Durn-$VERSION-macos-$ARCH.zip"
 

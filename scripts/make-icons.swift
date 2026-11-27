@@ -1,15 +1,19 @@
-// 从 readme 声明的原始设计图生成合规的 macOS 输入法图标资源。
+// 从用户指定的原始设计图生成合规的 macOS 输入法图标资源。
 //
-// 素材来源（docs/readme.txt:18-20）：
-//   /Users/zhyr/work/Durn/docs/启椟Durn.png        → 本机 $REPO/docs/启椟Durn.png
-//   /Users/zhyr/work/Durn/docs/启椟Durn icon.png   → 本机 $REPO/docs/启椟Durn icon.png
-// 两张都是 1536×1536 白底设计图（黑色卷轴 + 白色书法「启」字 + 右下 AI 水印），
-// 直接塞给 HIToolbox 会按原始尺寸绘制、盖住菜单栏与输入源列表。
-// 本脚本只做「裁出图标主体 → 缩放 → 去白底」，不重新绘制任何图形。
+// 素材来源（用户 2026-11-28 明确替换，覆盖 docs/readme.txt:18-20 的旧约定）：
+//   docs/黑色图标.png  → 浅色模式：黑色实心卷轴 + 镂空「启」字
+//   docs/白色图标.png  → 深色模式：白色线条卷轴 + 白色「启」字
+// 两张都是 1536×1536 白底设计图（右下有浅灰 AI 水印）。直接塞给 HIToolbox
+// 会按原始尺寸绘制、盖住菜单栏与输入源列表。本脚本只做
+// 「自动检测主体 bbox → 裁正方形 → 去白底/水印 → 按主题着色 → 缩放」，
+// 禁止用代码重画 logo。
 //
-//   - DurnMenuIcon.pdf：18×18pt 单色模板。白色（含镂空的「启」字）转透明，
-//     黑色主体按灰度转 alpha；系统菜单栏会按模板用前景色着色。
-//   - Durn.icns / Durn.png：从大图裁切的原始配色版本，保留白底与白字。
+//   - DurnMenuIcon.pdf / DurnMenuIconDark.pdf：18×18pt 透明底单色模板。
+//     HIToolbox 只从 Info.plist 读一个文件名，运行时无法按主题换文件；
+//     主菜单图标用浅色素材模板，由 macOS 按菜单栏明暗自动着色。深色模板
+//     与两套品牌 PNG 一起随包，供 Durn 自己窗口按 AppearanceManager 切换。
+//   - Durn-Brand-Light.png / Durn-Brand-Dark.png：512px 透明底品牌图。
+//   - Durn.icns / Durn.png：浅色素材生成的 app 图标。
 //
 // 方向修正（用户 2026-11-26 指出）：裁切出的图形必须再做一次垂直翻转 180°，
 // 否则「启」字是倒立的。原因是 CGContext(data:) 的默认原点在左下角，而本脚本的
@@ -138,19 +142,25 @@ func flippedVertically(_ source: Bitmap) -> Bitmap {
     return output
 }
 
-/// 单色模板：白底与白色「启」字 → 透明，黑色主体 → 不透明，灰边 → 半透明（抗锯齿）。
-/// 系统按 alpha 着色，因此颜色统一写黑；深浅菜单栏都能保持镂空字的可读性。
-func templateBitmap(_ source: Bitmap) -> Bitmap {
+/// 单色模板：白底、白色「启」字与浅灰 AI 水印 → 透明，黑色主体 → 指定前景色，
+/// 灰边 → 半透明（抗锯齿）。系统按 alpha 着色，菜单栏模板统一写黑。
+/// `foreground` 用于 Durn 窗口内的品牌图：浅色取黑、深色取白。
+func brandBitmap(_ source: Bitmap, foreground: (UInt8, UInt8, UInt8)) -> Bitmap {
     var output = source
     for offset in stride(from: 0, to: source.bytes.count, by: 4) {
         let r = Int(source.bytes[offset])
         let g = Int(source.bytes[offset + 1])
         let b = Int(source.bytes[offset + 2])
         let luminance = (r * 2126 + g * 7152 + b * 722) / 10000
-        output.bytes[offset] = 0
-        output.bytes[offset + 1] = 0
-        output.bytes[offset + 2] = 0
-        output.bytes[offset + 3] = UInt8(max(0, min(255, 255 - luminance)))
+        // ≥210 视为白底 / 水印：直接透明，避免 512px 品牌图上残留水印灰影。
+        let alpha = luminance >= 210 ? 0 : max(0, min(255, 255 - luminance))
+        // image(from:) 用 premultipliedLast：必须写入预乘 RGB，否则
+        // 「RGB=255 / alpha=0」这种非法值会被 PNG 解码成整块不透明纯白
+        // （K-040 实测深色品牌图 262144/262144 像素全可见）。
+        output.bytes[offset] = UInt8(Int(foreground.0) * alpha / 255)
+        output.bytes[offset + 1] = UInt8(Int(foreground.1) * alpha / 255)
+        output.bytes[offset + 2] = UInt8(Int(foreground.2) * alpha / 255)
+        output.bytes[offset + 3] = UInt8(alpha)
     }
     return output
 }
@@ -201,15 +211,23 @@ let output = URL(fileURLWithPath: arguments[1], isDirectory: true)
 let docs = URL(fileURLWithPath: arguments[2], isDirectory: true)
 try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 
-// 菜单模板取「icon」版（主体小、留白多）；app 图标取大图版（细节更清晰）。
-// 两者都先裁切、再垂直翻转 180°，保证「启」字正向可见。
-let menuDesign = try loadBitmap(docs.appendingPathComponent("启椟Durn icon.png"))
-let appDesign = try loadBitmap(docs.appendingPathComponent("启椟Durn.png"))
-let menuTemplate = image(from: templateBitmap(flippedVertically(croppedSubject(menuDesign))))
-let appIcon = image(from: flippedVertically(croppedSubject(appDesign)))
+// 浅色 / 深色分别取自用户指定的两张新设计稿。两者都先裁切、再垂直翻转 180°，
+// 保证「启」字正向可见（判定标准：月牙点在上方、下方是口形）。
+let lightDesign = try loadBitmap(docs.appendingPathComponent("黑色图标.png"))
+let darkDesign = try loadBitmap(docs.appendingPathComponent("白色图标.png"))
+let lightSubject = flippedVertically(croppedSubject(lightDesign))
+let darkSubject = flippedVertically(croppedSubject(darkDesign))
 
-try writeMenuPDF(menuTemplate, to: output.appendingPathComponent("DurnMenuIcon.pdf"))
-try writePNG(appIcon, pixels: 32, to: output.appendingPathComponent("Durn.png"))
+let lightTemplate = image(from: brandBitmap(lightSubject, foreground: (0, 0, 0)))
+let darkTemplate = image(from: brandBitmap(darkSubject, foreground: (0, 0, 0)))
+let lightBrand = image(from: brandBitmap(lightSubject, foreground: (0, 0, 0)))
+let darkBrand = image(from: brandBitmap(darkSubject, foreground: (255, 255, 255)))
+
+try writeMenuPDF(lightTemplate, to: output.appendingPathComponent("DurnMenuIcon.pdf"))
+try writeMenuPDF(darkTemplate, to: output.appendingPathComponent("DurnMenuIconDark.pdf"))
+try writePNG(lightBrand, pixels: 512, to: output.appendingPathComponent("Durn-Brand-Light.png"))
+try writePNG(darkBrand, pixels: 512, to: output.appendingPathComponent("Durn-Brand-Dark.png"))
+try writePNG(lightBrand, pixels: 32, to: output.appendingPathComponent("Durn.png"))
 
 let iconset = output.appendingPathComponent("Durn.iconset", isDirectory: true)
 try? FileManager.default.removeItem(at: iconset)
@@ -222,6 +240,6 @@ let sizes: [(Int, String)] = [
     (512, "icon_512x512.png"), (1024, "icon_512x512@2x.png")
 ]
 for (pixels, name) in sizes {
-    try writePNG(appIcon, pixels: pixels, to: iconset.appendingPathComponent(name))
+    try writePNG(lightBrand, pixels: pixels, to: iconset.appendingPathComponent(name))
 }
-print("[durn-icons] cropped from readme design images -> template pdf + png/iconset at \(output.path)")
+print("[durn-icons] 黑色图标.png (light) + 白色图标.png (dark) -> 2 套模板 PDF / 品牌 PNG / icns at \(output.path)")

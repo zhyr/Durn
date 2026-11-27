@@ -10,8 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 durn_init
 
-ARCH="$(uname -m)"
-ZIP="$DURN_DIST_DIR/Durn-$DURN_VERSION-macos-$ARCH.zip"
+ZIP="$(durn_release_zip)" || durn_die "缺少 zip 产物（先运行 scripts/package.sh）"
 APPCAST="$DURN_DIST_DIR/appcast.json"
 SUMS="$DURN_DIST_DIR/SHA256SUMS-$DURN_VERSION.txt"
 PKG=""

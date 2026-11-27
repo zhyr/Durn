@@ -3,12 +3,15 @@
 # 本机 Command Line Tools 缺少 SwiftPM ManifestAPI 与 XCTest，因此提供基于 swiftc 的
 # 可复现构建路径；模块边界与 Package.swift 保持一致。
 #
-# 架构（Apple 官方《Building a universal macOS binary》）：
-#   仅 x86_64 的 app 在 Apple 芯片上必须经 Rosetta 转译，系统会弹
-#   「需要更新 App / 下个主要版本 macOS 中无法打开」。自定义构建脚本要把
-#   arm64 加进架构列表，用 -target 分别编译，再用 lipo -create 合并成
-#   universal binary；静态库、命令行工具同样需要对应架构。
-#   DURN_ARCHS="arm64 x86_64" → 双架构构建（打包默认）；缺省只编本机架构（测试快）。
+# 架构（Apple 官方《Building a universal macOS binary》与 2026 年
+# 《Upcoming changes to Rosetta support for Intel-based macOS apps》）：
+#   仅 x86_64 的 app 在 Apple 芯片上必须经 Rosetta 转译；macOS 26.4+ 启动时会弹
+#   「需要更新 App / 下个主要版本 macOS 28 中无法打开」，macOS 27 是最后一个
+#   支持 Rosetta 的版本。官方要求：以 universal binary 构建并分发，
+#   让 Apple 芯片与 Intel Mac 都原生运行。
+#   实现：按 DURN_ARCHS 分别用 -target/-arch 编译，再用 lipo -create 合并；
+#   静态库、命令行工具同样需要对应架构。默认就是双架构（打包必须），
+#   本地调试可用 DURN_ARCHS="$(uname -m)" 缩到单架构加速。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,7 +20,9 @@ BIN_DIR="$BUILD_ROOT/bin"
 SDK_PATH="$(xcrun --show-sdk-path --sdk macosx)"
 
 DURN_HOST_ARCH="$(uname -m)"
-DURN_ARCHS="${DURN_ARCHS:-$DURN_HOST_ARCH}"
+# 默认双架构：产物必须能在 Apple Silicon 与 Intel 上原生运行。
+# 旧默认值 `uname -m` 让 Intel 构建机产出 x86_64-only 包，正是 K-025 的根因。
+DURN_ARCHS="${DURN_ARCHS:-arm64 x86_64}"
 DURN_MACOS_TARGET="${DURN_MACOS_TARGET:-12.0}"
 
 # 这些变量由 use_arch 按当前架构重设；测试与打包脚本都通过它们取路径。
@@ -229,6 +234,8 @@ build_test_binary() {
     "${SWIFT_FLAGS[@]}" "${SWIFT_OPT_FLAGS[@]+"${SWIFT_OPT_FLAGS[@]}"}" \
     -L "$LIB_DIR" "${link_args[@]}" \
     -framework AppKit -framework MultipeerConnectivity \
+    -framework CoreBluetooth -framework CoreWLAN -framework CoreLocation \
+    -framework Carbon \
     -o "$BIN_DIR/$name"
 }
 

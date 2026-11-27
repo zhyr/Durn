@@ -35,16 +35,20 @@ public enum DS {
         public static let inkElevated = color(0x1A1F2B)  // 深色·面
         public static let white = color(0xFFFFFF)        // 浅色·面
         public static let paper = color(0xF7F8FA)        // 浅色·底
-        public static let warning = color(0xD9380B)      // 橙红警告（浅色主题，4.6:1 on white）
+        // 橙红警告：在白底与警告浅底上都需 >= 4.5:1，故比原派生色略深。
+        public static let warning = color(0xC2300A)
 
         // 为保证 WCAG 达标而从基准色派生的语义变体，仅在本文件内使用
         public static let textSecondaryLight = color(0x4A5262)
         public static let textTertiaryLight = color(0x667085)
         public static let borderLight = color(0xD8DCE5)
-        public static let borderStrongLight = color(0x8C93A1)
+        public static let borderStrongLight = color(0x7F8795)
         public static let brandSubtleLight = color(0xE9F0FF)
         public static let tealSubtleLight = color(0xE3F7F6)
         public static let tealTextLight = color(0x0A7C78)
+        // #0ABAB5 在白底只有 2.41:1，承载信息的波形 / 指示需 >= 3:1；
+        // 浅色主题取加深变体，文字仍用对比度更高的 tealTextLight。
+        public static let tealGraphicLight = color(0x0A8F8A)
         public static let warningSubtleLight = color(0xFDEDE7)
 
         public static let brandDark = color(0x6E9BFF)     // 深色主题的品牌提亮变体
@@ -57,6 +61,20 @@ public enum DS {
         public static let brandSubtleDark = color(0x25314F)
         public static let tealSubtleDark = color(0x173A3B)
         public static let warningSubtleDark = color(0x3B2119)
+    }
+
+    /// 截图标注与框选叠层的固定墨色。
+    /// 这些颜色画在**任意屏幕截图**之上，并随 PNG 一起导出；若跟随用户主题，
+    /// 同一张图在浅色 / 深色偏好下会导出成两种颜色。因此固定取品牌原色，
+    /// 但仍由本文件统一定义，不在 UI 代码里散落色值。
+    public enum ExportInk {
+        public static let stroke = Palette.brand
+        public static let highlight = Palette.teal.withAlphaComponent(0.28)
+        public static let labelText = Palette.brand
+        public static let labelBackground = NSColor.white.withAlphaComponent(0.85)
+        public static let outline = NSColor.white
+        public static let scrim = NSColor.black.withAlphaComponent(0.28)
+        public static let hintText = NSColor.white
     }
 
     // MARK: - 语义主题
@@ -83,18 +101,37 @@ public enum DS {
         public let focusRing: NSColor
 
         /// 供单测与运行时自检：所有必须达标的正文 / 非文本配对。
+        /// 双主题分别校验，且覆盖次级面、三种语义浅底、图形色与边界色；
+        /// 分组线只需可见（>= 1.2:1），不承载信息。
         public var contrastPairs: [(name: String, foreground: NSColor, background: NSColor, minimum: CGFloat)] {
             [
                 ("主文本 / 窗口", text, window, 4.5),
                 ("主文本 / 卡片", text, surface, 4.5),
+                ("主文本 / 次级面", text, surfaceAlt, 4.5),
                 ("次要文本 / 窗口", textSecondary, window, 4.5),
+                ("次要文本 / 卡片", textSecondary, surface, 4.5),
+                ("次要文本 / 次级面", textSecondary, surfaceAlt, 4.5),
                 ("辅助文本 / 窗口", textTertiary, window, 4.5),
-                ("选中文本 / 选中底", text, brandSubtle, 4.5),
+                ("辅助文本 / 卡片", textTertiary, surface, 4.5),
+                ("辅助文本 / 次级面", textTertiary, surfaceAlt, 4.5),
+                ("文本 / 选中底", text, brandSubtle, 4.5),
+                ("文本 / 青色底", text, tealSubtle, 4.5),
+                ("文本 / 警告底", text, warningSubtle, 4.5),
                 ("品牌底文字", onBrand, brand, 4.5),
+                ("警告底文字", onWarning, warning, 4.5),
                 ("英文扩展文字 / 卡片", tealText, surface, 4.5),
+                ("英文扩展文字 / 青色底", tealText, tealSubtle, 4.5),
                 ("警告文字 / 窗口", warning, window, 4.5),
+                ("警告文字 / 卡片", warning, surface, 4.5),
+                ("警告文字 / 警告底", warning, warningSubtle, 4.5),
+                ("青色图形 / 窗口", teal, window, 3.0),
+                ("青色图形 / 卡片", teal, surface, 3.0),
+                ("青色图形 / 次级面", teal, surfaceAlt, 3.0),
                 ("焦点环 / 窗口", focusRing, window, 3.0),
-                ("控件边界 / 窗口", borderStrong, window, 3.0)
+                ("焦点环 / 卡片", focusRing, surface, 3.0),
+                ("控件边界 / 窗口", borderStrong, window, 3.0),
+                ("控件边界 / 次级面", borderStrong, surfaceAlt, 3.0),
+                ("分组线 / 窗口", border, window, 1.2)
             ]
         }
     }
@@ -117,7 +154,7 @@ public enum DS {
         brand: Palette.brand,
         onBrand: Palette.white,
         brandSubtle: Palette.brandSubtleLight,
-        teal: Palette.teal,
+        teal: Palette.tealGraphicLight,
         tealText: Palette.tealTextLight,
         tealSubtle: Palette.tealSubtleLight,
         warning: Palette.warning,

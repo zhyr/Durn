@@ -16,13 +16,16 @@
 
 ## 环境要求（当前已验证环境）
 
-- macOS 12.7.6 (x86_64)
-- Apple Swift 5.7.2
-- Command Line Tools（`/Library/Developer/CommandLineTools`）
+- macOS 26.7.3 (arm64 / Apple Silicon)，Xcode 自带 Swift 6.4.2 工具链（当前主验证机）
+- macOS 12.7.6 (x86_64 / Intel) + Command Line Tools（历史验证环境）
+- **产物默认 universal binary（arm64 + x86_64）**，两类机器都原生运行；
+  缺 arm64 slice 会在 Apple Silicon 上触发 Rosetta「需要更新 App」告警，见 K-025。
+  本地调试可用 `DURN_ARCHS="$(uname -m)"` 只编单架构加速，`test-all.sh` 第 6 步
+  会用 `scripts/verify-universal.sh` 拦下任何单架构产物。
 
-> 本机没有完整 Xcode，且 CLT 未提供 `XCTest` 与 SwiftPM 的 `PackageDescription.swiftmodule`。
-> 因此 `swift build` / `swift test` 在本机不可用；实际验证路径是 `scripts/` 下由 `swiftc` 驱动的构建与测试。
-> `Package.swift` 仅保留给具备 Xcode 的环境，当前未被验证。安装完整 Xcode 后可直接使用 SwiftPM。
+> 构建与测试统一走 `scripts/` 下由 `swiftc` 驱动的路径（含 C/C++ 静态库、按架构
+> 分别编译再 `lipo -create` 合并），`swift build` / `swift test` 在本项目未做验证；
+> `Package.swift` 仅保留给具备完整 SwiftPM 环境的场景。
 
 ## 快速开始
 
@@ -66,7 +69,7 @@
 ## 打包
 
 ```bash
-./scripts/package.sh    # dist/Durn-<version>-macos-<arch>.zip + .sha256（未签名）
+./scripts/package.sh    # dist/Durn-<version>-macos-universal.zip + .sha256（未签名）
 ./scripts/build-pkg.sh  # dist/Durn-<version>-unsigned.pkg（未签名）
 ```
 

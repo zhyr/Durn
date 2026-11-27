@@ -26,6 +26,22 @@ public enum DurnSettingsTab: Int, CaseIterable {
 }
 
 /// 递归遍历视图树，供主题刷新统一着色。
+/// K-040：设置窗口自检快照，只含界面文案与控件选项，不含任何用户输入或词库内容。
+public struct DurnSettingsWindowDiagnostics: Codable, Equatable {
+    public var statusText: String
+    public var aboutPreferenceText: String
+    public var windowMapped: Bool
+    public var windowNumber: Int
+    public var pageSizePopupOptions: [String]
+    public var scriptPopupOptions: [String]
+    public var brandLightFingerprint: String
+    public var brandDarkFingerprint: String
+    public var brandVisible: Bool
+    public var brandFollowsTheme: Bool
+    public var brandSwitchesWithTheme: Bool
+    public var aboutIconNoteText: String
+}
+
 private func walkViews(_ view: NSView, _ apply: (NSView) -> Void) {
     apply(view)
     for subview in view.subviews { walkViews(subview, apply) }
@@ -106,9 +122,14 @@ private final class SettingsPage: DSView {
 public final class DurnSettingsWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
     public static let shared = DurnSettingsWindowController()
 
+    /// K-041 诊断只读接口：验证 accessory 进程里窗口的真实呈现属性。
+    var windowForDiagnostics: NSWindow? { window }
+
     private let store = DurnSettingsStore()
     private var settings: DurnSettings = .default
-    private var writers: [(inout DurnSettings) -> Void] = []
+    /// 写入器按「控件」登记：改一个控件只写它对应的那一个偏好字段，
+    /// 不再把整份窗口快照（可能已经过期）回写，避免把菜单里刚改的值偷偷覆盖掉。
+    private var writers: [(NSControl, (inout DurnSettings) -> Void)] = []
     private let tabView = NSTabView()
     private let statusLabel = NSTextField(labelWithString: "")
     private var runtime: DurnRuntime?
@@ -117,11 +138,17 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     private var dataKind = "dictionary"
     private let tableView = NSTableView()
     private var pages: [DurnSettingsTab: SettingsPage] = [:]
+    /// K-040：关于页的品牌图，按主题显示用户指定的浅 / 深两套图标。
+    private var brandImageView: DurnBrandImageView?
     private var themeObserver: NSObjectProtocol?
 
     // 本地同步：只在用户打开「设备与同步」页时创建并启动，输入进程不持有网络对象。
     private var coordinator: LocalSyncCoordinator?
-    private let pluginRegistry = DurnPluginRegistry()
+    private lazy var pluginRegistry: DurnPluginRegistry = {
+        let registry = DurnPluginRegistry()
+        registry.runtimeState = DurnSyncPluginRuntimeState()
+        return registry
+    }()
     private var syncWriters: [(inout SyncState) -> Void] = []
     private var syncStatusLabel: NSTextField?
     private var syncPeersTable: NSTableView?
@@ -154,6 +181,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         return instance
     }
 
+    /// 隔空传送窗口共用同一个 coordinator：两个窗口若各自起一份 LANTransport，
+    /// 会争抢同一个 TCP 端口 / Bonjour 服务名，导致「发现到的设备」互相打架。
+    public func sharedSyncCoordinator() -> LocalSyncCoordinator { syncCoordinator() }
+
     private init() {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
@@ -169,6 +200,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         themeObserver = NotificationCenter.default.addObserver(
             forName: AppearanceManager.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.applyAllThemes() }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowDidBecomeKey(_:)),
+            name: NSWindow.didBecomeKeyNotification, object: window
+        )
         reload()
     }
 
@@ -214,8 +249,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         reload()
         tabView.selectTabViewItem(at: tab.rawValue)
         scrollToTop()
-        window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if let win = window { DurnWindowPresentation.present(win) }
         // 网络通道只在用户主动打开同步页时启动，绝不跟随输入法进程常驻。
         if tab == .sync {
             syncCoordinator().start()
@@ -228,6 +262,63 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             let field = focus == "translate" ? translatePromptField : aiAssistantPromptField
             if let field = field { window?.makeFirstResponder(field) }
         }
+    }
+
+    /// K-040 诊断接口：把「窗口里用户真正看得到的保存路径」与两个 popup 的真实选项
+    /// 暴露给 `--diagnose-settings`。只验证常量、不验证界面，挡不住文案写错路径的回归。
+    public func stateForDiagnostics() -> DurnSettingsWindowDiagnostics {
+        var aboutText = ""
+        var iconNote = ""
+        var pageSizeOptions: [String] = []
+        var scriptOptions: [String] = []
+        func scan(_ view: NSView, _ visit: (NSView) -> Void) {
+            visit(view)
+            for subview in view.subviews { scan(subview, visit) }
+        }
+        if let about = pages[.about] {
+            scan(about) { view in
+                if let label = view as? NSTextField {
+                    if label.stringValue.contains("偏好（唯一真源）") { aboutText = label.stringValue }
+                    if label.stringValue.contains("菜单栏图标由 macOS") { iconNote = label.stringValue }
+                }
+            }
+        }
+        if let general = pages[.general] {
+            scan(general) { view in
+                guard let popup = view as? NSPopUpButton else { return }
+                let titles = popup.itemTitles
+                if titles.contains("7 个") && titles.contains("10 个") { pageSizeOptions = titles }
+                if titles.contains("繁体中文") && titles.contains("简体中文") { scriptOptions = titles }
+            }
+        }
+        // 品牌图标：两套资源必须真的不同，关于页必须显示当前主题那张，
+        // 且强制切到另一主题时视图必须跟着换图（走的是生产同一条 apply 路径）。
+        let lightFP = DurnBrandIcon.fingerprint(DurnBrandIcon.image(isDark: false))
+        let darkFP = DurnBrandIcon.fingerprint(DurnBrandIcon.image(isDark: true))
+        let currentDark = DS.current.isDark
+        let currentFP = DurnBrandIcon.fingerprint(brandImageView?.image)
+        var switches = false
+        if let view = brandImageView {
+            let forced = !currentDark
+            view.forcedDark = forced
+            let forcedFP = DurnBrandIcon.fingerprint(view.image)
+            switches = !forcedFP.isEmpty && forcedFP == (forced ? darkFP : lightFP)
+            view.forcedDark = nil
+        }
+        return DurnSettingsWindowDiagnostics(
+            statusText: statusLabel.stringValue,
+            aboutPreferenceText: aboutText,
+            windowMapped: (window?.windowNumber ?? -1) > 0,
+            windowNumber: window?.windowNumber ?? -1,
+            pageSizePopupOptions: pageSizeOptions,
+            scriptPopupOptions: scriptOptions,
+            brandLightFingerprint: lightFP,
+            brandDarkFingerprint: darkFP,
+            brandVisible: brandImageView?.image != nil,
+            brandFollowsTheme: !currentFP.isEmpty
+                && currentFP == (currentDark ? darkFP : lightFP),
+            brandSwitchesWithTheme: switches,
+            aboutIconNoteText: iconNote)
     }
 
     /// 菜单「管理用户自定义词典… / 编辑自定义短语…」：打开数据管理页并切到对应数据集。
@@ -284,6 +375,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         aiAssistantPromptField = nil
         translatePromptField = nil
         pages.removeAll()
+        brandImageView = nil
         tabView.tabViewItems.forEach { tabView.removeTabViewItem($0) }
         runtime = try? DurnRuntime()
         for tab in DurnSettingsTab.allCases {
@@ -325,7 +417,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             item.view = scroll
             tabView.addTabViewItem(item)
         }
-        statusLabel.stringValue = "设置保存在 " + DurnSettingsStore.suiteName + ".plist"
+        statusLabel.stringValue = "设置保存在 " + DurnSettingsStore.settingsFileDisplayPath
         applyAllThemes()
     }
 
@@ -358,7 +450,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         button.setAccessibilityLabel(title)
         button.setAccessibilityHelp(note ?? title)
         page.row("", button, note: note)
-        writers.append { value in set(&value, button.state == .on) }
+        writers.append((button, { value in set(&value, button.state == .on) }))
     }
 
     private func popup(
@@ -379,9 +471,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         let current = get(settings)
         if let index = options.firstIndex(where: { $0.1 == current }) { button.selectItem(at: index) }
         page.row(title, button, note: note)
-        writers.append { value in
+        writers.append((button, { value in
             if let raw = button.selectedItem?.representedObject as? String { set(&value, raw) }
-        }
+        }))
     }
 
     private func slider(
@@ -411,10 +503,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         container.addSubview(control)
         container.addSubview(label)
         page.row(title, container, note: note)
-        writers.append { value in
+        writers.append((control, { value in
             set(&value, Int(control.intValue))
             label.stringValue = "\(control.intValue)\(suffix)"
-        }
+        }))
     }
 
     @discardableResult
@@ -432,7 +524,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         field.target = self
         field.action = #selector(controlChanged(_:))
         page.row(title, field, note: note)
-        writers.append { value in set(&value, field.stringValue) }
+        writers.append((field, { value in set(&value, field.stringValue) }))
         return field
     }
 
@@ -466,20 +558,19 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
 
         page.section("外观")
-        popup(page, "配色模式", options: DurnAppearanceMode.allCases.map { ($0.displayName, $0.rawValue) },
+        popup(page, "主题", options: DurnAppearanceMode.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.appearanceMode.rawValue },
               set: { $0.appearanceMode = DurnAppearanceMode(rawValue: $1) ?? .system },
-              note: "浅色 / 深色 / 跟随系统三态即时生效；候选窗口与偏好设置会同步刷新。")
-        page.paragraph("浅色使用 #FFFFFF / #F7F8FA，深色使用 #10141C / #1A1F2B；品牌科技蓝 #165DFF、蒂芙尼蓝 #0ABAB5 / #81D8D0 在两种主题下分别取对比度达标的变体。", height: 32)
+              note: "切换后立即生效。")
 
         page.section("候选窗口")
         popup(page, "每页候选数", options: (1...10).map { ("\($0) 个", "\($0)") },
               get: { String($0.pageSize) }, set: { $0.pageSize = Int($1) ?? 5 },
-              note: "决定候选窗口一页显示多少条；也可从菜单栏「每页候选数」快速切换。")
+              note: "每页最多显示的候选条数，立即生效；词库候选不足时按实际数量显示。候选池上限需 ≥ 此值。")
         slider(page, "候选池上限", min: 9, max: 100, get: { $0.maxCandidates },
                set: { $0.maxCandidates = $1 }, suffix: " 项", note: "一轮输入最多保留多少候选用于分页。")
         checkbox(page, "启用候选分页", get: { $0.pagingEnabled },
-                 set: { $0.pagingEnabled = $1 }, note: "翻页：- / = 或 PageUp / PageDown；上下键到页尾自动翻页。")
+                 set: { $0.pagingEnabled = $1 }, note: "翻页：PageUp / PageDown，或点面板右下角箭头；↑↓ 与 - / = 均用于移动选中项，到页尾自动翻页。")
         slider(page, "候选字号", min: 11, max: 24, get: { Int($0.candidateFontSize) },
                set: { $0.candidateFontSize = Double($1) }, suffix: " pt")
         slider(page, "候选列表宽度", min: 180, max: 520, get: { Int($0.panelWidth) },
@@ -495,7 +586,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.section("输入习惯")
         popup(page, "中英切换快捷键", options: DurnModeSwitchShortcut.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.modeSwitchShortcut.rawValue }, set: { $0.modeSwitchShortcut = DurnModeSwitchShortcut(rawValue: $1) ?? .optionSpace },
-              note: "Option+Space 为默认；Control+Space 与系统输入源切换冲突，选择后需自行测试。")
+              note: "这里是「附加」快捷键。Caps Lock 始终独立用于中英互切：任意输入状态下按一下就清空组合串与候选，切到全新英文态（只输出 ASCII），再按一下回中文；灯亮期间不产生全大写，Shift 仍出大写。")
         popup(page, "默认输入模式", options: DurnDefaultMode.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.defaultMode.rawValue }, set: { $0.defaultMode = DurnDefaultMode(rawValue: $1) ?? .chinese })
         checkbox(page, "拼音习惯纠错（celue → celve）", get: { $0.pinyinCorrectionEnabled },
@@ -509,7 +600,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                  note: "组合串含大写字母或不是合法拼音时，给一个保留原样大小写的 ASCII 上屏候选。")
         checkbox(page, "Shift+字母直接输入大写字母", get: { $0.shiftInsertsUppercase },
                  set: { $0.shiftInsertsUppercase = $1 },
-                 note: "组合串为空时直接上屏大写字母；组合串非空时按中英混输继续输入。开启后 Shift+D 不再切换右侧焦点，→ 仍可用。")
+                 note: "组合串为空时直接上屏大写字母；组合串非空且有右侧相关候选时 Shift+D 进入右侧焦点；其余情况按中英混输继续输入。→ 始终是稳定的焦点入口。")
 
         page.section("模糊音（参考鼠须管 / Rime 策略）")
         page.paragraph("按汉语音节切分后逐音节替换，结果必须通过音节表校验；每组可独立开关，关闭后不再生成对应修正候选。", height: 30)
@@ -587,7 +678,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                   placeholder: "使用 {text} 表示当前候选文本",
                   get: { $0.translatePrompt }, set: { $0.translatePrompt = $1 },
                   note: "本地保存；在线翻译尚未接入，本版本不会自动执行。")
-        page.paragraph("第三列是本地配置与状态的可视入口：当前版本未接入远程或本地模型，不生成 AI 结果、不发送输入内容、不上传任何数据。开关与提示词可从「启椟 Durn 版本号 → AI 优化」或菜单的「AI 优化（第三列）」直接调整。", height: 56)
+        page.paragraph("第三列是本地配置与状态的可视入口：当前版本未接入远程或本地模型，不生成 AI 结果、不发送输入内容、不上传任何数据。开关与提示词也可从系统输入法菜单的「AI 优化（第三列）」直接调整。", height: 56)
     }
 
     private func buildCommit(_ page: SettingsPage) {
@@ -1051,6 +1142,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     private func buildAbout(_ page: SettingsPage) {
         let info = DurnBuildInfo.current
+        // K-040：真实展示按主题切换的品牌图标，资源来自用户指定的两张新设计稿。
+        let brand = DurnBrandImageView(size: 96)
+        brandImageView = brand
+        page.attach(brand, height: 96)
+        page.paragraph("浅色 / 深色分别使用你指定的黑色图标 / 白色图标；菜单栏图标由 macOS 按明暗自动着色。", height: 30)
         page.section("版本")
         page.paragraph("\(info.fullLabel)\nLocal-first、可编程、以用户为中心的个人输入与人机交互 Agent。", height: 44)
         page.paragraph("中文引擎：Durn 自有 C++17 内核 · 词库与偏好全部保存在本机 · 更新只提示、不自动安装", height: 30)
@@ -1101,9 +1197,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.section("安装与注册")
         page.paragraph("Bundle ID：com.durn.inputmethod.durn\n输入源 ID：com.durn.inputmethod.durn（传统单模式）\n安装目录：/Library/Input Methods/Durn.app", height: 60)
         page.section("数据与偏好")
-        page.paragraph("偏好：~/Library/Preferences/com.durn.inputmethod.durn.plist\n数据库：~/Library/Application Support/Durn/database/durn.sqlite\n自定义中英词表：~/Library/Application Support/Durn/glossary.json", height: 60)
+        page.paragraph("偏好（唯一真源）：\(DurnSettingsStore.settingsFileDisplayPath)\n兼容镜像：~/Library/Preferences/\(DurnSettingsStore.suiteName).plist（仅供 defaults read 诊断，可能为空，不代表没保存）\n数据库：~/Library/Application Support/Durn/database/durn.sqlite\n自定义中英词表：~/Library/Application Support/Durn/glossary.json", height: 72)
         page.section("快捷键")
-        page.paragraph("Option+Space 中英切换 · ↑↓ 选择 · 数字键上屏 · -/= 翻页 · Tab 展开/收起右侧详情 · Esc 取消", height: 34)
+        page.paragraph("Option+Space 中英切换 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消", height: 34)
         let open = NSButton(title: "打开数据目录…", target: DurnMenuActions.shared, action: #selector(DurnMenuActions.openDataFolder))
         open.bezelStyle = .rounded
         page.row("", open)
@@ -1195,12 +1291,44 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     // MARK: - 保存与确认
 
+    /// 偏好合并真源：从磁盘读最新值，只应用「本次真正被改动的控件」的写入器。
+    /// 抽成静态纯函数是为了能在单测里直接证明「菜单改成 7 后，动别的开关不会写回 5」。
+    public static func mergedSettings(
+        from store: DurnSettingsStore,
+        sender: NSControl,
+        writers: [(NSControl, (inout DurnSettings) -> Void)]
+    ) -> DurnSettings {
+        var next = store.load()
+        for (control, writer) in writers where control === sender { writer(&next) }
+        return next.normalized()
+    }
+
     @objc private func controlChanged(_ sender: NSControl) {
-        var next = settings
-        for writer in writers { writer(&next) }
-        settings = next.normalized()
+        // K-026：此前这里从「打开窗口时的旧快照」出发、再跑遍所有页面的全部 writers，
+        // 菜单里刚把「每页候选数」改成 7，只要在窗口里动任意一个开关就会被写回 5。
+        // 现在只写被改动的字段，其余字段一律保留磁盘上的最新值。
+        settings = Self.mergedSettings(from: store, sender: sender, writers: writers)
         store.save(settings)
-        statusLabel.stringValue = "已保存 · 立即生效"
+        // K-040：不能只说「已保存」。真回读一次，把实际落盘的值与真实路径一起显示，
+        // 用户无需去猜配置存到了哪、有没有写进去；回读不一致时如实报错，不假装成功。
+        let readBack = store.load()
+        let path = DurnSettingsStore.settingsFileDisplayPath
+        if readBack == settings {
+            statusLabel.stringValue = "已保存并回读一致 · 每页 \(readBack.pageSize) 条 · "
+                + "\(readBack.outputScript.displayName) · \(path)"
+        } else {
+            statusLabel.stringValue = "写入异常：回读值与刚才选择不一致，请检查 \(path) 的写入权限"
+        }
+    }
+
+    /// 窗口重新成为前台时重读偏好：菜单 / 另一个进程改过的设置会同步到所有控件，
+    /// 避免控件仍是旧值、下一次编辑又把它写回去。保留当前选中的标签页。
+    @objc private func windowDidBecomeKey(_ note: Notification) {
+        guard (note.object as? NSWindow) === window, window?.isVisible == true else { return }
+        let selected = tabView.selectedTabViewItem
+            .flatMap { tabView.tabViewItems.firstIndex(of: $0) } ?? DurnSettingsTab.general.rawValue
+        reload()
+        tabView.selectTabViewItem(at: min(max(selected, 0), tabView.tabViewItems.count - 1))
     }
 
     /// 所有确认框使用 sheet 而非 runModal：输入法进程嵌套运行循环会重入 handle(_:client:)，

@@ -1,0 +1,162 @@
+﻿# Durn 编程优化 / 指令补全数据集（K-038）
+# 列：command \t scene \t title \t source \t aliases
+# source 取值：base（zhyr/base 私有仓库内置工具箱与 completions.rs）、
+#              agus（zhyr/Agus 本地真源 default_shortcuts / agus-cli 文档）、
+#              industry（行业场景最佳实践常用指令）。
+# 说明：只提取命令文本与分类，不随包分发上游源码；隐私路径类脚本（base 清理项）
+#       未纳入。用户可在 ~/Library/Application Support/Durn/text-assist/ 放同名 TSV 覆盖扩展。
+git status -sb	git	状态简洁	base	gst,gs
+git log --oneline --decorate -n 10	git	最近 10 提交	base	gl,glog
+git diff --stat && git diff --cached --stat	git	改动统计	base	gd,gdiff
+git branch -vv	git	分支详情	base	gb,gbranch
+git fetch --all --prune --tags	git	同步所有远程	base	gf,gfetch
+git worktree list	git	Worktree 列表	base	gwt
+git status	git	工作区状态	industry	gs
+git add .	git	暂存全部改动	industry	ga
+git add -p	git	交互式暂存	industry	gap
+git commit -m ""	git	提交并写信息	industry	gc
+git commit --amend --no-edit	git	修补上一次提交	industry	gca
+git push	git	推送当前分支	industry	gp
+git push -u origin HEAD	git	推送并建上游	industry	gpu
+git pull --rebase	git	变基拉取	industry	gpl
+git checkout -b	git	新建并切换分支	industry	gcb
+git switch -c	git	新建并切换分支	industry	gsw
+git stash push -m ""	git	暂存工作区	industry	gst
+git stash pop	git	恢复暂存	industry	gstp
+git rebase -i HEAD~3	git	交互式变基	industry	gri
+git reset --soft HEAD~1	git	软回退一次提交	industry	grs
+git restore --staged .	git	取消暂存	industry	grst
+git log --graph --oneline --all	git	图形化提交历史	industry	gla
+git diff	git	查看未暂存改动	industry	gd
+git clone	git	克隆仓库	industry	gcl
+git remote -v	git	查看远程	industry	grv
+git tag -a v1.0.0 -m ""	git	打附注标签	industry	gt
+git clean -fd	git	清理未跟踪文件	industry	gclean
+git bisect start	git	二分定位回归	industry	gbis
+git cherry-pick	git	拣选提交	industry	gcp
+git submodule update --init --recursive	git	初始化子模块	industry	gsub
+cargo test 2>&1 | tail -50	build	cargo test	base	ct
+cargo clippy --all-targets -- -D warnings 2>&1 | tail -80	build	cargo clippy	base	cclippy
+cargo build --release 2>&1 | tail -30	build	release 构建	base	cbr
+npm outdated 2>/dev/null || echo 'no package.json'	build	过期依赖	base	no
+npm test --silent 2>&1 | tail -60	build	npm test	base	nt
+pnpm install --prefer-offline 2>&1 | tail -30	build	pnpm 安装	base	pi
+cargo check	build	快速类型检查	industry	cc
+cargo fmt --all -- --check	build	格式检查	industry	cfmt
+cargo doc --open	build	生成并打开文档	industry	cdoc
+npm run build	build	前端构建	industry	nb
+npm run dev	build	启动开发服务器	industry	nd
+npm ci	build	干净安装依赖	industry	nci
+npm audit fix	build	修复依赖漏洞	industry	na
+pnpm test	build	pnpm 测试	industry	pt
+pnpm run build	build	pnpm 构建	industry	pb
+yarn install --frozen-lockfile	build	yarn 锁文件安装	industry	yi
+go test ./...	build	Go 全量测试	industry	gt
+go build ./...	build	Go 全量构建	industry	gb
+go vet ./...	build	Go 静态检查	industry	gv
+python3 -m pytest -q	build	Python 测试	industry	pytest
+python3 -m pip install -r requirements.txt	build	安装 Python 依赖	industry	pipi
+make -j$(sysctl -n hw.ncpu)	build	并行 make	industry	mk
+cmake -B build -DCMAKE_BUILD_TYPE=Release	build	CMake 配置	industry	cm
+swift build -c release	build	Swift release 构建	industry	sb
+swift test	build	Swift 测试	industry	st
+ls -lah	file	详细列出	base	ll
+pwd	file	当前目录	base	pwd
+tree -L 2 --dirsfirst 2>/dev/null || find . -maxdepth 2 -print	file	目录树 2 层	base	tree
+find . -name '*.swift' -not -path '*/.build/*' | head -30	file	查找源码文件	base	find
+df -h	system	磁盘使用	base	df
+du -sh * 2>/dev/null | sort -rh | head -10	system	目录占用 Top10	base	du
+clear	system	清屏	base	cls
+ps aux | grep	system	进程筛选	industry	psg
+top -o cpu	system	按 CPU 查看进程	industry	top
+htop	system	交互式进程视图	industry	htop
+uname -a	system	内核与系统信息	industry	uname
+sw_vers	system	macOS 版本	industry	sw
+sysctl -n hw.ncpu	system	CPU 核心数	industry	ncpu
+launchctl list	system	查看服务列表	industry	lcl
+brew update && brew upgrade	system	更新 Homebrew	industry	bu
+lsof -nP -iTCP -sTCP:LISTEN	network	监听端口	base	listen
+netstat -rn | head -15	network	路由表	base	route
+curl -s https://ifconfig.me && echo	network	公网 IP	base	myip
+dig +short example.com A	network	DNS 查询	base	dig
+ss -tan state established 2>/dev/null | head -20 || netstat -an | grep ESTAB | head -20	network	TCP 连接	base	ss
+sudo tcpdump -i en0 -c 50 -nn	network	本机抓包 50 帧	base	sniff
+ping -c 4 8.8.8.8	network	连通性探测	industry	ping
+curl -I -L https://example.com	network	查看响应头	industry	curli
+curl -sS -m 5 -o /dev/null -w 'http=%{http_code} time=%{time_total}s\n' https://example.com	network	HTTP 健康探测	industry	probe
+traceroute example.com	network	路由追踪	industry	tr
+nc -zv host 443	network	端口可达性	industry	nc
+ssh -J user@jumphost user@target	remote	SSH 跳板	base	sshj
+ssh -N -L 8080:localhost:80 user@host	remote	本地端口转发	base	sshl
+ssh -N -D 1080 user@host	remote	SOCKS 代理	base	sshd
+scp user@host:/remote/path ./local/	remote	scp 拉文件	base	scp
+rsync -avz --progress user@host:/remote/path/ ./local/path/	remote	rsync 拉到本地	base	rpull
+rsync -avz --progress ./local/path/ user@host:/remote/path/	remote	rsync 推送到远程	base	rpush
+ssh-copy-id user@host	remote	复制 SSH 公钥	base	sshkey
+tar -czvf backup.tar.gz ./path	remote	打包备份	base	tar
+codebuddy --help 2>&1 | head -40	ai	CodeBuddy CLI 帮助	base	cbh
+claude mcp list 2>/dev/null || codebuddy mcp list 2>/dev/null || echo 'no mcp cli found'	ai	已注册 MCP 服务	base	mcpl
+npx -y @modelcontextprotocol/inspector	ai	MCP Inspector	base	mcpi
+ollama list	ai	本地模型列表	industry	ol
+ollama run qwen3.5	ai	启动本地模型	industry	olr
+df -h && du -sh /var/log/* 2>/dev/null | sort -rh | head -10	ops	磁盘检查	agus	dcheck
+docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'	ops	Docker 状态	agus	dps
+systemctl --failed --no-pager	ops	失败服务	agus	sfailed
+journalctl -p err -n 200 --no-pager	ops	最近错误日志	agus	jerr
+docker stats	ops	Docker 实时统计	agus	dstat
+journalctl -xe	ops	故障日志上下文	agus	jxe
+agus host list	ops	Agus 主机列表	agus	ahl
+agus host check --id prod-1	ops	Agus 主机连通检查	agus	ahc
+agus host add --id prod-1 --address 10.0.0.10 --user root --port 22 --env prod	ops	Agus 添加主机	agus	aha
+agus context use --host prod-1	ops	Agus 切换主机上下文	agus	acu
+agus exec --host prod-1 -- docker compose ps	ops	Agus 远程执行	agus	aexec
+agus deploy run --plan ./plan.json --mode compose --host prod-1	ops	Agus 执行部署计划	agus	adr
+agus deploy status --execution-id exec-123	ops	Agus 部署状态	agus	ads
+agus deploy logs --execution-id exec-123 --follow	ops	Agus 部署日志	agus	adl
+agus logs system --host prod-1 --lines 200	ops	Agus 系统日志	agus	als
+agus logs container --host prod-1 --container web-api	ops	Agus 容器日志	agus	alc
+agus monitor metrics --host prod-1	ops	Agus 指标监控	agus	amm
+agus alert active	ops	Agus 活跃告警	agus	aa
+agus alert evaluate --host prod-1	ops	Agus 告警评估	agus	aae
+agus diagnose performance --host prod-1 --service web-api	ops	Agus 性能诊断	agus	adp
+agus diagnose error --message "connection timeout" --logs /var/log/syslog	ops	Agus 错误诊断	agus	ade
+agus security vulnerability --host prod-1	ops	Agus 漏洞扫描	agus	asv
+agus security scan-junk --host prod-1	ops	Agus 垃圾文件扫描	agus	asj
+agus plan generate --repo ./my-service --output ./plan.json	ops	Agus 生成部署计划	agus	apg
+agus plan dag --file ./plan.json --format mermaid	ops	Agus 部署 DAG	agus	apd
+agus skill list	ops	Agus 技能列表	agus	asl
+agus skill run inspect-host --host prod-1	ops	Agus 运行巡检技能	agus	asr
+asda config show	ops	Agus 管理端配置	agus	acs
+asda secrets set llm.api_key --value-env OPENAI_API_KEY	ops	Agus 密钥配置	agus	ass
+docker ps	docker	运行中容器	industry	dps
+docker ps -a	docker	全部容器	industry	dpsa
+docker compose up -d	docker	后台启动编排	industry	dcu
+docker compose down	docker	停止并清理编排	industry	dcd
+docker compose logs -f	docker	跟随编排日志	industry	dcl
+docker exec -it	docker	进入容器	industry	dex
+docker images	docker	镜像列表	industry	di
+docker build -t name:tag .	docker	构建镜像	industry	db
+docker logs -f --tail 200	docker	跟随容器日志	industry	dl
+docker system df	docker	Docker 磁盘占用	industry	ddf
+docker system prune -af	docker	清理无用资源	industry	dpr
+kubectl get pods -A	k8s	全部命名空间 Pod	industry	kgp
+kubectl get nodes -o wide	k8s	节点列表	industry	kgn
+kubectl describe pod	k8s	Pod 详情	industry	kd
+kubectl logs -f --tail=200	k8s	跟随 Pod 日志	industry	kl
+kubectl apply -f	k8s	应用清单	industry	ka
+kubectl delete -f	k8s	删除清单资源	industry	kdel
+kubectl rollout status deployment/	k8s	发布状态	industry	krs
+kubectl rollout undo deployment/	k8s	回滚发布	industry	kru
+kubectl top pod -A	k8s	Pod 资源占用	industry	kt
+kubectl port-forward	k8s	端口转发	industry	kpf
+kubectl config current-context	k8s	当前上下文	industry	kcc
+kubectl exec -it -- sh	k8s	进入 Pod	industry	kex
+git	clibase	Git 命令族	base	g
+cargo	clibase	Rust 构建	base	c
+npm	clibase	Node 包管理	base	n
+pnpm	clibase	pnpm 包管理	base	p
+docker	clibase	容器	base	d
+kubectl	clibase	Kubernetes	base	k
+python3	clibase	Python	base	py
+ssh	clibase	远程登录	base	s
+curl	clibase	HTTP 请求	base	cu

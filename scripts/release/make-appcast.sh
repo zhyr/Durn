@@ -6,9 +6,8 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 durn_init
 
-ARCH="$(uname -m)"
-ZIP="$DURN_DIST_DIR/Durn-$DURN_VERSION-macos-$ARCH.zip"
-[[ -f "$ZIP" ]] || durn_die "缺少 zip 产物: $ZIP（先运行 scripts/package.sh）"
+# zip 名带产物实际架构标签（universal / arm64 / x86_64），不再用构建机的 uname -m。
+ZIP="$(durn_release_zip)" || durn_die "缺少 zip 产物（先运行 scripts/package.sh）"
 [[ -f "$ZIP.sha256" ]] || durn_die "缺少校验和: $ZIP.sha256"
 
 PKG=""

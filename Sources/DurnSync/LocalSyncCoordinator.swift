@@ -35,6 +35,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     private let identityStore: DeviceIdentityStore
     private let store: SyncStore
     private let identity: DeviceIdentity
+    private let airTransferCodes: DurnAirTransferCodeStore
     private let lan: LANTransport
     private let bluetooth: BluetoothTransport
     private let lock = NSLock()
@@ -51,11 +52,13 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
 
     public init(
         identityStore: DeviceIdentityStore = DeviceIdentityStore(),
-        store: SyncStore = SyncStore()
+        store: SyncStore = SyncStore(),
+        airTransferCodes: DurnAirTransferCodeStore = DurnAirTransferCodeStore()
     ) {
         self.identityStore = identityStore
         self.store = store
         self.identity = identityStore.load()
+        self.airTransferCodes = airTransferCodes
         self.lan = LANTransport(identity: identity)
         self.bluetooth = BluetoothTransport(identity: identity)
         super.init()
@@ -67,6 +70,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     public var deviceName: String { identity.deviceName }
     public var deviceID: String { identity.deviceID }
     public var syncStore: SyncStore { store }
+    public var airTransferCodeStore: DurnAirTransferCodeStore { airTransferCodes }
 
     // MARK: - 生命周期
 
@@ -144,7 +148,52 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
 
     // MARK: - 主动动作
 
-    /// 向一台已发现的设备发起配对。code 是**对方设备上显示的串码**。
+    // MARK: - 隔空传送连接码（K-031）
+
+    /// 生成 / 覆盖本机 6 位连接码；旧码立即失效。
+    @discardableResult
+    public func issueAirTransferCode(now: Double = Date().timeIntervalSince1970) -> DurnAirTransferCode {
+        airTransferCodes.issue(deviceID: identity.deviceID, deviceName: identity.deviceName, now: now)
+    }
+
+    public func activeAirTransferCode(now: Double = Date().timeIntervalSince1970) -> DurnAirTransferCode? {
+        airTransferCodes.active(at: now)
+    }
+
+    public func invalidateAirTransferCode() { airTransferCodes.invalidate() }
+
+    /// 连接码配对的结果：UI 与诊断都用它，避免出现「点了没反应」的假动作。
+    public enum AirTransferConnectResult: Equatable {
+        case sent(peerName: String)
+        case invalidCode
+        case noPeers
+        case needsPeerSelection
+        case peerOffline
+    }
+
+    /// 在另一台设备上输入本机连接码后发起真实配对请求。
+    /// peerKey 为空时：只有恰好发现一台设备才自动选中，否则要求用户明确选设备。
+    public func connect(withAirTransferCode raw: String,
+                        peerKey: String? = nil) -> AirTransferConnectResult {
+        guard DurnAirTransferCodePolicy.isValidInput(raw) else { return .invalidCode }
+        let code = DurnAirTransferCodePolicy.normalize(raw)
+        let peers = discoveredPeers
+        guard !peers.isEmpty else { return .noPeers }
+        let peer: SyncPeer?
+        if let peerKey {
+            peer = peers.first { $0.key == peerKey }
+            guard peer != nil else { return .peerOffline }
+        } else if peers.count == 1 {
+            peer = peers.first
+        } else {
+            return .needsPeerSelection
+        }
+        guard let peer else { return .peerOffline }
+        pair(peerKey: peer.key, code: code)
+        return .sent(peerName: peer.name)
+    }
+
+    /// 向一台已发现的设备发起配对。code 是**对方设备上显示的串码**（持久串码或 6 位连接码）。
     public func pair(peerKey: String, code: String) {
         guard let peer = discoveredPeers.first(where: { $0.key == peerKey }) else {
             lastMessage = "设备不在线"
@@ -224,6 +273,32 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         onChange?()
     }
 
+    /// 定向隔空传送：只发给一台在线且已配对的设备，不广播。
+    /// 目标不在线 / 未配对时明确回报失败，绝不悄悄改成「发给所有人」。
+    public func sendText(_ text: String, to deviceID: String, note: String = "隔空传送") {
+        guard !text.isEmpty else { return }
+        guard let peer = discoveredPeers.first(where: {
+            $0.deviceID == deviceID && isPaired($0.deviceID)
+        }) else {
+            lastMessage = "目标设备不在线或未配对，未发送"
+            onChange?()
+            return
+        }
+        let record = SyncRecord(id: "transfer_\(UUID().uuidString)", scope: .clipboard,
+                                content: text, deviceID: identity.deviceID)
+        let envelope = SyncEnvelope(
+            kind: .transferRequest, deviceID: identity.deviceID, deviceName: identity.deviceName,
+            pairDigest: identity.digest, channel: peer.channel, scopes: [.clipboard],
+            records: [record], note: note)
+        send(envelope, to: peer)
+        lastMessage = "已向 \(peer.name) 发送 \(note)，等待接收端确认"
+        store.appendAudit(SyncAuditEntry(
+            timestamp: Date().timeIntervalSince1970, kind: .transferRequest,
+            channel: peer.channel, peerName: peer.name, scopeNames: [SyncScope.clipboard.displayName],
+            recordCount: 1, confirmed: true, result: "本机定向发送"))
+        onChange?()
+    }
+
     // MARK: - 接收与确认
 
     private func receive(_ envelope: SyncEnvelope, deviceID: String, channel: SyncChannel) {
@@ -266,16 +341,25 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     }
 
     private func handlePairRequest(_ envelope: SyncEnvelope, channel: SyncChannel) {
-        // note 是发起方输入的串码摘要，必须等于本机串码摘要。
-        guard envelope.note == identity.digest else {
+        // note 是发起方输入的串码摘要。两条通道都真实校验：
+        // ① 持久设备串码 DURN-XXXX-XXXX（旧协议，保持兼容）；
+        // ② 隔空传送的 6 位临时连接码（5 分钟 TTL、成功后即作废）。
+        // 临时码只在「摘要确实等于当前有效码」时才被消费，错误输入不会误伤正确码。
+        let now = Date().timeIntervalSince1970
+        let matchesPersistent = envelope.note == identity.digest
+        let matchesTemporary = matchesPersistent ? false
+            : airTransferCodes.consumeIfMatching(digest: envelope.note ?? "", at: now)
+        guard matchesPersistent || matchesTemporary else {
             reply(.pairReject, to: envelope, channel: channel)
-            lastMessage = "拒绝 \(envelope.deviceName) 的配对：串码不匹配"
+            lastMessage = "拒绝 \(envelope.deviceName) 的配对：串码不匹配或连接码已过期"
             appendAudit(envelope, result: lastMessage, confirmed: false)
             return
         }
         let request = SyncPendingRequest(
             kind: "pair", deviceID: envelope.deviceID, deviceName: envelope.deviceName,
-            detail: "对方已正确输入本机串码，是否信任这台设备？",
+            detail: matchesTemporary
+                ? "对方已正确输入本机 5 分钟有效的连接码，是否信任这台设备？"
+                : "对方已正确输入本机串码，是否信任这台设备？",
             preview: "", payload: [], digest: envelope.pairDigest
         )
         if store.state().requireReceiveConfirmation {

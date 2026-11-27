@@ -79,6 +79,11 @@ constexpr size_t kMaxSyllableLength = 6;  // zhuang / chuang
 constexpr size_t kMaxSplitResults = 24;
 constexpr size_t kShortPrefixMaxLength = 3;  // 短前缀高频索引覆盖 1~3 字母输入
 constexpr size_t kShortPrefixTopK = 24;
+// 组合串长度上限：必须与 Swift `ContinuousInputParameters.sharedMaxInputLength`
+// 以及 C ABI `DURN_MAX_READING` 保持同源。旧值 96 且散落在 Swift 侧的 16/64/96
+// 三档，长串输入时音节切分、模糊音、typo 纠错会「半截生效」（K-025）。
+constexpr size_t kMaxCompositionLength = 128;
+constexpr size_t kShortPrefixReservedSlots = 2;  // 为高频多字词保留的候选席位
 
 void splitDFS(const std::string &input,
               size_t position,
@@ -103,7 +108,7 @@ void splitDFS(const std::string &input,
 
 std::vector<std::vector<std::string>> splitAll(const std::string &input) {
     std::vector<std::vector<std::string>> results;
-    if (input.empty() || input.size() > 96) return results;
+    if (input.empty() || input.size() > kMaxCompositionLength) return results;
     std::vector<std::string> current;
     splitDFS(input, 0, current, results);
     return results;
@@ -678,6 +683,44 @@ int queryCandidates(durn_engine *engine,
     // 6) 按词去重 → 稳定排序 → 截断。
     std::stable_sort(collected.begin(), collected.end(),
                      [](const Scored &a, const Scored &b) { return a.score > b.score; });
+
+    // 6a) 短前缀保底席位（K-025）：`ni` 这类 1~3 字母输入会命中几十个
+    //     同音单字，EXACT 分数 0.96 全部高于 PREFIX 的 0.78，纯分数排序
+    //     下 `nihao→你好` 永远进不了 limit=9。这里从高频前缀索引补入的
+    //     多字词里取分数最高的 2 条，强制占住列表尾部席位。
+    //     只影响短前缀，长串仍是纯分数排序；Durn 自有 tier0 前缀词优先。
+    if (input.size() <= kShortPrefixMaxLength && limit >= 4) {
+        std::vector<Scored> reserved;
+        std::unordered_set<std::string> reservedWords;
+        for (const auto &item : collected) {
+            if (item.strategy != DURN_STRATEGY_PREFIX) continue;
+            if (item.reading.size() <= input.size()) continue;
+            if (!reservedWords.insert(item.word).second) continue;
+            reserved.push_back(item);
+            if (reserved.size() >= kShortPrefixReservedSlots) break;
+        }
+        if (!reserved.empty()) {
+            const size_t head = static_cast<size_t>(
+                std::max(1, limit - static_cast<int>(reserved.size())));
+            std::vector<Scored> rest;
+            rest.reserve(collected.size());
+            for (const auto &item : collected) {
+                if (!reservedWords.count(item.word)) rest.push_back(item);
+            }
+            std::vector<Scored> rebuilt;
+            rebuilt.reserve(static_cast<size_t>(limit));
+            for (size_t i = 0; i < rest.size() && rebuilt.size() < head; ++i) {
+                rebuilt.push_back(rest[i]);
+            }
+            for (const auto &item : reserved) rebuilt.push_back(item);
+            for (size_t i = head;
+                 i < rest.size() && rebuilt.size() < static_cast<size_t>(limit); ++i) {
+                rebuilt.push_back(rest[i]);
+            }
+            collected = std::move(rebuilt);
+        }
+    }
+
     std::unordered_set<std::string> seen;
     int written = 0;
     int compositionsKept = 0;

@@ -20,9 +20,9 @@ public enum DurnAppearanceMode: String, Codable, CaseIterable, Equatable {
 
     public var explanatoryText: String {
         switch self {
-        case .system: return "随 macOS 外观自动切换，主题变化时候选窗口与偏好设置即时刷新"
-        case .light: return "始终使用浅色配色，不受系统外观影响"
-        case .dark: return "始终使用深色配色，不受系统外观影响"
+        case .system: return "随 macOS 外观切换"
+        case .light: return "始终使用浅色"
+        case .dark: return "始终使用深色"
         }
     }
 }
@@ -117,14 +117,12 @@ public enum DurnPanelAnchor: String, Codable, CaseIterable, Equatable {
 public enum DurnModeSwitchShortcut: String, Codable, CaseIterable, Equatable {
     case optionSpace
     case shift
-    case capsLock
     case controlSpace
 
     public var displayName: String {
         switch self {
         case .optionSpace: return "Option + Space（推荐）"
         case .shift: return "单击 Shift"
-        case .capsLock: return "Caps Lock"
         case .controlSpace: return "Control + Space（与系统冲突，慎用）"
         }
     }
@@ -243,7 +241,6 @@ public enum DurnFeatureID {
         ("translation", "边写边译", "Phase 2"),
         ("vocabularyLearning", "学单词模式（增强释义）", "Phase 2"),
         ("voiceInput", "语音输入", "Phase 3"),
-        ("aiRecorder", "Fn+A AI 录音笔", "Phase 3"),
         ("clipboard", "剪贴板同步与召回", "Phase 3"),
         ("aiAssistant", "AI 助手与文本改写", "Phase 3"),
         ("promptExecution", "Prompt 执行 / Agent 调用", "Phase 3"),
@@ -413,6 +410,12 @@ public struct DurnSettings: Codable, Equatable {
         self.autoCommitExactShortcut = autoCommitExactShortcut
         var providers: [String: Bool] = [:]
         for entry in DurnFeatureID.providers { providers[entry.id] = true }
+        // K-038：三个文本辅助 Provider 只由「编程优化」插件开关控制，
+        // 不进 DurnFeatureID.providers，避免数据源页出现重复配置项。
+        // 这里登记为默认启用；插件默认禁用时注册表会 subtract 掉它们。
+        for id in DurnTextAssistProviderIDs.all where providers[id] == nil {
+            providers[id] = true
+        }
         providers.merge(enabledProviders) { _, new in new }
         self.enabledProviders = providers
         self.fuzzyMatchEnabled = fuzzyMatchEnabled
@@ -527,6 +530,12 @@ public struct DurnSettings: Codable, Equatable {
         value.aiAssistantPrompt = String(value.aiAssistantPrompt.prefix(2000))
         value.translatePrompt = String(value.translatePrompt.prefix(2000))
         if !DurnFeatureID.syncProviders.contains(value.syncProvider) { value.syncProvider = "none" }
+        // K-038：老 settings.json 的 enabledProviders 是完整快照，解码时不会自动补新键。
+        // 若不在这里补齐，真机用户启用「编程优化」后三个 Provider 仍会被 allowedProviders
+        // 挡在门外（插件开关看起来生效、实际一条候选都不出）。只补缺失键，不覆盖用户显式值。
+        for id in DurnTextAssistProviderIDs.all where value.enabledProviders[id] == nil {
+            value.enabledProviders[id] = true
+        }
         return value
     }
 
@@ -545,20 +554,67 @@ public struct DurnSettings: Codable, Equatable {
 
 // MARK: - 存储
 
-/// Local-first：设置写入 ~/Library/Preferences/com.durn.inputmethod.durn.plist。
-/// 使用 UserDefaults suite 而非自建文件，符合 macOS 输入法偏好惯例，且可用 defaults 命令诊断。
+/// Local-first：设置的唯一真源是 `~/Library/Application Support/Durn/settings.json`。
+///
+/// 2026-11-26 K-026 修正。此前只写 `UserDefaults(suiteName:)`：
+///  ① 偏好域由 cfprefsd 托管，别的进程（含 `--settings` 独立进程）写入后，
+///     正在输入的 IMK 进程可能读不到，表现就是「菜单里选了 7 个但完全没变」；
+///  ② 只发 `NotificationCenter.default`（进程内），跨进程改设置时 IMK 收不到；
+///  ③ 用户无法用 `cat` 直接看到设置到底存没存，出问题只能猜。
+/// 现在：原子写 JSON 文件 → 同时镜像一份到旧偏好域（兼容 `defaults read` 诊断）
+/// → 进程内 + 跨进程双广播 → 控制器可用 `changeToken()` 做低成本兜底轮询。
+/// 旧版本只写过 UserDefaults 的用户，首次初始化时自动迁移，不会丢偏好。
 public final class DurnSettingsStore {
     public static let suiteName = "com.durn.inputmethod.durn"
     public static let storageKey = "settings.v1"
     public static let didChangeNotification = Notification.Name("com.durn.settings.didChange")
+    /// 跨进程广播名。`DistributedNotificationCenter` 只传通知名，不传任何输入内容或偏好值。
+    public static let distributedDidChangeNotification =
+        Notification.Name("com.durn.settings.didChange.distributed")
+
+    public static var settingsFileURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory())
+        return base.appendingPathComponent("Durn/settings.json", isDirectory: false)
+    }
+
+    /// K-040：UI 里展示的真实保存路径。此前窗口状态栏与关于页都写成了
+    /// `~/Library/Preferences/com.durn.inputmethod.durn.plist`，但那个偏好域只是
+    /// 兼容镜像（cfprefsd 可能显示为空），用户去查 plist 就会误以为「配置没保存」。
+    /// 所有界面文案只能从这一个常量取，禁止再手写 .plist 路径。
+    public static var settingsFileDisplayPath: String {
+        let path = settingsFileURL.path
+        let home = NSHomeDirectory()
+        return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+    }
 
     private let defaults: UserDefaults
+    /// 生产域用文件；测试用例传入随机 suiteName 时自动退回纯 UserDefaults，避免污染真机偏好。
+    private let fileURL: URL?
 
-    public init(suiteName: String = DurnSettingsStore.suiteName) {
+    public init(suiteName: String = DurnSettingsStore.suiteName, fileURL: URL? = nil) {
         self.defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        self.fileURL = fileURL ?? (suiteName == DurnSettingsStore.suiteName
+                                   ? DurnSettingsStore.settingsFileURL : nil)
+        migrateLegacyIfNeeded()
+    }
+
+    /// 只做一次：旧偏好域里有 JSON、新文件还没有时，原样搬过去。
+    private func migrateLegacyIfNeeded() {
+        guard let fileURL, !FileManager.default.fileExists(atPath: fileURL.path),
+              let legacy = defaults.data(forKey: DurnSettingsStore.storageKey) else { return }
+        try? FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? legacy.write(to: fileURL, options: .atomic)
     }
 
     public func load() -> DurnSettings {
+        if let fileURL,
+           let data = try? Data(contentsOf: fileURL),
+           let decoded = try? JSONDecoder().decode(DurnSettings.self, from: data) {
+            return decoded.normalized()
+        }
+        // 回退：文件损坏 / 尚未迁移时仍能从旧偏好域读回，绝不静默清空用户偏好。
         guard let data = defaults.data(forKey: DurnSettingsStore.storageKey),
               let decoded = try? JSONDecoder().decode(DurnSettings.self, from: data) else {
             return .default
@@ -569,15 +625,44 @@ public final class DurnSettingsStore {
     public func save(_ settings: DurnSettings) {
         let normalized = settings.normalized()
         guard let data = try? JSONEncoder().encode(normalized) else { return }
+        if let fileURL {
+            try? FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: fileURL, options: .atomic)
+        }
         defaults.set(data, forKey: DurnSettingsStore.storageKey)
         defaults.synchronize()
-        NotificationCenter.default.post(name: DurnSettingsStore.didChangeNotification, object: nil)
+        broadcast()
     }
 
     public func reset() {
+        if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
         defaults.removeObject(forKey: DurnSettingsStore.storageKey)
         defaults.synchronize()
+        broadcast()
+    }
+
+    /// 低成本变更令牌：只 stat 文件，不解析 JSON。控制器每次按键比对一次，
+    /// 即使通知被系统丢掉、或用户用 `defaults` / 文本编辑器直接改了设置，也能生效。
+    public func changeToken() -> String {
+        if let fileURL,
+           let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+           let modified = attributes[.modificationDate] as? Date {
+            return "f:\(Int(modified.timeIntervalSince1970 * 1_000_000)):\(attributes[.size] ?? 0)"
+        }
+        if let data = defaults.data(forKey: DurnSettingsStore.storageKey) {
+            return "d:\(data.count):\(data.hashValue)"
+        }
+        return "default"
+    }
+
+    private func broadcast() {
         NotificationCenter.default.post(name: DurnSettingsStore.didChangeNotification, object: nil)
+        // 独立 `--settings` 进程 / 偏好设置窗口改了偏好时，正在输入的 IMK 进程也要重载。
+        DistributedNotificationCenter.default().postNotificationName(
+            DurnSettingsStore.distributedDidChangeNotification,
+            object: nil, userInfo: nil, deliverImmediately: true
+        )
     }
 
     /// 用户自定义中英对照表路径：未配置时落在 Application Support/Durn/glossary.json。

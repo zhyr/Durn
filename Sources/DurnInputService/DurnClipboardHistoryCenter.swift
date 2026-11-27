@@ -1,0 +1,391 @@
+import AppKit
+import Foundation
+import DurnSync
+
+// K-032：剪贴板历史的「唯一真源」。
+// 窗口只负责渲染与转发动作；列表 / 搜索 / 分页 / 复制 / 发送 / 清空的状态与算法都在这里，
+// 因此测试与诊断可以直接驱动它，不需要假装点击 UI 控件。
+
+public struct DurnClipboardCaptureConfig: Codable, Equatable {
+    public var captureEnabled: Bool
+    /// 用户是否已经显式做过选择。未配置时第一次打开窗口视为一次明确授权。
+    public var configured: Bool
+
+    public static let `default` = DurnClipboardCaptureConfig(captureEnabled: false, configured: false)
+}
+
+public enum DurnClipboardViewMode: String, Codable, Equatable {
+    case history
+    case search
+}
+
+public struct DurnClipboardRow: Equatable {
+    public var id: String
+    public var content: String
+    public var preview: String
+    public var caption: String
+    public var isImage: Bool
+    public var origin: String
+}
+
+public final class DurnClipboardHistoryCenter: NSObject {
+    public static let shared = DurnClipboardHistoryCenter(root: DurnClipboardHistoryPaths.root)
+
+    public let store: DurnClipboardHistoryStore
+    private let configURL: URL
+    private let monitor = DurnClipboardMonitor()
+    private var syncCoordinator: LocalSyncCoordinator?
+
+    public weak var historyWindow: NSWindow?
+    public var onChange: (() -> Void)?
+
+    public private(set) var captureConfig: DurnClipboardCaptureConfig = .default
+    public private(set) var items: [DurnClipboardHistoryItem] = []
+    public private(set) var searchResults: [DurnClipboardSearchResult] = []
+    public private(set) var pageModel = DurnClipboardPageModel.empty
+    public private(set) var cursor = 0
+    public private(set) var mode: DurnClipboardViewMode = .history
+    public private(set) var totalCount = 0
+    public private(set) var listedCount = 0
+    public private(set) var searchQuery = ""
+    public private(set) var lastActionMessage = ""
+
+    public init(root: URL, syncCoordinator: LocalSyncCoordinator? = nil) {
+        self.store = DurnClipboardHistoryStore(root: root)
+        self.configURL = DurnClipboardHistoryPaths.captureConfig(root)
+        self.syncCoordinator = syncCoordinator
+        super.init()
+        self.captureConfig = loadConfig()
+        wireMonitor()
+        refresh()
+    }
+
+    public func attachSync(_ coordinator: LocalSyncCoordinator) {
+        syncCoordinator = coordinator
+    }
+
+    public var storageErrorText: String? { store.isAvailable ? nil : store.openError }
+    public var monitorIsRunning: Bool { monitor.isRunning }
+    public var captureEnabled: Bool { captureConfig.captureEnabled }
+
+    // MARK: - 采集开关（真实持久化 + 真实启动/停止轮询）
+
+    private func loadConfig() -> DurnClipboardCaptureConfig {
+        guard let data = try? Data(contentsOf: configURL),
+              let value = try? JSONDecoder().decode(DurnClipboardCaptureConfig.self, from: data) else {
+            return .default
+        }
+        return value
+    }
+
+    private func saveConfig() {
+        guard let data = try? JSONEncoder().encode(captureConfig) else { return }
+        try? FileManager.default.createDirectory(
+            at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: configURL, options: .atomic)
+    }
+
+    public func setCaptureEnabled(_ enabled: Bool) {
+        captureConfig = DurnClipboardCaptureConfig(captureEnabled: enabled, configured: true)
+        saveConfig()
+        applyCapture()
+        lastActionMessage = enabled ? "已开始记录剪贴板（每 0.5 秒轮询）" : "已暂停记录剪贴板"
+        onChange?()
+    }
+
+    /// 菜单打开窗口：只有用户从未做过选择时才把这一次显式打开当作授权。
+    /// 一旦用户手动暂停过，之后重新打开窗口不会偷偷恢复采集。
+    public func authorizeFromMenuOpen() {
+        if !captureConfig.configured {
+            setCaptureEnabled(true)
+        } else {
+            applyCapture()
+        }
+    }
+
+    private func applyCapture() {
+        if captureConfig.captureEnabled, store.isAvailable {
+            monitor.start()
+        } else {
+            monitor.stop()
+        }
+    }
+
+    // MARK: - 采集链路
+
+    private func wireMonitor() {
+        monitor.shouldIgnoreTextEditing = { [weak self] in
+            guard let window = self?.historyWindow else { return false }
+            return NSApp.keyWindow === window
+        }
+        monitor.onCaptureText = { [weak self] text, source in
+            self?.recordExternalText(text, source: source)
+        }
+        monitor.onCaptureImage = { [weak self] data, width, height, source in
+            self?.recordExternalImage(data, width: width, height: height, source: source)
+        }
+        monitor.onSelfCopy = { [weak self] chunkID in
+            guard let self else { return }
+            _ = try? self.store.performSelfCopy(chunkID: chunkID)
+            self.refresh()
+            self.lastActionMessage = "自身复制只更新时间戳，未新增历史条目"
+            self.onChange?()
+        }
+    }
+
+    /// Perch handleExternalCopy：先入库，再按「非空白字符 < 5」清理过短复制。
+    @discardableResult
+    public func recordExternalText(_ text: String, source: String,
+                                   atMs: Int64 = DurnClipboardTime.msNow()) -> String? {
+        guard store.isAvailable else {
+            lastActionMessage = "存储不可用：\(store.openError ?? "未知原因")"
+            return nil
+        }
+        do {
+            let chunkID = try store.insertExternal(content: text, source: source, atMs: atMs)
+            if DurnClipboardCaptureFilter.isTooShort(text) {
+                _ = try store.deleteChunk(chunkID)
+                return nil
+            }
+            refresh()
+            onChange?()
+            return chunkID
+        } catch {
+            lastActionMessage = "保存失败：\(error)"
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func recordExternalImage(_ png: Data, width: Int, height: Int,
+                                    source: String,
+                                    atMs: Int64 = DurnClipboardTime.msNow()) -> String? {
+        guard store.isAvailable else { return nil }
+        do {
+            let relative = try store.savePNG(png, atMs: atMs)
+            let text = DurnClipboardMonitor.imageChunkText(
+                width: width, height: height, bytes: png.count)
+            let chunkID = try store.insertExternal(
+                content: text, attachment: relative, source: source, atMs: atMs)
+            refresh()
+            onChange?()
+            return chunkID
+        } catch {
+            lastActionMessage = "图片保存失败：\(error)"
+            return nil
+        }
+    }
+
+    // MARK: - 列表 / 分页 / 搜索真源
+
+    public var currentUnit: DurnClipboardPageUnit? {
+        guard mode == .history, pageModel.units.indices.contains(cursor) else { return nil }
+        return pageModel.units[cursor]
+    }
+
+    public func refresh(keepingDay: String? = nil, keepingPageNo: Int = 0) {
+        let previous = currentUnit
+        guard store.isAvailable else {
+            items = []
+            pageModel = .empty
+            totalCount = 0
+            listedCount = 0
+            cursor = 0
+            lastActionMessage = "存储不可用：\(store.openError ?? "未知原因")"
+            return
+        }
+        do {
+            let loaded = try store.recentUnique(limit: DurnClipboardConfig.clipboardRecentLimit)
+            let total = try store.totalCount()
+            items = loaded
+            listedCount = loaded.count
+            totalCount = total
+            pageModel = DurnClipboardPager.build(loaded)
+            let day = keepingDay ?? previous?.dayKey
+            let page = keepingDay == nil ? (previous?.pageNo ?? 0) : keepingPageNo
+            cursor = DurnClipboardPager.resolveCursor(
+                pageModel.units, keepDayKey: day, keepingPageNo: page)
+        } catch {
+            lastActionMessage = "读取失败：\(error)"
+        }
+    }
+
+    public func performSearch(_ raw: String) {
+        searchQuery = raw
+        guard DurnClipboardSearchQuery.pattern(raw) != nil else {
+            mode = .history
+            searchResults = []
+            onChange?()
+            return
+        }
+        do {
+            searchResults = try store.search(keyword: raw)
+            mode = .search
+        } catch {
+            searchResults = []
+            mode = .search
+            lastActionMessage = "搜索失败：\(error)"
+        }
+        onChange?()
+    }
+
+    public func clearSearch() {
+        searchQuery = ""
+        searchResults = []
+        mode = .history
+        onChange?()
+    }
+
+    public func goNewer() {
+        guard mode == .history, cursor > 0 else { return }
+        cursor -= 1
+        onChange?()
+    }
+
+    public func goOlder() {
+        guard mode == .history, cursor < pageModel.units.count - 1 else { return }
+        cursor += 1
+        onChange?()
+    }
+
+    public func goNewest() {
+        guard mode == .history else { return }
+        cursor = 0
+        onChange?()
+    }
+
+    public func jumpToDay(_ dayKey: String) {
+        guard mode == .history,
+              let index = pageModel.units.firstIndex(where: { $0.dayKey == dayKey }) else { return }
+        cursor = index
+        onChange?()
+    }
+
+    public var visibleRows: [DurnClipboardRow] {
+        switch mode {
+        case .history:
+            guard let unit = currentUnit else { return [] }
+            return DurnClipboardPager.pageItems(items, unit: unit).map { item in
+                DurnClipboardRow(id: item.id, content: item.content,
+                                 preview: item.previewText, caption: item.caption,
+                                 isImage: item.isImage, origin: "history")
+            }
+        case .search:
+            return searchResults.map { result in
+                DurnClipboardRow(id: result.chunkID, content: result.content,
+                                 preview: result.preview, caption: result.caption,
+                                 isImage: result.isImage, origin: "search")
+            }
+        }
+    }
+
+    /// Perch ContentView.clipboardHistoryHeader：仅当库中总数大于展示数时才出现后半句。
+    public var statsText: String {
+        totalCount > listedCount
+            ? "共 \(totalCount) 条 · 显示最近 \(listedCount) 条"
+            : "共 \(totalCount) 条"
+    }
+
+    public var dayTitle: String {
+        if mode == .search { return "搜索结果" }
+        guard let unit = currentUnit else { return "暂无记录" }
+        return DurnClipboardTime.titleDate(unit.dayStartMs)
+    }
+
+    /// Perch AppModel.loadClipboardPage：整天桶条数 + 第 p/N 屏。
+    /// 搜索态没有「天 / 屏」概念，明确写搜索结果数，不要显示误导性的「暂无记录」。
+    public var dayMetaText: String {
+        if mode == .search { return "共 \(searchResults.count) 条 · 按更新时间倒序" }
+        guard let unit = currentUnit else { return "共 0 条" }
+        return unit.pagesInDay > 1
+            ? "共 \(unit.dayCount) 条 · 第 \(unit.pageNo + 1)/\(unit.pagesInDay) 屏"
+            : "共 \(unit.dayCount) 条"
+    }
+
+    public var searchResultCountText: String { "找到 \(searchResults.count) 条匹配结果" }
+    public var hasNewer: Bool { mode == .history && cursor > 0 }
+    public var hasOlder: Bool { mode == .history && cursor < pageModel.units.count - 1 }
+
+    // MARK: - 行动作（每个都真的改变状态或走真实通道）
+
+    /// 复制：写真实 NSPasteboard + 自我复制标记；monitor 下次 tick 会识别并只更新时间戳。
+    @discardableResult
+    public func copy(rowAt index: Int,
+                     using pasteboard: NSPasteboard = .general) -> Bool {
+        let rows = visibleRows
+        guard rows.indices.contains(index) else { return false }
+        let row = rows[index]
+        let item = NSPasteboardItem()
+        item.setString(row.content, forType: .string)
+        item.setString(row.id, forType: NSPasteboard.PasteboardType(
+            DurnClipboardConfig.selfCopyMarkerType))
+        pasteboard.clearContents()
+        let written = pasteboard.writeObjects([item])
+        if written {
+            DurnClipboardSession.shared.beginCopy(content: row.content, chunkID: row.id)
+        }
+        lastActionMessage = written ? "已复制该条记录" : "复制失败"
+        onChange?()
+        return written
+    }
+
+    /// 上屏：走录音笔 / 语音输入共用的真实 IMK 通知，由 DurnInputController 插入宿主输入框。
+    @discardableResult
+    public func commitToInput(rowAt index: Int) -> Bool {
+        let rows = visibleRows
+        guard rows.indices.contains(index) else { return false }
+        NotificationCenter.default.post(
+            name: DurnRecorderActions.sendTextNotification, object: nil,
+            userInfo: [DurnRecorderActions.textKey: rows[index].content])
+        lastActionMessage = "已发送到当前输入框"
+        onChange?()
+        return true
+    }
+
+    /// 剪贴板同步：复用 DurnSync 已交付的 transferRequest 通道，不新造第二套协议。
+    /// 没有在线已配对设备时如实返回 coordinator 的失败说明，绝不假装已送达。
+    @discardableResult
+    public func sendToPeers(rowAt index: Int) -> String {
+        let rows = visibleRows
+        guard rows.indices.contains(index) else { return "没有选中记录" }
+        guard let coordinator = syncCoordinator else {
+            lastActionMessage = "同步协调器未连接"
+            onChange?()
+            return lastActionMessage
+        }
+        coordinator.sendText(rows[index].content, scope: .clipboard, note: "剪贴板历史同步")
+        lastActionMessage = coordinator.lastMessage
+        onChange?()
+        return lastActionMessage
+    }
+
+    @discardableResult
+    public func delete(rowAt index: Int) -> Bool {
+        let rows = visibleRows
+        guard rows.indices.contains(index) else { return false }
+        do {
+            let removed = try store.deleteChunk(rows[index].id)
+            refresh()
+            lastActionMessage = removed ? "已删除该条记录" : "记录不存在"
+            onChange?()
+            return removed
+        } catch {
+            lastActionMessage = "删除失败：\(error)"
+            return false
+        }
+    }
+
+    @discardableResult
+    public func clearAll() -> Int {
+        do {
+            let removed = try store.clearAll()
+            refresh()
+            lastActionMessage = "已清空 \(removed) 条剪贴板历史"
+            onChange?()
+            return removed
+        } catch {
+            lastActionMessage = "清空失败：\(error)"
+            return 0
+        }
+    }
+}

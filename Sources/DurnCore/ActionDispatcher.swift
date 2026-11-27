@@ -62,14 +62,16 @@ public final class ActionDispatcher {
 
         switch action.kind {
         case .commitText:
-            guard !candidate.content.primary.isEmpty else {
+            // K-033：提示词候选的 primary 只是名称，正文全文由 commitText 解析。
+            // 普通候选 commitText == primary，既有回归不受影响。
+            guard !candidate.commitText.isEmpty else {
                 throw ActionDispatchError.unsupported("empty commit text")
             }
-            return ActionResult(actionKind: action.kind, text: candidate.content.primary, executed: true, message: "committed")
+            return ActionResult(actionKind: action.kind, text: candidate.commitText, executed: true, message: "committed")
         case .preview:
-            return ActionResult(actionKind: action.kind, text: candidate.content.primary, executed: false, message: "preview only")
+            return ActionResult(actionKind: action.kind, text: candidate.commitText, executed: false, message: "preview only")
         case .copyText:
-            return ActionResult(actionKind: action.kind, text: candidate.content.primary, executed: false, message: "copy requires UI layer")
+            return ActionResult(actionKind: action.kind, text: candidate.commitText, executed: false, message: "copy requires UI layer")
         case .callLLM, .invokeAgent, .translate:
             guard action.requiresConfirmation || confirmation.confirmed else {
                 throw ActionDispatchError.requiresConfirmation

@@ -19,6 +19,36 @@ durn_warn() { printf '!!  %s\n' "$*" >&2; }
 durn_die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 durn_require_cmd() { command -v "$1" >/dev/null 2>&1 || durn_die "缺少命令: $1"; }
 
+## 产物架构标签：从 Mach-O 实际 slice 推断，绝不用 `uname -m` 冒充产物架构。
+## 旧实现把构建主机的架构写进 zip 文件名，在 Intel 上编出的 x86_64-only 包
+## 会被叫作 macos-x86_64，到 Apple Silicon 上仍被安装（Distribution 允许 arm64），
+## 于是触发 Rosetta「需要更新 App」告警（K-025）。
+durn_arch_label() {
+  local binary="$1" info
+  info="$(lipo -info "$binary" 2>/dev/null || true)"
+  if printf '%s' "$info" | grep -q 'x86_64' && printf '%s' "$info" | grep -q 'arm64'; then
+    printf 'universal'
+  elif printf '%s' "$info" | grep -q 'arm64'; then
+    printf 'arm64'
+  elif printf '%s' "$info" | grep -q 'x86_64'; then
+    printf 'x86_64'
+  else
+    printf 'unknown'
+  fi
+}
+
+## 定位本版本的 zip 产物，兼容旧的 macos-<arch>.zip 命名。
+durn_release_zip() {
+  local candidate
+  for candidate in \
+    "$DURN_DIST_DIR/Durn-$DURN_VERSION-macos-universal.zip" \
+    "$DURN_DIST_DIR/Durn-$DURN_VERSION-macos-arm64.zip" \
+    "$DURN_DIST_DIR/Durn-$DURN_VERSION-macos-x86_64.zip"; do
+    if [[ -f "$candidate" ]]; then printf '%s' "$candidate"; return 0; fi
+  done
+  return 1
+}
+
 # 只报告「已配置 / 缺失」，绝不打印密钥内容。
 durn_env_state() {
   local name="$1"

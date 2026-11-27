@@ -15,7 +15,25 @@ let suites: [TestSuite] = [
     versionUpdateSuite,
     inputBehaviorSuite,
     menuLayoutSuite,
-    behaviorLearningSuite
+    behaviorLearningSuite,
+    featureParitySuite,
+    recorderSuite,
+    voiceInputSuite,
+    directionalKeySuite,
+    airTransferSuite,
+    clipboardHistorySuite,
+    snippetLibrarySuite,
+    captureSuite,
+    quickTranslateSuite,
+    aiConfigSuite,
+    capsLockSuite,
+    hotKeyCatalogSuite,
+    captureSaveSuite,
+    textAssistSuite,
+    k040Suite,
+    k041Suite,
+    // 放在最后：契约测试会给 DurnMenuActions.shared 注入隔离的存储域。
+    menuContractSuite
 ]
 
 exit(TestRunner.run(suites))

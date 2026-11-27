@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# K-041：菜单两级结构 / 功能直达快捷键 / 真执行菜单 action / 窗口真实可见性门禁。
+#
+# 与只做静态契约检查的单测不同，这里要求诊断真的执行每个菜单项的
+# target-action，并验证窗口在输入法 accessory 进程里的呈现属性：
+# windowNumber > 0、isVisible、hidesOnDeactivate == false。
+# 外部打开类（Finder / 编辑器）与破坏性动作不真执行，必须如实列在
+# notExecuted 里并给出原因，绝不静默算作通过。
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN="$ROOT_DIR/.build/manual/bin/durn-imk"
+OUT_FILE="$(mktemp -t durn-k041-menu.XXXXXX.json)"
+ERR_FILE="$(mktemp -t durn-k041-menu.XXXXXX.err)"
+SHOT="$(mktemp -t durn-k041-menu.XXXXXX.png)"
+trap 'rm -f "$OUT_FILE" "$ERR_FILE" "$SHOT"' EXIT
+rm -f "$SHOT"
+
+if [ ! -x "$BIN" ]; then
+  echo "FAIL: 缺少开发二进制 $BIN，请先运行 scripts/build-dev.sh" >&2
+  exit 1
+fi
+
+DURN_PROJECT_ROOT="$ROOT_DIR" DURN_DIAG_MENU_SCREENSHOT="$SHOT" \
+  perl -e 'alarm 180; exec @ARGV' "$BIN" --diagnose-menu-actions \
+  >"$OUT_FILE" 2>"$ERR_FILE" || true
+
+if [ ! -s "$OUT_FILE" ]; then
+  echo "FAIL: --diagnose-menu-actions 没有输出（可能超时或崩溃）" >&2
+  head -20 "$ERR_FILE" >&2 || true
+  exit 1
+fi
+
+python3 - "$OUT_FILE" "$SHOT" <<'PY'
+import json, os, sys
+
+report_path, shot = sys.argv[1], sys.argv[2]
+try:
+    with open(report_path, encoding="utf-8") as handle:
+        d = json.load(handle)
+except Exception as exc:
+    print("FAIL: 诊断没有输出合法 JSON: %s" % exc, file=sys.stderr)
+    sys.exit(1)
+
+
+def need(condition, message):
+    if not condition:
+        print("FAIL: " + message, file=sys.stderr)
+        sys.exit(1)
+
+
+need(d.get("healthy") is True, "菜单重组 / 快捷键 / 窗口可见性自检未通过")
+need(d.get("flatDuplicates") == [], "顶层仍在平铺插件 / 数据功能项，没有收到两个主菜单下一级")
+
+plugin = d.get("pluginChildren") or []
+data = d.get("dataChildren") or []
+expected_plugin = [
+    "设备与同步…", "剪贴板历史…", "隔空传送…", "语音输入", "录音笔笔记…",
+    "截图 / 翻译 / 录屏…", "快速翻译…", "AI API 配置…", "编程优化…", "管理全部插件…",
+]
+expected_data = [
+    "提示词 / 常用语…", "管理用户自定义词典…", "编辑自定义短语…",
+    "打开个性化调频词表…", "重新载入用户数据", "打开数据目录…",
+    "查看日志…", "恢复默认设置…",
+]
+for title in expected_plugin:
+    need(title in plugin, "插件管理… 子菜单缺少「%s」" % title)
+for title in expected_data:
+    need(title in data, "数据与个性化 子菜单缺少「%s」" % title)
+
+reports = d.get("shortcutReports") or []
+need(len(reports) == 17, "功能直达快捷键应有 17 条，实际 %d 条" % len(reports))
+external = {"打开数据目录…", "查看日志…", "打开个性化调频词表…"}
+for r in reports:
+    tag = r.get("label", r.get("id", "?"))
+    for key in ("resolved", "capsLockIgnored", "extraModifierRejected",
+                "menuItemFound", "actionMatches", "keyEquivalentMatches",
+                "modifierMaskMatches"):
+        need(r.get(key) is True, "%s 的 %s 未通过" % (tag, key))
+    if r.get("title") not in external:
+        need(r.get("executed") is True, "%s 没有真执行菜单 action" % tag)
+
+windows = d.get("windowReports") or []
+need(len(windows) >= 10, "窗口类动作真执行数量不足：%d" % len(windows))
+for w in windows:
+    need(w.get("presentable") is True,
+         "「%s」窗口在输入法进程里不可见（windowNumber=%s isVisible=%s hidesOnDeactivate=%s）"
+         % (w.get("title"), w.get("windowNumber"), w.get("isVisible"), w.get("hidesOnDeactivate")))
+    need(w.get("hidesOnDeactivate") is False,
+         "「%s」窗口仍未关闭 hidesOnDeactivate，实机点开会被 WindowServer 隐藏" % w.get("title"))
+
+side = d.get("sideEffectActionsVerified") or []
+need("重新载入用户数据:reloadDataNotification" in side, "重新载入用户数据通知没有真实发出")
+need("语音输入:voiceToggleNotification" in side, "语音输入切换通知没有真实发出")
+need("恢复默认设置…:actionVerified" in side, "恢复默认设置菜单接线没有验证")
+
+not_executed = d.get("notExecuted") or []
+need(set(not_executed) == external | {"恢复默认设置…"},
+     "未执行项必须如实列出 3 个外部打开动作 + 1 个破坏性动作")
+need(bool(d.get("notExecutedReason")), "未执行原因不能为空")
+
+need(d.get("screenshotBytes", 0) > 0, "缺少真实窗口截图字节数")
+need(d.get("screenshotSource") in ("window-server", "view-cache"),
+     "窗口截图来源不真实：%s" % d.get("screenshotSource"))
+need(os.path.exists(shot) and os.path.getsize(shot) > 0, "截图文件没有真落盘")
+
+print("PASS: 两个主菜单收齐全部功能 / 17 条直达快捷键 / 每个 action 真执行 / "
+      "%d 个窗口在输入法进程里真实可见（截图 %dB；外部打开与破坏性动作已如实标注未执行）"
+      % (len(windows), d["screenshotBytes"]))
+PY

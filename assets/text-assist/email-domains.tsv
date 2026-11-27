@@ -1,0 +1,32 @@
+﻿# Durn 邮箱后缀数据集（K-038）
+# 列：domain \t title \t scene \t weight
+# scene：personal / work / cn / dev。weight 是内置先验，用户上屏过的域名会在运行时按个性化特征提权。
+gmail.com	Gmail	personal	100
+outlook.com	Outlook	personal	95
+hotmail.com	Hotmail	personal	80
+live.com	Live Mail	personal	72
+icloud.com	iCloud Mail	personal	88
+me.com	Apple me.com	personal	60
+mac.com	Apple mac.com	personal	45
+yahoo.com	Yahoo Mail	personal	65
+proton.me	Proton Mail	personal	62
+protonmail.com	Proton Mail 旧域	personal	50
+qq.com	QQ 邮箱	cn	96
+foxmail.com	Foxmail	cn	85
+163.com	网易 163	cn	90
+126.com	网易 126	cn	75
+yeah.net	网易 yeah.net	cn	45
+sina.com	新浪邮箱	cn	55
+sohu.com	搜狐邮箱	cn	40
+139.com	移动 139 邮箱	cn	42
+189.cn	电信 189 邮箱	cn	38
+aliyun.com	阿里云邮箱	work	58
+haxitag.com	HaxiTAG 企业邮箱	work	70
+yueli.ai	阅粒企业邮箱	work	55
+company.com	通用企业邮箱	work	30
+corp.example.com	企业邮箱示例	work	20
+github.com	GitHub 通知邮箱	dev	35
+users.noreply.github.com	GitHub noreply	dev	48
+example.com	示例域名	dev	25
+example.org	示例域名	dev	20
+test.com	测试域名	dev	18

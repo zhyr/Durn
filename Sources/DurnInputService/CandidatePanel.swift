@@ -107,6 +107,7 @@ final class CandidateRowView: DSView {
     private let selected: Bool
     private let candidateText: String
     private let briefText: String
+    private var downLocation: NSPoint?
 
     init(index: Int, candidate: Candidate, selected: Bool, brief: String?, appearance: CandidatePanelAppearance, width: CGFloat) {
         self.selected = selected
@@ -180,6 +181,22 @@ final class CandidateRowView: DSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        // 选中推迟到 mouseUp：按住拖动是要移动候选窗，不是选词。
+        downLocation = NSEvent.mouseLocation
+        (window as? CandidatePanel)?.beginPanelDrag()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        (window as? CandidatePanel)?.continuePanelDrag()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let dragged = CandidatePanel.dragInProgress
+        (window as? CandidatePanel)?.endPanelDrag()
+        defer { downLocation = nil }
+        guard let down = downLocation, !dragged else { return }
+        let now = NSEvent.mouseLocation
+        guard hypot(now.x - down.x, now.y - down.y) < 4 else { return }
         if event.clickCount >= 2 { onCommit?() } else { onSelect?() }
     }
 
@@ -199,6 +216,7 @@ final class RelatedCandidateRowView: DSView {
     private let typeLabel = NSTextField(labelWithString: "")
     private let selectionBar = DSView()
     private let selected: Bool
+    private var downLocation: NSPoint?
 
     init(index: Int, candidate: Candidate, selected: Bool, width: CGFloat) {
         self.selected = selected
@@ -252,6 +270,21 @@ final class RelatedCandidateRowView: DSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        downLocation = NSEvent.mouseLocation
+        (window as? CandidatePanel)?.beginPanelDrag()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        (window as? CandidatePanel)?.continuePanelDrag()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let dragged = CandidatePanel.dragInProgress
+        (window as? CandidatePanel)?.endPanelDrag()
+        defer { downLocation = nil }
+        guard let down = downLocation, !dragged else { return }
+        let now = NSEvent.mouseLocation
+        guard hypot(now.x - down.x, now.y - down.y) < 4 else { return }
         if event.clickCount >= 2 { onCommit?() } else { onSelect?() }
     }
 
@@ -271,6 +304,10 @@ final class CandidateDetailView: DSView {
     private var textLabels: [NSTextField] = []
     private var actionButtons: [(NSButton, Bool)] = []
     private let separator = DSView()
+    /// K-033 详情区全文视图；诊断直接读 renderedFullText 断言「右侧真的显示正文」。
+    private var fullTextScrollView: NSScrollView?
+    private var fullTextView: NSTextView?
+    private(set) var renderedFullText: String?
 
     init(
         detail: CandidateDetail,
@@ -316,6 +353,39 @@ final class CandidateDetailView: DSView {
         }
 
         addLabel(candidate.content.primary, size: 16, weight: .semibold)
+
+        // K-033：提示词候选的 primary 只是名称。用户输入标题 / 编码召回后，
+        // 右侧必须直接显示指令正文全文，且「看到什么就上屏什么」。
+        // 只在 needsFullTextDetail 时插入，普通中文词保持原单行布局，
+        // 不改动 --diagnose-panel / test-panel.sh 的既有视觉门禁。
+        if candidate.needsFullTextDetail {
+            addLabel("指令正文 · 选中即插入全文", size: 10, semantic: 2)
+            let available = y - bottomReserve - 84
+            let boxHeight = max(56, min(140, available))
+            let scroll = NSScrollView(frame: NSRect(
+                x: DS.Space.md, y: y - boxHeight,
+                width: width - DS.Space.md * 2, height: boxHeight))
+            scroll.hasVerticalScroller = true
+            scroll.borderType = .lineBorder
+            scroll.wantsLayer = true
+            scroll.layer?.cornerRadius = DS.Radius.small
+            let body = NSTextView(frame: NSRect(
+                x: 0, y: 0,
+                width: width - DS.Space.md * 2 - 16, height: boxHeight))
+            body.string = candidate.detailText
+            body.isEditable = false
+            body.isSelectable = true
+            body.font = DS.Font.scaled(11)
+            body.textColor = DS.current.text
+            body.backgroundColor = DS.current.window
+            body.setAccessibilityLabel("指令或常用语正文全文")
+            scroll.documentView = body
+            addSubview(scroll)
+            fullTextScrollView = scroll
+            fullTextView = body
+            renderedFullText = candidate.detailText
+            y -= boxHeight + DS.Space.sm
+        }
 
         // 相关性前三：→ / Shift+D 把焦点移入，↑↓ 三项内移动，← 返回左侧。
         let relatedRows = Array(relatedCandidates.prefix(3))
@@ -419,6 +489,10 @@ final class CandidateDetailView: DSView {
             for (button, dangerous) in self.actionButtons {
                 button.contentTintColor = dangerous ? theme.warning : theme.brand
             }
+            // layer 的 CGColor / NSTextView 的 NSColor 都是快照，主题切换必须重设。
+            self.fullTextScrollView?.layer?.borderColor = theme.border.cgColor
+            self.fullTextView?.textColor = theme.text
+            self.fullTextView?.backgroundColor = theme.window
         }
         applyTheme()
     }
@@ -594,6 +668,8 @@ final class CandidatePanel: NSPanel {
     private static let aiColumnWidth: CGFloat = 190
     private static let aiColumnMinHeight: CGFloat = 220
     private static let footerHeight: CGFloat = 22
+    /// 顶部组合串（preedit）条高度：用户要求标注 1 的位置显示当前输入的字符。
+    private static let preeditHeight: CGFloat = 34
 
     var onSelect: ((Int) -> Void)?
     var onCommit: ((Int) -> Void)?
@@ -608,9 +684,21 @@ final class CandidatePanel: NSPanel {
     private let footerLabel = NSTextField(labelWithString: "")
     private let previousPageButton = NSButton(title: "‹", target: nil, action: nil)
     private let nextPageButton = NSButton(title: "›", target: nil, action: nil)
+    /// 顶部组合串条：显示当前输入字符（如 tuozhuai），同时是明确的拖拽把手。
+    private let preeditView = DSView()
+    private let preeditLabel = NSTextField(labelWithString: "")
+    private let preeditGrip = NSTextField(labelWithString: "⋮⋮")
+    /// 拖拽状态：进程内记住位置，重新启用输入法（进程重启）才回到默认锚点。
+    private var dragStartScreen: NSPoint?
+    private var dragStartOrigin: NSPoint?
+    private var didDrag = false
     private var currentDetail: CandidateDetail?
     private var pageIndex = 0
     private var pageCount = 1
+    /// K-030：语音输入模式下 composer 整体切换成两栏语音界面。
+    /// 该模式下窗口必须允许成为 key，否则 NSTextView 无法编辑转译结果。
+    private var voiceModeActive = false
+    private var voiceView: DurnVoiceInputPanelView?
 
     init() {
         super.init(
@@ -652,6 +740,30 @@ final class CandidatePanel: NSPanel {
         footerLabel.lineBreakMode = .byTruncatingTail
         container.addSubview(footerLabel)
 
+        // 组合串条：圆角浅底 + 输入字符 + 右侧拖拽把手。
+        // 用 themeStyle 而不是写死颜色，切换浅/深色主题时会重设 CGColor 快照。
+        preeditView.wantsLayer = true
+        preeditView.layer?.cornerRadius = DS.Radius.small
+        preeditLabel.font = DS.Font.scaled(13, weight: .medium)
+        preeditLabel.lineBreakMode = .byTruncatingTail
+        preeditLabel.toolTip = "当前输入的组合串 · 拖拽此条可移动候选窗"
+        preeditGrip.font = DS.Font.scaled(11)
+        preeditGrip.alignment = .right
+        preeditGrip.toolTip = "拖拽可移动候选窗；重新启用启椟输入法后回到默认居中位置"
+        let bar = preeditView
+        let label = preeditLabel
+        let grip = preeditGrip
+        bar.themeStyle = { [weak bar, weak label, weak grip] theme in
+            bar?.layer?.backgroundColor = theme.brandSubtle.cgColor
+            label?.textColor = theme.text
+            grip?.textColor = theme.textTertiary
+        }
+        bar.applyTheme()
+        bar.addSubview(preeditLabel)
+        bar.addSubview(preeditGrip)
+        bar.toolTip = "拖拽可移动候选窗；重新启用启椟输入法后回到默认居中位置"
+        container.addSubview(preeditView)
+
         for (button, delta) in [(previousPageButton, -1), (nextPageButton, 1)] {
             button.bezelStyle = .rounded
             button.font = DS.Font.bold(15)
@@ -660,15 +772,80 @@ final class CandidatePanel: NSPanel {
             button.action = #selector(pageButtonTapped(_:))
             button.tag = delta
             button.setAccessibilityLabel(delta < 0 ? "上一页候选" : "下一页候选")
-            button.setAccessibilityHelp("也可用 - / = 或 PageUp / PageDown 翻页")
+            button.setAccessibilityHelp("键盘翻页请用 PageUp / PageDown；- / = 已改为等价于 ↑ / ↓ 移动选中项")
             container.addSubview(button)
         }
 
         contentView = container
     }
 
-    override var canBecomeKey: Bool { false }
+    /// 语音模式要让转译结果可编辑；普通候选窗永远保持 non-activating，不抢宿主焦点。
+    override var canBecomeKey: Bool { voiceModeActive }
     override var canBecomeMain: Bool { false }
+
+    /// 诊断 / 回归用：真实渲染出来的组合串文本。
+    var displayedComposition: String { preeditLabel.stringValue }
+    /// 诊断 / 回归用：语音模式下真实渲染的右栏文本与按钮数量。
+    var displayedVoiceTranscript: String? { voiceView?.transcriptView.string }
+    var voiceModeIsActive: Bool { voiceModeActive }
+    /// 诊断 / 回归用：真实 UI 树里的按钮标题，用来断言四个动作不是文字占位。
+    var voiceActionTitles: [String] {
+        guard let root = voiceView?.root else { return [] }
+        var titles: [String] = []
+        func collect(_ view: NSView) {
+            if let button = view as? NSButton { titles.append(button.title) }
+            for sub in view.subviews { collect(sub) }
+        }
+        collect(root)
+        return titles
+    }
+    var voiceStatusText: String? { voiceView?.statusText }
+    var voiceFirstResponderIsTranscriptView: Bool {
+        guard let view = voiceView else { return false }
+        return view.transcriptView.window?.firstResponder === view.transcriptView
+    }
+
+    // MARK: - 拖拽定位
+
+    /// 拖拽由窗口级统一处理：顶部组合串条 / 背景区域走 NSResponder 默认转发，
+    /// 候选行则显式调用下面三个幂等方法，避免 NSView 转发行为差异导致拖不动。
+    override func mouseDown(with event: NSEvent) { beginPanelDrag() }
+    override func mouseDragged(with event: NSEvent) { continuePanelDrag() }
+    override func mouseUp(with event: NSEvent) { endPanelDrag() }
+
+    func beginPanelDrag() {
+        guard dragStartScreen == nil else { return }
+        CandidatePanel._currentDragPanel = self
+        dragStartScreen = NSEvent.mouseLocation
+        dragStartOrigin = frame.origin
+        didDrag = false
+    }
+
+    func continuePanelDrag() {
+        guard let start = dragStartScreen, let origin = dragStartOrigin else { return }
+        let now = NSEvent.mouseLocation
+        let dx = now.x - start.x
+        let dy = now.y - start.y
+        if !didDrag, abs(dx) + abs(dy) < 3 { return }
+        didDrag = true
+        setFrameOrigin(NSPoint(x: origin.x + dx, y: origin.y + dy))
+    }
+
+    func endPanelDrag() {
+        guard dragStartScreen != nil else { return }
+        if didDrag {
+            let screen = NSScreen.main?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            DurnPanelPosition.shared.store(origin: frame.origin, screen: screen)
+        }
+        dragStartScreen = nil
+        dragStartOrigin = nil
+        didDrag = false
+    }
+
+    /// 拖拽是否正在进行：供候选行避免把一次拖拽误判成「单击选中」。
+    static var dragInProgress: Bool { _currentDragPanel?.didDrag ?? false }
+    private static weak var _currentDragPanel: CandidatePanel?
 
     @objc private func pageButtonTapped(_ sender: NSButton) {
         onPageChange?(sender.tag < 0 ? -1 : 1)
@@ -684,16 +861,21 @@ final class CandidatePanel: NSPanel {
         focus: CandidateFocus = .list,
         relatedCandidates: [Candidate] = [],
         relatedSelectedIndex: Int = 0,
-        correctionHint: String? = nil
+        correctionHint: String? = nil,
+        composition: String = ""
     ) {
+        // 从语音模式切回普通候选：先摘掉两栏语音视图，恢复 non-activating 语义。
+        if voiceModeActive { clearVoiceMode() }
         guard !candidates.isEmpty else {
             hidePanel()
             return
         }
         for view in container.subviews where view !== footerLabel
-            && view !== previousPageButton && view !== nextPageButton {
+            && view !== previousPageButton && view !== nextPageButton
+            && view !== preeditView {
             view.removeFromSuperview()
         }
+        preeditLabel.stringValue = composition
         currentDetail = detail
         pageIndex = appearance.pageIndex
         pageCount = appearance.pageCount
@@ -711,10 +893,12 @@ final class CandidatePanel: NSPanel {
         let aiW = wantsAI ? CandidatePanel.aiColumnWidth : 0
         let gaps = CGFloat((wantsDetail ? 1 : 0) + (wantsAI ? 1 : 0)) * DS.Space.sm
         let rowsHeight = CGFloat(candidates.count) * DS.Space.rowHeight
+        // 顶部组合串条占 preeditHeight；候选行整体下移，不与输入串重叠。
         // 相关候选占 3 行 + 标题，详情文字与动作按钮需要更高的右侧区域；
         // 第三列状态 + 两行 Prompt 预览至少 220pt，由 bodyHeight 统一三列高度。
-        let bodyHeight = max(max(rowsHeight, wantsDetail ? 280 : 0),
-                             wantsAI ? CandidatePanel.aiColumnMinHeight : 0)
+        let bodyHeight = max(max(CandidatePanel.preeditHeight + rowsHeight,
+                                wantsDetail ? 280 : 0),
+                            wantsAI ? CandidatePanel.aiColumnMinHeight : 0)
         let detailHeight = bodyHeight
 
         var contentHeight = bodyHeight + CandidatePanel.footerHeight + DS.Space.sm * 2
@@ -730,7 +914,16 @@ final class CandidatePanel: NSPanel {
         container.frame = NSRect(x: 0, y: 0, width: contentWidth, height: contentHeight)
         container.applyTheme()
 
-        let top = contentHeight - DS.Space.sm - CandidatePanel.footerHeight
+        let preeditY = contentHeight - DS.Space.sm - CandidatePanel.preeditHeight
+        preeditView.frame = NSRect(x: DS.Space.sm, y: preeditY,
+                                   width: listWidth,
+                                   height: CandidatePanel.preeditHeight - DS.Space.xs)
+        preeditLabel.frame = NSRect(x: 10, y: 4,
+                                    width: max(40, listWidth - 46), height: 22)
+        preeditGrip.frame = NSRect(x: listWidth - 34, y: 4, width: 26, height: 22)
+        preeditView.applyTheme()
+
+        let top = preeditY - DS.Space.xs
         for (index, candidate) in candidates.enumerated() {
             let row = CandidateRowView(
                 index: index,
@@ -806,7 +999,12 @@ final class CandidatePanel: NSPanel {
         nextPageButton.frame = NSRect(x: contentWidth - 30, y: 1, width: 26, height: 20)
         previousPageButton.frame = NSRect(x: contentWidth - 58, y: 1, width: 26, height: 20)
 
-        var hints = ["↑↓ 选择", "数字上屏"]
+        // - / = 在选词态等价于 ↑ / ↓（事件层映射），必须写成可见提示而不是藏起来。
+        var hints = ["↑↓ 或 - / = 选择", "数字上屏"]
+        // 拖拽能力必须有可见提示，否则用户不知道可以把面板挪走。
+        hints.insert(DurnPanelPosition.shared.hasCustomPosition
+                      ? "已跟随拖拽位置 · 拖组合条可再移动"
+                      : "拖组合条移动", at: 0)
         // 拼音习惯修正提示放在最前：footer 是右对齐 + 尾部截断，放末尾会被截掉。
         if let correctionHint = correctionHint, !correctionHint.isEmpty {
             hints.insert(correctionHint, at: 0)
@@ -824,27 +1022,155 @@ final class CandidatePanel: NSPanel {
             height: 16
         )
 
-        // 固定定位（2026-11-26）：候选窗固定在「屏幕中间底部」——横向居中、
-        // 底部保留 123px 边距，绝不跟随 caretRect 或鼠标 anchor 漂移。
-        // 右侧详情与 AI 第三列都是同一个 container 的 subview，主面板固定后
-        // 它们也一起固定，不会再出现「后侧扩展容器满屏乱跑」。
-        // caretRect 参数保留只为兼容既有调用方（控制器 / 面板诊断），不再参与定位。
+        // 固定定位（K-027）：默认仍是「屏幕中间底部」横向居中 + 底部 123px，
+        // 右侧详情与 AI 第三列都是同一个 container 的 subview，不单独漂移。
+        // 用户一旦拖拽过，进程内沿用那个位置，直到输入法重新初始化 / 显式重置。
+        // caretRect 参数保留只为兼容既有调用方（控制器 / 面板诊断），不参与定位。
         _ = caretRect
         let screen = NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        var origin = NSPoint(
+        var defaultOrigin = NSPoint(
             x: screen.midX - contentWidth / 2,
             y: screen.minY + appearance.panelBottomInset
         )
         if appearance.panelAnchor == .screenCenter {
-            origin.y = screen.midY - contentHeight / 2
+            defaultOrigin.y = screen.midY - contentHeight / 2
         }
+        let resolved = DurnPanelPosition.shared.origin(
+            for: screen,
+            defaultOrigin: defaultOrigin,
+            panelSize: NSSize(width: contentWidth, height: contentHeight)
+        )
+        var origin = resolved
         let minY = screen.minY + 4
         let maxY = max(minY, screen.maxY - contentHeight - 4)
         origin.x = min(max(origin.x, screen.minX + 4), max(screen.minX + 4, screen.maxX - contentWidth - 4))
         origin.y = min(max(origin.y, minY), maxY)
         setFrameOrigin(origin)
         orderFrontRegardless()
+    }
+
+    // MARK: - 语音输入模式（K-030）
+
+    /// 菜单「语音输入」触发：整个 composer 换成左「状态 + 实时转译」/ 右「本次累积结果」两栏。
+    /// 同一个 NSPanel、同一套固定居中 / 拖拽位置 / 主题机制，不新开窗口、不叠一层浮窗。
+    func showVoiceInput(_ session: DurnVoiceInputSession,
+                        appearance: CandidatePanelAppearance) {
+        for view in container.subviews where view !== footerLabel
+            && view !== previousPageButton && view !== nextPageButton
+            && view !== preeditView {
+            view.removeFromSuperview()
+        }
+        voiceModeActive = true
+
+        let view: DurnVoiceInputPanelView
+        if let existing = voiceView {
+            view = existing
+        } else {
+            view = DurnVoiceInputPanelView()
+            voiceView = view
+            wireVoiceActions(view, session: session)
+        }
+        if view.root.superview !== container { container.addSubview(view.root) }
+
+        var contentWidth: CGFloat = 760
+        // 左卡 272pt + 顶部组合条 34 + footer 22 + 间距，低于 366 会把
+        // 「申请权限… / 安装本地兜底」两个按钮裁掉半截（首轮诊断截图实测）。
+        var contentHeight: CGFloat = 368
+        if let screenFrame = NSScreen.main?.visibleFrame {
+            contentWidth = min(contentWidth, screenFrame.width - 16)
+            contentHeight = min(contentHeight,
+                                screenFrame.height - max(0, appearance.panelBottomInset) - 16)
+        }
+        setContentSize(NSSize(width: contentWidth, height: contentHeight))
+        container.frame = NSRect(x: 0, y: 0, width: contentWidth, height: contentHeight)
+        container.applyTheme()
+
+        let barWidth = contentWidth - DS.Space.sm * 2
+        let preeditY = contentHeight - DS.Space.sm - CandidatePanel.preeditHeight
+        preeditView.frame = NSRect(x: DS.Space.sm, y: preeditY, width: barWidth,
+                                   height: CandidatePanel.preeditHeight - DS.Space.xs)
+        preeditLabel.frame = NSRect(x: 10, y: 4, width: max(40, barWidth - 46), height: 22)
+        preeditGrip.frame = NSRect(x: barWidth - 34, y: 4, width: 26, height: 22)
+        preeditLabel.stringValue = "语音输入 · \(session.resolution.backend.displayName)"
+        preeditView.applyTheme()
+
+        view.root.frame = NSRect(
+            x: DS.Space.sm,
+            y: CandidatePanel.footerHeight + DS.Space.sm,
+            width: barWidth,
+            height: max(120, preeditY - CandidatePanel.footerHeight - DS.Space.sm * 2)
+        )
+        previousPageButton.isHidden = true
+        nextPageButton.isHidden = true
+        footerLabel.stringValue = "拖组合条移动 · 红色麦克风开始/停止 · 编辑 / 复制 / 发送 / 清空 · 返回键盘输入"
+        footerLabel.frame = NSRect(x: DS.Space.sm, y: 3,
+                                   width: contentWidth - DS.Space.sm * 2, height: 16)
+
+        placeAtDefaultOrDraggedPosition(
+            contentSize: NSSize(width: contentWidth, height: contentHeight),
+            appearance: appearance)
+        orderFrontRegardless()
+        view.update(session)
+    }
+
+    /// 状态变化只刷新文本 / 波形 / 按钮态，不重建视图树（partial 每 200ms 来一次）。
+    func refreshVoiceInput(_ session: DurnVoiceInputSession) {
+        guard voiceModeActive, let view = voiceView else { return }
+        preeditLabel.stringValue = "语音输入 · \(session.resolution.backend.displayName)"
+        view.update(session)
+    }
+
+    func clearVoiceMode() {
+        voiceModeActive = false
+        voiceView?.root.removeFromSuperview()
+        voiceView = nil
+        preeditLabel.stringValue = ""
+    }
+
+    private func wireVoiceActions(_ view: DurnVoiceInputPanelView,
+                                  session: DurnVoiceInputSession) {
+        view.onToggleRecording = { [weak session] in session?.toggleRecording() }
+        view.onCopy = { [weak session] in _ = session?.copyTranscript() }
+        view.onSend = { [weak session] in _ = session?.sendTranscript() }
+        view.onClear = { [weak session] in session?.clearTranscript() }
+        view.onEdited = { [weak session] text in session?.updateEdited(text) }
+        view.onExit = {
+            NotificationCenter.default.post(name: DurnVoiceInputActions.exitNotification, object: nil)
+        }
+        view.onRequestAuthorization = { [weak session] in session?.requestAuthorization() }
+        view.onInstallLocal = {
+            // 真实动作：把「随包安装脚本」的绝对路径放进剪贴板，不假装已经装好模型。
+            // 脚本由 build-app.sh 复制进 Durn.app/Contents/Resources/。
+            let script = Bundle.main.path(forResource: "install-local-asr", ofType: "sh")
+            let command = script.map { "bash \"\($0)\"" }
+                ?? "bash scripts/install-local-asr.sh"
+            NSPasteboard.general.clearContents()
+            _ = NSPasteboard.general.setString(command, forType: .string)
+            DurnEventLog.record("local asr install command copied")
+        }
+    }
+
+    /// 与 `show(...)` 完全相同的定位口径：默认屏幕中间底部 + 123px，拖拽后跟随用户位置。
+    private func placeAtDefaultOrDraggedPosition(contentSize: NSSize,
+                                                  appearance: CandidatePanelAppearance) {
+        let screen = NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var defaultOrigin = NSPoint(
+            x: screen.midX - contentSize.width / 2,
+            y: screen.minY + appearance.panelBottomInset
+        )
+        if appearance.panelAnchor == .screenCenter {
+            defaultOrigin.y = screen.midY - contentSize.height / 2
+        }
+        var origin = DurnPanelPosition.shared.origin(
+            for: screen, defaultOrigin: defaultOrigin, panelSize: contentSize)
+        let minY = screen.minY + 4
+        let maxY = max(minY, screen.maxY - contentSize.height - 4)
+        origin.x = min(max(origin.x, screen.minX + 4),
+                       max(screen.minX + 4, screen.maxX - contentSize.width - 4))
+        origin.y = min(max(origin.y, minY), maxY)
+        setFrameOrigin(origin)
     }
 
     func hidePanel() { orderOut(nil) }

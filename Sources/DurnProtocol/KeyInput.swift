@@ -31,7 +31,8 @@ public struct KeyInput: Codable, Equatable {
 
     /// 组合串中按下标点的判定：ASCII 可见标点 / 符号（URL、文件名、后缀必需）
     /// 加上常见全角中文标点。字母、数字、空格与特殊键都不属于标点。
-    /// 注意 - / = 在事件层默认映射成翻页键，控制器会在组合串非空时优先按标点处理。
+    /// 注意 - / = 在事件层有两套语义：候选窗选词态等价于 ↑ / ↓；其余场景
+    /// 控制器会在组合串非空时优先按标点处理，保证 my-file.md 这类输入不丢符号。
     public var isPunctuation: Bool {
         guard key.count == 1, let scalar = key.unicodeScalars.first else { return false }
         let value = scalar.value

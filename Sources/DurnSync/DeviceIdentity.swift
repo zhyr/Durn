@@ -11,6 +11,8 @@ public enum SyncPaths {
     public static var state: URL { root.appendingPathComponent("state.json") }
     public static var records: URL { root.appendingPathComponent("records.json") }
     public static var audit: URL { root.appendingPathComponent("audit.jsonl") }
+    /// 隔空传送的临时 6 位连接码（5 分钟 TTL），与持久设备串码分开存放。
+    public static var airTransferCode: URL { root.appendingPathComponent("air-transfer-code.json") }
 
     public static func ensureDirectory() {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

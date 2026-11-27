@@ -1,0 +1,71 @@
+#!/bin/bash
+# K-040 回归：偏好设置「改了不生效」的完整链路必须真实可验证。
+# 隔离目录写盘回读 / 真实菜单 action / 会话消费 / 界面真实路径文案 / 真窗口截图。
+# 已安装二进制落后于仓库产物时如实 WARN，不把它算成代码失败，也不把它算成通过。
+set -euo pipefail
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN="$ROOT_DIR/.build/manual/bin/durn-imk"
+
+[[ -x "$BIN" ]] || { echo "FAIL: 缺少 $BIN，请先运行 scripts/build-dev.sh" >&2; exit 1; }
+
+SHOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/durn-settings-shot.XXXXXX")"
+trap 'code=$?; rm -f "$SHOT_DIR/settings.png"; rmdir "$SHOT_DIR" 2>/dev/null || true; exit "$code"' EXIT
+SHOT="$SHOT_DIR/settings.png"
+
+if ! OUTPUT="$(DURN_PROJECT_ROOT="$ROOT_DIR" \
+  DURN_DIAG_SETTINGS_SCREENSHOT="$SHOT" \
+  perl -e 'alarm 120; exec @ARGV' "$BIN" --diagnose-settings 2>/dev/null)"; then
+  printf '%s\n' "$OUTPUT"
+  echo "FAIL: 偏好设置保存链路自检未通过" >&2
+  exit 1
+fi
+printf '%s\n' "$OUTPUT"
+
+check() {
+  local pattern="$1" message="$2"
+  if ! printf '%s\n' "$OUTPUT" | grep -Eq "$pattern"; then
+    echo "FAIL: $message" >&2
+    exit 1
+  fi
+}
+
+check '"healthy"[[:space:]]*:[[:space:]]*true' "偏好设置保存链路整体自检未通过"
+check '"isolatedWriteOK"[[:space:]]*:[[:space:]]*true' "隔离目录写入的三个偏好没有真读回"
+check '"isolatedReadBackPageSize"[[:space:]]*:[[:space:]]*7' "每页候选数没有真写盘"
+check '"isolatedReadBackScript"[[:space:]]*:[[:space:]]*"traditional"' "繁体输出模式没有真写盘"
+check '"menuPageSizeOK"[[:space:]]*:[[:space:]]*true' "点菜单「每页候选数 → 7 个」没有写进设置"
+check '"menuScriptOK"[[:space:]]*:[[:space:]]*true' "点菜单「中 / 英文切换 → 繁体中文」没有写进设置"
+check '"menuStoreRestored"[[:space:]]*:[[:space:]]*true' "诊断注入隔离存储后没有把生产存储域放回去"
+check '"sessionConsumesSettings"[[:space:]]*:[[:space:]]*true' "输入会话没有真的消费 pageSize / outputScript"
+check '"sessionPageSize"[[:space:]]*:[[:space:]]*7' "会话里的每页候选数不是 7"
+check '"statusCarriesRealPath"[[:space:]]*:[[:space:]]*true' "状态栏没有显示真实 settings.json 路径"
+check '"statusCarriesStalePlistPath"[[:space:]]*:[[:space:]]*false' "状态栏仍在误导用户去看空的 .plist"
+check '"aboutCarriesRealPath"[[:space:]]*:[[:space:]]*true' "关于页仍在把偏好路径写成 .plist"
+check '"pageSizePopupOptions"[[:space:]]*:[[:space:]]*10' "每页候选数 popup 的 1~10 选项不完整"
+check '"scriptPopupHasTraditional"[[:space:]]*:[[:space:]]*true' "输出模式 popup 缺少繁体中文"
+check '"windowMapped"[[:space:]]*:[[:space:]]*true' "偏好设置窗口没有真正映射到屏幕"
+check '"screenshotUsable"[[:space:]]*:[[:space:]]*true' "偏好设置窗口截图是空白图"
+check '"screenshotBytes"[[:space:]]*:[[:space:]]*[1-9]' "偏好设置窗口截图没有真实字节"
+
+# JSON 里的 / 会被转义成 \/，路径断言用真实 JSON 解析而不是 grep 字面量。
+if ! printf '%s\n' "$OUTPUT" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+p = r["settingsFileDisplayPath"]
+assert p.endswith("Application Support/Durn/settings.json"), p
+assert ".plist" not in p, p
+'; then
+  echo "FAIL: 界面展示的偏好路径不是真实 settings.json" >&2
+  exit 1
+fi
+
+if [[ ! -s "$SHOT" ]] || (( $(stat -f%z "$SHOT" 2>/dev/null || echo 0) < 2048 )); then
+  echo "FAIL: 偏好设置窗口截图未写出真实可见内容" >&2
+  exit 1
+fi
+
+if printf '%s\n' "$OUTPUT" | grep -Eq '"installedIsOlderThanDist"[[:space:]]*:[[:space:]]*true'; then
+  echo "WARN: /Library/Input Methods/Durn.app 的二进制比仓库 dist/Durn.app 旧；当前系统里运行的仍是旧版，改好代码不会自动生效。需重新打包安装并注销重登。"
+fi
+
+echo "PASS: 偏好设置写入→回读→菜单 action→会话消费全链路真实有效；界面路径与窗口截图均可查（截图 $(stat -f%z "$SHOT")B）"

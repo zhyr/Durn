@@ -50,12 +50,19 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Durn 需要访问本地网络来发现同一网络中的自己的设备并同步词库、常用语与偏好；数据不经过任何云端服务器。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Durn 隔空传送只读取定位授权状态来解释 Wi-Fi 名称为何不可读，不获取、不存储、不上传任何位置坐标；协作设备仅由蓝牙与本地局域网发现。</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>为后续本地语音输入与 Fn+A 录音笔预留；当前版本未接入 ASR，不会调用麦克风。</string>
+	<string>Durn 录音笔需要麦克风来采集语音并写入本机音频笔记；音频只在设备本地处理，不上传。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Durn 录音笔使用系统提供的本机中文语音识别把录音转成可编辑文字；强制仅使用设备端模型，不启用在线识别、不上传音频。</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<!-- K-037：Caps Lock 由 Durn 自己接管为中英互切键。设为 true 时系统会直接
+	     把输入源切到 ABC，Durn 收不到 flagsChanged，也无法在切到英文态前清空
+	     组合串 / marked text，正是「按了 cap 却带着拼音残留」的根因。 -->
 	<key>TICapsLockLanguageSwitchCapable</key>
-	<true/>
+	<false/>
 	<key>TISIntendedLanguage</key>
 	<string>zh-Hans</string>
 	<key>tsInputMethodCharacterRepertoireKey</key>

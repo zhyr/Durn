@@ -1,0 +1,61 @@
+﻿# Durn 网址补全数据集（K-038）
+# 列：prefix \t url \t title \t scene
+# prefix 是用户输入到组合串里的键（不含协议时也能命中），url 是选中后一次上屏的完整文本。
+# 场景：dev / docs / community / search / mail / ops / local / ai
+github	https://github.com	GitHub	dev
+github.com	https://github.com	GitHub	dev
+gh	https://github.com	GitHub 快捷	dev
+gitlab	https://gitlab.com	GitLab	dev
+gitee	https://gitee.com	Gitee	dev
+stackoverflow	https://stackoverflow.com	Stack Overflow	dev
+stack	https://stackoverflow.com	Stack Overflow 快捷	dev
+npmjs	https://www.npmjs.com	npm 包仓库	dev
+crates	https://crates.io	Rust crates.io	dev
+pypi	https://pypi.org	Python PyPI	dev
+homebrew	https://brew.sh	Homebrew	dev
+dockerhub	https://hub.docker.com	Docker Hub	dev
+www.github.com	https://www.github.com	GitHub	dev
+github.com/zhyr	https://github.com/zhyr	个人 GitHub	dev
+developer.apple.com	https://developer.apple.com/documentation	Apple 开发者文档	docs
+apple	https://developer.apple.com/documentation	Apple 开发者文档	docs
+mdn	https://developer.mozilla.org	MDN Web Docs	docs
+rustdoc	https://doc.rust-lang.org	Rust 官方文档	docs
+godot	https://docs.godotengine.org	Godot 文档	docs
+swift	https://docs.swift.org	Swift 官方文档	docs
+react	https://react.dev	React 官方文档	docs
+vue	https://vuejs.org	Vue 官方文档	docs
+tauri	https://tauri.app	Tauri 官方文档	docs
+qt	https://doc.qt.io	Qt 官方文档	docs
+k8s	https://kubernetes.io/docs	Kubernetes 文档	docs
+kubernetes	https://kubernetes.io/docs	Kubernetes 文档	ops
+docs	https://developer.apple.com/documentation	开发者文档	docs
+haxitag	https://haxitag.com	HaxiTAG 官网	community
+haxitag.com/community/durn	https://haxitag.com/community/durn	Durn 社区	community
+workbuddy	https://www.workbuddy.cn/docs/workbuddy/Overview	WorkBuddy 文档	docs
+baidu	https://www.baidu.com	百度搜索	search
+google	https://www.google.com	Google 搜索	search
+bing	https://www.bing.com	Bing 搜索	search
+duckduckgo	https://duckduckgo.com	DuckDuckGo	search
+zhihu	https://www.zhihu.com	知乎	community
+juejin	https://juejin.cn	掘金	community
+csdn	https://www.csdn.net	CSDN	community
+gmail	https://mail.google.com	Gmail 网页版	mail
+outlook	https://outlook.live.com	Outlook 网页版	mail
+qqmail	https://mail.qq.com	QQ 邮箱	mail
+163mail	https://mail.163.com	163 邮箱	mail
+icloud	https://www.icloud.com/mail	iCloud 邮件	mail
+localhost	http://localhost:3000	本地开发服务	local
+localhost:3000	http://localhost:3000	前端本地服务	local
+localhost:5005	http://localhost:5005	Flask 后端本地服务	local
+localhost:11434	http://localhost:11434	Ollama 本机服务	local
+127.0.0.1	http://127.0.0.1:3000	本机回环地址	local
+ollama	http://localhost:11434	Ollama 本机服务	ai
+chatgpt	https://chatgpt.com	ChatGPT	ai
+claude	https://claude.ai	Claude	ai
+huggingface	https://huggingface.co	Hugging Face	ai
+hf	https://huggingface.co	Hugging Face 快捷	ai
+huggingface.co	https://huggingface.co	Hugging Face 主域	ai
+example.com	https://example.com	示例站点	dev
+example.org	https://example.org	示例站点	dev
+exa	https://example.com	示例站点快捷	dev
+localhost:11434	http://localhost:11434/api/tags	Ollama 模型列表	local

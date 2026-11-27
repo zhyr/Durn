@@ -20,6 +20,20 @@ public final class IntentMatcher {
 
         for record in records {
             var best: (MatchStrategy, Double, [String])?
+            // K-033：标题 / 名称本身也是召回键。此前只匹配 triggerTerms，
+            // 用户在管理窗口里给指令起了名字，输入这个名字却召不回来。
+            // 与 triggerTerms 取最高分，不改既有 exact/prefix/fuzzy 的相对次序。
+            let name = record.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !name.isEmpty {
+                if name == lowered {
+                    best = (.exact, 1.0, [record.name])
+                } else if name.hasPrefix(lowered) || lowered.hasPrefix(name) {
+                    let score = 0.85 + 0.1 * (Double(min(name.count, lowered.count)) / Double(max(name.count, lowered.count)))
+                    best = (.prefix, score, [record.name])
+                } else if lowered.count >= 2, name.contains(lowered) {
+                    best = (.keyword, 0.75, [record.name])
+                }
+            }
             for rawTerm in record.triggerTerms {
                 let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 guard !term.isEmpty else { continue }

@@ -4,6 +4,7 @@ import Foundation
 import DurnCore
 import DurnEngines
 import DurnProtocol
+import DurnSession
 
 /// 候选窗口自检报告。
 ///
@@ -11,6 +12,11 @@ import DurnProtocol
 /// `isVisible` 与 CGWindowList 注册信息都是「正常」的，只有「窗口 backing store
 /// 能否被 WindowServer 捕获」才能真实反映用户是否看得见窗口。
 /// 因此诊断不依赖 isVisible，而用 CGWindowListCreateImage 判定窗口是否真正映射。
+///
+/// K-026 起诊断**必须走生产会话链路**（DurnSettingsStore → SessionConfiguration
+/// → InputSession → CandidatePanel），而不是硬编码 `engine.candidates(limit: 5)`：
+/// 后者无论「每页候选数」设成几都只画 5 行，正是「设置 7 完全无效」这类问题的
+/// 假证据来源。
 public struct DurnPanelDiagnosticsReport: Codable, Equatable {
     public var candidatesGenerated: Int
     public var engineIdentifier: String
@@ -23,6 +29,19 @@ public struct DurnPanelDiagnosticsReport: Codable, Equatable {
     public var basePanelWidth: Int
     public var aiPanelWidth: Int
     public var aiWindowMapped: Bool
+    /// 本轮生效的每页候选数、实际渲染行数、候选池总数。
+    /// 契约：renderedCandidateCount == min(pageSize, candidatePoolCount)。
+    public var pageSize: Int
+    public var renderedCandidateCount: Int
+    public var candidatePoolCount: Int
+    /// 候选窗顶部组合串条真实渲染出来的文本。
+    public var compositionText: String
+    /// 本轮是否使用了用户拖拽过的自定义位置（false = 默认居中底部）。
+    public var usesCustomPosition: Bool
+    /// 两列 / 三列截图的真实来源。WindowServer 在窗口被遮挡时会给出全透明
+    /// backing store，此时必须回退到视图层真实重绘；值为 blank / none 代表取证失败。
+    public var screenshotSource: String
+    public var aiScreenshotSource: String
     public var conclusion: String
 }
 
@@ -39,31 +58,70 @@ public enum DurnPanelDiagnostics {
     /// 不记录任何用户输入内容，只报告数量与窗口状态。
     @discardableResult
     public static func probe() -> DurnPanelDiagnosticsReport {
-        let request = MatchRequest(sessionID: "diagnostics", input: "nihao", mode: .chinese)
+        // DURN_DIAG_INPUT 可指定复现用户实机截图的输入串（如 xiufu），
+        // 默认仍用 nihao 保持既有回归口径不变。
+        let input = ProcessInfo.processInfo.environment["DURN_DIAG_INPUT"] ?? "nihao"
+        // DURN_DIAG_PAGE_SIZE 用于验证「每页候选数」真实生效，例如设 7 断言渲染 7 行。
+        var settings = DurnSettingsStore().load()
+        if let override = ProcessInfo.processInfo.environment["DURN_DIAG_PAGE_SIZE"],
+           let size = Int(override), (1...10).contains(size) {
+            settings.pageSize = size
+        }
+        // 诊断固定走中文 / 简体 / 开启分页，只让 pageSize 这一个变量变化，
+        // 避免真机上用户把偏好切成英文导致「没走原生引擎」的误报。
+        settings.outputScript = .simplified
+        settings.defaultMode = .chinese
+        settings.pagingEnabled = true
+        settings.maxCandidates = max(settings.normalized().maxCandidates, settings.normalized().pageSize)
+        settings = settings.normalized()
+
         let native = DurnNativeEngine()
         let engine: InputEngine = native.isAvailable ? native : PinyinEngine()
-        let candidates = engine.candidates(for: request, limit: 5)
+        let configuration = SessionConfiguration.applying(settings)
+        let session = InputSession(
+            configuration: configuration,
+            chineseEngine: engine,
+            englishEngine: EnglishEngine(),
+            candidateManager: CandidateManager()
+        )
+        var output = SessionOutput.ignored
+        for character in input { output = session.handle(KeyInput(key: String(character))) }
+        let candidates = output.candidates
+        let poolCount = output.totalCandidateCount
+        let pageSize = configuration.pageSize
+
         let panel = CandidatePanel()
         let detail = candidates.first.map { CandidateDetail(candidate: $0, availableActions: []) }
-        let appearance = CandidatePanelAppearance()
+        let related = Array(candidates.dropFirst().prefix(3))
+        let appearance = CandidatePanelAppearance.applying(
+            settings,
+            outputPageIndex: output.pageIndex,
+            outputPageCount: output.pageCount,
+            total: poolCount
+        )
 
         panel.show(
             candidates: candidates,
-            selectedIndex: 0,
+            selectedIndex: output.selectedIndex,
             detail: detail,
             glossary: EnglishGlossary(),
             appearance: appearance,
-            caretRect: NSRect(x: 320, y: 620, width: 0, height: 20)
+            caretRect: NSRect(x: 320, y: 620, width: 0, height: 20),
+            relatedCandidates: related,
+            composition: input
         )
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
 
-        let image = CGWindowListCreateImage(
-            .null,
-            .optionIncludingWindow,
-            CGWindowID(panel.windowNumber),
-            []
-        )
-        let mapped = image != nil
+        let compositionText = panel.displayedComposition
+        let usesCustomPosition = DurnPanelPosition.shared.hasCustomPosition
+
+        let capture = DurnWindowCapture.capture(
+            windowNumber: panel.windowNumber, contentView: panel.contentView)
+        let mapped = capture.windowMapped
+        // 基础两列布局单独留图：用户反馈的「右侧英文 + 例句 / 上屏按钮」就在这一版里。
+        if let path = ProcessInfo.processInfo.environment["DURN_DIAG_BASE_SCREENSHOT"] {
+            _ = DurnWindowCapture.writePNG(capture.image, to: path)
+        }
         let visible = panel.isVisible
         let frame = "\(Int(panel.frame.origin.x)),\(Int(panel.frame.origin.y)),\(Int(panel.frame.width)),\(Int(panel.frame.height))"
         let hides = panel.hidesOnDeactivate
@@ -78,34 +136,38 @@ public enum DurnPanelDiagnostics {
         aiAppearance.translatePrompt = "翻译：{text}"
         panel.show(
             candidates: candidates,
-            selectedIndex: 0,
+            selectedIndex: output.selectedIndex,
             detail: detail,
             glossary: EnglishGlossary(),
             appearance: aiAppearance,
-            caretRect: NSRect(x: 320, y: 620, width: 0, height: 20)
+            caretRect: NSRect(x: 320, y: 620, width: 0, height: 20),
+            relatedCandidates: related,
+            composition: input
         )
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
-        let aiImage = CGWindowListCreateImage(
-            .null, .optionIncludingWindow, CGWindowID(panel.windowNumber), []
-        )
-        let aiMapped = aiImage != nil
+        let aiCapture = DurnWindowCapture.capture(
+            windowNumber: panel.windowNumber, contentView: panel.contentView)
+        let aiMapped = aiCapture.windowMapped
         let aiWidth = Int(panel.frame.width)
-        if let path = ProcessInfo.processInfo.environment["DURN_DIAG_SCREENSHOT"],
-           let captured = aiImage {
-            let bitmap = NSBitmapImageRep(cgImage: captured)
-            if let data = bitmap.representation(using: .png, properties: [:]) {
-                try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
-            }
+        if let path = ProcessInfo.processInfo.environment["DURN_DIAG_SCREENSHOT"] {
+            _ = DurnWindowCapture.writePNG(aiCapture.image, to: path)
         }
         panel.hidePanel()
 
+        let expectedRows = min(pageSize, poolCount)
         let conclusion: String
         if candidates.isEmpty {
             conclusion = "FAIL: 候选数据为空，检查引擎与 Provider 开关"
         } else if engine.identifier != "durn.native" {
             conclusion = "FAIL: 未走 Durn 自有 C++17 引擎，检查 Bundle 内 durn-base.ddb"
-        } else if !mapped {
+        } else if candidates.count != expectedRows {
+            conclusion = "FAIL: 每页候选数未生效，期望 \(expectedRows) 行，实际 \(candidates.count) 行"
+        } else if compositionText != input {
+            conclusion = "FAIL: 顶部组合串未显示输入字符，期望 \(input)，实际 \(compositionText)"
+        } else if !mapped || !aiMapped {
             conclusion = "FAIL: 窗口未映射到屏幕，检查 hidesOnDeactivate / 进程激活策略"
+        } else if !capture.isUsable || !aiCapture.isUsable {
+            conclusion = "FAIL: 窗口已映射但截图全空白（base=\(capture.source) ai=\(aiCapture.source)），视觉证据无效"
         } else {
             conclusion = "PASS: 候选已生成且窗口可见"
         }
@@ -120,6 +182,13 @@ public enum DurnPanelDiagnostics {
             basePanelWidth: baseWidth,
             aiPanelWidth: aiWidth,
             aiWindowMapped: aiMapped,
+            pageSize: pageSize,
+            renderedCandidateCount: candidates.count,
+            candidatePoolCount: poolCount,
+            compositionText: compositionText,
+            usesCustomPosition: usesCustomPosition,
+            screenshotSource: capture.source,
+            aiScreenshotSource: aiCapture.source,
             conclusion: conclusion
         )
     }

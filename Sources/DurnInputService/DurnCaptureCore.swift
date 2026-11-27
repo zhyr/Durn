@@ -1,0 +1,572 @@
+import AppKit
+import CoreGraphics
+import Darwin
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+import Vision
+
+// K-034：截图 / 标注 / 录屏核心。
+// 算法语义移植自 vendor/socorin（Apache-2.0，Copyright 2026 Socorin）：
+//   capture.rs  区域/全屏两种模式、显示器几何、本地 PNG 优先
+//   macos.rs    CGPreflightScreenCaptureAccess 权限预检、AppTranslocation/磁盘镜像导致权限无法授予
+//   record.rs   系统 screencapture -v 录制、一次只录一个、停止后落盘
+//   editor/*    箭头/矩形/文字/高亮/自由绘制/编号/像素化七种标注
+// 全部改成 Swift/AppKit 原生实现，不引入 Tauri/WebView/Rust 运行时；
+// socorin 的 share.rs / update.rs / updater 插件 / socorin.com 域名白名单一律不移植（完全本地）。
+
+// MARK: - 路径与常量
+
+public struct DurnCapturePaths: Equatable {
+    public let root: String
+
+    public init(root: String) { self.root = root }
+
+    public static func applicationSupport() -> DurnCapturePaths {
+        let base = ("~/Library/Application Support/Durn" as NSString).expandingTildeInPath
+        return DurnCapturePaths(root: base + "/capture")
+    }
+
+    /// K-039：读用户保存目录后的真实路径。诊断传隔离 root 时自动落在隔离目录，
+    /// 不碰用户真机配置。配置文件损坏 / 缺失时回退到默认目录，不丢已有文件。
+    public static func resolved(root: String? = nil) -> DurnCapturePaths {
+        DurnCapturePaths(root: DurnCaptureSaveSettingsStore.load(root: root).root)
+    }
+
+    public var screenshots: String { root + "/screenshots" }
+    public var recordings: String { root + "/recordings" }
+    public var translations: String { root + "/translations" }
+    public var llmConfig: String { root + "/llm-config.json" }
+
+    @discardableResult
+    public func ensureDirectories() -> Bool {
+        do {
+            for dir in [root, screenshots, recordings, translations] {
+                try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            }
+            return FileManager.default.isWritableFile(atPath: root)
+        } catch { return false }
+    }
+}
+
+public enum DurnCaptureConfig {
+    public static let ocrLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP"]
+    public static let defaultLLMEndpoint = "http://localhost:11434/v1/chat/completions"
+    public static let defaultLLMModel = "qwen3.5"
+    /// 本机思考型模型（qwen3.5）实测单次翻译约 31s，30s 会把真实成功误判成超时。
+    public static let llmTimeoutSeconds: TimeInterval = 90
+    public static let screenRecorderPath = "/usr/sbin/screencapture"
+    /// 像素化强度：把区域缩到 1/N 再放大，与 socorin 的 pixelate 语义一致。
+    public static let pixelateScale: CGFloat = 12
+}
+
+public enum DurnCaptureMode: String, Codable, Equatable, CaseIterable {
+    case region
+    case fullscreen
+
+    public var displayName: String {
+        switch self {
+        case .region: return "区域"
+        case .fullscreen: return "全屏"
+        }
+    }
+}
+
+public struct DurnCaptureRect: Codable, Equatable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x; self.y = y; self.width = width; self.height = height
+    }
+
+    public init(_ rect: CGRect) {
+        self.init(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+    }
+
+    public var cgRect: CGRect {
+        CGRect(x: x, y: y, width: width, height: height)
+    }
+}
+
+public struct DurnCapturePoint: Codable, Equatable {
+    public var x: Double
+    public var y: Double
+    public init(x: Double, y: Double) { self.x = x; self.y = y }
+    public var cgPoint: CGPoint { CGPoint(x: x, y: y) }
+}
+
+// MARK: - 权限与环境
+
+private enum DurnScreenCaptureSymbols {
+    /// macOS 没有把这两个函数暴露成 Swift API，用 dlsym 调 CoreGraphics 的 C 符号，
+    /// 与 socorin macos.rs 的 extern "C" 声明完全同源。
+    private typealias BoolFn = @convention(c) () -> Bool
+
+    private static func symbol(_ name: String) -> BoolFn? {
+        guard let handle = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_NOW),
+              let raw = dlsym(handle, name) else { return nil }
+        return unsafeBitCast(raw, to: BoolFn.self)
+    }
+
+    static func preflight() -> Bool { symbol("CGPreflightScreenCaptureAccess")?() ?? false }
+    static func request() -> Bool { symbol("CGRequestScreenCaptureAccess")?() ?? false }
+}
+
+public struct DurnCaptureCapability: Codable, Equatable {
+    public var screenCaptureAuthorized: Bool
+    public var screenRecorderAvailable: Bool
+    public var screenRecorderPath: String
+    public var ocrAvailable: Bool
+    public var storageWritable: Bool
+    public var installIssue: String?
+    public var displayCount: Int
+    public var note: String
+
+    public var canScreenshot: Bool { screenCaptureAuthorized && storageWritable }
+    public var canRecord: Bool { screenCaptureAuthorized && screenRecorderAvailable && storageWritable }
+}
+
+public enum DurnCaptureEnvironment {
+    /// 移植 socorin：从磁盘镜像 / Gatekeeper 临时副本运行时，macOS 不会弹出屏幕录制授权，
+    /// 必须明确告诉用户把 app 装到 /Library/Input Methods 或 /Applications，不能假装是权限问题。
+    public static func installIssue(for executablePath: String = Bundle.main.executablePath ?? "") -> String? {
+        if executablePath.contains("/AppTranslocation/") { return "translocated" }
+        if executablePath.hasPrefix("/Volumes/") { return "disk-image" }
+        return nil
+    }
+
+    public static func installIssueMessage(_ issue: String?) -> String {
+        switch issue {
+        case .some("translocated"):
+            return "当前从 Gatekeeper 临时副本运行，macOS 无法授予屏幕录制权限；请把 Durn 装到 /Library/Input Methods 后重新登录。"
+        case .some("disk-image"):
+            return "当前从磁盘镜像/外置卷运行，macOS 无法授予屏幕录制权限；请把 Durn.app 拖入 /Applications 后再打开。"
+        default:
+            return ""
+        }
+    }
+
+    public static func displayCount() -> Int {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success else { return 1 }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return 1 }
+        return max(Int(count), 1)
+    }
+
+    public static func snapshot(paths: DurnCapturePaths = .applicationSupport()) -> DurnCaptureCapability {
+        let recorder = FileManager.default.isExecutableFile(atPath: DurnCaptureConfig.screenRecorderPath)
+        let writable = paths.ensureDirectories()
+        let issue = installIssue()
+        let authorized = DurnScreenCaptureSymbols.preflight()
+        var note = "截图 / 录屏 / OCR / 翻译全部在本机完成；文件默认只存本机，不上传任何内容。"
+        if let message = installIssueMessage(issue) as String?, !message.isEmpty {
+            note = message
+        } else if !authorized {
+            note = "屏幕录制权限未授予：点「申请权限…」后在系统设置里允许 Durn，再回到本窗口。"
+        }
+        return DurnCaptureCapability(
+            screenCaptureAuthorized: authorized,
+            screenRecorderAvailable: recorder,
+            screenRecorderPath: DurnCaptureConfig.screenRecorderPath,
+            ocrAvailable: true,
+            storageWritable: writable,
+            installIssue: issue,
+            displayCount: displayCount(),
+            note: note)
+    }
+
+    @discardableResult
+    public static func requestScreenCaptureAccess() -> Bool {
+        DurnScreenCaptureSymbols.request()
+    }
+}
+
+// MARK: - 截图
+
+public enum DurnScreenCapture {
+    /// 真实抓屏：CGDisplayCreateImage 需要屏幕录制权限，未授权时返回 nil，
+    /// 绝不返回一张空白图冒充截图。
+    public static func captureDisplay(_ displayID: CGDirectDisplayID = CGMainDisplayID()) -> CGImage? {
+        guard DurnScreenCaptureSymbols.preflight() else { return nil }
+        return CGDisplayCreateImage(displayID)
+    }
+
+    public static func crop(_ image: CGImage, to rect: CGRect) -> CGImage? {
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let clipped = rect.intersection(bounds)
+        guard clipped.width > 1, clipped.height > 1 else { return nil }
+        return image.cropping(to: clipped)
+    }
+
+    @discardableResult
+    public static func writePNG(_ image: CGImage, to url: URL) -> Bool {
+        guard let destination = CGImageDestinationCreateWithURL(
+            url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return false }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination)
+    }
+
+    public static func timestampedURL(directory: String, prefix: String, extension ext: String) -> URL {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let name = "\(prefix)-\(formatter.string(from: Date()))-\(UUID().uuidString.prefix(6)).\(ext)"
+        return URL(fileURLWithPath: directory).appendingPathComponent(name)
+    }
+}
+
+// MARK: - OCR
+
+public enum DurnCaptureOCR {
+    public struct Result: Equatable {
+        public var lines: [String]
+        public var text: String { lines.joined(separator: "\n") }
+    }
+
+    /// Vision 真识别；识别不到就是空，绝不回填输入或伪造文本。
+    public static func recognize(_ image: CGImage,
+                                 languages: [String] = DurnCaptureConfig.ocrLanguages) -> Result {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = languages
+        request.usesLanguageCorrection = true
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return Result(lines: [])
+        }
+        let lines = (request.results ?? []).compactMap { observation in
+            observation.topCandidates(1).first?.string
+        }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return Result(lines: lines)
+    }
+}
+
+// MARK: - 标注
+
+public enum DurnAnnotationKind: String, Codable, Equatable, CaseIterable {
+    case rectangle, arrow, text, highlight, freehand, numbered, pixelate
+
+    public var displayName: String {
+        switch self {
+        case .rectangle: return "矩形"
+        case .arrow: return "箭头"
+        case .text: return "文字"
+        case .highlight: return "高亮"
+        case .freehand: return "画笔"
+        case .numbered: return "编号"
+        case .pixelate: return "打码"
+        }
+    }
+}
+
+public struct DurnAnnotation: Codable, Equatable, Identifiable {
+    public var id: String
+    public var kind: DurnAnnotationKind
+    public var rect: DurnCaptureRect
+    public var points: [DurnCapturePoint]
+    public var text: String
+    public var number: Int
+
+    public init(id: String = UUID().uuidString, kind: DurnAnnotationKind,
+                rect: DurnCaptureRect, points: [DurnCapturePoint] = [],
+                text: String = "", number: Int = 1) {
+        self.id = id
+        self.kind = kind
+        self.rect = rect
+        self.points = points
+        self.text = text
+        self.number = number
+    }
+
+    public var idValue: String { id }
+}
+
+public enum DurnAnnotationRenderer {
+    /// 把标注真正烧进图片像素，导出 PNG；空标注返回原图（不制造假差异）。
+    public static func render(image: CGImage, annotations: [DurnAnnotation]) -> CGImage? {
+        guard !annotations.isEmpty else { return image }
+        let width = image.width
+        let height = image.height
+        guard let context = CGContext(
+            data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        // AppKit/Quartz 默认原点在左下；标注坐标来自 flipped 视图（左上原点），逐条翻转 y。
+        for item in annotations {
+            let flipped = CGRect(x: item.rect.x, y: Double(height) - item.rect.y - item.rect.height,
+                                 width: item.rect.width, height: item.rect.height)
+            draw(item, in: flipped, context: context, canvasHeight: height)
+        }
+        return context.makeImage()
+    }
+
+    private static func draw(_ item: DurnAnnotation, in rect: CGRect,
+                             context: CGContext, canvasHeight: Int) {
+        switch item.kind {
+        case .pixelate:
+            // 与 socorin 的 pixelate 同语义：区域内降采样后再放大，插值关闭。
+            guard rect.width > 2, rect.height > 2,
+                  let cropped = context.makeImage()?.cropping(to: rect.integral) else { return }
+            let scale = DurnCaptureConfig.pixelateScale
+            let smallW = max(1, Int(rect.width / scale))
+            let smallH = max(1, Int(rect.height / scale))
+            guard let small = CGContext(data: nil, width: smallW, height: smallH,
+                                        bitsPerComponent: 8, bytesPerRow: 0,
+                                        space: CGColorSpaceCreateDeviceRGB(),
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return }
+            small.interpolationQuality = .none
+            small.draw(cropped, in: CGRect(x: 0, y: 0, width: smallW, height: smallH))
+            guard let pixellated = small.makeImage() else { return }
+            context.interpolationQuality = .none
+            context.draw(pixellated, in: rect.integral)
+            context.interpolationQuality = .default
+
+        case .rectangle:
+            context.setStrokeColor(DS.ExportInk.stroke.cgColor)
+            context.setLineWidth(3)
+            context.stroke(rect)
+
+        case .highlight:
+            context.setFillColor(DS.ExportInk.highlight.cgColor)
+            context.fill(rect)
+
+        case .arrow:
+            context.setStrokeColor(DS.ExportInk.stroke.cgColor)
+            context.setLineWidth(3)
+            context.beginPath()
+            context.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            context.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            context.strokePath()
+            let angle = atan2(rect.height, rect.width)
+            let head: CGFloat = 12
+            for delta in [angle + .pi * 0.82, angle - .pi * 0.82] {
+                context.beginPath()
+                context.move(to: CGPoint(x: rect.maxX, y: rect.maxY))
+                context.addLine(to: CGPoint(x: rect.maxX + cos(delta) * head,
+                                           y: rect.maxY + sin(delta) * head))
+                context.strokePath()
+            }
+
+        case .freehand:
+            guard item.points.count > 1 else { return }
+            context.setStrokeColor(DS.ExportInk.stroke.cgColor)
+            context.setLineWidth(3)
+            context.beginPath()
+            let first = item.points[0]
+            context.move(to: CGPoint(x: first.x, y: Double(canvasHeight) - first.y))
+            for point in item.points.dropFirst() {
+                context.addLine(to: CGPoint(x: point.x, y: Double(canvasHeight) - point.y))
+            }
+            context.strokePath()
+
+        case .text, .numbered:
+            let label = item.kind == .numbered ? "\(item.number)" : item.text
+            guard !label.isEmpty else { return }
+            let nsString = label as NSString
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.boldSystemFont(ofSize: 18),
+                .foregroundColor: DS.ExportInk.labelText,
+                .backgroundColor: DS.ExportInk.labelBackground
+            ]
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            nsString.draw(at: CGPoint(x: rect.minX, y: rect.minY), withAttributes: attributes)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+}
+
+// MARK: - 录屏
+
+public final class DurnRecordingSession {
+    public private(set) var isRecording = false
+    public private(set) var outputURL: URL?
+    public private(set) var startedAt: Date?
+    /// screencapture 的真实 stdout / stderr。落盘失败时必须能看到系统说了什么，
+    /// 不能只报「没有文件」这种没有诊断价值的空话。
+    public private(set) var lastDiagnostic = ""
+    /// K-039：收尾的真实过程事实（进程是否优雅退出、系统输出、最终字节数）。
+    /// 显示器休眠时 `screencapture -v` 会停在 CFRunLoop 等 mach_msg，SIGINT 不生效，
+    /// 此时必须把「已强制终止」如实告诉用户，不能只显示一句「没有文件」。
+    public private(set) var stopDetail = ""
+    private var process: Process?
+    /// K-039：系统 screencapture 的 stdout / stderr 改写到本机临时文件。
+    /// 之前用 Pipe + readDataToEndOfFile()，SIGINT 后若有子进程仍持有管道写端，
+    /// 该调用会无限阻塞（实测 --diagnose-capture 卡 8~17 分钟）。文件读取没有 EOF 等待，
+    /// 既能拿到完整真实 stderr，也不会把输入法进程挂住。
+    private var outputHandle: FileHandle?
+    private var errorHandle: FileHandle?
+    private var outputLogPath = ""
+    private var errorLogPath = ""
+
+    public init() {}
+
+    /// 参数构造与 socorin record.rs 同源：系统 screencapture -v，可选 -R 区域与 -g 麦克风。
+    public static func arguments(output: URL, rect: CGRect?, includeAudio: Bool) -> [String] {
+        var args = ["-v"]
+        if let rect, rect.width > 1, rect.height > 1 {
+            args.append(String(format: "-R%.0f,%.0f,%.0f,%.0f",
+                               rect.origin.x, rect.origin.y, rect.width, rect.height))
+        }
+        if includeAudio { args.append("-g") }
+        args.append(output.path)
+        return args
+    }
+
+    public func start(rect: CGRect?, includeAudio: Bool, directory: String) throws -> URL {
+        guard !isRecording else { throw DurnRecordingError.alreadyRecording }
+        guard FileManager.default.isExecutableFile(atPath: DurnCaptureConfig.screenRecorderPath) else {
+            throw DurnRecordingError.recorderMissing
+        }
+        guard DurnScreenCaptureSymbols.preflight() else { throw DurnRecordingError.permissionDenied }
+        let url = DurnScreenCapture.timestampedURL(directory: directory, prefix: "record", extension: "mov")
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: DurnCaptureConfig.screenRecorderPath)
+        task.arguments = Self.arguments(output: url, rect: rect, includeAudio: includeAudio)
+        let token = UUID().uuidString
+        let outPath = NSTemporaryDirectory() + "durn-record-\(token).stdout"
+        let errPath = NSTemporaryDirectory() + "durn-record-\(token).stderr"
+        guard FileManager.default.createFile(atPath: outPath, contents: nil),
+              FileManager.default.createFile(atPath: errPath, contents: nil),
+              let outHandle = FileHandle(forWritingAtPath: outPath),
+              let errHandle = FileHandle(forWritingAtPath: errPath) else {
+            throw DurnRecordingError.launchFailed("无法创建录屏诊断日志文件")
+        }
+        task.standardOutput = outHandle
+        task.standardError = errHandle
+        outputHandle = outHandle
+        errorHandle = errHandle
+        outputLogPath = outPath
+        errorLogPath = errPath
+        lastDiagnostic = ""
+        stopDetail = ""
+        do {
+            try task.run()
+        } catch {
+            outHandle.closeFile()
+            errHandle.closeFile()
+            outputHandle = nil
+            errorHandle = nil
+            try? FileManager.default.removeItem(atPath: outPath)
+            try? FileManager.default.removeItem(atPath: errPath)
+            outputLogPath = ""
+            errorLogPath = ""
+            throw DurnRecordingError.launchFailed(error.localizedDescription)
+        }
+        process = task
+        outputURL = url
+        startedAt = Date()
+        isRecording = true
+        return url
+    }
+
+    /// SIGINT 让 screencapture 结束并封装 MOV；返回真实文件状态，不假装成功。
+    @discardableResult
+    public func stop() -> (url: URL?, exists: Bool, bytes: Int64) {
+        guard isRecording else { return (outputURL, false, 0) }
+        let task = process
+        task?.interrupt()
+        let deadline = Date().addingTimeInterval(8)
+        while task?.isRunning == true, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let forcedTermination = task?.isRunning == true
+        if forcedTermination { task?.terminate() }
+        process = nil
+        isRecording = false
+        // 读真实 stdout / stderr：macOS 26 的 screencapture -v 会先写到系统
+        // ScreenRecordings 目录，再移动到最终路径；被沙箱 / TCC 拦截时会明确输出
+        // "Failed to save to final location"，这条信息必须在 UI 与诊断里可见。
+        // 关闭自己持有的写端后直接读文件：没有 EOF 等待，绝不会卡住输入法进程。
+        outputHandle?.closeFile()
+        errorHandle?.closeFile()
+        outputHandle = nil
+        errorHandle = nil
+        let outData = outputLogPath.isEmpty ? Data()
+            : ((try? Data(contentsOf: URL(fileURLWithPath: outputLogPath))) ?? Data())
+        let errData = errorLogPath.isEmpty ? Data()
+            : ((try? Data(contentsOf: URL(fileURLWithPath: errorLogPath))) ?? Data())
+        lastDiagnostic = [outData, errData]
+            .compactMap { String(data: $0, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " | ")
+        if !outputLogPath.isEmpty { try? FileManager.default.removeItem(atPath: outputLogPath) }
+        if !errorLogPath.isEmpty { try? FileManager.default.removeItem(atPath: errorLogPath) }
+        outputLogPath = ""
+        errorLogPath = ""
+        let url = outputURL
+        let attributes = url.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path) }
+        var bytes = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+        // macOS 26 的 screencapture -v 先把 MOV 写到系统 ScreenRecordings 目录，
+        // 再「移动」到目标路径。沙箱 / TCC 只允许复制、不允许删除或改名时，
+        // 系统会输出 "Failed to save to final location" 并留下真实 MOV。
+        // 主动把本次录制的那份复制过来，让「文件默认保存在本地」真的成立。
+        // 封装是异步的：给 3s 有界窗口反复检查，既不把「还没写完」误判成永久失败，
+        // 也不会像旧 Pipe + readDataToEndOfFile() 那样无限等待。
+        if bytes == 0, let url, let startedAt {
+            let settleDeadline = Date().addingTimeInterval(3)
+            while bytes == 0 && Date() < settleDeadline {
+                bytes = recoverRecording(into: url, since: startedAt)
+                if bytes == 0 { Thread.sleep(forTimeInterval: 0.25) }
+            }
+        }
+        // 如实写收尾事实：显示器休眠 / 无 GUI 录制会话时，系统进程会忽略 SIGINT
+        // 并停在事件循环里，这里必须明确写出「已强制终止」，绝不伪装成录屏成功。
+        let systemOutput = lastDiagnostic.isEmpty
+            ? "（系统未输出任何 stdout/stderr）" : lastDiagnostic
+        stopDetail = forcedTermination
+            ? "SIGINT 后 8s 进程仍未退出，已发送 SIGTERM 强制终止；\(systemOutput)；最终 MOV \(bytes) 字节"
+            : "SIGINT 后进程已退出；\(systemOutput)；最终 MOV \(bytes) 字节"
+        return (url, bytes > 0, bytes)
+    }
+
+    private func recoverRecording(into url: URL, since: Date) -> Int64 {
+        let directory = NSHomeDirectory()
+            + "/Library/Group Containers/group.com.apple.screencapture/ScreenRecordings"
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return 0 }
+        let threshold = since.addingTimeInterval(-2)
+        var best: (path: String, date: Date)?
+        for name in names where name.hasSuffix(".mov") && !name.contains(" Trim") {
+            let path = directory + "/" + name
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+                  let modified = attributes[.modificationDate] as? Date,
+                  modified >= threshold,
+                  let size = (attributes[.size] as? NSNumber)?.int64Value, size > 0 else { continue }
+            if best == nil || modified > best!.date { best = (path, modified) }
+        }
+        guard let candidate = best else { return 0 }
+        if FileManager.default.fileExists(atPath: url.path) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        do {
+            try FileManager.default.copyItem(atPath: candidate.path, toPath: url.path)
+        } catch { return 0 }
+        let copied = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (copied?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+}
+
+public enum DurnRecordingError: Error, Equatable, CustomStringConvertible {
+    case alreadyRecording
+    case recorderMissing
+    case permissionDenied
+    case launchFailed(String)
+
+    public var description: String {
+        switch self {
+        case .alreadyRecording: return "已经在录制中"
+        case .recorderMissing: return "缺少系统 /usr/sbin/screencapture"
+        case .permissionDenied: return "屏幕录制权限未授予"
+        case .launchFailed(let message): return "录屏启动失败：\(message)"
+        }
+    }
+}

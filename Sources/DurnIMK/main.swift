@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import CoreGraphics
 import Foundation
 import InputMethodKit
 import DurnCore
@@ -103,6 +104,306 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         }
         dump(DurnMenuActions.makeMenu(settings: settings, version: version), "")
         exit(0)
+    case "--diagnose-recorder":
+        // 录音笔窗口自检：真实打开界面 1 / 界面 2，按窗口号取图判断是否映射，
+        // 并打印四项真实系统能力（权限 / 设备 / 本机转写模型 / 存储目录）。
+        // DURN_DIAG_RECORDER_PAGE=workspace 显示工作区；DURN_DIAG_RECORDER_SCREENSHOT 写 PNG。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let controller = DurnRecorderWindowController.shared
+            let page = ProcessInfo.processInfo.environment["DURN_DIAG_RECORDER_PAGE"] ?? "prepare"
+            if page == "workspace" { controller.showWorkspaceForDiagnostics() } else { controller.show() }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.7))
+            let capability = controller.capabilityForDiagnostics()
+            let number = controller.windowNumberForDiagnostics
+            // 与候选窗共用同一套取图真源：WindowServer 被遮挡时返回全透明图，
+            // 此时用真实视图层 cacheDisplay 重绘，绝不把白图当证据。
+            let capture = DurnWindowCapture.capture(
+                windowNumber: number, contentView: controller.diagnosticsContentView)
+            let mapped = capture.windowMapped
+            if let path = ProcessInfo.processInfo.environment["DURN_DIAG_RECORDER_SCREENSHOT"] {
+                _ = DurnWindowCapture.writePNG(capture.image, to: path)
+            }
+            struct Report: Codable {
+                let page: String
+                let windowNumber: Int
+                let windowMapped: Bool
+                let screenshotSource: String
+                let screenshotUsable: Bool
+                let capability: DurnRecorderCapability
+                let notes: Int
+            }
+            let report = Report(
+                page: page,
+                windowNumber: number,
+                windowMapped: mapped,
+                screenshotSource: capture.source,
+                screenshotUsable: capture.isUsable,
+                capability: capability,
+                notes: DurnRecorderStore().load().count
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+            exit(mapped && capture.isUsable && capability.checklist.count == 4 ? 0 : 1)
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-voice":
+        // K-030 composer 语音输入自检：面板 / 会话真源都在 DurnInputService 模块内，
+        // 探针与打印分离，避免入口模块越过模块边界伪造一份「看起来能跑」的报告。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let report = DurnVoiceDiagnostics.probe(
+                screenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_VOICE_SCREENSHOT"])
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+            exit(report.healthy ? 0 : 1)
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-air-transfer":
+        // K-031 隔空传送自检：真实打开「本机匹配码」页，验证 6 位码 / 5 分钟 TTL /
+        // 单次消费 / 复制 / 作废 / 菜单唯一入口 / 窗口映射与截图，全部走隔离临时目录。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let report = DurnAirTransferDiagnostics.probe(
+                screenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_AIR_TRANSFER_SCREENSHOT"])
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+            exit(report.healthy ? 0 : 1)
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-clipboard-history":
+        // K-032 剪贴板历史自检：隔离临时库播种 20 条真实记录，验证列表 / 分页 /
+        // 去重 / 搜索转义 / 复制 / 上屏 / 发送 / 清空 / 采集开关 / 菜单唯一入口 / 两页截图。
+        // DURN_DIAG_CLIPBOARD_SCREENSHOT 与 DURN_DIAG_CLIPBOARD_SEARCH_SCREENSHOT 写 PNG。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let report = DurnClipboardHistoryDiagnostics.probe(
+                screenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_CLIPBOARD_SCREENSHOT"],
+                searchScreenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_CLIPBOARD_SEARCH_SCREENSHOT"])
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+            exit(report.healthy ? 0 : 1)
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-snippets":
+        // K-033 提示词 / 常用语自检：隔离临时 SQLite 验证内置清单、新增 / 编辑 / 删除 /
+        // 恢复内置、标题与编码召回、右侧全文、ActionDispatcher / InputSession 上屏正文、
+        // 菜单唯一入口，以及列表页 / 表单页两页真实窗口截图。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let report = DurnSnippetDiagnostics.probe(
+                listScreenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_SNIPPET_LIST_SCREENSHOT"],
+                editorScreenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_SNIPPET_EDITOR_SCREENSHOT"])
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+            exit(report.healthy ? 0 : 1)
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-capture":
+        // K-034 截图 / 翻译 / 录屏自检：隔离临时目录、程序生成的真图走 OCR 与标注渲染、
+        // 三通道真实翻译、LLM 配置 0600、菜单唯一入口、两页真实窗口截图。
+        // probe 全异步：不阻塞主线程，避免与 MainActor 系统框架互相等待。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            // 显式 @MainActor：AppKit 窗口必须在主线程创建，普通 Task 不继承 GCD 主线程。
+            Task { @MainActor in
+                let report = await DurnCaptureDiagnostics.probe(
+                    captureScreenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_CAPTURE_SCREENSHOT"],
+                    translateScreenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_CAPTURE_TRANSLATE_SCREENSHOT"])
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-quick-translate":
+        // K-035 / K-039 快捷键翻译自检：真事件路由、真 Ctrl+A 系统翻译、真 Command+S
+        // OCR → 系统翻译 → LLM 兜底链路，以及窗口 / 菜单 / 八个真设置开关。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = await DurnQuickTranslateDiagnostics.probe(
+                    screenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_QUICK_TRANSLATE_SCREENSHOT"])
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-ai":
+        // K-036 AI API 配置自检：预设 / URL 规则 / 0600 与密钥 / 真 HTTP 连通 /
+        // 真对话 / 统一配置投影 / 窗口 / 菜单。只连本机 Ollama，不发远程请求。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = await DurnAIConfigDiagnostics.probe(
+                    screenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_AI_SCREENSHOT"])
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-text-assist":
+        // K-038 编程优化自检：三源数据集 / 插件闸门 / 逐键字面输入 / email 个性化落盘 /
+        // 宿主地址栏上下文 / 菜单唯一入口 / 真窗口与截图。只写隔离临时目录，不碰用户数据。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DurnHostContextProvider.install()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = await DurnTextAssistDiagnostics.probe(
+                    screenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_TEXT_ASSIST_SCREENSHOT"])
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-hotkeys":
+        // K-039：四个快捷键绑定 / 旧映射作废 / Carbon 注册 / 保存目录与另存为 /
+        // 输出账本 / 窗口与菜单文案。真 PNG 落盘与真窗口截图，只写隔离临时目录。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = await DurnHotKeyDiagnostics.probe(
+                    screenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_HOTKEYS_SCREENSHOT"])
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-icons":
+        // K-040：用户指定的浅 / 深两套图标真进包、真不同、关于页真按主题换图。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = await DurnIconDiagnostics.probe(
+                    screenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_ICONS_SCREENSHOT"])
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-menu-actions":
+        // K-041：菜单两级结构 / 功能直达快捷键 / 真执行每个菜单 action /
+        // 窗口在输入法 accessory 进程里的真实可见性。全程主线程同步，
+        // 不引入 cooperative 线程与 TextKit 布局互锁。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = DurnMenuActionDiagnostics.probe(
+                    screenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_MENU_SCREENSHOT"])
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-settings":
+        // K-040：偏好设置真实保存链路自检。隔离目录写盘回读、真实菜单 action、
+        // 会话消费、窗口与关于页的真实路径文案、真窗口截图，以及运行/安装二进制时间证据。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = await DurnSettingsDiagnostics.probe(
+                    screenshotPath: ProcessInfo.processInfo.environment["DURN_DIAG_SETTINGS_SCREENSHOT"])
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-caps-lock":
+        // K-037：Caps Lock 中英互切自检。不构造窗口、不联网：
+        // 逐帧重放 flagsChanged、真会话切换、宿主 marked text 同步、
+        // 英文态 ASCII 硬约束、大小写归一、系统层开关与旧配置回退。
+        let report = DurnCapsLockDiagnostics.probe()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(report.healthy ? 0 : 1)
     case "--print-version":
         // 发布链路自检：确认 Info.plist 注入的版本 / build / 渠道 / URL 与真源一致。
         let info = DurnBuildInfo.current
@@ -173,15 +474,18 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
             if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
                 print(text)
             }
-            let healthy = report.windowMapped
+            let healthy = report.conclusion.hasPrefix("PASS")
+                && report.windowMapped
                 && report.candidatesGenerated > 0
                 && report.engineIdentifier == "durn.native"
+                && report.renderedCandidateCount == min(report.pageSize, report.candidatePoolCount)
+                && report.compositionText == (ProcessInfo.processInfo.environment["DURN_DIAG_INPUT"] ?? "nihao")
             exit(healthy ? 0 : 1)
         }
         application.run()
         exit(1)
     default:
-        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--print-menu|--print-version|--print-behavior-config|--check-update]")
+        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--diagnose-recorder|--diagnose-voice|--diagnose-air-transfer|--diagnose-clipboard-history|--diagnose-snippets|--diagnose-capture|--diagnose-quick-translate|--diagnose-ai|--diagnose-caps-lock|--diagnose-hotkeys|--diagnose-icons|--diagnose-settings|--diagnose-menu-actions|--diagnose-text-assist|--print-menu|--print-version|--print-behavior-config|--check-update]")
         exit(2)
     }
 }
@@ -204,5 +508,11 @@ let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 // 启动时按「浅色 / 深色 / 跟随系统」同步 NSApp.appearance 与主题缓存。
 AppearanceManager.shared.refresh()
+// K-039：按用户设置注册 Carbon 全局热键。默认只注册 Ctrl+1 截图与
+// Ctrl+Command+S 录屏；Ctrl+A / Command+S 默认走 IMK 通道，避免无条件吞掉宿主行首与保存。
+_ = DurnQuickTranslateCenter.shared.registerGlobalHotKeys()
+// K-038：把 NSWorkspace + AX 的真实宿主上下文装进 Core 注入点；
+// 未授权时只靠输入形态自识别，不谎称已确认地址栏。
+DurnHostContextProvider.install()
 application.run()
 _ = server

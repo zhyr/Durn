@@ -32,6 +32,10 @@ durn_inject_info_plist "$APP/Contents/Info.plist"
 cp "$ROOT_DIR/dist/durn-base.ddb" "$APP/Contents/Resources/durn-base.ddb"
 # 个性化调频词表随包分发：运行期可被用户本机表覆盖，打开菜单即可编辑。
 cp "$ROOT_DIR/assets/personal-frequency.tsv" "$APP/Contents/Resources/personal-frequency.tsv"
+# K-030：本地 ASR 兜底是「可插拔、不随包模型」，只随包一份真实可执行的安装脚本；
+# composer 的「安装本地兜底」按钮会把这个路径复制给用户去终端执行。
+cp -X "$ROOT_DIR/scripts/install-local-asr.sh" "$APP/Contents/Resources/install-local-asr.sh"
+chmod +x "$APP/Contents/Resources/install-local-asr.sh"
 
 # 默认语料合并了 GPL-3.0 覆盖的开源词库，分发时必须随包保留来源、
 # 逐源贡献统计与许可证全文（见 reports/LEXICON_SOURCES.md §4）。
@@ -45,9 +49,17 @@ if [[ -f "$ROOT_DIR/vendor/lexicons/rime-ice/LICENSE-GPL-3.0.txt" ]]; then
   cp -X "$ROOT_DIR/vendor/lexicons/rime-ice/LICENSE-GPL-3.0.txt" "$APP/Contents/Resources/GPL-3.0.txt"
 fi
 
+# K-034：截图 / 标注 / 录屏的算法语义移植自 socorin（Apache-2.0）。
+# 随包保留许可证全文与 NOTICE；源码真源在 vendor/socorin（不随包分发），
+# 入库副本在 assets/third-party，保证打包机没有 vendor 时合规文件也不缺。
+# 不随包嵌入 Tauri / Rust / WebView helper，也不移植 share.rs / update.rs / 在线域名。
+cp -X "$ROOT_DIR/assets/third-party/socorin-APACHE-2.0.txt" "$APP/Contents/Resources/SOCORIN-LICENSE.txt"
+cp -X "$ROOT_DIR/assets/third-party/socorin-NOTICE.txt" "$APP/Contents/Resources/SOCORIN-NOTICE.txt"
+
 # 菜单图标必须是 18×18pt 透明底模板，app 图标必须是 icns。
-# 资源由 scripts/make-icons.swift 从 readme 声明的两张原设计图裁切生成，不重新绘制图形：
-# 直接把 1536×1536 白底设计图交给 HIToolbox 会按原尺寸绘制，遮住菜单栏与输入源列表。
+# K-040：资源由 scripts/make-icons.swift 从用户指定的 docs/黑色图标.png（浅色）
+# 与 docs/白色图标.png（深色）裁切生成，不重新绘制图形；两套品牌 PNG 随包，
+# 供 Durn 窗口按 AppearanceManager 真实切换主题图标。
 ICON_DIR="$ROOT_DIR/dist/icons"
 mkdir -p "$ICON_DIR"
 ICON_TOOL="$BIN_DIR/make-icons"
@@ -57,9 +69,17 @@ fi
 "$ICON_TOOL" "$ICON_DIR" "$ROOT_DIR/docs"
 /usr/bin/iconutil -c icns "$ICON_DIR/Durn.iconset" -o "$ICON_DIR/Durn.icns"
 cp "$ICON_DIR/DurnMenuIcon.pdf" "$APP/Contents/Resources/DurnMenuIcon.pdf"
+cp "$ICON_DIR/DurnMenuIconDark.pdf" "$APP/Contents/Resources/DurnMenuIconDark.pdf"
+cp "$ICON_DIR/Durn-Brand-Light.png" "$APP/Contents/Resources/Durn-Brand-Light.png"
+cp "$ICON_DIR/Durn-Brand-Dark.png" "$APP/Contents/Resources/Durn-Brand-Dark.png"
 cp "$ICON_DIR/Durn.png" "$APP/Contents/Resources/Durn.png"
 cp "$ICON_DIR/Durn.icns" "$APP/Contents/Resources/Durn.icns"
 chmod +x "$APP/Contents/MacOS/Durn"
+
+# 架构门禁（K-025）：主程序必须是 universal，否则 Apple Silicon 上会走 Rosetta
+# 并弹「需要更新 App / macOS 28 无法打开」。放在 ad-hoc 签名之前，
+# 避免把缺 arm64 slice 的包签成「已验证」从而骗过下游所有校验。
+"$ROOT_DIR/scripts/verify-universal.sh" "$APP/Contents/MacOS/Durn"
 
 plutil -lint "$APP/Contents/Info.plist"
 # 开发构建一律 ad-hoc；Developer ID + Hardened Runtime 由 scripts/release/sign.sh 覆盖签名。

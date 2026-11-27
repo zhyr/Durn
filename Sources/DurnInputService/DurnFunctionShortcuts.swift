@@ -1,0 +1,230 @@
+import AppKit
+import Foundation
+
+// K-041：功能直达快捷键的唯一真源。
+//
+// 用户 2026-11-28 的要求：「所有这些菜单和子菜单均可以通过快捷键或者菜单
+// 打开激活对应功能」。实现口径：
+//   · 插件 / 数据功能全部收到两个主菜单的下一级，每一项都能从菜单点击；
+//   · 同时给每一项绑定 Ctrl+Option+字母，在当前输入法是 Durn 时由 IMK 直达；
+//   · 菜单项右侧显示、IMK 路由、诊断与单测全部从本文件投影，禁止别处硬编码。
+//
+// 与 K-039 四个动作热键（Ctrl / Command 组合）严格隔离：这里一律要求
+// 恰好 control+option，多按 Shift / Command 都不命中；Ctrl+A、Command+S、
+// Ctrl+1、Ctrl+Command+S 不会被这里截走。
+//
+// 诚实边界：这些组合只在 IMK 通道（当前输入法是 Durn）生效，不做 Carbon
+// 全局注册；宿主应用若占用同一组合，菜单点击始终是等价入口。
+// 「恢复默认设置…」是破坏性动作，只保留菜单点击，不绑定直达快捷键。
+
+public enum DurnFunctionShortcutGroup: String, Codable, Equatable {
+    case plugins
+    case data
+}
+
+public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
+    case sync
+    case clipboard
+    case airTransfer
+    case voice
+    case recorder
+    case capture
+    case quickTranslate
+    case aiConfig
+    case textAssist
+    case managePlugins
+    case snippets
+    case dictionary
+    case phrases
+    case frequency
+    case reloadData
+    case dataFolder
+    case logs
+
+    public var group: DurnFunctionShortcutGroup {
+        switch self {
+        case .sync, .clipboard, .airTransfer, .voice, .recorder,
+             .capture, .quickTranslate, .aiConfig, .textAssist, .managePlugins:
+            return .plugins
+        case .snippets, .dictionary, .phrases, .frequency,
+             .reloadData, .dataFolder, .logs:
+            return .data
+        }
+    }
+
+    /// 必须与菜单项标题逐字一致：诊断按标题在菜单树里反查同一 action。
+    public var title: String {
+        switch self {
+        case .sync: return "设备与同步…"
+        case .clipboard: return "剪贴板历史…"
+        case .airTransfer: return "隔空传送…"
+        case .voice: return "语音输入"
+        case .recorder: return "录音笔笔记…"
+        case .capture: return "截图 / 翻译 / 录屏…"
+        case .quickTranslate: return "快速翻译…"
+        case .aiConfig: return "AI API 配置…"
+        case .textAssist: return "编程优化…"
+        case .managePlugins: return "管理全部插件…"
+        case .snippets: return "提示词 / 常用语…"
+        case .dictionary: return "管理用户自定义词典…"
+        case .phrases: return "编辑自定义短语…"
+        case .frequency: return "打开个性化调频词表…"
+        case .reloadData: return "重新载入用户数据"
+        case .dataFolder: return "打开数据目录…"
+        case .logs: return "查看日志…"
+        }
+    }
+
+    /// NSMenuItem.keyEquivalent 用的小写字符。
+    public var character: String {
+        switch self {
+        case .sync: return "y"
+        case .clipboard: return "c"
+        case .airTransfer: return "a"
+        case .voice: return "v"
+        case .recorder: return "r"
+        case .capture: return "s"
+        case .quickTranslate: return "t"
+        case .aiConfig: return "i"
+        case .textAssist: return "p"
+        case .managePlugins: return "m"
+        case .snippets: return "n"
+        case .dictionary: return "d"
+        case .phrases: return "e"
+        case .frequency: return "f"
+        case .reloadData: return "l"
+        case .dataFolder: return "o"
+        case .logs: return "g"
+        }
+    }
+
+    /// Carbon 虚拟键码（字母区）：A=0, S=1, D=2, F=3, G=5, C=8, V=9,
+    /// W=13, E=14, R=15, Y=16, T=17, O=31, I=34, P=35, L=37, N=45, M=46。
+    public var keyCode: UInt16 {
+        switch self {
+        case .sync: return 16            // Y
+        case .clipboard: return 8        // C
+        case .airTransfer: return 0      // A
+        case .voice: return 9            // V
+        case .recorder: return 15        // R
+        case .capture: return 1          // S
+        case .quickTranslate: return 17  // T
+        case .aiConfig: return 34        // I
+        case .textAssist: return 35      // P
+        case .managePlugins: return 46   // M
+        case .snippets: return 45        // N
+        case .dictionary: return 2       // D
+        case .phrases: return 14         // E
+        case .frequency: return 3        // F
+        case .reloadData: return 37      // L
+        case .dataFolder: return 31      // O
+        case .logs: return 5             // G
+        }
+    }
+
+    /// 菜单项与快捷键共用同一个 selector，绝不存在「菜单一套、热键另一套」。
+    public var selector: Selector {
+        switch self {
+        case .sync: return #selector(DurnMenuActions.openSync)
+        case .clipboard: return #selector(DurnMenuActions.openClipboardHistory)
+        case .airTransfer: return #selector(DurnMenuActions.openAirTransfer)
+        case .voice: return #selector(DurnMenuActions.toggleVoiceInput)
+        case .recorder: return #selector(DurnMenuActions.openRecorder)
+        case .capture: return #selector(DurnMenuActions.openCapture)
+        case .quickTranslate: return #selector(DurnMenuActions.openQuickTranslate)
+        case .aiConfig: return #selector(DurnMenuActions.openAIConfig)
+        case .textAssist: return #selector(DurnMenuActions.openTextAssist)
+        case .managePlugins: return #selector(DurnMenuActions.openPlugins)
+        case .snippets: return #selector(DurnMenuActions.openSnippetLibrary)
+        case .dictionary: return #selector(DurnMenuActions.openDictionary)
+        case .phrases: return #selector(DurnMenuActions.openPhrases)
+        case .frequency: return #selector(DurnMenuActions.openPersonalFrequency)
+        case .reloadData: return #selector(DurnMenuActions.reloadData)
+        case .dataFolder: return #selector(DurnMenuActions.openDataFolder)
+        case .logs: return #selector(DurnMenuActions.openLogs)
+        }
+    }
+
+    public var label: String { "Ctrl+Option+" + character.uppercased() }
+
+    public var menuLabel: String { "⌃⌥" + character.uppercased() }
+
+    public var note: String {
+        switch self {
+        case .sync: return "本机设备发现、配对与同步状态（真 Bonjour / socket）"
+        case .clipboard: return "最近 99 条去重剪贴板、按天每屏 10 条、LIKE 搜索、复制 / 上屏 / 发送"
+        case .airTransfer: return "真实设备列表与 6 位 / 5 分钟连接码"
+        case .voice: return "把候选窗整体切成语音输入，再按一次返回键盘输入"
+        case .recorder: return "检测麦克风权限 / 设备 / 本机转写模型后开始录音"
+        case .capture: return "截图 / 标注 / Vision OCR / 三通道翻译 / 录屏，结果真落盘"
+        case .quickTranslate: return "Ctrl+A 复制翻译、Command+S 截图翻译的配置与结果窗口"
+        case .aiConfig: return "统一配置推理服务，真 HTTP 测试连接 / 拉模型 / 测试对话"
+        case .textAssist: return "CLI / Git / 运维指令、网址与邮箱补全的数据与试跑"
+        case .managePlugins: return "在偏好设置里查看全部插件与真实运行状态"
+        case .snippets: return "提示词 / 常用语增删改与编码召回，写入本机 SQLite"
+        case .dictionary: return "打开偏好设置的用户自定义词典管理页"
+        case .phrases: return "打开提示词 / 常用语窗口编辑自定义短语"
+        case .frequency: return "打开本机 personal-frequency.tsv"
+        case .reloadData: return "广播重新载入通知，让改动过的本机数据生效"
+        case .dataFolder: return "在 Finder 打开 Durn 数据目录"
+        case .logs: return "打开本机 durn.log（只记动作，不含输入内容）"
+        }
+    }
+}
+
+public enum DurnFunctionShortcutCatalog {
+    public static let requirementText =
+        "插件与数据功能统一收到两个主菜单下一级；每一项都可从菜单点击，也可用 Ctrl+Option+字母 直达"
+
+    /// 恰好 control + option；Caps Lock 豁免，其余多按的修饰键一律拒绝。
+    public static let modifiers: KeyEventModifiers = [.control, .option]
+
+    public static var all: [DurnFunctionShortcutID] { DurnFunctionShortcutID.allCases }
+
+    public static func matches(_ id: DurnFunctionShortcutID,
+                               _ snapshot: DurnKeyEventSnapshot) -> Bool {
+        guard id.keyCode == snapshot.keyCode else { return false }
+        let effective = KeyEventModifiers(
+            rawValue: snapshot.modifiers.rawValue & ~KeyEventModifiers.capsLock.rawValue)
+        return effective == modifiers
+    }
+
+    public static func resolve(_ snapshot: DurnKeyEventSnapshot) -> DurnFunctionShortcutID? {
+        all.first { matches($0, snapshot) }
+    }
+
+    public static func snapshot(for id: DurnFunctionShortcutID) -> DurnKeyEventSnapshot {
+        DurnKeyEventSnapshot(keyCode: id.keyCode,
+                             characters: nil,
+                             charactersIgnoringModifiers: id.character,
+                             modifiers: modifiers)
+    }
+
+    public static func summaryLines() -> [String] {
+        all.map { "\($0.title) \($0.label) · \($0.note)" }
+    }
+}
+
+public enum DurnFunctionShortcutDispatcher {
+    /// 返回 sendAction 是否真的送达；IMK 命中后一律消费按键，避免组合键漏给宿主。
+    @discardableResult
+    public static func perform(_ id: DurnFunctionShortcutID) -> Bool {
+        let target = DurnMenuActions.shared
+        guard target.responds(to: id.selector) else {
+            DurnEventLog.record("shortcut \(id.label) missing action \(id.rawValue)")
+            return false
+        }
+        let sent = NSApplication.shared.sendAction(id.selector, to: target, from: nil)
+        DurnEventLog.record("shortcut \(id.label) \(id.rawValue) ok=\(sent)")
+        return sent
+    }
+}
+
+/// 诊断用：真执行菜单树里的 NSMenuItem，而不是只检查 responds(to:)。
+public enum DurnMenuActionRunner {
+    @discardableResult
+    public static func run(_ item: NSMenuItem) -> Bool {
+        guard item.isEnabled, let action = item.action, let target = item.target else { return false }
+        return NSApplication.shared.sendAction(action, to: target, from: item)
+    }
+}

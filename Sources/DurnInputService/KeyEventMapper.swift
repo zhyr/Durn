@@ -16,6 +16,33 @@ public struct KeyEventModifiers: OptionSet, Equatable {
     public static let capsLock = KeyEventModifiers(rawValue: 1 << 4)
 }
 
+/// 与 AppKit 解耦的按键事件快照：控制器把 NSEvent 拆成这个值，
+/// 事件层路由（`DurnInputController.keyInput(for:)`）就能在单测里被完整驱动。
+public struct DurnKeyEventSnapshot {
+    public var keyCode: UInt16
+    public var characters: String?
+    public var charactersIgnoringModifiers: String?
+    public var modifiers: KeyEventModifiers
+    public var composition: String
+    public var candidateCount: Int
+    public var panelVisible: Bool
+    public var mode: InputMode
+
+    public init(keyCode: UInt16, characters: String?, charactersIgnoringModifiers: String?,
+                modifiers: KeyEventModifiers = [], composition: String = "",
+                candidateCount: Int = 0, panelVisible: Bool = false,
+                mode: InputMode = .chinese) {
+        self.keyCode = keyCode
+        self.characters = characters
+        self.charactersIgnoringModifiers = charactersIgnoringModifiers
+        self.modifiers = modifiers
+        self.composition = composition
+        self.candidateCount = candidateCount
+        self.panelVisible = panelVisible
+        self.mode = mode
+    }
+}
+
 /// NSEvent → KeyInput 的唯一映射点。
 /// 控制器只负责把 NSEvent 的 keyCode / characters / modifierFlags 传进来，
 /// 映射规则本身可以在单元测试里直接覆盖。
@@ -32,22 +59,43 @@ public enum KeyEventMapper {
         123: "left",
         124: "right",
         48: "tab",
-        // 候选分页：Rime / Squirrel 通用习惯 -/= 与 PageUp/PageDown。
+        // 分页键：PageUp/PageDown 是真正的翻页；27/24（- / =）保留为兼容别名，
+        // 但在候选窗选词态会被 directionalKey 抢先映射为 up / down。
         27: "prevpage",
         24: "nextpage",
         116: "pageup",
         121: "pagedown"
     ]
 
+    /// composer 正在选词时 `-` / `=` 的方向键等价映射（用户 2026-11-26 要求）。
+    /// 只认「无修饰键 + 真实字符就是 - 或 =」：Shift+- 是 `_`、Option+- 是 `–`，都不是方向键。
+    /// 之所以放在事件层而不是改写 `InputSession.handle(KeyInput(key: "-"))`：
+    /// 会话层必须继续把 `-` 当标点，否则 `my-file.md` / 网址会被破坏。
+    public static let directionalPagingKeyCodes: Set<UInt16> = [27, 24]
+
+    public static func directionalKey(for keyCode: UInt16, characters: String?,
+                                      modifiers: KeyEventModifiers = []) -> String? {
+        guard modifiers.isDisjoint(with: [.control, .option, .command]) else { return nil }
+        switch (keyCode, characters) {
+        case (27, .some("-")): return "up"
+        case (24, .some("=")): return "down"
+        default: return nil
+        }
+    }
+
     /// - preserveCase: nil 表示沿用「传入 characters 就用 characters」的旧行为（单元测试依赖）；
     ///   true 用于英文模式保留 Shift / CapsLock 大小写；false 用于中文模式把字母归一为小写。
     ///   标点始终取事件的真实字符（Shift+1 → "!"、Shift+. → ">"），否则网址与文件名会丢符号。
+    /// - candidateSelectionActive: 候选窗可见且有候选时由控制器传入 true。
+    ///   此时 keyCode 27 / 24 优先映射为 up / down，覆盖 specialKeyNames 里的分页语义；
+    ///   关闭时这两个键继续按普通标点 / 分页键处理。
     public static func keyInput(
         keyCode: UInt16,
         charactersIgnoringModifiers: String?,
         characters: String? = nil,
         modifiers: KeyEventModifiers = [],
-        preserveCase: Bool? = nil
+        preserveCase: Bool? = nil,
+        candidateSelectionActive: Bool = false
     ) -> KeyInput? {
         var mapped: Set<KeyModifier> = []
         if modifiers.contains(.shift) { mapped.insert(.shift) }
@@ -55,6 +103,11 @@ public enum KeyEventMapper {
         if modifiers.contains(.option) { mapped.insert(.option) }
         if modifiers.contains(.command) { mapped.insert(.command) }
         if modifiers.contains(.capsLock) { mapped.insert(.capsLock) }
+
+        if candidateSelectionActive,
+           let direction = directionalKey(for: keyCode, characters: characters, modifiers: modifiers) {
+            return KeyInput(key: direction, modifiers: mapped)
+        }
 
         if let special = specialKeyNames[keyCode] {
             return KeyInput(key: special, modifiers: mapped)

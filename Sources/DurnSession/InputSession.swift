@@ -114,6 +114,10 @@ public struct SessionConfiguration {
     public var enabledFuzzyPinyinRules: Set<String>?
     /// 组合串最大长度，与 ContinuousInputParameters.maxCompositionLength 同源。
     public var maxCompositionLength: Int
+    /// K-038「编程优化」插件：启用后 @ / . / 命令根后的空格保留在组合串里，
+    /// 让邮箱、网址、CLI 指令能连续输入并由三个 Provider 补全。
+    /// 默认 false —— 插件未启用时所有既有输入语义（标点分段、空格选词、数字选词）完全不变。
+    public var textAssistEnabled: Bool
 
     public init(
         sessionID: String = "session_" + UUID().uuidString,
@@ -134,7 +138,8 @@ public struct SessionConfiguration {
         shiftInsertsUppercase: Bool = true,
         mixedInputEnabled: Bool = true,
         enabledFuzzyPinyinRules: Set<String>? = nil,
-        maxCompositionLength: Int = 96
+        maxCompositionLength: Int = ContinuousInputParameters.sharedMaxInputLength,
+        textAssistEnabled: Bool = false
     ) {
         self.sessionID = sessionID
         self.mode = mode
@@ -155,6 +160,7 @@ public struct SessionConfiguration {
         self.mixedInputEnabled = mixedInputEnabled
         self.enabledFuzzyPinyinRules = enabledFuzzyPinyinRules
         self.maxCompositionLength = maxCompositionLength
+        self.textAssistEnabled = textAssistEnabled
     }
 
     /// 从用户偏好构造会话配置。设置中的 maxCandidates 是分页前的候选池上限。
@@ -300,6 +306,23 @@ public final class InputSession {
         state = .idle
     }
 
+    /// K-037：Caps Lock 中英互切专用的「全新会话」入口。
+    /// 与 setMode 的差别是**无条件** reset：即便目标模式与当前相同也丢弃本轮组合、
+    /// 候选、右侧焦点、连续粘接链与两个引擎的内部状态；并同步输出脚本硬约束，
+    /// 让英文态经 `ScriptNormalizer.normalize(.english)` 过滤掉所有汉字候选。
+    /// 中文态恢复用户原本的简 / 繁偏好，不擅自覆盖。
+    public func switchToFreshMode(_ target: InputMode,
+                                  chineseOutputScript: DurnOutputScript) -> SessionOutput {
+        reset()
+        configuration.mode = target
+        configuration.outputScript = target == .english ? .english : chineseOutputScript
+        // reset() 时 currentEngine 还是旧引擎；改完 mode 再 reset 新引擎，
+        // 保证两边都不残留上一次的查询状态。
+        currentEngine.reset()
+        state = .idle
+        return output(handled: true)
+    }
+
     /// 指针选中：只移动选中项并展开右侧详情，绝不自动上屏。
     /// 候选面板单击调用此方法；上屏仍由双击、空格、数字键或详情区按钮显式触发。
     /// 同时把这次点击记为一次弱选词信号，供后续同串输入重排使用。
@@ -376,11 +399,24 @@ public final class InputSession {
             return .ignored
         }
 
+        // Shift+D 与「Shift+字母直接上屏大写」的冲突消解（K-025）：
+        // 两个产品诉求字面上撞在同一个按键上，按输入阶段分流——
+        //   · 组合为空            → 用户正要敲大写 D，直接上屏；
+        //   · 组合非空且右侧有候选 → 处于选词阶段，Shift+D 进入右侧焦点；
+        //   · 其余情况            → 按中英混输把大写字母加入本轮组合。
+        // `→` 始终是不依赖分流的稳定焦点入口。
+        if configuration.shiftInsertsUppercase,
+           key.modifiers.contains(.shift),
+           key.key.lowercased() == "d",
+           !composition.isEmpty,
+           !relatedCandidates.isEmpty {
+            return focusDetail()
+        }
+
         // Shift+字母：中文输入状态下直接插入对应大写 ASCII 字母。
         // 组合串非空时按「中英混输」处理（大写字母继续参与本轮组合），
         // 组合串为空时立即把大写字母上屏，不产生候选、不占用一轮输入。
-        // 注意：默认开启后 Shift+D 不再是「焦点移到右侧」的快捷键，
-        // → 仍然是稳定入口；关闭本开关即恢复 Shift+D 的旧行为。
+        // 关闭本开关即恢复 Shift+D 的纯焦点快捷键行为。
         if configuration.shiftInsertsUppercase,
            key.modifiers.contains(.shift),
            key.isCharacter,
@@ -397,14 +433,23 @@ public final class InputSession {
             focus = .list
         }
 
-        // → 与 Shift+D：选中右侧相关性列表的第一项。
+        // → 始终是右侧焦点入口；Shift+D 仅在关闭「Shift 大写」开关时走这里，
+        // 开启时由上面的分流分支处理，避免同一个键出现两套互相打架的语义。
         if key.key == "right"
-            || (key.key.lowercased() == "d" && key.modifiers.contains(.shift)) {
+            || (!configuration.shiftInsertsUppercase
+                && key.key.lowercased() == "d" && key.modifiers.contains(.shift)) {
             return focusDetail()
         }
 
         switch key.key {
         case "space":
+            // K-038：插件启用后，命中已知命令根的组合串里空格是命令的真实组成部分
+            // （git → git status），不能当作选词键把 `git` 提前上屏。
+            // 其它场景（含中文拼音）完全保持原语义。
+            if configuration.textAssistEnabled,
+               DurnTextAssistPolicy.shouldKeepSpaceAsLiteral(composition: composition) {
+                return appendCharacter(" ")
+            }
             return handleSpace()
         case "return", "enter":
             return handleReturn()
@@ -427,6 +472,19 @@ public final class InputSession {
         case "pagedown", "nextpage":
             return changePage(by: 1)
         default:
+            // K-038：邮箱 / 网址 / 命令上下文里的 @ . : / 必须留在组合串里。
+            // 否则 handlePunctuation 会把当前段连符号一起提交，补全链路根本无法工作。
+            if configuration.textAssistEnabled,
+               DurnTextAssistPolicy.shouldKeepLiteral(symbol: key.key, composition: composition) {
+                return appendCharacter(key.key)
+            }
+            // 已进入 email / url / command 形态时，数字是域名、端口、参数的组成部分
+            // （163.com / localhost:3000 / -n 10），不能再被当成选词数字键。
+            if configuration.textAssistEnabled,
+               DurnTextAssistPolicy.classify(composition: composition) != .none,
+               key.isDigit {
+                return appendCharacter(key.key)
+            }
             if key.isPunctuation {
                 return handlePunctuation(key.key)
             }
@@ -776,7 +834,9 @@ public final class InputSession {
             pendingCorrectionLearnings.append(CorrectionLearning(raw: composition, corrected: corrected))
         }
         state = .committing
-        return finishCommit(candidate.content.primary)
+        // K-033：上屏走 Candidate.commitText 单一真源。提示词候选要插入模板全文，
+        // 而不是候选栏里显示的名称；点击调权 / 拼音纠正仍按 primary / raw 原语义工作。
+        return finishCommit(candidate.commitText)
     }
 
     private func globalRank(of candidate: Candidate) -> Int {
@@ -943,9 +1003,11 @@ public final class InputSession {
         results.append(contentsOf: correction.candidates)
         currentCorrectionHint = correction.hint
         results.append(contentsOf: habitCandidates(for: composition))
-        // 中英混输：英文词 / 含大写字母的混合串给一个「原样上屏位」，
-        // 与词库里的 U盘 / prompt 共存，由用户显式选择。
+        // 中英混输：只在中文模式追加「原样上屏」兜底位，与词库里的 U盘 / prompt
+        // 共存，由用户显式选择。英文模式由 EnglishEngine 做前缀补全，追加原样位
+        // 会把 `hel` 顶到 `hello` 前面（K-025），因此这里必须限定中文模式。
         if configuration.mixedInputEnabled,
+           configuration.mode == .chinese,
            MixedInputDetector.shouldOfferRawCandidate(raw: rawComposition, query: composition) {
             results.append(MixedInputDetector.candidate(
                 raw: rawComposition, query: composition, sessionID: configuration.sessionID
@@ -976,9 +1038,12 @@ public final class InputSession {
         applyPage()
         state = candidates.isEmpty ? .composing : .presenting
 
+        // 兜底位（中英混输原样上屏 / 拼音原样位）不是真实召回结果，
+        // 不能让「唯一精确缩写」的判定因为多了一条兜底候选而失效。
+        let decisive = allCandidates.filter { !$0.metadata.tags.contains("raw-fallback") }
         if configuration.autoCommitExactShortcut,
-           allCandidates.count == 1,
-           let exact = allCandidates.first,
+           decisive.count == 1,
+           let exact = decisive.first,
            exact.match.strategy == .abbreviation,
            exact.match.score >= 0.95 {
             state = .committing

@@ -109,10 +109,11 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
         let store = DurnSettingsStore(suiteName: suite)
         try expect(registry.isEnabled("phraseLibrary"), "常用语插件默认启用")
         try expect(registry.isEnabled("promptLibrary"), "Prompt 插件默认启用")
-        try expect(!registry.isEnabled("voiceInput"), "未接入 ASR 的语音插件默认关闭")
+        // K-034 后录屏已交付（requiresSetup），改用仍规划中的「在线翻译」验证锁定语义。
+        try expect(!registry.isEnabled("translation"), "规划中的在线翻译默认关闭")
 
-        registry.setEnabled("voiceInput", true)
-        try expect(!registry.isEnabled("voiceInput"), "规划中能力不允许被打开")
+        registry.setEnabled("translation", true)
+        try expect(!registry.isEnabled("translation"), "规划中能力不允许被打开")
         registry.setEnabled("phraseLibrary", false)
         try expect(!registry.isEnabled("phraseLibrary"), "已可用插件必须可以关闭")
         store.reset()

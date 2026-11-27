@@ -73,8 +73,19 @@ let engineSuite = TestSuite(name: "Engines", cases: [
             return
         }
         let version = RimeLibraryInspector.currentVersion(path: path)
-        print("[evidence] rime library \(path) current_version=\(version ?? "unreadable")")
-        try expectEqual(version, RimeInputEngine.supportedAPIVersion)
+        print("[evidence] rime library \(path) current_version=\(version ?? "unreadable") "
+              + "abi_baseline=\(RimeInputEngine.supportedAPIVersion)")
+        // librime 1.x ABI 向后兼容，断言「不低于内置头文件基线」而不是字符串相等：
+        // 系统 Squirrel 自带 1.16.0 时旧断言会误判兼容路径不可用（K-025）。
+        guard let version = version else {
+            try expect(false, "无法读取本机 librime 的 LC_ID_DYLIB 版本")
+            return
+        }
+        try expect(RimeInputEngine.isCompatibleVersion(version),
+                   "本机 librime \(version) 不满足 rime_api.h \(RimeInputEngine.supportedAPIVersion) ABI 基线")
+        try expect(RimeInputEngine.isCompatibleVersion("1.8.5"), "基线版本必须兼容")
+        try expect(!RimeInputEngine.isCompatibleVersion("1.8.4"), "低于基线必须拒绝")
+        try expect(!RimeInputEngine.isCompatibleVersion("2.0.0"), "跨主版本必须拒绝")
     },
 
     TestCase(name: "rime_engine_creates_real_session_and_queries_candidates") {

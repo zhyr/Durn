@@ -5,6 +5,12 @@ import Foundation
 /// 可调参数。全部随模型一起持久化到本机 JSON，用户或后续版本可直接改数值，
 /// 不需要重新编译；语义见 `reports/BEHAVIOR_LEARNING.md`。
 public struct ContinuousInputParameters: Codable, Equatable {
+    /// 组合串 / 音节切分 / 拼音纠错 / 模糊音 / 混输 / 习惯召回共用的**唯一**长度上限。
+    /// 与 C++ `kMaxCompositionLength`、C ABI `DURN_MAX_READING` 同源。
+    /// 旧实现里 Swift 侧散落 16 / 64 / 96 三档硬编码，长串输入时 typo 纠错、
+    /// 音节级模糊音会静默失效，与「连续输入长度扩大」不自洽（K-025）。
+    public static let sharedMaxInputLength = 128
+
     /// 样本不足时使用的默认断句阈值（毫秒）。
     public var defaultBoundaryMs: Double
     public var minBoundaryMs: Double
@@ -41,8 +47,8 @@ public struct ContinuousInputParameters: Codable, Equatable {
         maxSegmentsInWindow: Int = 32,
         maxBondCharacters: Int = 24,
         maxBondSegments: Int = 10,
-        maxCompositionLength: Int = 96,
-        maxSuggestionInputLength: Int = 96,
+        maxCompositionLength: Int = ContinuousInputParameters.sharedMaxInputLength,
+        maxSuggestionInputLength: Int = ContinuousInputParameters.sharedMaxInputLength,
         maxBondReadingLength: Int = 128,
         halfLifeDays: Double = 30,
         reinputConfidenceBonus: Double = 0.12

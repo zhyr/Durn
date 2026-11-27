@@ -44,6 +44,34 @@ if ! printf '%s\n' "$OUTPUT" | grep -Eq '"aiWindowMapped"[[:space:]]*:[[:space:]
   echo "FAIL: 开启第三列后候选窗口未映射到屏幕" >&2
   exit 1
 fi
+if ! printf '%s\n' "$OUTPUT" | grep -Eq '"compositionText"[[:space:]]*:[[:space:]]*"nihao"'; then
+  echo "FAIL: 候选窗顶部组合串没有显示输入字符" >&2
+  exit 1
+fi
+# K-029 守卫：诊断截图不能是「全透明白图」。
+# CGWindowListCreateImage 在窗口被遮挡时会返回尺寸正确但 alpha 全 0 的 backing store，
+# 曾让 dist/candidate-panel-tuozhuai.png 变成一张什么都没有的白图仍被当成证据。
+# 现在取图统一走 DurnWindowCapture，空白时回退真实视图层重绘，来源写进报告。
+if ! printf '%s\n' "$OUTPUT" | grep -Eq '"screenshotSource"[[:space:]]*:[[:space:]]*"(window-server|view-cache)"'; then
+  echo "FAIL: 候选窗基础截图来源无效（可能是全透明白图）" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$OUTPUT" | grep -Eq '"aiScreenshotSource"[[:space:]]*:[[:space:]]*"(window-server|view-cache)"'; then
+  echo "FAIL: 候选窗三列截图来源无效（可能是全透明白图）" >&2
+  exit 1
+fi
+SHOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/durn-panel-shot.XXXXXX")"
+# 同 test-voice.sh：EXIT trap 必须保留脚本真实退出码，不能被清理命令的 || true 覆盖。
+trap 'code=$?; rm -f "$SHOT_DIR/base.png"; rmdir "$SHOT_DIR" 2>/dev/null || true; exit "$code"' EXIT
+SHOT="$SHOT_DIR/base.png"
+SHOT_OUTPUT="$(DURN_PROJECT_ROOT="$ROOT_DIR" DURN_DIAG_BASE_SCREENSHOT="$SHOT" "$BIN" --diagnose-panel 2>/dev/null || true)"
+SHOT_BYTES="$(stat -f%z "$SHOT" 2>/dev/null || echo 0)"
+if [[ ! -s "$SHOT" ]] || (( SHOT_BYTES < 2048 )); then
+  printf '%s\n' "$SHOT_OUTPUT"
+  echo "FAIL: 候选窗截图未写出真实可见内容（bytes=$SHOT_BYTES）" >&2
+  exit 1
+fi
+echo "PASS: 候选窗视觉证据来自真实窗口渲染，非全透明白图（${SHOT_BYTES}B）"
 BASE_WIDTH="$(printf '%s\n' "$OUTPUT" | grep -Eo '"basePanelWidth"[[:space:]]*:[[:space:]]*[0-9]+' | grep -Eo '[0-9]+$' || true)"
 AI_WIDTH="$(printf '%s\n' "$OUTPUT" | grep -Eo '"aiPanelWidth"[[:space:]]*:[[:space:]]*[0-9]+' | grep -Eo '[0-9]+$' || true)"
 if [[ -z "$BASE_WIDTH" || -z "$AI_WIDTH" ]] || (( AI_WIDTH < BASE_WIDTH + 100 )); then
@@ -51,3 +79,18 @@ if [[ -z "$BASE_WIDTH" || -z "$AI_WIDTH" ]] || (( AI_WIDTH < BASE_WIDTH + 100 ))
   exit 1
 fi
 echo "PASS: 候选已生成，两列 / 三列窗口在屏幕上均真实可见（$BASE_WIDTH → $AI_WIDTH pt）"
+
+# K-026 回归：用户反馈「设置候选为 7 完全无效」。
+# 同一份词库、同一个输入串，只改每页候选数，真实会话链路必须渲染出 7 行。
+# 这同时守住「诊断探针不再硬编码 limit: 5」和「pageSize 真的影响可见行数」两件事。
+PAGE5="$(DURN_PROJECT_ROOT="$ROOT_DIR" DURN_DIAG_PAGE_SIZE=5 "$BIN" --diagnose-panel 2>/dev/null \
+  | grep -Eo '"renderedCandidateCount"[[:space:]]*:[[:space:]]*[0-9]+' | grep -Eo '[0-9]+$' || true)"
+PAGE7_OUTPUT="$(DURN_PROJECT_ROOT="$ROOT_DIR" DURN_DIAG_PAGE_SIZE=7 "$BIN" --diagnose-panel 2>/dev/null || true)"
+PAGE7="$(printf '%s\n' "$PAGE7_OUTPUT" \
+  | grep -Eo '"renderedCandidateCount"[[:space:]]*:[[:space:]]*[0-9]+' | grep -Eo '[0-9]+$' || true)"
+if [[ "$PAGE5" != "5" || "$PAGE7" != "7" ]]; then
+  printf '%s\n' "$PAGE7_OUTPUT"
+  echo "FAIL: 每页候选数未生效（设 5 → $PAGE5 行，设 7 → $PAGE7 行）" >&2
+  exit 1
+fi
+echo "PASS: 每页候选数真实生效（5 → $PAGE5 行，7 → $PAGE7 行）"

@@ -10,8 +10,15 @@ reports/*.local.json
 tests/.tmp/
 # 上游开源词库原始文件由 scripts/fetch-lexicons.sh 落盘，不进 git
 vendor/lexicons/
-# 发布配置含 Apple 凭据与 App 专用密码，只允许本地存在；模板 env.example 可提交
+# K-034：socorin 上游源码留在本地作为 Apache-2.0 移植依据，但 clone 的 .git 元数据不入库。
+# 随包合规文件已复制为 assets/third-party/socorin-*，打包不依赖 vendor 是否存在。
+vendor/socorin/.git/
+# 发布配置含 Apple 凭据与 App 专用密码，只允许本地存在；模板 env.example 可提交。
+# *.env 覆盖 .env / .notarize.env / .env.local 等所有本地凭据派生文件（后两类
+# 不是 .env 前缀，旧规则会漏掉，曾让含真实 APPLE_APP_SPECIFIC_PASSWORD 的
+# .notarize.env 出现在未跟踪列表里）。
 scripts/release/.env
+scripts/release/*.env
 *.p8
 *.p12
 *.keychain-db

@@ -192,11 +192,30 @@ public enum RimeCandidateTranslator {
 /// 真实 librime 输入引擎。
 ///
 /// - 通过内置的官方 rime_api.h（1.8.5）编译 C 边界，运行时 dlopen 本机 librime；
-/// - 打开前读取 LC_ID_DYLIB 版本，与头文件版本不一致直接拒绝，避免 ABI 崩溃；
+/// - 打开前读取 LC_ID_DYLIB 版本，按 1.x ABI 基线做兼容性判断；
 /// - 会话内增量喂键：新输入是上一次的前缀时只补打新增字符；
 /// - 高级引擎故障时返回兜底引擎结果，不阻塞基础输入。
 public final class RimeInputEngine: InputEngine {
     public static let supportedAPIVersion = "1.8.5"
+
+    /// librime 1.x 内 ABI 向后兼容：运行时库版本只要不低于内置 rime_api.h
+    /// 的基线版本、且主版本号同为 1，就可以安全 dlopen。
+    /// 旧实现用字符串相等，在自带 librime 1.16.0 的 Squirrel 上会直接拒绝
+    /// 兼容路径（K-025 回归实测），把「可选兼容引擎」变成永远不可用。
+    public static func isCompatibleVersion(_ version: String) -> Bool {
+        func components(_ text: String) -> [Int] {
+            text.split(separator: ".").compactMap { Int($0) }
+        }
+        let runtime = components(version)
+        let baseline = components(supportedAPIVersion)
+        guard runtime.count >= 2, baseline.count >= 2,
+              runtime[0] == baseline[0] else { return false }
+        if runtime[1] != baseline[1] { return runtime[1] > baseline[1] }
+        let runtimePatch = runtime.count > 2 ? runtime[2] : 0
+        let baselinePatch = baseline.count > 2 ? baseline[2] : 0
+        return runtimePatch >= baselinePatch
+    }
+
     public static let defaultSharedDataDirectory = "/Library/Input Methods/Squirrel.app/Contents/SharedSupport"
     public static let defaultSchema = "rime_ice"
 
@@ -250,8 +269,8 @@ public final class RimeInputEngine: InputEngine {
             statusMessage = "无法读取 \(library) 的库版本，拒绝建立会话"
             return
         }
-        guard version == RimeInputEngine.supportedAPIVersion else {
-            statusMessage = "librime \(version) 与内置 rime_api.h \(RimeInputEngine.supportedAPIVersion) 不匹配，拒绝建立会话"
+        guard RimeInputEngine.isCompatibleVersion(version) else {
+            statusMessage = "librime \(version) 低于内置 rime_api.h \(RimeInputEngine.supportedAPIVersion) ABI 基线，拒绝建立会话"
             return
         }
 

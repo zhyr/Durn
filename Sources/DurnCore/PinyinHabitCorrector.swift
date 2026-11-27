@@ -42,7 +42,7 @@ public enum PinyinSyllables {
     /// 与 C++ 切分器保持一致，避免同一串在两侧得到不同读音解释。
     public static func segmentation(_ text: String) -> [String]? {
         let value = text.lowercased()
-        guard !value.isEmpty, value.count <= 96,
+        guard !value.isEmpty, value.count <= ContinuousInputParameters.sharedMaxInputLength,
               value.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }) else { return nil }
         let chars = Array(value)
         var previous: [[String]?] = Array(repeating: nil, count: chars.count + 1)
@@ -131,7 +131,8 @@ public enum PinyinHabitCorrector {
     ) -> [PinyinCorrection] {
         let active = FuzzyPinyinRules.resolved(enabled)
         let input = raw.lowercased()
-        guard limit > 0, input.count >= 3, input.count <= 96,
+        guard limit > 0, input.count >= 3,
+              input.count <= ContinuousInputParameters.sharedMaxInputLength,
               input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }) else { return [] }
         let chars = Array(input)
         var seen = Set<String>()
@@ -226,35 +227,39 @@ public enum PinyinHabitCorrector {
 
         // ⑥ 漏字 / 相邻换位 / 多打一个元音。这些是低置信度兜底，
         //    只在音节切分仍然成立时才保留（否则会把英文缩写误判成拼音）。
-        if input.count <= 16 {
-            for index in chars.indices {
-                var removed = chars
-                removed.remove(at: index)
-                add(String(removed), rule: "missing-letter", confidence: 0.56,
-                    note: "漏打一个字母")
-            }
-            for index in 0..<max(0, chars.count - 1) {
-                var swapped = chars
-                swapped.swapAt(index, index + 1)
-                if swapped == chars { continue }
-                add(String(swapped), rule: "transposition", confidence: 0.60,
-                    note: "相邻字母换位")
-            }
-            for index in 0...chars.count {
-                for vowel in "aeiou" {
-                    var inserted = chars
-                    inserted.insert(vowel, at: index)
-                    add(String(inserted), rule: "extra-vowel", confidence: 0.52,
-                        note: "多打一个元音")
-                }
+        //    旧实现只对 <= 16 字符生效，长串输入时整组规则静默失效；
+        //    现在统一到 sharedMaxInputLength，并用生成数量上限控制每键开销。
+        for index in chars.indices {
+            guard generated.count < 192 else { break }
+            var removed = chars
+            removed.remove(at: index)
+            add(String(removed), rule: "missing-letter", confidence: 0.56,
+                note: "漏打一个字母")
+        }
+        for index in 0..<max(0, chars.count - 1) {
+            guard generated.count < 192 else { break }
+            var swapped = chars
+            swapped.swapAt(index, index + 1)
+            if swapped == chars { continue }
+            add(String(swapped), rule: "transposition", confidence: 0.60,
+                note: "相邻字母换位")
+        }
+        outer: for index in 0...chars.count {
+            for vowel in "aeiou" {
+                guard generated.count < 192 else { break outer }
+                var inserted = chars
+                inserted.insert(vowel, at: index)
+                add(String(inserted), rule: "extra-vowel", confidence: 0.52,
+                    note: "多打一个元音")
             }
         }
 
         // ⑦ 鼠须管 / Rime 风格的音节级模糊音。按音节切分后逐音节替换，
         //    覆盖 n/l、r/l、f/h、o/uo、ang/an、iang/ian、lu/lv 等成体系规则。
         //    置信度低于用户已确认的拼写习惯，且每组都可在偏好设置里关闭。
-        if input.count <= 64, let syllables = PinyinSyllables.segmentation(input) {
+        if let syllables = PinyinSyllables.segmentation(input) {
             for (index, syllable) in syllables.enumerated() {
+                guard generated.count < 192 else { break }
                 let alternatives = FuzzyPinyinRules.variants(for: syllable, enabled: active)
                 for (variant, rule, confidence) in alternatives {
                     var parts = syllables

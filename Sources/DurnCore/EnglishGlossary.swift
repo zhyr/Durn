@@ -29,10 +29,14 @@ public final class EnglishGlossary {
     private var entries: [String: EnglishGloss]
     private var reverse: [String: EnglishGloss]
 
-    /// 默认构造会额外合并随包分发的 `english-glossary.json`（学单词模式的
-    /// 开放语料通道）。显式传入 entries 时保持调用方语义，不自动合并。
-    /// 这样用户或后续构建只要把 CC-CEDICT 等自有释义数据放进 Resources，
-    /// 竖向候选右侧的横向英文扩展就能直接覆盖全部词库，而无需改代码。
+    /// 默认构造 = 内置中英对照表（baseEntries + extendedEntries，均为手工编写的
+    /// 真实释义与例句）。若 Bundle Resources 里存在 `english-glossary.json` 会额外合并；
+    /// 用户也可把自有 JSON 放到 `~/Library/Application Support/Durn/glossary.json`，
+    /// 由控制器 `merge` 覆盖内置项。显式传入 entries 时保持调用方语义，不自动合并。
+    ///
+    /// 注意：**当前发行包没有随包 JSON**，95 万条词库候选里绝大多数没有英文释义。
+    /// 未收录时右侧会明确显示「本地词表暂未收录 + 导入通道 + 读音」，
+    /// 不伪造释义、也不像旧版那样回退成 `xiufu / 单词 · durn.native` 内部元数据。
     public init(entries: [String: EnglishGloss]? = nil) {
         var base = EnglishGlossary.builtIn
         if entries == nil,
@@ -56,17 +60,29 @@ public final class EnglishGlossary {
     }
 
     /// 中文候选 → 英文释义；英文候选 → 该词本身（详情区展示中文释义与例句）。
-    /// 未收录的纯 ASCII 候选（prompt / report.md / U盘 这类中英混输串）
-    /// 不再返回 nil 让详情区退化成「xiufu · 单词 · durn.native」元数据，
-    /// 而是合成一条可读的英文词条 + 例句，保证右侧永远显示「英文单词 + 例句」。
+    /// 未收录的纯 ASCII 候选（prompt / report.md 这类中英混输串）
+    /// 不再返回 nil 让详情区退化成 `xiufu · 单词 · durn.native` 元数据，
+    /// 而是合成一条可读的英文词条 + 例句。未收录的中文词仍返回 nil，
+    /// 由 UI 明确提示未收录，绝不编造英文单词。
+    /// 右侧详情区承诺「英文单词 + 例句」：内置表里部分早期条目只写了
+    /// primary / meaning 没写 examples（如「提示词 → prompt」），英文反查命中
+    /// 它们时例句会整块消失（K-025 回归实测）。这里统一补一条说明性例句，
+    /// 措辞明确是占位用法提示，不伪装成真实语料例句。
+    private func withExample(_ gloss: EnglishGloss) -> EnglishGloss {
+        guard gloss.examples.isEmpty else { return gloss }
+        var filled = gloss
+        filled.examples = ["Use \"\(gloss.primary)\" in a sentence."]
+        return filled
+    }
+
     public func gloss(for text: String) -> EnglishGloss? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return nil }
-        if let exact = entries[trimmed] { return exact }
-        if let exact = reverse[trimmed.lowercased()] { return exact }
+        if let exact = entries[trimmed] { return withExample(exact) }
+        if let exact = reverse[trimmed.lowercased()] { return withExample(exact) }
         // 长词回退：去掉尾部标点再查一次。
         let cleaned = trimmed.trimmingCharacters(in: .punctuationCharacters)
-        if let exact = entries[cleaned] ?? reverse[cleaned.lowercased()] { return exact }
+        if let exact = entries[cleaned] ?? reverse[cleaned.lowercased()] { return withExample(exact) }
         // 英文 / 中英混输串：本地词表没有对应中文词条时，至少给出英文原词与例句。
         if !cleaned.isEmpty, cleaned.unicodeScalars.allSatisfy({ $0.value < 0x80 }) {
             return EnglishGloss(
@@ -93,8 +109,9 @@ public final class EnglishGlossary {
     /// 合并用户自定义词表；自定义项优先于内置项。
     public func merge(_ custom: [String: EnglishGloss]) {
         for (key, value) in custom {
-            entries[key] = value
-            reverse[value.primary.lowercased()] = value
+            let gloss = withExample(value)
+            entries[key] = gloss
+            reverse[gloss.primary.lowercased()] = gloss
         }
     }
 
@@ -126,7 +143,7 @@ public final class EnglishGlossary {
         "本地": EnglishGloss(primary: "local", meaning: "本地的", extensions: ["local-first", "offline", "on-device"]),
         "优先": EnglishGloss(primary: "priority", meaning: "优先级", extensions: ["prioritize", "high priority"]),
         "意图": EnglishGloss(primary: "intent", meaning: "意图", extensions: ["intention", "intent matching"]),
-        "提示词": EnglishGloss(primary: "prompt", meaning: "AI 提示词", extensions: ["prompt template", "system prompt"]),
+        "提示词": EnglishGloss(primary: "prompt", meaning: "AI 提示词", examples: ["Write a clear prompt before calling the model."], extensions: ["prompt template", "system prompt"]),
         "上屏": EnglishGloss(primary: "commit text", meaning: "把候选写入目标应用", extensions: ["commit", "insert text"]),
         "组合": EnglishGloss(primary: "composition", meaning: "未上屏的预编辑串", extensions: ["composing", "preedit"]),
         "文本": EnglishGloss(primary: "text", meaning: "文本", extensions: ["plain text", "rich text"]),

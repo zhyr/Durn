@@ -67,7 +67,16 @@ public final class DurnRuntime {
         let promptProvider = PromptCandidateProvider(
             matcher: IntentMatcher(lookup: PromptStorageLookup(repository: promptRepository, onError: { log.record($0) }))
         )
-        self.candidateManager = CandidateManager(providers: [dictionaryProvider, phraseProvider, promptProvider])
+        // K-038：编程优化插件的三个真实 Provider。插件开关通过
+        // SessionConfiguration.enabledProviderIDs 控制它们是否参与召回，
+        // 注册表本身不持有插件状态，避免两套配置真源。
+        let textAssistCatalog = DurnTextAssistCatalog.load()
+        self.candidateManager = CandidateManager(providers: [
+            dictionaryProvider, phraseProvider, promptProvider,
+            DurnCommandCompletionProvider(catalog: textAssistCatalog),
+            DurnURLCompletionProvider(catalog: textAssistCatalog),
+            DurnEmailCompletionProvider(catalog: textAssistCatalog)
+        ])
     }
 
     public func makeSession(mode: InputMode = .chinese, sessionID: String = "session_" + UUID().uuidString) -> InputSession {

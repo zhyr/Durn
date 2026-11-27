@@ -1,0 +1,238 @@
+import Foundation
+
+// K-036 AI 服务联通：全部是真 HTTP 请求，不 mock、不伪造成功。
+// 响应解析移植 DocCraft llmendpoint.cpp 的语义：只取可见答案
+// （message.content → output_text → choices[0].text / content parts），
+// reasoning / thinking / reasoning_content 一律不当答案。
+
+public struct DurnAIConnectionResult: Codable, Equatable {
+    public var ok: Bool
+    public var status: String
+    public var httpCode: Int
+    public var elapsedMilliseconds: Int
+    public var endpoint: String
+    public var models: [String]
+    public var detail: String
+}
+
+public struct DurnAIChatResult: Codable, Equatable {
+    public var ok: Bool
+    public var status: String
+    public var httpCode: Int
+    public var elapsedMilliseconds: Int
+    public var answer: String
+    public var endpoint: String
+    public var detail: String
+}
+
+public enum DurnAIService {
+    /// 连通检测超时独立且更短：参考 DocCraft 的 8s，不要把「本机没起服务」
+    /// 拖成用户等 90 秒。
+    public static let probeTimeoutSeconds: Double = 8
+
+    // MARK: - 请求体
+
+    public static func chatPayload(messages: [[String: String]],
+                                   config: DurnAIConfiguration,
+                                   style: DurnAIRequestStyle) -> [String: Any] {
+        switch style {
+        case .ollamaNative:
+            // K-035 实测：/v1/chat/completions 会忽略 think:false，思考型模型 100s 超时
+            // 且 content 为空；原生 /api/chat 带 think:false 约 0.85s 返回真答案。
+            return ["model": config.model, "messages": messages,
+                    "stream": false, "think": false]
+        case .openAI:
+            return ["model": config.model, "messages": messages,
+                    "stream": false,
+                    "temperature": config.temperature,
+                    "max_tokens": config.maxTokens]
+        }
+    }
+
+    // MARK: - 响应解析（纯函数，单测可覆盖）
+
+    /// 数组型 content：跳过 reasoning / thinking 段，只拼接可见文本。
+    private static func visibleText(_ value: Any?) -> String {
+        if let text = value as? String, !text.isEmpty { return text }
+        guard let parts = value as? [[String: Any]] else { return "" }
+        var result = ""
+        for part in parts {
+            if let type = part["type"] as? String,
+               type == "reasoning" || type == "thinking" { continue }
+            if let text = part["text"] as? String { result += text }
+            else if let text = part["content"] as? String { result += text }
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 与 DocCraft llmChatText 同口径。顶层 message（Ollama 原生）优先，
+    /// 再 choices[0]，最后 output_text / choice.text。
+    public static func parseChatText(_ data: Data) -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ""
+        }
+        if let message = json["message"] as? [String: Any] {
+            let text = visibleText(message["content"])
+            if !text.isEmpty { return text }
+            let output = visibleText(message["output_text"])
+            if !output.isEmpty { return output }
+        }
+        if let choices = json["choices"] as? [[String: Any]], let first = choices.first {
+            if let message = first["message"] as? [String: Any] {
+                let text = visibleText(message["content"])
+                if !text.isEmpty { return text }
+                // reasoning_content 是思考链，不是答案，绝不返回。
+                let output = visibleText(message["output_text"])
+                if !output.isEmpty { return output }
+            }
+            let choiceText = visibleText(first["text"])
+            if !choiceText.isEmpty { return choiceText }
+        }
+        return visibleText(json["output_text"])
+    }
+
+    /// Ollama /api/tags 返回 models[].name，OpenAI /v1/models 返回 data[].id。
+    public static func parseModels(_ data: Data) -> [String] {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        var names: [String] = []
+        if let models = json["models"] as? [[String: Any]] {
+            for item in models {
+                if let name = item["name"] as? String, !name.isEmpty { names.append(name) }
+                else if let name = item["id"] as? String, !name.isEmpty { names.append(name) }
+            }
+        }
+        if let data = json["data"] as? [[String: Any]] {
+            for item in data {
+                if let name = item["id"] as? String, !name.isEmpty { names.append(name) }
+            }
+        }
+        return names
+    }
+
+    public static func parseError(_ data: Data) -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = json["error"] else { return "" }
+        if let text = error as? String { return text }
+        if let object = error as? [String: Any], let message = object["message"] as? String {
+            return message
+        }
+        return ""
+    }
+
+    // MARK: - 真 HTTP 联通
+
+    private static func authorizedRequest(url: URL, config: DurnAIConfiguration,
+                                          timeout: Double) -> URLRequest {
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let key = DurnAIConfigStore.effectiveAPIKey(config)
+        if !key.isEmpty {
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
+    /// GET modelsURL，真请求、真计时、真状态码；失败如实返回原因。
+    public static func testConnection(config: DurnAIConfiguration,
+                                      session: URLSession = .shared) async -> DurnAIConnectionResult {
+        let endpoints = config.endpoints
+        guard let url = endpoints.modelsURL, !endpoints.modelsURLString.isEmpty else {
+            return DurnAIConnectionResult(
+                ok: false, status: "invalidURL", httpCode: 0, elapsedMilliseconds: 0,
+                endpoint: endpoints.modelsURLString, models: [],
+                detail: "模型列表地址无效，请检查服务地址")
+        }
+        var request = authorizedRequest(url: url, config: config,
+                                        timeout: probeTimeoutSeconds)
+        request.httpMethod = "GET"
+        let start = Date()
+        do {
+            let (data, response) = try await session.data(for: request)
+            let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            guard code == 200 else {
+                let snippet = String(data: data.prefix(160), encoding: .utf8) ?? ""
+                return DurnAIConnectionResult(
+                    ok: false, status: "httpError", httpCode: code,
+                    elapsedMilliseconds: elapsed, endpoint: url.absoluteString,
+                    models: [], detail: "HTTP \(code)：\(snippet)")
+            }
+            let models = parseModels(data)
+            return DurnAIConnectionResult(
+                ok: true, status: "ok", httpCode: code, elapsedMilliseconds: elapsed,
+                endpoint: url.absoluteString, models: models,
+                detail: models.isEmpty
+                    ? "服务可达，但没有返回模型列表（接口可能不提供 /models）"
+                    : "服务可达，发现 \(models.count) 个模型")
+        } catch {
+            let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+            return DurnAIConnectionResult(
+                ok: false, status: "requestFailed", httpCode: 0,
+                elapsedMilliseconds: elapsed, endpoint: url.absoluteString,
+                models: [], detail: "连接失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 真 POST 一次极短对话，验证「配置能不能真的出答案」，而不只是端口通不通。
+    public static func sendTestChat(config: DurnAIConfiguration,
+                                   prompt: String = "请只回复两个字：正常",
+                                   session: URLSession = .shared) async -> DurnAIChatResult {
+        let endpoints = config.endpoints
+        guard let url = endpoints.chatURL, !endpoints.chatURLString.isEmpty else {
+            return DurnAIChatResult(
+                ok: false, status: "invalidURL", httpCode: 0, elapsedMilliseconds: 0,
+                answer: "", endpoint: endpoints.chatURLString,
+                detail: "对话地址无效，请检查服务地址")
+        }
+        let messages: [[String: String]] = [
+            ["role": "system", "content": "你是连通性测试器。只输出用户要求的内容，不解释。"],
+            ["role": "user", "content": prompt]
+        ]
+        let body = chatPayload(messages: messages, config: config, style: endpoints.style)
+        guard let payload = try? JSONSerialization.data(withJSONObject: body) else {
+            return DurnAIChatResult(ok: false, status: "requestFailed", httpCode: 0,
+                                    elapsedMilliseconds: 0, answer: "",
+                                    endpoint: url.absoluteString, detail: "请求体构造失败")
+        }
+        var request = authorizedRequest(url: url, config: config,
+                                        timeout: config.timeoutSeconds)
+        request.httpMethod = "POST"
+        request.httpBody = payload
+        let start = Date()
+        do {
+            let (data, response) = try await session.data(for: request)
+            let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            guard code == 200 else {
+                let snippet = String(data: data.prefix(160), encoding: .utf8) ?? ""
+                return DurnAIChatResult(
+                    ok: false, status: "httpError", httpCode: code,
+                    elapsedMilliseconds: elapsed, answer: "",
+                    endpoint: url.absoluteString, detail: "HTTP \(code)：\(snippet)")
+            }
+            let answer = parseChatText(data)
+            guard !answer.isEmpty else {
+                let reason = parseError(data)
+                return DurnAIChatResult(
+                    ok: false, status: "emptyAnswer", httpCode: code,
+                    elapsedMilliseconds: elapsed, answer: "",
+                    endpoint: url.absoluteString,
+                    detail: reason.isEmpty
+                        ? "服务有响应但没解析出答案（思考型模型可能只返回 reasoning）"
+                        : "服务返回错误：\(reason)")
+            }
+            return DurnAIChatResult(
+                ok: true, status: "ok", httpCode: code, elapsedMilliseconds: elapsed,
+                answer: answer, endpoint: url.absoluteString,
+                detail: "真实对话成功 · \(endpoints.style.rawValue) · \(config.safeSummary)")
+        } catch {
+            let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+            return DurnAIChatResult(
+                ok: false, status: "requestFailed", httpCode: 0,
+                elapsedMilliseconds: elapsed, answer: "",
+                endpoint: url.absoluteString, detail: "对话请求失败：\(error.localizedDescription)")
+        }
+    }
+}

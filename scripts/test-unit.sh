@@ -14,6 +14,8 @@ if [[ -x "$TOOL" ]]; then
     --output "$ROOT_DIR/dist/durn-minimal.ddb" --verify >/dev/null
 fi
 build_all_modules
+# K-040：图标单测要读与打包产物同一份 dist/icons 资源，诊断脚本已有相同约定。
+export DURN_PROJECT_ROOT="$ROOT_DIR"
 build_test_binary durn-tests-unit \
   DurnRuntime DurnSession DurnIPC DurnStorage DurnCore DurnEngines DurnProtocol DurnInputService DurnSync DurnPlugins \
   -- tests/Unit tests/TestSupport

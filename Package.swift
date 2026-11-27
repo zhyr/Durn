@@ -49,7 +49,12 @@ let package = Package(
         .target(name: "DurnPlugins", dependencies: ["DurnProtocol"]),
         .target(
             name: "DurnSync",
-            linkerSettings: [.linkedFramework("MultipeerConnectivity")]
+            linkerSettings: [
+                .linkedFramework("MultipeerConnectivity"),
+                .linkedFramework("CoreBluetooth"),
+                .linkedFramework("CoreWLAN"),
+                .linkedFramework("CoreLocation")
+            ]
         ),
         .target(
             name: "DurnInputService",
@@ -57,7 +62,10 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("InputMethodKit"),
-                .linkedFramework("MultipeerConnectivity")
+                .linkedFramework("MultipeerConnectivity"),
+                .linkedFramework("CoreBluetooth"),
+                .linkedFramework("CoreWLAN"),
+                .linkedFramework("CoreLocation")
             ]
         ),
         .executableTarget(
@@ -67,7 +75,10 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("InputMethodKit"),
                 .linkedFramework("Carbon"),
-                .linkedFramework("MultipeerConnectivity")
+                .linkedFramework("MultipeerConnectivity"),
+                .linkedFramework("CoreBluetooth"),
+                .linkedFramework("CoreWLAN"),
+                .linkedFramework("CoreLocation")
             ]
         ),
         .executableTarget(name: "DurnCoreService", dependencies: ["DurnIPC", "DurnRuntime", "DurnCore", "DurnStorage", "DurnEngines", "DurnSession", "DurnProtocol"]),
