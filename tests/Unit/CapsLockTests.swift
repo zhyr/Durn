@@ -104,6 +104,24 @@ let capsLockSuite = TestSuite(name: "CapsLock", cases: [
                         "一次物理按键只能切一次，不能 caps + shift 切两回")
     },
 
+    TestCase(name: "shift_release_toggles_punctuation_and_explicit_mode_shortcut_wins") {
+        try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false, true),
+                                                  current: capsState(false),
+                                                  shiftShortcutEnabled: false,
+                                                  shiftPunctuationEnabled: true), .shiftPunctuation,
+                        "默认在 Shift 松开时切全/半角")
+        try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false),
+                                                  current: capsState(false, true),
+                                                  shiftShortcutEnabled: false,
+                                                  shiftPunctuationEnabled: true), .none,
+                        "按下时不切，才能识别 Shift+字母组合")
+        try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false, true),
+                                                  current: capsState(false),
+                                                  shiftShortcutEnabled: true,
+                                                  shiftPunctuationEnabled: false), .none,
+                        "用户显式配置 Shift 切中英时，不重复切标点")
+    },
+
     TestCase(name: "target_mode_toggles_both_ways") {
         try expectEqual(DurnCapsLockPolicy.targetMode(current: .chinese), .english)
         try expectEqual(DurnCapsLockPolicy.targetMode(current: .english), .chinese)

@@ -285,6 +285,8 @@ public struct DurnSettings: Codable, Equatable {
     public var showEnglishGloss: Bool
     public var glossStyle: DurnGlossStyle
     public var showEnglishInDetail: Bool
+    /// 英文模式下空格选词后自动补一个空格（回车选词不补），默认开启。
+    public var englishAutoSpaceAfterSelection: Bool
     public var learningMode: Bool
     public var horizontalDetail: Bool
     public var autoExpandOnExact: Bool
@@ -353,6 +355,7 @@ public struct DurnSettings: Codable, Equatable {
         showEnglishGloss: Bool = true,
         glossStyle: DurnGlossStyle = .parentheses,
         showEnglishInDetail: Bool = true,
+        englishAutoSpaceAfterSelection: Bool = true,
         learningMode: Bool = false,
         horizontalDetail: Bool = true,
         autoExpandOnExact: Bool = false,
@@ -398,6 +401,7 @@ public struct DurnSettings: Codable, Equatable {
         self.showEnglishGloss = showEnglishGloss
         self.glossStyle = glossStyle
         self.showEnglishInDetail = showEnglishInDetail
+        self.englishAutoSpaceAfterSelection = englishAutoSpaceAfterSelection
         self.learningMode = learningMode
         self.horizontalDetail = horizontalDetail
         self.autoExpandOnExact = autoExpandOnExact
@@ -454,6 +458,7 @@ public struct DurnSettings: Codable, Equatable {
         case candidateFontSize, panelWidth, panelAnchor, panelBottomInset, modeSwitchShortcut, defaultMode
         case outputScript, punctuationPolicy
         case showTypeBadge, showEnglishGloss, glossStyle, showEnglishInDetail
+        case englishAutoSpaceAfterSelection
         case learningMode, horizontalDetail, autoExpandOnExact
         case showAIOptimizationColumn, showAIAssistant, aiAssistantPrompt, translatePrompt
         case spacePolicy, returnPolicy, digitPolicy, autoCommitExactShortcut
@@ -494,6 +499,7 @@ public struct DurnSettings: Codable, Equatable {
             showEnglishGloss: try field(.showEnglishGloss, baseline.showEnglishGloss),
             glossStyle: try enumField(.glossStyle, baseline.glossStyle),
             showEnglishInDetail: try field(.showEnglishInDetail, baseline.showEnglishInDetail),
+            englishAutoSpaceAfterSelection: try field(.englishAutoSpaceAfterSelection, baseline.englishAutoSpaceAfterSelection),
             learningMode: try field(.learningMode, baseline.learningMode),
             horizontalDetail: try field(.horizontalDetail, baseline.horizontalDetail),
             autoExpandOnExact: try field(.autoExpandOnExact, baseline.autoExpandOnExact),

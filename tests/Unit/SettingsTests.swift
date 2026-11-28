@@ -1,6 +1,8 @@
 import Foundation
 import DurnCore
 import DurnEngines
+import DurnInputService
+import DurnPlugins
 import DurnProtocol
 import DurnSession
 
@@ -181,5 +183,38 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
         var last = SessionOutput.ignored
         for character in "aif" { last = session.handle(KeyInput(key: String(character))) }
         try expectEqual(last.committedText, "人工智能转型")
+    },
+
+    // 插件权限按钮必须只出现在真正需要授权、且已交付的插件上。
+    // 规划中 / 无权限插件出现「点击激活授权」就是假交互。
+    TestCase(name: "plugin_authorization_targets_only_real_permissions") {
+        let byID = Dictionary(uniqueKeysWithValues: DurnBuiltInPlugins.all.map { ($0.id, $0) })
+        let needingAuthorization = ["sync", "clipboard", "airTransfer", "voiceInput",
+                                    "aiRecorder", "screenshot", "screenRecording"]
+        for id in needingAuthorization {
+            guard let descriptor = byID[id] else {
+                try expect(false, "missing plugin \(id)")
+                continue
+            }
+            try expect(DurnPluginAuthorizationCenter.canAuthorize(descriptor),
+                       "\(id) must offer 点击激活授权")
+        }
+        let notNeeding = ["phraseLibrary", "promptLibrary", "vocabularyLearning",
+                          "programmingAssist", "dataImport", "aiAssistant",
+                          "promptExecution", "semanticRecall", "pluginEcosystem", "translation"]
+        for id in notNeeding {
+            guard let descriptor = byID[id] else {
+                try expect(false, "missing plugin \(id)")
+                continue
+            }
+            try expect(!DurnPluginAuthorizationCenter.canAuthorize(descriptor),
+                       "\(id) must not offer 点击激活授权")
+        }
+        try expect(DurnPluginAuthorizationCenter.state(for: .none) == nil,
+                   "no-permission plugins must not show an authorization badge")
+        try expect(DurnPluginAuthorizationCenter.state(for: .clipboardRead) == .managed,
+                   "clipboard authorization is app-managed")
+        try expect(DurnPluginAuthorizationCenter.state(for: .agentExecution) == nil,
+                   "planned agent capability must not claim an authorization state")
     }
 ])

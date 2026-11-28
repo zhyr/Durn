@@ -215,13 +215,14 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         config = DurnAIConfigStore.load(root: configRoot)
         rebuildVendorPopup()
         render()
-        if let win = window { DurnWindowPresentation.present(win) }
+        if let win = window { DurnWindowPresentation.presentCentered(win) }
     }
 
     public func showForDiagnostics() {
         buildIfNeeded()
         rebuildVendorPopup()
         render()
+        if let win = window { DurnWindowPresentation.centerOnMainScreen(win) }
         window?.makeKeyAndOrderFront(nil)
     }
 

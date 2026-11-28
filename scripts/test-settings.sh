@@ -9,7 +9,7 @@ BIN="$ROOT_DIR/.build/manual/bin/durn-imk"
 [[ -x "$BIN" ]] || { echo "FAIL: 缺少 $BIN，请先运行 scripts/build-dev.sh" >&2; exit 1; }
 
 SHOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/durn-settings-shot.XXXXXX")"
-trap 'code=$?; rm -f "$SHOT_DIR/settings.png"; rmdir "$SHOT_DIR" 2>/dev/null || true; exit "$code"' EXIT
+trap 'code=$?; rm -f "$SHOT_DIR/settings.png" "$SHOT_DIR/plugins.png"; rmdir "$SHOT_DIR" 2>/dev/null || true; exit "$code"' EXIT
 SHOT="$SHOT_DIR/settings.png"
 
 if ! OUTPUT="$(DURN_PROJECT_ROOT="$ROOT_DIR" \
@@ -51,6 +51,30 @@ check '"scriptPopupHasTraditional"[[:space:]]*:[[:space:]]*true' "输出模式 p
 check '"windowMapped"[[:space:]]*:[[:space:]]*true' "偏好设置窗口没有真正映射到屏幕"
 check '"screenshotUsable"[[:space:]]*:[[:space:]]*true' "偏好设置窗口截图是空白图"
 check '"screenshotBytes"[[:space:]]*:[[:space:]]*[1-9]' "偏好设置窗口截图没有真实字节"
+check '"applyButtonTitle"[[:space:]]*:[[:space:]]*"应用设置"' "底部没有「应用设置」入口"
+check '"applyButtonWired"[[:space:]]*:[[:space:]]*true' "「应用设置」没有绑定真实写盘动作"
+check '"textFieldsCommitOnEndEditing"[[:space:]]*:[[:space:]]*true' "文本框在结束编辑时不会提交最新值"
+check '"pluginAuthorizationButtons"[[:space:]]*:[[:space:]]*[1-9]' "插件页没有「点击激活授权」按钮"
+check '"aiConfigEntryPresent"[[:space:]]*:[[:space:]]*true' "偏好设置没有 AI API 配置入口"
+
+# 插件页单独取证：重排后的行栅格与授权按钮必须在真实窗口里上屏。
+PLUGIN_SHOT="$SHOT_DIR/plugins.png"
+if ! PLUGIN_OUTPUT="$(DURN_PROJECT_ROOT="$ROOT_DIR" \
+  DURN_DIAG_SETTINGS_TAB=plugins \
+  DURN_DIAG_SETTINGS_SCREENSHOT="$PLUGIN_SHOT" \
+  perl -e 'alarm 120; exec @ARGV' "$BIN" --diagnose-settings 2>/dev/null)"; then
+  printf '%s\n' "$PLUGIN_OUTPUT"
+  echo "FAIL: 插件页自检未通过" >&2
+  exit 1
+fi
+printf '%s\n' "$PLUGIN_OUTPUT" | grep -Eq '"pluginAuthorizationButtons"[[:space:]]*:[[:space:]]*[1-9]' \
+  || { echo "FAIL: 插件页没有渲染出授权按钮" >&2; exit 1; }
+printf '%s\n' "$PLUGIN_OUTPUT" | grep -Eq '"windowMapped"[[:space:]]*:[[:space:]]*true' \
+  || { echo "FAIL: 插件页窗口没有真正映射到屏幕" >&2; exit 1; }
+if [[ ! -s "$PLUGIN_SHOT" ]] || (( $(stat -f%z "$PLUGIN_SHOT" 2>/dev/null || echo 0) < 2048 )); then
+  echo "FAIL: 插件页截图未写出真实可见内容" >&2
+  exit 1
+fi
 
 # K-042：实机点击走的是 IMKInputController.doCommand(by:command:)，
 # 不是 NSMenuItem.target/action。少了这个 override，菜单点击会静默失效。

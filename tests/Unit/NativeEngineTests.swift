@@ -182,6 +182,24 @@ let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
         try expect(after > before, "用户上屏反馈必须提升词频得分：\(before) -> \(after)")
     },
 
+    TestCase(name: "literary_entries_require_complete_exact_pinyin") {
+        let engine = DurnNativeEngine()
+        let xiehouyu = "八仙过海——各显神通"
+        let full = "baxianguohaigexianshentong"
+        try expect(primary(engine.candidates(for: request(full), limit: 30)).contains(xiehouyu),
+                   "完整全拼必须召回歇后语")
+        for prefix in ["baxian", "baxianguohai", "bxghgxst"] {
+            try expect(!primary(engine.candidates(for: request(prefix), limit: 30)).contains(xiehouyu),
+                       "短前缀 / 简拼不得召回歇后语：\(prefix)")
+        }
+        let quote = "我们生活在阴沟里，但有人依然仰望星空"
+        let quoteReading = "womenshenghuozaiyingoulidanyourenyiranyangwangxingkong"
+        try expect(primary(engine.candidates(for: request(quoteReading), limit: 30)).contains(quote),
+                   "完整全拼必须召回名人名言")
+        try expect(!primary(engine.candidates(for: request("womenshenghuo"), limit: 30)).contains(quote),
+                   "名言不得混入日常短输入")
+    },
+
     TestCase(name: "query_latency_is_sub_millisecond") {
         let engine = DurnNativeEngine()
         let bench = engine.benchmark(input: "nihao", iterations: 500)

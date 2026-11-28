@@ -51,6 +51,13 @@ public struct DurnSettingsDiagnosticsReport: Codable, Equatable {
     public var appearancePopupOptions: [String]
     public var scriptPopupHasTraditional: Bool
     public var windowMapped: Bool
+
+    /// 本轮新增入口的真实界面证据：底部「应用设置」、插件授权按钮、AI API 配置入口。
+    public var applyButtonTitle: String
+    public var pluginAuthorizationButtons: Int
+    public var aiConfigEntryPresent: Bool
+    public var applyButtonWired: Bool
+    public var textFieldsCommitOnEndEditing: Bool
     public var screenshotSource: String
     public var screenshotUsable: Bool
     public var screenshotBytes: Int64
@@ -166,7 +173,16 @@ public enum DurnSettingsDiagnostics {
         let imkMenuEventLogged = appended.contains("open settings")
 
         let window = DurnSettingsWindowController.shared
-        window.show(tab: .general)
+        // 默认常规页；门禁可用 DURN_DIAG_SETTINGS_TAB=plugins 取插件页截图取证。
+        let diagTab: DurnSettingsTab = {
+            switch ProcessInfo.processInfo.environment["DURN_DIAG_SETTINGS_TAB"] {
+            case "plugins": return .plugins
+            case "candidates": return .candidates
+            case "sync": return .sync
+            default: return .general
+            }
+        }()
+        window.show(tab: diagTab)
         try? await Task.sleep(nanoseconds: 450_000_000)
         let windowState = window.stateForDiagnostics()
         let displayPath = DurnSettingsStore.settingsFileDisplayPath
@@ -234,6 +250,11 @@ public enum DurnSettingsDiagnostics {
             appearancePopupOptions: windowState.appearancePopupOptions,
             scriptPopupHasTraditional: windowState.scriptPopupOptions.contains("繁体中文"),
             windowMapped: windowMapped,
+            applyButtonTitle: windowState.applyButtonTitle,
+            pluginAuthorizationButtons: windowState.pluginAuthorizationButtons,
+            aiConfigEntryPresent: windowState.aiConfigEntryPresent,
+            applyButtonWired: windowState.applyButtonWired,
+            textFieldsCommitOnEndEditing: windowState.textFieldsCommitOnEndEditing,
             screenshotSource: screenshotSource,
             screenshotUsable: screenshotUsable,
             screenshotBytes: screenshotBytes,
@@ -252,6 +273,11 @@ public enum DurnSettingsDiagnostics {
             && aboutCarriesRealPath && windowState.pageSizePopupOptions.count == 10
             && windowState.appearancePopupOptions.count == 3
             && windowState.scriptPopupOptions.contains("繁体中文")
+            && windowState.applyButtonTitle == "应用设置"
+            && windowState.applyButtonWired
+            && windowState.textFieldsCommitOnEndEditing
+            && windowState.pluginAuthorizationButtons > 0
+            && windowState.aiConfigEntryPresent
             && windowMapped && screenshotUsable && screenshotBytes > 2_048
         return report
     }

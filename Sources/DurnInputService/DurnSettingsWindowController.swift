@@ -41,6 +41,13 @@ public struct DurnSettingsWindowDiagnostics: Codable, Equatable {
     public var brandFollowsTheme: Bool
     public var brandSwitchesWithTheme: Bool
     public var aboutIconNoteText: String
+    /// 底部「应用设置」入口 / 插件授权按钮 / AI API 配置入口的真实界面证据。
+    public var applyButtonTitle: String
+    public var pluginAuthorizationButtons: Int
+    public var aiConfigEntryPresent: Bool
+    /// 「应用设置」是否真的绑定了写盘动作；文本框是否在结束编辑时提交。
+    public var applyButtonWired: Bool
+    public var textFieldsCommitOnEndEditing: Bool
 }
 
 private func walkViews(_ view: NSView, _ apply: (NSView) -> Void) {
@@ -120,6 +127,15 @@ private final class SettingsPage: DSView {
     }
 }
 
+/// 插件列表容器 / 单行：从顶部向下排版，行内坐标与页面一致。
+private final class DurnPluginListContainer: DSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class DurnPluginRowView: DSView {
+    override var isFlipped: Bool { true }
+}
+
 public final class DurnSettingsWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
     public static let shared = DurnSettingsWindowController()
 
@@ -157,6 +173,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     private var syncPeers: [SyncPeer] = []
     private var syncAuditRows: [String] = []
     private var syncScopeButtons: [SyncScope: NSButton] = [:]
+    // 插件页按行重建后保留复选框引用：授权成功后立即把对应开关置为已启用。
+    private var pluginCheckboxes: [String: NSButton] = [:]
 
     // 关于页：更新检查结果与反馈/支持入口。reload() 会重建页面并清空这些引用。
     private var updateStatusLabel: NSTextField?
@@ -224,13 +242,13 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
         statusLabel.font = DS.Font.scaled(11)
         statusLabel.tag = 6
-        statusLabel.frame = NSRect(x: 16, y: 14, width: 440, height: 18)
+        statusLabel.frame = NSRect(x: 16, y: 14, width: 420, height: 18)
         content.addSubview(statusLabel)
 
         let reset = NSButton(title: "恢复默认…", target: self, action: #selector(resetClicked))
         reset.bezelStyle = .rounded
         reset.tag = 5
-        reset.frame = NSRect(x: 570, y: 10, width: 62, height: 24)
+        reset.frame = NSRect(x: 444, y: 10, width: 72, height: 24)
         reset.setAccessibilityHelp("清空全部偏好并恢复默认值，不会删除词库数据")
         content.addSubview(reset)
 
@@ -241,8 +259,18 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         close.keyEquivalent = "\u{1b}"
         close.toolTip = "关闭偏好设置窗口，快捷键 Esc"
         close.setAccessibilityHelp("关闭偏好设置窗口")
-        close.frame = NSRect(x: 638, y: 10, width: 66, height: 24)
+        close.frame = NSRect(x: 522, y: 10, width: 54, height: 24)
         content.addSubview(close)
+
+        // 用户要求：底部右侧提供「应用设置」入口，直接点击后新配置保存并立即生效。
+        // 文本框此前只有按回车才写盘，点这里会先结束编辑，再把真源重新广播一次。
+        let apply = NSButton(title: "应用设置", target: self, action: #selector(applyClicked))
+        apply.bezelStyle = .rounded
+        apply.frame = NSRect(x: 582, y: 10, width: 122, height: 24)
+        apply.toolTip = "立即保存并应用当前修改，不需要重新打开输入法"
+        apply.setAccessibilityHelp("立即保存并应用当前修改，不需要重新打开输入法")
+        apply.setAccessibilityLabel("应用设置")
+        content.addSubview(apply)
     }
 
     public func show(tab: DurnSettingsTab = .general) {
@@ -250,7 +278,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         reload()
         tabView.selectTabViewItem(at: tab.rawValue)
         scrollToTop()
-        if let win = window { DurnWindowPresentation.present(win) }
+        if let win = window { DurnWindowPresentation.presentCentered(win) }
         // 网络通道只在用户主动打开同步页时启动，绝不跟随输入法进程常驻。
         if tab == .sync {
             syncCoordinator().start()
@@ -308,6 +336,42 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             switches = !forcedFP.isEmpty && forcedFP == (forced ? darkFP : lightFP)
             view.forcedDark = nil
         }
+        // 新入口取证：底部「应用设置」、插件授权按钮、AI API 配置入口必须真实存在。
+        var applyTitle = ""
+        var applyWired = false
+        if let content = window?.contentView {
+            scan(content) { view in
+                if let button = view as? NSButton, button.title == "应用设置" {
+                    applyTitle = button.title
+                    applyWired = button.action == #selector(applyClicked) && button.target === self
+                }
+            }
+        }
+        var textFieldsCommit = false
+        if let candidates = pages[.candidates] {
+            scan(candidates) { view in
+                if let field = view as? NSTextField, field.isEditable,
+                   (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing == true {
+                    textFieldsCommit = true
+                }
+            }
+        }
+        var authorizeButtons = 0
+        if let plugins = pages[.plugins] {
+            scan(plugins) { view in
+                if let button = view as? NSButton, button.title == "点击激活授权" {
+                    authorizeButtons += 1
+                }
+            }
+        }
+        var aiEntry = false
+        if let candidates = pages[.candidates] {
+            scan(candidates) { view in
+                if let button = view as? NSButton, button.title == "AI API 配置…" {
+                    aiEntry = true
+                }
+            }
+        }
         return DurnSettingsWindowDiagnostics(
             statusText: statusLabel.stringValue,
             aboutPreferenceText: aboutText,
@@ -322,7 +386,12 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             brandFollowsTheme: !currentFP.isEmpty
                 && currentFP == (currentDark ? darkFP : lightFP),
             brandSwitchesWithTheme: switches,
-            aboutIconNoteText: iconNote)
+            aboutIconNoteText: iconNote,
+            applyButtonTitle: applyTitle,
+            pluginAuthorizationButtons: authorizeButtons,
+            aiConfigEntryPresent: aiEntry,
+            applyButtonWired: applyWired,
+            textFieldsCommitOnEndEditing: textFieldsCommit)
     }
 
     /// 菜单「管理用户自定义词典… / 编辑自定义短语…」：打开数据管理页并切到对应数据集。
@@ -527,6 +596,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         field.placeholderString = placeholder
         field.target = self
         field.action = #selector(controlChanged(_:))
+        // 点「应用设置」或切走焦点时都要把最新文本写盘，不能只在按回车时保存。
+        (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
         page.row(title, field, note: note)
         writers.append((field, { value in set(&value, field.stringValue) }))
         return field
@@ -581,7 +652,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.section("输入习惯")
         popup(page, "中英切换快捷键", options: DurnModeSwitchShortcut.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.modeSwitchShortcut.rawValue }, set: { $0.modeSwitchShortcut = DurnModeSwitchShortcut(rawValue: $1) ?? .optionSpace },
-              note: "Caps Lock 始终可切换中英文；这里设置额外的切换快捷键。")
+              note: "Caps Lock 始终切中英文；单击 Shift 默认切全/半角，选择「单击 Shift」后优先切中英文。")
         popup(page, "默认输入模式", options: DurnDefaultMode.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.defaultMode.rawValue }, set: { $0.defaultMode = DurnDefaultMode(rawValue: $1) ?? .chinese })
         checkbox(page, "拼音习惯纠错", get: { $0.pinyinCorrectionEnabled },
@@ -593,6 +664,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         checkbox(page, "中英混输自动识别", get: { $0.mixedInputEnabled },
                  set: { $0.mixedInputEnabled = $1 },
                  note: "非拼音内容保留原样英文候选。")
+        checkbox(page, "英文选词后自动补空格", get: { $0.englishAutoSpaceAfterSelection },
+                 set: { $0.englishAutoSpaceAfterSelection = $1 },
+                 note: "英文模式下空格选词自动补一个空格，回车不补。")
         checkbox(page, "Shift+字母直接输入大写字母", get: { $0.shiftInsertsUppercase },
                  set: { $0.shiftInsertsUppercase = $1 },
                  note: "组合为空时 Shift+字母直接上屏大写。")
@@ -632,6 +706,19 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     }
 
     private func buildCandidates(_ page: SettingsPage) {
+        // 放在本页最上方：用户打开「候选与扩展」即可看到 AI 服务地址、模型与密钥状态。
+        page.section("AI 推理服务")
+        let ai = DurnAIConfigStore.load()
+        let aiStatus = NSTextField(labelWithString: ai.safeSummary)
+        aiStatus.font = DS.Font.scaled(11)
+        aiStatus.tag = 3
+        aiStatus.lineBreakMode = .byTruncatingTail
+        page.row("当前服务", aiStatus, note: "服务地址、模型与 API Key 保存在本机 0600 配置文件。")
+        page.attach(actionRow([
+            ("AI API 配置…", #selector(openAIConfigClicked)),
+            ("打开配置文件…", #selector(openAIConfigFileClicked))
+        ]), height: 28)
+
         page.section("候选内容")
         checkbox(page, "显示候选类型标签", get: { $0.showTypeBadge }, set: { $0.showTypeBadge = $1 })
         checkbox(page, "选中候选后向右展开详情", get: { $0.horizontalDetail }, set: { $0.horizontalDetail = $1 },
@@ -752,23 +839,134 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     // MARK: - 插件（readme 功能清单 → 统一插件形态）
 
+    /// 这些能力由各自的真实窗口 / 系统授权直接驱动，插件开关并不控制它们。
+    /// 继续显示可勾选开关会变成「点了没效果」的假开关，因此只保留入口与授权。
+    private static let pluginsWithoutToggle: Set<String> = [
+        "voiceInput", "aiRecorder", "screenshot", "screenRecording"
+    ]
+
+    private static func pluginOrder(_ availability: DurnPluginAvailability) -> Int {
+        switch availability {
+        case .available: return 0
+        case .requiresSetup: return 1
+        case .planned: return 2
+        }
+    }
+
+    /// 插件页布局重排：固定四行栅格（名称 / 状态 / 摘要 / 入口），
+    /// 所有行左边界、右侧按钮列和文本列完全对齐，不再出现「入口」单独缩进到最左。
     private func buildPlugins(_ page: SettingsPage) {
-        let snapshot = settings
-        for descriptor in pluginRegistry.descriptors {
-            let enabled = pluginRegistry.isEnabled(descriptor.id, settings: snapshot)
-            let button = NSButton(
-                checkboxWithTitle: "\(descriptor.name)  ·  \(descriptor.availability.displayName)",
-                target: self, action: #selector(pluginToggled(_:)))
-            button.state = enabled ? .on : .off
-            button.isEnabled = descriptor.availability != .planned
-            button.font = DS.Font.scaled(12)
-            button.identifier = NSUserInterfaceItemIdentifier(descriptor.id)
-            button.setAccessibilityLabel(descriptor.name)
-            button.setAccessibilityHelp(descriptor.summary)
-            page.row("", button, note: descriptor.summary)
-            if !descriptor.entryHint.isEmpty {
-                page.paragraph("入口：\(descriptor.entryHint)", height: 16)
+        page.section("全部插件")
+        page.paragraph("开关立即生效。需要权限的插件先点「点击激活授权」完成系统授权，再打开开关。", height: 32)
+
+        let ordered = pluginRegistry.descriptors.enumerated()
+            .sorted { lhs, rhs in
+                let left = Self.pluginOrder(lhs.element.availability)
+                let right = Self.pluginOrder(rhs.element.availability)
+                return left == right ? lhs.offset < rhs.offset : left < right
             }
+            .map(\.element)
+
+        let width: CGFloat = 680
+        let rowHeight: CGFloat = 82
+        let container = DurnPluginListContainer(
+            frame: NSRect(x: 0, y: 0, width: width, height: CGFloat(ordered.count) * rowHeight))
+        pluginCheckboxes.removeAll()
+        for (index, descriptor) in ordered.enumerated() {
+            let row = makePluginRow(descriptor, width: width)
+            row.frame = NSRect(x: 0, y: CGFloat(index) * rowHeight,
+                               width: width, height: rowHeight - DS.Space.sm)
+            container.addSubview(row)
+        }
+        page.attach(container, height: CGFloat(ordered.count) * rowHeight)
+    }
+
+    private func makePluginRow(_ descriptor: DurnPluginDescriptor, width: CGFloat) -> NSView {
+        let row = DurnPluginRowView(frame: NSRect(x: 0, y: 0, width: width, height: 76))
+        let enabled = pluginRegistry.isEnabled(descriptor.id, settings: settings)
+        let toggleControlled = descriptor.availability != .planned
+            && !Self.pluginsWithoutToggle.contains(descriptor.id)
+
+        let checkbox = NSButton(checkboxWithTitle: "", target: self, action: #selector(pluginToggled(_:)))
+        checkbox.frame = NSRect(x: 0, y: 2, width: 18, height: 18)
+        checkbox.state = enabled ? .on : .off
+        checkbox.isEnabled = toggleControlled
+        checkbox.identifier = NSUserInterfaceItemIdentifier(descriptor.id)
+        checkbox.setAccessibilityLabel("启用 \(descriptor.name)")
+        checkbox.setAccessibilityHelp(descriptor.summary)
+        row.addSubview(checkbox)
+        if toggleControlled { pluginCheckboxes[descriptor.id] = checkbox }
+
+        // 右侧操作列：配置入口 + 需要系统权限时的「点击激活授权」。
+        var buttons: [NSButton] = []
+        if DurnPluginAuthorizationCenter.canAuthorize(descriptor) {
+            let authorize = NSButton(title: "点击激活授权", target: self,
+                                     action: #selector(pluginAuthorizeClicked(_:)))
+            authorize.identifier = NSUserInterfaceItemIdentifier(descriptor.id)
+            buttons.append(authorize)
+        }
+        if pluginEntryAvailable(descriptor.id) {
+            let configure = NSButton(title: "配置…", target: self,
+                                     action: #selector(pluginConfigureClicked(_:)))
+            configure.identifier = NSUserInterfaceItemIdentifier(descriptor.id)
+            buttons.append(configure)
+        }
+        var right = width
+        for button in buttons.reversed() {
+            let buttonWidth: CGFloat = button.title.count > 4 ? 112 : 68
+            right -= buttonWidth
+            button.frame = NSRect(x: right, y: 0, width: buttonWidth, height: 24)
+            button.bezelStyle = .rounded
+            button.font = DS.Font.scaled(11)
+            button.setAccessibilityLabel(button.title)
+            row.addSubview(button)
+            right -= DS.Space.sm
+        }
+        let textWidth = max(260, right - 26)
+
+        let title = NSTextField(labelWithString: descriptor.name)
+        title.font = DS.Font.scaled(13, weight: .semibold)
+        title.tag = 2
+        title.lineBreakMode = .byTruncatingTail
+        title.frame = NSRect(x: 26, y: 0, width: textWidth, height: 19)
+        row.addSubview(title)
+
+        var badges = [descriptor.availability.displayName]
+        if descriptor.permission != .none { badges.append(descriptor.permission.displayName) }
+        if let label = DurnPluginAuthorizationCenter.state(for: descriptor.permission)?.displayName {
+            badges.append(label)
+        }
+        let badge = NSTextField(labelWithString: badges.joined(separator: " · "))
+        badge.font = DS.Font.scaled(11)
+        badge.tag = 3
+        badge.lineBreakMode = .byTruncatingTail
+        badge.frame = NSRect(x: 26, y: 21, width: textWidth, height: 15)
+        row.addSubview(badge)
+
+        let summary = NSTextField(labelWithString: descriptor.summary)
+        summary.font = DS.Font.scaled(11)
+        summary.tag = 4
+        summary.lineBreakMode = .byTruncatingTail
+        summary.frame = NSRect(x: 26, y: 40, width: width - 26, height: 15)
+        row.addSubview(summary)
+
+        let entry = NSTextField(labelWithString: "入口：\(descriptor.entryHint)")
+        entry.font = DS.Font.scaled(11)
+        entry.tag = 3
+        entry.lineBreakMode = .byTruncatingTail
+        entry.frame = NSRect(x: 26, y: 55, width: width - 26, height: 15)
+        row.addSubview(entry)
+        return row
+    }
+
+    private func pluginEntryAvailable(_ id: String) -> Bool {
+        switch id {
+        case "phraseLibrary", "promptLibrary", "vocabularyLearning", "programmingAssist",
+             "dataImport", "sync", "clipboard", "airTransfer", "aiRecorder",
+             "screenshot", "screenRecording":
+            return true
+        default:
+            return false
         }
     }
 
@@ -777,6 +975,91 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         pluginRegistry.setEnabled(id, sender.state == .on)
         settings = store.load()
         statusLabel.stringValue = "插件开关已保存 · 立即生效"
+    }
+
+    /// 每个插件的「配置…」都指向它自己的真实窗口或真实设置页，不做空动作。
+    @objc private func pluginConfigureClicked(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        switch id {
+        case "phraseLibrary", "promptLibrary":
+            DurnSnippetLibraryWindowController.shared.show()
+        case "vocabularyLearning":
+            selectSettingsTab(.candidates)
+        case "programmingAssist":
+            DurnTextAssistWindowController.shared.show()
+        case "dataImport":
+            selectSettingsTab(.data)
+        case "sync":
+            selectSettingsTab(.sync)
+        case "clipboard":
+            DurnClipboardHistoryWindowController.shared.show()
+        case "airTransfer":
+            DurnAirTransferWindowController.shared.show()
+        case "aiRecorder":
+            DurnRecorderWindowController.shared.show()
+        case "screenshot", "screenRecording":
+            DurnCaptureWindowController.shared.show()
+        default:
+            return
+        }
+        statusLabel.stringValue = "已打开插件的真实配置入口"
+    }
+
+    private func selectSettingsTab(_ tab: DurnSettingsTab) {
+        tabView.selectTabViewItem(at: tab.rawValue)
+        if tab == .sync {
+            syncCoordinator().start()
+            refreshSyncViews()
+        }
+    }
+
+    /// 「点击激活授权」：麦克风 / 屏幕录制走真实系统授权；本地网络 / 剪贴板 /
+    /// 远程模型走各自的真实通道（启动 Bonjour、打开剪贴板窗口、打开密钥配置）。
+    @objc private func pluginAuthorizeClicked(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue,
+              let descriptor = DurnBuiltInPlugins.descriptor(id: id) else { return }
+        switch descriptor.permission {
+        case .microphone, .screenCapture:
+            sender.isEnabled = false
+            DurnPluginAuthorizationCenter.request(descriptor.permission) { [weak self] state, message in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    sender.isEnabled = true
+                    // 语音 / 录音 / 截图 / 录屏由各自窗口直接驱动，不往插件清单写一个假开关。
+                    if state == .authorized || state == .managed,
+                       !Self.pluginsWithoutToggle.contains(id) {
+                        self.pluginRegistry.setEnabled(id, true)
+                        self.settings = self.store.load()
+                        self.pluginCheckboxes[id]?.state = .on
+                    }
+                    self.statusLabel.stringValue = "\(descriptor.name)：\(message)"
+                }
+            }
+        case .localNetwork, .bluetooth:
+            syncCoordinator().updateState { state in
+                state.enabled = true
+                state.lanEnabled = true
+                state.bluetoothEnabled = true
+            }
+            syncCoordinator().start()
+            pluginRegistry.setEnabled(id, true)
+            settings = store.load()
+            pluginCheckboxes[id]?.state = .on
+            refreshSyncViews()
+            let status = syncCoordinator().status()
+            statusLabel.stringValue = "\(descriptor.name)：本地网络通道已启动 · 发现 \(status.discoveredCount) 台设备"
+        case .clipboardRead:
+            pluginRegistry.setEnabled(id, true)
+            settings = store.load()
+            pluginCheckboxes[id]?.state = .on
+            DurnClipboardHistoryWindowController.shared.show()
+            statusLabel.stringValue = "\(descriptor.name)：已开启剪贴板读取，只采集文本"
+        case .remoteModel:
+            DurnAIConfigWindowController.shared.show()
+            statusLabel.stringValue = "\(descriptor.name)：请在 AI API 配置里保存服务地址与 API Key"
+        case .none, .agentExecution:
+            statusLabel.stringValue = "\(descriptor.name)：当前版本无需额外授权"
+        }
     }
 
     // MARK: - 设备与同步（Localbase：局域网 + 蓝牙，串码识别）
@@ -1148,15 +1431,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         updateButtons.orientation = .horizontal
         updateButtons.spacing = DS.Space.sm
         page.row("", updateButtons)
-        let initial: String
-        if DurnFeishuConfig.current.isConfigured {
-            initial = "更新源：飞书多维表格版本表"
-        } else if info.updateFeedURL.isEmpty {
-            initial = "更新源未配置：在 scripts/release/.feishu.env 配置版本表，或填 DURN_UPDATE_FEED_URL 后重新打包。"
-        } else {
-            initial = "更新源：\(info.updateFeedURL)"
-        }
-        let status = NSTextField(labelWithString: initial)
+        // 更新源与构建路径属于发布配置，不在关于页展示；这里只显示检查更新后的结果。
+        let status = NSTextField(labelWithString: "")
         status.font = DS.Font.scaled(11)
         status.tag = 3
         status.lineBreakMode = .byTruncatingTail
@@ -1166,16 +1442,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
         page.section("社区与支持")
         let community = NSButton(title: "访问社区", target: self, action: #selector(openCommunity(_:)))
-        let support = NSButton(title: "帮助与支持", target: self, action: #selector(openSupport(_:)))
-        let feedback = NSButton(title: "提交反馈", target: self, action: #selector(openFeedback(_:)))
-        for button in [community, support, feedback] { button.bezelStyle = .rounded }
+        community.bezelStyle = .rounded
         community.setAccessibilityHelp("打开 Durn 社区页面")
-        support.setAccessibilityHelp("打开帮助与支持页面")
-        feedback.setAccessibilityHelp("打开反馈入口；附上诊断信息可加快定位")
-        let links = NSStackView(views: [community, support, feedback])
-        links.orientation = .horizontal
-        links.spacing = DS.Space.sm
-        page.row("", links)
+        page.row("", community)
         let copy = NSButton(title: "复制诊断信息", target: self, action: #selector(copyDiagnostics(_:)))
         copy.bezelStyle = .rounded
         copy.setAccessibilityHelp("复制版本、系统、架构与引擎状态，不包含输入内容或个人词库")
@@ -1188,7 +1457,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.section("数据与偏好")
         page.paragraph("偏好：\(DurnSettingsStore.settingsFileDisplayPath)\n数据库：~/Library/Application Support/Durn/database/durn.sqlite\n自定义中英词表：~/Library/Application Support/Durn/glossary.json", height: 56)
         page.section("快捷键")
-        page.paragraph("Option+Space 中英切换 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消", height: 34)
+        page.paragraph("Caps Lock 中英切换 · 单击 Shift 全/半角 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消", height: 34)
         let open = NSButton(title: "打开数据目录…", target: DurnMenuActions.shared, action: #selector(DurnMenuActions.openDataFolder))
         open.bezelStyle = .rounded
         page.row("", open)
@@ -1209,8 +1478,6 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     }
 
     @objc private func openCommunity(_ sender: Any?) { openConfiguredURL(DurnBuildInfo.current.communityURL) }
-    @objc private func openSupport(_ sender: Any?) { openConfiguredURL(DurnBuildInfo.current.supportURL) }
-    @objc private func openFeedback(_ sender: Any?) { openConfiguredURL(DurnBuildInfo.current.feedbackURL) }
 
     @objc private func copyDiagnostics(_ sender: Any?) {
         var text = DurnBuildInfo.current.diagnosticsText
@@ -1280,6 +1547,39 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     }
 
     // MARK: - 保存与确认
+
+    // MARK: - 应用设置 / AI 配置入口
+
+    /// 底部「应用设置」：先结束正在编辑的文本框，让 action 把最新值写盘，
+    /// 再把磁盘真源重新广播一次，正在运行的 IMK 会话当场按新配置重建。
+    @objc private func applyClicked() {
+        window?.makeFirstResponder(nil)
+        settings = store.load()
+        let saved = store.save(settings)
+        let readBack = store.load()
+        let path = DurnSettingsStore.settingsFileDisplayPath
+        guard saved, readBack == settings else {
+            statusLabel.stringValue = "应用失败：回读值与当前配置不一致，请检查 \(path) 的写入权限"
+            return
+        }
+        statusLabel.stringValue = "已应用并立即生效 · 每页 \(readBack.pageSize) 条 · \(readBack.outputScript.displayName) · \(path)"
+    }
+
+    /// AI API Key 配置与推理服务联通的唯一窗口入口，与输入法菜单指向同一个窗口。
+    @objc private func openAIConfigClicked() {
+        DurnAIConfigWindowController.shared.show()
+        statusLabel.stringValue = "已打开 AI API 配置，保存后立即用于本机推理"
+    }
+
+    @objc private func openAIConfigFileClicked() {
+        let path = DurnAIConfigStore.path()
+        guard FileManager.default.fileExists(atPath: path) else {
+            statusLabel.stringValue = "AI 配置文件尚不存在，请先在 AI API 配置里保存"
+            return
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        statusLabel.stringValue = "已用系统默认应用打开本机 AI 配置文件"
+    }
 
     /// 偏好合并真源：从磁盘读最新值，只应用「本次真正被改动的控件」的写入器。
     /// 抽成静态纯函数是为了能在单测里直接证明「菜单改成 7 后，动别的开关不会写回 5」。

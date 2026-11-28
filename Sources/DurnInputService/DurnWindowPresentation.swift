@@ -25,6 +25,26 @@ public enum DurnWindowPresentation {
         window.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
     }
 
+    public static func centeredOrigin(for size: NSSize, in visibleFrame: NSRect) -> NSPoint {
+        NSPoint(x: visibleFrame.midX - size.width / 2,
+                y: visibleFrame.midY - size.height / 2)
+    }
+
+    /// 相对主屏可视区域居中，避开菜单栏与 Dock；供设置 / AI 配置与状态提示共用。
+    public static func centerOnMainScreen(_ window: NSWindow) {
+        if let visibleFrame = NSScreen.main?.visibleFrame {
+            window.setFrameOrigin(centeredOrigin(for: window.frame.size, in: visibleFrame))
+        } else {
+            window.center()
+        }
+    }
+
+    /// 偏好设置与 AI 配置的生产入口：每次打开都回到屏幕中央，而不是沿用上次的左下角。
+    public static func presentCentered(_ window: NSWindow) {
+        centerOnMainScreen(window)
+        present(window)
+    }
+
     /// 生产 show() 的唯一入口：显示并置前。
     /// prepare 已把 hidesOnDeactivate 关掉，此时再 activate 不会被 deactivate 反向隐藏；
     /// 显式激活让窗口成为 key window，否则 accessory 进程的窗口虽然可见，
@@ -44,5 +64,66 @@ public enum DurnWindowPresentation {
     public static func isPresentable(_ window: NSWindow?) -> Bool {
         guard let window else { return false }
         return window.windowNumber > 0 && window.isVisible && !window.hidesOnDeactivate
+    }
+}
+
+/// 屏幕中央的非激活状态提示：复用 composer 的浮窗层级，但不抢宿主输入焦点。
+public final class DurnInputHintPanel: NSPanel {
+    public static let visibleDuration: TimeInterval = 3
+    private let label = NSTextField(labelWithString: "")
+    private var hideWorkItem: DispatchWorkItem?
+    private var showGeneration = 0
+
+    public init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 240, height: 64),
+                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isFloatingPanel = true
+        level = .popUpMenu
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        collectionBehavior = [.canJoinAllSpaces, .transient, .fullScreenAuxiliary]
+        animationBehavior = .none
+
+        let effect = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 240, height: 64))
+        effect.material = .popover
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = 12
+        effect.layer?.masksToBounds = true
+        label.font = .systemFont(ofSize: 17, weight: .medium)
+        label.alignment = .center
+        label.textColor = .labelColor
+        label.frame = NSRect(x: 12, y: 0, width: 216, height: 64)
+        effect.addSubview(label)
+        contentView = effect
+    }
+
+    public override var canBecomeKey: Bool { false }
+    public override var canBecomeMain: Bool { false }
+
+    public func show(_ text: String) {
+        hideWorkItem?.cancel()
+        showGeneration += 1
+        let generation = showGeneration
+        label.stringValue = text
+        setAccessibilityLabel(text)
+        DurnWindowPresentation.centerOnMainScreen(self)
+        orderFrontRegardless()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.showGeneration == generation else { return }
+            self.hide()
+        }
+        hideWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.visibleDuration, execute: work)
+    }
+
+    public func hide() {
+        showGeneration += 1
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
+        orderOut(nil)
     }
 }

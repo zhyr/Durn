@@ -96,6 +96,26 @@ let k041Suite = TestSuite(name: "K041", cases: [
                    "功能快捷键不该命中 K-039 四个动作热键")
     },
 
+    TestCase(name: "settings_windows_and_shift_hint_use_screen_center") {
+        let visible = NSRect(x: 0, y: 25, width: 1440, height: 855)
+        let origin = DurnWindowPresentation.centeredOrigin(
+            for: NSSize(width: 720, height: 560), in: visible)
+        try expectEqual(origin.x, 360)
+        try expectEqual(origin.y, 172.5)
+        try expectEqual(DurnInputHintPanel.visibleDuration, 3,
+                        "Shift 全/半角提示必须 3 秒后自动消失")
+        let hint = DurnInputHintPanel()
+        hint.show("全角符号")
+        try expect(hint.isVisible, "提示面板必须真实显示")
+        if let screen = NSScreen.main?.visibleFrame {
+            let expected = DurnWindowPresentation.centeredOrigin(for: hint.frame.size, in: screen)
+            try expectEqual(hint.frame.origin.x, expected.x)
+            try expectEqual(hint.frame.origin.y, expected.y)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(DurnInputHintPanel.visibleDuration + 0.15))
+        try expect(!hint.isVisible, "提示必须在 3 秒后自动隐藏，而不是常驻")
+    },
+
     TestCase(name: "window_presentation_really_disables_hides_on_deactivate") {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
                               styleMask: [.titled, .closable],

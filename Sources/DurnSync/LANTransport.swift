@@ -8,10 +8,22 @@ public struct SyncPeer: Equatable {
     public var channel: SyncChannel
     /// 局域网：host:port；蓝牙：MCPeerID.displayName
     public var endpoint: String
+
+    public init(key: String, deviceID: String, name: String,
+                channel: SyncChannel, endpoint: String) {
+        self.key = key
+        self.deviceID = deviceID
+        self.name = name
+        self.channel = channel
+        self.endpoint = endpoint
+    }
 }
 
 public protocol LANTransportDelegate: AnyObject {
-    func lanTransport(_ transport: LANTransport, didReceive envelope: SyncEnvelope, fromDeviceID deviceID: String)
+    /// endpoint 是本次连接的真实来源地址；接收端回包时必须用它，
+    /// 不能依赖 Bonjour 是否已经发现对方，否则配对确认会单向丢失。
+    func lanTransport(_ transport: LANTransport, didReceive envelope: SyncEnvelope,
+                      fromDeviceID deviceID: String, endpoint: String?)
     func lanTransport(_ transport: LANTransport, didUpdatePeers peers: [SyncPeer])
 }
 
@@ -26,6 +38,9 @@ public final class LANTransport: NSObject, NetServiceDelegate, NetServiceBrowser
     private let lock = NSLock()
     private var running = false
     private var listenFD: Int32 = -1
+    /// 真实监听端口：Bonjour 无法解析时，诊断可直连同一个 socket，
+    /// 走的仍是生产 send / accept 路径，不伪造任何传输结果。
+    public private(set) var boundPort: Int = 0
     private var published: NetService?
     private let browser = NetServiceBrowser()
     private var resolving: [String: NetService] = [:]
@@ -79,11 +94,12 @@ public final class LANTransport: NSObject, NetServiceDelegate, NetServiceBrowser
         }
         guard nameResult == 0 else { close(fd); stop(); return }
 
+        let port = Int(UInt16(bigEndian: bound.sin_port))
         lock.lock()
         listenFD = fd
+        boundPort = port
         lock.unlock()
 
-        let port = Int(UInt16(bigEndian: bound.sin_port))
         let service = NetService(domain: "local.", type: "_durn-sync._tcp.",
                                  name: "Durn-\(identity.deviceID.prefix(8))", port: Int32(port))
         service.delegate = self
@@ -106,6 +122,7 @@ public final class LANTransport: NSObject, NetServiceDelegate, NetServiceBrowser
         lock.lock()
         let fd = listenFD
         listenFD = -1
+        boundPort = 0
         running = false
         let service = published
         published = nil
@@ -159,6 +176,7 @@ public final class LANTransport: NSObject, NetServiceDelegate, NetServiceBrowser
     }
 
     private func readFrame(from fd: Int32) {
+        let replyEndpoint = peerEndpoint(fd)
         guard let header = readExact(fd, 4) else { return }
         let length = header.withUnsafeBytes { raw -> UInt32 in
             let bytes = raw.bindMemory(to: UInt8.self)
@@ -169,8 +187,26 @@ public final class LANTransport: NSObject, NetServiceDelegate, NetServiceBrowser
               let envelope = try? JSONDecoder().decode(SyncEnvelope.self, from: body) else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            self.delegate?.lanTransport(self, didReceive: envelope, fromDeviceID: envelope.deviceID)
+            self.delegate?.lanTransport(self, didReceive: envelope,
+                                        fromDeviceID: envelope.deviceID,
+                                        endpoint: replyEndpoint)
         }
+    }
+
+    /// 本次连接的真实来源 host:port，用于不依赖 Bonjour 的回包。
+    private func peerEndpoint(_ fd: Int32) -> String? {
+        var address = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let result = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getpeername(fd, $0, &length)
+            }
+        }
+        guard result == 0 else { return nil }
+        var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        var raw = address.sin_addr
+        guard inet_ntop(AF_INET, &raw, &host, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+        return "\(String(cString: host)):\(UInt16(bigEndian: address.sin_port))"
     }
 
     private func readExact(_ fd: Int32, _ count: Int) -> Data? {

@@ -34,6 +34,7 @@ enum Format {
     Rime,
     RimeFreq,
     RimeAuto,
+    RimeAutoLiterary,
     RimeEn,
     RimePhrase,
     RimeCnEn,
@@ -46,10 +47,11 @@ impl Format {
             "rime" => Ok(Format::Rime),
             "rime-freq" => Ok(Format::RimeFreq),
             "rime-auto" => Ok(Format::RimeAuto),
+            "rime-auto-literary" => Ok(Format::RimeAutoLiterary),
             "rime-en" => Ok(Format::RimeEn),
             "rime-phrase" => Ok(Format::RimePhrase),
             "rime-cnen" => Ok(Format::RimeCnEn),
-            other => Err(format!("未知格式: {} (tsv/rime/rime-freq/rime-auto/rime-en/rime-phrase/rime-cnen)", other)),
+            other => Err(format!("未知格式: {} (tsv/rime/rime-freq/rime-auto/rime-auto-literary/rime-en/rime-phrase/rime-cnen)", other)),
         }
     }
     fn name(self) -> &'static str {
@@ -58,6 +60,7 @@ impl Format {
             Format::Rime => "rime",
             Format::RimeFreq => "rime-freq",
             Format::RimeAuto => "rime-auto",
+            Format::RimeAutoLiterary => "rime-auto-literary",
             Format::RimeEn => "rime-en",
             Format::RimePhrase => "rime-phrase",
             Format::RimeCnEn => "rime-cnen",
@@ -84,6 +87,7 @@ struct Entry {
     freq: u32,
     kind: u8,
     tier: u8,
+    exact_only: bool,
     source: String,
 }
 
@@ -113,7 +117,7 @@ fn usage() -> &'static str {
      durn-dictc --input <file> --format <tsv|rime> --output <file.ddb> [--extra <file> --extra-format <fmt>]\n\
      manifest 列: id / project / license / format / tier / path / note（Tab 分隔，# 注释）\n\
      格式: tsv | rime(词+拼音+权重) | rime-freq(词+权重，仅加权) | rime-auto(无注音，按字表注音)\n\
-           | rime-en(英文) | rime-phrase(自定义编码) | rime-cnen(中英混输)"
+           | rime-auto-literary(整句精确召回) | rime-en(英文) | rime-phrase(自定义编码) | rime-cnen(中英混输)"
 }
 
 fn parse_args() -> Result<Options, String> {
@@ -426,6 +430,7 @@ fn make_entry(
         freq: 0,
         kind,
         tier: source.tier,
+        exact_only: source.format == Format::RimeAutoLiterary,
         source: source.id.clone(),
     })
 }
@@ -540,8 +545,8 @@ fn parse_source(
                     boosts.push((word, weight));
                 }
             }
-            Format::RimeAuto => {
-                // tencent.dict.yaml: 词\t权重，无注音。靠单字表逐字自动注音。
+            Format::RimeAuto | Format::RimeAutoLiterary => {
+                // 无注音词表靠单字表逐字自动注音；文学句允许标点但不给标点注音。
                 let table = match auto_table {
                     Some(value) => value,
                     None => continue,
@@ -557,6 +562,9 @@ fn parse_source(
                         reading.push_str(syllable);
                     } else if ch.is_ascii_alphanumeric() {
                         reading.push(ch.to_ascii_lowercase());
+                    } else if source.format == Format::RimeAutoLiterary
+                        && "、，。！？；：、“”‘’—…·（）《》〈〉".contains(ch) {
+                        continue;
                     } else {
                         complete = false;
                         break;
@@ -588,6 +596,11 @@ fn normalize_source(entries: &mut [Entry]) -> u64 {
     let max = entries.iter().map(|entry| entry.raw_freq).max().unwrap_or(1);
     let denominator = ((max.max(1) as f64) + 1.0).ln();
     for entry in entries {
+        // 文学源内所有原始权重相同，不能让 ln 归一化把它们统一抬到 tier2 顶格。
+        if entry.exact_only {
+            entry.freq = 10_000;
+            continue;
+        }
         let ratio = if denominator > 0.0 {
             (((entry.raw_freq as f64) + 1.0).ln() / denominator)
                 .min(1.0)
@@ -659,7 +672,7 @@ fn write_stats(path: &str, stats: &[SourceStat], total: usize, tier_counts: &[us
         ));
     }
     json.push_str(&format!(
-        "  ],\n  \"totalEntries\": {},\n  \"tierEntries\": [{}, {}, {}, {}],\n  \"licenseNotice\": \"GPL-3.0 / CC-BY-SA-4.0 义务见 reports/LEXICON_SOURCES.md\"\n}}\n",
+        "  ],\n  \"totalEntries\": {},\n  \"tierEntries\": [{}, {}, {}, {}],\n  \"licenseNotice\": \"GPL-3.0 / CC-BY-SA-4.0 / MIT 义务见 reports/LEXICON_SOURCES.md\"\n}}\n",
         total, tier_counts[0], tier_counts[1], tier_counts[2], tier_counts[3]
     ));
     if let Some(parent) = Path::new(path).parent() {
@@ -676,7 +689,7 @@ fn compile(options: &Options) -> Result<(Vec<Entry>, Vec<SourceStat>), String> {
     // 阶段 1：解析所有「自带注音」的源，同时收集词频加权项。
     let mut deferred: Vec<Source> = Vec::new();
     for source in &options.sources {
-        if source.format == Format::RimeAuto {
+        if matches!(source.format, Format::RimeAuto | Format::RimeAutoLiterary) {
             deferred.push(source.clone());
             stats.push(SourceStat {
                 source: source.clone(),
@@ -814,7 +827,7 @@ fn compile(options: &Options) -> Result<(Vec<Entry>, Vec<SourceStat>), String> {
         record[20..22].copy_from_slice(&abbrev_len.to_le_bytes());
         record[24..28].copy_from_slice(&entry.freq.to_le_bytes());
         record[28] = entry.kind;
-        record[29] = entry.tier;
+        record[29] = entry.tier | if entry.exact_only { 0x80 } else { 0 };
         records.push(record);
     }
 

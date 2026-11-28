@@ -89,6 +89,26 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         DurnSettingsWindowController.shared.show(tab: .general)
         application.run()
         exit(0)
+    case "--diagnose-sync":
+        // 同步类功能端到端自检：两个真实设备身份 + 真实 Bonjour / TCP 通道，
+        // 覆盖配对、快照同步、剪贴板传送、文件字节传输、AI 0600 配置与本机 Ollama、
+        // 个性化真实文件读取。全部走生产接口，不做 mock 或算法仿真。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = await DurnSyncDiagnostics.probe()
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
     case "--print-menu":
         // 菜单结构自检：不弹窗即可打印当前偏好下完整的菜单树（含子菜单、勾选与禁用态）。
         let settings = DurnSettingsStore().load()
@@ -485,7 +505,7 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         application.run()
         exit(1)
     default:
-        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--diagnose-recorder|--diagnose-voice|--diagnose-air-transfer|--diagnose-clipboard-history|--diagnose-snippets|--diagnose-capture|--diagnose-quick-translate|--diagnose-ai|--diagnose-caps-lock|--diagnose-hotkeys|--diagnose-icons|--diagnose-settings|--diagnose-menu-actions|--diagnose-text-assist|--print-menu|--print-version|--print-behavior-config|--check-update]")
+        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--diagnose-recorder|--diagnose-voice|--diagnose-air-transfer|--diagnose-clipboard-history|--diagnose-snippets|--diagnose-capture|--diagnose-quick-translate|--diagnose-ai|--diagnose-sync|--diagnose-caps-lock|--diagnose-hotkeys|--diagnose-icons|--diagnose-settings|--diagnose-menu-actions|--diagnose-text-assist|--print-menu|--print-version|--print-behavior-config|--check-update]")
         exit(2)
     }
 }

@@ -43,6 +43,60 @@ let engineSuite = TestSuite(name: "Engines", cases: [
         try expectEqual(candidates.first?.type, .word)
     },
 
+    TestCase(name: "english_lexicon_prefix_correction_and_gloss") {
+        // 随包词表（word → 中文释义）驱动：前缀补全 + 中文释义 + 拼写纠错。
+        let engine = EnglishEngine(lexicon: [
+            "courage": "勇气；胆量",
+            "courageous": "勇敢的",
+            "connectivity": "连接；连通性",
+            "moon": "月亮"
+        ])
+        // 前缀补全：短词在前，且带中文释义（英文学习）。
+        let prefix = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "cour", mode: .english), limit: 5)
+        try expectEqual(prefix.map { $0.content.primary }, ["courage", "courageous"])
+        try expectEqual(prefix.first?.metadata.description, "勇气；胆量")
+
+        // 拼写纠错：courge（漏了 a）→ courage，标记为 fuzzy。
+        let corrected = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "courge", mode: .english), limit: 5)
+        try expect(corrected.contains { $0.content.primary == "courage" },
+                   "拼写纠错必须给出 courage，实际 \(corrected.map { $0.content.primary })")
+        try expectEqual(corrected.first { $0.content.primary == "courage" }?.match.strategy, .fuzzy)
+
+        // conectivity（漏了 n）→ connectivity。
+        let missing = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "conectivity", mode: .english), limit: 5)
+        try expect(missing.contains { $0.content.primary == "connectivity" },
+                   "拼写纠错必须给出 connectivity，实际 \(missing.map { $0.content.primary })")
+
+        // 前缀已经够多时不跑纠错，避免每键全词表 DP。
+        let exact = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "moon", mode: .english), limit: 5)
+        try expectEqual(exact.first?.content.primary, "moon")
+        try expectEqual(exact.first?.match.strategy, .exact)
+    },
+
+    TestCase(name: "english_frequency_ranking_and_phonetic_fuzzy") {
+        // Google 词频排序：help（6.1 亿）> held（0.76 亿）> hello（0.33 亿）。
+        let ranked = EnglishEngine(frequency: [
+            "help": 611_054_034, "hello": 32_960_381, "held": 76_100_888
+        ]).candidates(for: MatchRequest(sessionID: "s", input: "hel", mode: .english), limit: 5)
+        try expectEqual(ranked.map { $0.content.primary }, ["help", "held", "hello"])
+
+        // 精确匹配永远第一，不受词频影响。
+        let exact = EnglishEngine(frequency: ["help": 611_054_034, "hello": 32_960_381])
+            .candidates(for: MatchRequest(sessionID: "s", input: "hello", mode: .english), limit: 5)
+        try expectEqual(exact.first?.content.primary, "hello")
+
+        // 模糊音：kerrage 与 courage 编辑距离为 3，靠发音骨架命中。
+        let fuzzy = EnglishEngine(lexicon: ["courage": "勇气；胆量"])
+            .candidates(for: MatchRequest(sessionID: "s", input: "kerrage", mode: .english), limit: 5)
+        try expect(fuzzy.contains { $0.content.primary == "courage" },
+                   "模糊音必须给出 courage，实际 \(fuzzy.map { $0.content.primary })")
+        try expectEqual(fuzzy.first { $0.content.primary == "courage" }?.match.strategy, .fuzzy)
+    },
+
     TestCase(name: "rime_translator_maps_records_and_clamps_score") {
         let records = [
             RimeCandidateRecord(text: "你", score: 1.5),

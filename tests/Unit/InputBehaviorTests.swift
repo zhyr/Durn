@@ -130,6 +130,47 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(url.handle(KeyInput(key: ".")).committedText, "www.")
     },
 
+    TestCase(name: "shift_punctuation_override_covers_chinese_english_and_traditional") {
+        let chinese = InputSession()
+        try expectEqual(chinese.togglePunctuationWidth(), false, "中文默认全角，第一次 Shift 切半角")
+        _ = type(chinese, "nihao")
+        try expectEqual(chinese.handle(KeyInput(key: ",")).committedText, "你好,",
+                        "中文半角仍上屏候选，不退回拼音")
+        try expectEqual(chinese.togglePunctuationWidth(), true)
+        try expectEqual(chinese.handle(KeyInput(key: ",")).committedText, "，")
+
+        let english = InputSession(configuration: SessionConfiguration(mode: .english))
+        try expectEqual(english.togglePunctuationWidth(), true, "英文默认半角，第一次 Shift 切全角")
+        try expectEqual(english.handle(KeyInput(key: ".")).committedText, "。")
+        try expectEqual(english.handle(KeyInput(key: "@")).committedText, "＠")
+        try expectEqual(english.handle(KeyInput(key: "/")).committedText, "／")
+        _ = type(english, "hello")
+        try expectEqual(english.handle(KeyInput(key: ",")).committedText, "hello，")
+
+        let traditional = InputSession(
+            configuration: SessionConfiguration(outputScript: .traditional),
+            chineseEngine: FixedEngine(["简体中文"]))
+        try expectEqual(traditional.togglePunctuationWidth(), false)
+        _ = type(traditional, "ceshi")
+        try expectEqual(traditional.handle(KeyInput(key: ",")).committedText, "簡體中文,",
+                        "繁体模式同样支持半角")
+        try expectEqual(traditional.togglePunctuationWidth(), true)
+        try expectEqual(traditional.handle(KeyInput(key: ",")).committedText, "，")
+    },
+
+    TestCase(name: "punctuation_width_survives_mode_switch_and_settings_apply") {
+        let session = InputSession()
+        _ = session.togglePunctuationWidth()
+        _ = session.switchToFreshMode(.english, chineseOutputScript: .simplified)
+        try expectEqual(session.punctuationWidthOverride, false)
+        try expectEqual(session.handle(KeyInput(key: ",")).handled, false)
+        _ = session.togglePunctuationWidth()
+        _ = session.switchToFreshMode(.chinese, chineseOutputScript: .traditional)
+        session.apply(SessionConfiguration.applying(DurnSettings.default))
+        try expectEqual(session.punctuationWidthOverride, true)
+        try expectEqual(session.handle(KeyInput(key: ",")).committedText, "，")
+    },
+
     TestCase(name: "punctuation_maps_symbols_and_hyphen_in_url") {
         try expect(KeyInput(key: "-").isPunctuation, "hyphen must be punctuation")
         try expect(KeyInput(key: "/").isPunctuation, "slash must be punctuation")
@@ -165,6 +206,28 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         }
         let committed = session.handle(KeyInput(key: "space")).committedText ?? ""
         try expect(!committed.contains("无") && !committed.contains("简"), "simplified char leaked: \(committed)")
+    },
+
+    TestCase(name: "english_space_appends_space_and_return_does_not") {
+        // 英文模式空格选词自动补一个空格（默认开启）。
+        let session = InputSession(
+            configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
+        _ = type(session, "hel")
+        try expectEqual(session.handle(KeyInput(key: "space")).committedText, "hello ")
+
+        // 偏好设置关闭后保持原样。
+        let plain = InputSession(
+            configuration: SessionConfiguration(mode: .english, englishAutoSpace: false),
+            englishEngine: EnglishEngine())
+        _ = type(plain, "hel")
+        try expectEqual(plain.handle(KeyInput(key: "space")).committedText, "hello")
+
+        // 回车选词不补空格。
+        let enter = InputSession(
+            configuration: SessionConfiguration(mode: .english, returnPolicy: .firstCandidate),
+            englishEngine: EnglishEngine())
+        _ = type(enter, "hel")
+        try expectEqual(enter.handle(KeyInput(key: "return")).committedText, "hello")
     },
 
     TestCase(name: "english_mode_filters_cjk_and_commits_ascii") {

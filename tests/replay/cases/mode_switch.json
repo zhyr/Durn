@@ -64,7 +64,7 @@
       "modifiers": [],
       "input_mode": "english",
       "composition_after": "",
-      "expected_commit": "hello"
+      "expected_commit": "hello "
     }
   ]
 }

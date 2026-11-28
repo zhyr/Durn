@@ -345,8 +345,11 @@ public struct ContinuousInputModel: Codable, Equatable {
         return propose(edited: editedBeforeCommit, now: now)
     }
 
-    /// 取尾部连续单字片段，生成「尾段新词」与「带前文短语的长词」两种提案。
+    /// 取尾部连续片段生成新词提案：① 连续单字窗口；② 含多字词的词级窗口。
     private mutating func propose(edited: Bool, now: Date) -> [BondProposal] {
+        var groups: [[CommittedSegment]] = []
+
+        // ① 连续单字尾窗：点 / 击 / 调 / 权 → 点击调权。
         var singles: [CommittedSegment] = []
         for segment in segments.reversed() {
             guard segment.characterCount == 1,
@@ -355,30 +358,44 @@ public struct ContinuousInputModel: Codable, Equatable {
             singles.append(segment)
         }
         singles.reverse()
-        guard singles.count >= max(2, parameters.minSingleCharacterSegments) else { return [] }
-
-        // 遍历所有长度 2…maxBondSegments 的尾部窗口：用户重复输入同一组单字时
-        // （调/权 → 调/权）必须能对同一个新词做第二次确认，而不是把
-        // 四个单字拼成「调权调权」这种无意义的重复词。
-        // 长度上限随参数扩大，与 maxBondCharacters / maxCompositionLength 同步。
-        let maxWindow = min(max(2, parameters.maxBondSegments), singles.count)
-        guard maxWindow >= 2 else { return [] }
-        var groups: [[CommittedSegment]] = []
-        for length in 2...maxWindow {
-            let window = Array(singles.suffix(length))
-            groups.append(window)
-            let start = segments.count - singles.count + (singles.count - length)
-            let beforeStart = start - 1
-            if beforeStart >= 0 {
-                let previous = segments[beforeStart]
-                let gap = window.first?.gapMs ?? 0
-                if previous.characterCount > 1, gap <= boundaryThresholdMs {
-                    groups.append([previous] + window)
+        if singles.count >= max(2, parameters.minSingleCharacterSegments) {
+            // 遍历所有长度 2…maxBondSegments 的尾部窗口：用户重复输入同一组单字时
+            // （调/权 → 调/权）必须能对同一个新词做第二次确认，而不是把
+            // 四个单字拼成「调权调权」这种无意义的重复词。
+            // 长度上限随参数扩大，与 maxBondCharacters / maxCompositionLength 同步。
+            let maxWindow = min(max(2, parameters.maxBondSegments), singles.count)
+            if maxWindow >= 2 {
+                for length in 2...maxWindow {
+                    let window = Array(singles.suffix(length))
+                    groups.append(window)
+                    let start = segments.count - singles.count + (singles.count - length)
+                    let beforeStart = start - 1
+                    if beforeStart >= 0 {
+                        let previous = segments[beforeStart]
+                        let gap = window.first?.gapMs ?? 0
+                        if previous.characterCount > 1, gap <= boundaryThresholdMs {
+                            groups.append([previous] + window)
+                        }
+                    }
                 }
             }
         }
 
+        // ② 词级尾窗：窗口里只要有多字片段就允许组配，覆盖「词 + 词」的连续上屏。
+        //    例：阅粒(yueli) + 读伴(duban) → 阅粒读伴(yueliduban)。
+        //    纯单字窗口仍只走 ①；与 ① 重叠的窗口按 bondKey 去重，不会重复确认。
+        //    重复序列（阅粒读伴阅粒读伴）被下面的「片段不重复」规则天然排除。
+        let maxSegmentWindow = min(max(2, parameters.maxBondSegments), segments.count)
+        if maxSegmentWindow >= 2 {
+            for length in 2...maxSegmentWindow {
+                let window = Array(segments.suffix(length))
+                guard window.contains(where: { $0.characterCount > 1 }) else { continue }
+                groups.append(window)
+            }
+        }
+
         var proposals: [BondProposal] = []
+        var confirmedKeys = Set<String>()
         for parts in groups {
             let word = parts.map { $0.word }.joined()
             let reading = parts.map { $0.reading }.joined()
@@ -386,6 +403,8 @@ public struct ContinuousInputModel: Codable, Equatable {
                   reading.count >= 4, reading.count <= max(8, parameters.maxBondReadingLength),
                   Set(parts.map { $0.word }).count == parts.count else { continue }
             let key = ContinuousInputModel.bondKey(reading: reading, word: word)
+            // 同一次上屏内同一新词只确认一次（① 与 ② 可能产生同一个窗口）。
+            guard confirmedKeys.insert(key).inserted else { continue }
             var record = bonds[key] ?? BondRecord(word: word, reading: reading)
             record.confirmations += 1
             if edited { record.reinputCount += 1 }

@@ -1,6 +1,6 @@
 {
   "case_id": "english_completion",
-  "description": "英文模式前缀补全 hel → hello，空格上屏",
+  "description": "英文模式前缀补全 hel → hello，空格上屏并自动补空格",
   "mode": "english",
   "events": [
     {
@@ -43,7 +43,7 @@
       "modifiers": [],
       "input_mode": "english",
       "composition_after": "",
-      "expected_commit": "hello"
+      "expected_commit": "hello "
     }
   ]
 }

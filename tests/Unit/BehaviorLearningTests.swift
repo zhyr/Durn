@@ -303,6 +303,50 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
                    "下次输入 dianji 应按习惯优先展示已学新词")
     },
 
+    TestCase(name: "session_bonded_phrase_from_multi_char_words") {
+        // 词 + 词组配：阅粒(yueli) + 读伴(duban) 必须粘成「阅粒读伴」，
+        // 并在下次整串输入 yueliduban 时作为习惯词排到第一。
+        let engine = MappingEngine(["yueli": ["阅粒"], "duban": ["读伴"]])
+        let session = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 9),
+            chineseEngine: engine
+        )
+        _ = typeKeys(session, "yueliduban")
+        guard let first = session.allCandidates.first(where: { $0.content.primary == "阅粒" }) else {
+            try expect(false, "回退链必须给出「阅粒」")
+            return
+        }
+        let partial = session.commit(first)
+        try expectEqual(partial.committedText, "阅粒")
+        try expectEqual(partial.composition, "duban")
+        guard let second = session.candidates.first(where: { $0.content.primary == "读伴" }) else {
+            try expect(false, "残余 duban 必须出「读伴」")
+            return
+        }
+        _ = session.commit(second)
+        let record = session.continuousInput.bonds["yueliduban|阅粒读伴"]
+        try expect(record != nil, "阅粒 + 读伴 应粘成阅粒读伴")
+        try expectEqual(record?.confirmations, 1, "同一次组配不能重复确认")
+
+        // 重复一遍 → 第二次确认，不能拼出「阅粒读伴阅粒读伴」之类的重复词。
+        _ = typeKeys(session, "yueliduban")
+        if let again = session.allCandidates.first(where: { $0.content.primary == "阅粒" }) {
+            _ = session.commit(again)
+        }
+        if let again = session.candidates.first(where: { $0.content.primary == "读伴" }) {
+            _ = session.commit(again)
+        }
+        try expectEqual(session.continuousInput.bonds["yueliduban|阅粒读伴"]?.confirmations, 2,
+                        "重复组配应累计确认次数")
+        try expect(session.continuousInput.bonds.values.contains {
+            $0.word.contains("阅粒读伴阅粒读伴")
+        } == false, "不能拼出重复词")
+
+        let output = typeKeys(session, "yueliduban")
+        try expectEqual(output.candidates.first?.content.primary, "阅粒读伴",
+                        "已学新词必须排在整串输入的第一位")
+    },
+
     TestCase(name: "session_skip_records_negative_feedback") {
         let engine = MappingEngine(["abc": ["甲", "乙"]])
         let session = InputSession(chineseEngine: engine)

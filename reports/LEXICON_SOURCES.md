@@ -16,6 +16,8 @@ PRD 要求 Durn 是「Local-first、可编程、可扩展」的输入基础设�
 | `rime/squirrel`（含 rime-luna-pinyin / rime-essay / rime-prelude） | `luna_pinyin.dict.yaml`、`essay.txt`、`terra_pinyin.dict.yaml`、`custom_phrase.txt` | 中文基础词条 + 八股文词频 + 自定义编码短语 |
 | `dongyuwei/hallelujahIM` | 拼音模式的数据组成（librime + luna_pinyin + essay），以及 `dictionary/cedict.json` 中英释义 | 拼音数据同源；cedict 作为「学单词模式」横向英文扩展的可选来源 |
 | `iDvel/rime-ice` | `cn_dicts/{8105,base,ext,others,tencent,41448}.dict.yaml`、`en_dicts/{en,en_ext}.dict.yaml`、`cn_en.txt` | 字表 + 基础/扩展词库 + 英文词库 + 中英混输 |
+| `pwxcoo/chinese-xinhua` | `data/xiehouyu.json` | 歇后语完整句；自动注音，仅整串全拼精确召回 |
+| `askl2025/quote-finder` | `data/hitokoto/{d,h}.json` | 文学 / 哲理名言；自动注音，仅整串全拼精确召回 |
 
 注意 hallelujahIM 的中文候选**并不自带独立词库**：它的拼音模式直接使用 librime +
 rime-luna-pinyin + rime-essay，与 Squirrel SharedSupport 里的 `luna_pinyin.dict.yaml`
@@ -67,6 +69,10 @@ Durn 自建词库是 0~1000。直接合并会让单字权重碾压所有短语�
 `rime-freq`（essay.txt）只给**已存在的** `(word, reading)` 提升词频，不新增词条，
 因为八股文文件只有「词 + 权重」、没有注音。
 
+`rime-auto-literary` 给歇后语 / 名言自动注音，并在 DDB flags 写入 `0x80`：
+C++ 引擎只接受 `reading == input` 的整串全拼精确命中，不参与短前缀、简拼、模糊音或组词。
+生成脚本固定使用最低原始权重 1，且只保留 8～22 个汉字的完整条目。
+
 ## 4. 许可证与分发义务（重要）
 
 | 源 | 许可证 | 证据 |
@@ -75,6 +81,8 @@ Durn 自建词库是 0~1000。直接合并会让单字权重碾压所有短语�
 | rime/squirrel、rime-luna-pinyin、rime-essay、rime-prelude | **GPL-3.0** | Squirrel.app `LICENSE.txt`；Rime 项目统一授权 |
 | dongyuwei/hallelujahIM | **GPL-3.0** | README「开源协议」章节 |
 | hallelujahIM `dictionary/cedict.json` | CC-CEDICT **CC BY-SA 4.0** | upstream 声明，需署名相同方式共享 |
+| pwxcoo/chinese-xinhua | **MIT** | 上游 LICENSE；随包 `CHINESE-LITERARY-ATTRIBUTION.txt` |
+| askl2025/quote-finder | **MIT** | 上游 LICENSE；随包 `CHINESE-LITERARY-ATTRIBUTION.txt` |
 | `assets/durn-base.tsv` | Durn 自建事实数据 | 本项目 |
 
 **把 GPL-3.0 覆盖的词库数据编译进默认包并分发，会触发 GPL 的义务**，至少包括：

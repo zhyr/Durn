@@ -41,6 +41,8 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     private let lock = NSLock()
 
     private var lanPeers: [SyncPeer] = []
+    /// 最近一次真实入站连接的来源地址。Bonjour 尚未发现对方时，回包仍能送达。
+    private var lanReplyEndpoints: [String: String] = [:]
     private var bluetoothPeers: [SyncPeer] = []
     private var lastReceivedFrom: [String: SyncChannel] = [:]
 
@@ -71,6 +73,18 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     public var deviceID: String { identity.deviceID }
     public var syncStore: SyncStore { store }
     public var airTransferCodeStore: DurnAirTransferCodeStore { airTransferCodes }
+
+    /// 仅诊断使用：真实监听的 TCP 端口。Bonjour 解析失败时用直连端口建立 peer，
+    /// 报文仍走生产 send / accept 与长度前缀帧，不伪造任何传输结果。
+    public var lanListenPortForDiagnostics: Int { lan.boundPort }
+
+    /// 仅诊断使用：注入一个由真实监听端口构造的 peer。生产代码不要调用。
+    public func injectPeerForDiagnostics(_ peer: SyncPeer) {
+        lock.lock()
+        lanPeers = [peer]
+        lock.unlock()
+        onChange?()
+    }
 
     // MARK: - 生命周期
 
@@ -543,7 +557,18 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     }
 
     private func sendToDevice(_ envelope: SyncEnvelope, deviceID: String) {
-        guard let peer = discoveredPeers.first(where: { $0.deviceID == deviceID }) else { return }
+        if let peer = discoveredPeers.first(where: { $0.deviceID == deviceID }) {
+            send(envelope, to: peer)
+            return
+        }
+        // 对方刚发来请求但 Bonjour 还没发现它：用真实入站地址回包，
+        // 保证配对确认 / 同步回执不会单向丢失。
+        lock.lock()
+        let endpoint = lanReplyEndpoints[deviceID]
+        lock.unlock()
+        guard let endpoint else { return }
+        let peer = SyncPeer(key: "lan|\(deviceID)", deviceID: deviceID,
+                            name: envelope.deviceName, channel: .lan, endpoint: endpoint)
         send(envelope, to: peer)
     }
 
@@ -556,7 +581,11 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
 
     // MARK: - Delegate
 
-    public func lanTransport(_ transport: LANTransport, didReceive envelope: SyncEnvelope, fromDeviceID deviceID: String) {
+    public func lanTransport(_ transport: LANTransport, didReceive envelope: SyncEnvelope,
+                             fromDeviceID deviceID: String, endpoint: String?) {
+        if let endpoint, !endpoint.isEmpty {
+            lock.lock(); lanReplyEndpoints[deviceID] = endpoint; lock.unlock()
+        }
         receive(envelope, deviceID: deviceID, channel: .lan)
     }
 

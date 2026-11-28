@@ -1,5 +1,6 @@
 import AppKit
 import InputMethodKit
+import Carbon.HIToolbox
 import DurnCore
 import DurnEngines
 import DurnPlugins
@@ -35,6 +36,9 @@ public final class DurnInputController: IMKInputController {
     private var distributedObservers: [NSObjectProtocol] = []
     private var lastFlags: NSEvent.ModifierFlags = []
     private var lastModeSwitchAt: TimeInterval = 0
+    /// Shift+字母 / Shift+Command 等组合不算「单击 Shift」，松手时不得切标点宽度。
+    private var shiftChordUsed = false
+    private let inputHintPanel = DurnInputHintPanel()
     /// K-037：Caps Lock 是电平开关，单独记状态才能同时识别开→关与关→开两个边沿，
     /// 并避免系统重复投递同一状态的 flagsChanged 造成误切。
     private var lastCapsLockState: DurnCapsLockFlagState = .idle
@@ -114,7 +118,9 @@ public final class DurnInputController: IMKInputController {
             native = nil
             chinese = fallback
         }
-        let english: InputEngine = settings.isProviderEnabled("english.offline") ? EnglishEngine() : DisabledEngine()
+        let english: InputEngine = settings.isProviderEnabled("english.offline")
+            ? EnglishEngine(lexicon: EnglishGlossary.sharedEnglishLexicon,
+                            frequency: EnglishGlossary.sharedEnglishFrequency) : DisabledEngine()
         var configuration = SessionConfiguration.applying(settings)
         // 插件开关真正参与召回：被关闭插件负责的 Provider 不进入候选池。
         configuration.enabledProviderIDs = plugins.enabledProviderIDs(from: settings)
@@ -411,8 +417,21 @@ public final class DurnInputController: IMKInputController {
 
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event = event else { return false }
+        // 密码框 / 安全输入（系统密码、终端 sudo、1Password 等）：
+        // 一切按键原样交还系统，不弹候选、不切换模式、不学习、不记录。
+        // 这是「替换系统默认输入法」的底线行为，与 ABC 输入法一致。
+        if IsSecureEventInputEnabled() {
+            if !session.composition.isEmpty { session.reset() }
+            shiftChordUsed = false
+            panel.hidePanel()
+            inputHintPanel.hide()
+            return false
+        }
         if event.type == .flagsChanged { return handleFlagsChanged(event, client: sender) }
         guard event.type == .keyDown else { return false }
+        if event.modifierFlags.contains(.shift), lastCapsLockState.shift {
+            shiftChordUsed = true
+        }
         guard let textClient = sender as? IMKTextInput else { return false }
         // 跨进程 / 通知丢失 / 用户直接改 JSON 的兜底：每次按键一次 stat，令牌变了才读盘。
         syncSettingsIfNeeded()
@@ -459,7 +478,7 @@ public final class DurnInputController: IMKInputController {
     ///  ② Caps Lock 是电平开关，开→关、关→开两个边沿都算一次切换（旧实现只认上升沿，
     ///     用户按两下只切一次）；同一状态被系统重复投递 flagsChanged 时不会误切；
     ///  ③ 切换走 switchToFreshMode → apply，宿主输入框里的 marked text 真的被清空。
-    /// 旧的「单击 Shift」设置仍然生效，但要与 Caps Lock 边沿互斥，避免一次按键切两次。
+    /// 旧的「单击 Shift 切中英」与新的「Shift 松开切全/半角」互斥；Caps Lock 边沿始终优先。
     private func handleFlagsChanged(_ event: NSEvent, client sender: Any?) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let capsNow = flags.contains(.capsLock)
@@ -468,15 +487,29 @@ public final class DurnInputController: IMKInputController {
             shift: flags.contains(.shift),
             otherFunctionalModifiers: !flags.subtracting(
                 [.shift, .capsLock, .function, .numericPad]).isEmpty)
+        if !lastCapsLockState.shift, currentState.shift, !currentState.otherFunctionalModifiers {
+            shiftChordUsed = false
+        }
+        if currentState.shift, currentState.otherFunctionalModifiers {
+            shiftChordUsed = true
+        }
         let reason = DurnCapsLockPolicy.decide(
             previous: lastCapsLockState, current: currentState,
-            shiftShortcutEnabled: settings.modeSwitchShortcut == .shift)
+            shiftShortcutEnabled: settings.modeSwitchShortcut == .shift,
+            shiftPunctuationEnabled: settings.modeSwitchShortcut != .shift)
         lastCapsLockState = currentState
         lastFlags = flags
         guard reason != .none else { return false }
 
-        // 旧的「单击 Shift」保留 0.35s 去抖；Caps Lock 是真实电平，
-        // 不加时间窗，快速连按两下必须切两次（回到原模式），不会被吞掉。
+        if reason == .shiftPunctuation {
+            defer { shiftChordUsed = false }
+            guard !shiftChordUsed else { return false }
+            let fullWidth = session.togglePunctuationWidth()
+            inputHintPanel.show(fullWidth ? "全角符号" : "半角符号")
+            DurnEventLog.record("shift punctuation width -> \(fullWidth ? "full" : "half")")
+            return true
+        }
+        // 旧的「单击 Shift 切中英」保留 0.35s 去抖；与全/半角切换互斥。
         if reason == .shiftShortcut {
             let now = Date().timeIntervalSinceReferenceDate
             guard now - lastModeSwitchAt > 0.35 else { return false }

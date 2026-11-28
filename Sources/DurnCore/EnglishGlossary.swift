@@ -138,6 +138,29 @@ public final class EnglishGlossary {
         }
     }
 
+    // MARK: - 英文输入模式候选源
+
+    /// 英文输入模式共享词表（英文词 → 中文释义），随包 11 万词 + 内置词条。
+    /// 进程内只解析一次；字典按引用共享（COW），引擎每次组装都是 O(1)。
+    /// 引擎位于 DurnEngines，不能反向依赖 DurnCore，所以只导出纯数据。
+    public static let sharedEnglishLexicon: [String: String] = {
+        var table: [String: String] = [:]
+        for (key, gloss) in bundled.reverse {
+            table[key] = gloss.meaning ?? ""
+        }
+        return table
+    }()
+
+    /// Google 词频表（前 10 万高频词，word → count），随包 1.7MB JSON。
+    /// 英文候选按词频降序；缺失资源时为空表，引擎退化为词长 / 字母序。
+    public static let sharedEnglishFrequency: [String: Int] = {
+        guard let url = Bundle.main.url(forResource: "english-frequency", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let table = try? JSONDecoder().decode([String: Int].self, from: data)
+        else { return [:] }
+        return table
+    }()
+
     public static func loadCustom(from url: URL) throws -> [String: EnglishGloss] {
         let data = try Data(contentsOf: url)
         return try JSONDecoder().decode([String: EnglishGloss].self, from: data)

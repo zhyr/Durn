@@ -173,7 +173,7 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
             pairDigest: "remote-digest", channel: .lan,
             note: code.digest)
         try expect(envelope.isValid, "测试报文必须通过完整性校验")
-        coordinator.lanTransport(lan, didReceive: envelope, fromDeviceID: "remote-device")
+        coordinator.lanTransport(lan, didReceive: envelope, fromDeviceID: "remote-device", endpoint: nil)
         try expectEqual(coordinator.pending, nil,
                         "有效连接码本身就是双向授权，接收端不应再停在人工确认")
         try expectEqual(codes.active(), nil, "成功校验后连接码必须被消费作废")
@@ -188,7 +188,7 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
             kind: .pairRequest, deviceID: "remote-device", deviceName: "另一台 Mac",
             pairDigest: "remote-digest", channel: .lan,
             note: DeviceCode.digest("000000"))
-        coordinator.lanTransport(lan, didReceive: bad, fromDeviceID: "remote-device")
+        coordinator.lanTransport(lan, didReceive: bad, fromDeviceID: "remote-device", endpoint: nil)
         try expectEqual(coordinator.pending, nil, "错误连接码必须被拒绝")
         try expectEqual(codes.active()?.code, second.code, "错误尝试不能作废正确码")
         try expect(coordinator.lastMessage.contains("拒绝"), "拒绝原因必须写进真实状态")
@@ -212,11 +212,11 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
         let request = SyncEnvelope(
             kind: .pairRequest, deviceID: "remote-a", deviceName: "A 机",
             pairDigest: "a-digest", channel: .lan, note: code.digest)
-        coordinator.lanTransport(lan, didReceive: request, fromDeviceID: "remote-a")
+        coordinator.lanTransport(lan, didReceive: request, fromDeviceID: "remote-a", endpoint: nil)
         let accept = SyncEnvelope(
             kind: .pairAccept, deviceID: "remote-b", deviceName: "B 机",
             pairDigest: "b-digest", channel: .lan)
-        coordinator.lanTransport(lan, didReceive: accept, fromDeviceID: "remote-b")
+        coordinator.lanTransport(lan, didReceive: accept, fromDeviceID: "remote-b", endpoint: nil)
         try expectEqual(peers, ["A 机", "B 机"], "两侧都必须提示完成配对")
         try expectEqual(initiators, [false, true], "接收方与发起方分别标记")
     },
@@ -232,7 +232,7 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
             kind: .pairRequest, deviceID: "remote-device", deviceName: "另一台 Mac",
             pairDigest: "remote-digest", channel: .lan,
             note: DeviceCode.digest(identityStore.load().pairCode))
-        coordinator.lanTransport(lan, didReceive: envelope, fromDeviceID: "remote-device")
+        coordinator.lanTransport(lan, didReceive: envelope, fromDeviceID: "remote-device", endpoint: nil)
         try expectEqual(coordinator.pending?.kind, "pair",
                         "旧的 DURN-XXXX-XXXX 持久串码协议必须保持兼容")
     },

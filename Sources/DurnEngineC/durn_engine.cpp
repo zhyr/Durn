@@ -164,7 +164,8 @@ struct EntryView {
     std::string_view abbrev;
     uint32_t frequency = 0;
     uint8_t type = DURN_TYPE_TEXT;
-    uint8_t tier = 0;  // DDB flags：0=Durn 自有，1=核心，2=扩展，3=超大词库
+    uint8_t tier = 0;  // DDB flags 低两位：0=Durn 自有，1=核心，2=扩展，3=超大词库
+    bool exactOnly = false;  // flags 高位：歇后语 / 名言只允许整串全拼精确召回
     bool userSupplied = false;
 };
 
@@ -280,8 +281,8 @@ bool loadDictionary(durn_engine *engine, const char *path) {
         const uint16_t abbrevLen = readU16(p + 20);
         view.frequency = readU32(p + 24);
         view.type = p[28];
-        view.tier = p[29];  // DDB v1 flags：Rust 编译器写入的语料层级
-        if (view.tier > 3) view.tier = 3;
+        view.exactOnly = (p[29] & 0x80) != 0;
+        view.tier = p[29] & 0x03;  // 低两位是语料层级，高位是召回约束
         if (wordOff + wordLen > engine->poolSize ||
             readingOff + readingLen > engine->poolSize ||
             abbrevOff + abbrevLen > engine->poolSize) {
@@ -539,7 +540,7 @@ void compose(durn_engine *engine,
                             it->reading == std::string_view(segment) && taken < 2; ++it) {
             // 组合段优先取双字以上的词。允许单字会拼出「输入发」「人工智能专型」
             // 这类看似合法、实际毫无价值的短语，挤占竖向候选列表。
-            if (it->word.size() < 6) continue;  // UTF-8 汉字 3 字节 → 至少 2 个汉字
+            if (it->exactOnly || it->word.size() < 6) continue;  // UTF-8 汉字 3 字节 → 至少 2 个汉字
             matchedMulti = true;
             ++taken;
             words.push_back(std::string(it->word));
@@ -564,7 +565,7 @@ void compose(durn_engine *engine,
             int taken = 0;
             for (auto it = low; it != engine->entries.end() &&
                                 it->reading == std::string_view(segment) && taken < 2; ++it) {
-                if (it->word.size() < 3) continue;  // 至少 1 个汉字
+                if (it->exactOnly || it->word.size() < 3) continue;  // 至少 1 个汉字
                 ++taken;
                 words.push_back(std::string(it->word));
                 compose(engine, input, position + length, depth + 1, words,
@@ -594,6 +595,8 @@ static void queryPlain(durn_engine *engine, const std::string &input,
         const std::string_view reading = it->reading;
         if (reading.size() < input.size() || reading.substr(0, input.size()) != input) break;
         const bool exact = reading.size() == input.size();
+        // 歇后语 / 名言是独立召回层：只有完整全拼才出现，短前缀永不占位。
+        if (it->exactOnly && !exact) continue;
         if (exact) {
             hasExactMatch = true;
             if (it->tier != 0 && ++exactScanned > 16) continue;

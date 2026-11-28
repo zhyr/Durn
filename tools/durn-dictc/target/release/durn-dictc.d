@@ -1,1 +1,1 @@
-/Users/rye/work/durn/tools/durn-dictc/target/release/durn-dictc: /Users/rye/work/durn/tools/durn-dictc/src/main.rs
+/Users/yr.z/work/Durn/tools/durn-dictc/target/release/durn-dictc: /Users/yr.z/work/Durn/tools/durn-dictc/src/main.rs

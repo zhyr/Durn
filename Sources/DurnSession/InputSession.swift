@@ -110,6 +110,8 @@ public struct SessionConfiguration {
     public var shiftInsertsUppercase: Bool
     /// 中英混输自动识别（U盘 / prompt / report.md）。
     public var mixedInputEnabled: Bool
+    /// 英文模式下空格选词后自动补一个空格（回车选词不补）。
+    public var englishAutoSpace: Bool
     /// 启用的模糊音组；nil 表示使用 `FuzzyPinyinRules` 默认启用组。
     public var enabledFuzzyPinyinRules: Set<String>?
     /// 组合串最大长度，与 ContinuousInputParameters.maxCompositionLength 同源。
@@ -137,6 +139,7 @@ public struct SessionConfiguration {
         continuousBondingEnabled: Bool = true,
         shiftInsertsUppercase: Bool = true,
         mixedInputEnabled: Bool = true,
+        englishAutoSpace: Bool = true,
         enabledFuzzyPinyinRules: Set<String>? = nil,
         maxCompositionLength: Int = ContinuousInputParameters.sharedMaxInputLength,
         textAssistEnabled: Bool = false
@@ -158,6 +161,7 @@ public struct SessionConfiguration {
         self.continuousBondingEnabled = continuousBondingEnabled
         self.shiftInsertsUppercase = shiftInsertsUppercase
         self.mixedInputEnabled = mixedInputEnabled
+        self.englishAutoSpace = englishAutoSpace
         self.enabledFuzzyPinyinRules = enabledFuzzyPinyinRules
         self.maxCompositionLength = maxCompositionLength
         self.textAssistEnabled = textAssistEnabled
@@ -183,6 +187,7 @@ public struct SessionConfiguration {
             continuousBondingEnabled: settings.continuousBondingEnabled,
             shiftInsertsUppercase: settings.shiftInsertsUppercase,
             mixedInputEnabled: settings.mixedInputEnabled,
+            englishAutoSpace: settings.englishAutoSpaceAfterSelection,
             enabledFuzzyPinyinRules: settings.enabledFuzzyPinyinRules,
             maxCompositionLength: ContinuousInputParameters().maxCompositionLength
         )
@@ -216,6 +221,9 @@ public final class InputSession {
     public private(set) var continuousInput: ContinuousInputModel
     /// 交给控制器写回本机文件的拼音修正确认事件（会话层不直接写盘）。
     public private(set) var pendingCorrectionLearnings: [CorrectionLearning] = []
+    /// Shift 单击设置的标点宽度覆盖：true=全角，false=半角，nil=跟随既有偏好。
+    /// 这是运行时状态，跨中英 / 简繁切换保留，但不写入 settings.json。
+    public private(set) var punctuationWidthOverride: Bool?
     /// 本轮组合周期内用户是否用上下键 / 数字键 / 鼠标显式选过词。
     /// 决定标点键该上屏「选中候选」还是「原始组合串」。
     private var userExplicitlySelected = false
@@ -309,6 +317,17 @@ public final class InputSession {
         resetComposition()
         configuration.mode = mode
         state = .idle
+    }
+
+    /// 单击 Shift 在三种输入状态下切换全角 / 半角标点，返回切换后的状态。
+    /// 不重置组合串，也不改变用户的中英模式与简繁偏好。
+    @discardableResult
+    public func togglePunctuationWidth() -> Bool {
+        let followsFullWidth = configuration.punctuationPolicy == .fullWidth
+            || (configuration.punctuationPolicy == .followInputState && configuration.mode == .chinese)
+        let next = !(punctuationWidthOverride ?? followsFullWidth)
+        punctuationWidthOverride = next
+        return next
     }
 
     /// K-037：Caps Lock 中英互切专用的「全新会话」入口。
@@ -662,9 +681,16 @@ public final class InputSession {
     /// 然后本轮组合结束，用户可以继续输入下一段（www → . → baidu → . → com）。
     /// 组合为空时不拦截标点，保持宿主应用原本的标点输入行为。
     private func handlePunctuation(_ symbol: String) -> SessionOutput {
-        // 组合串为空：中文状态直接插入全角标点；英文 / 数字交给宿主输出半角。
-        // 刚提交过 ASCII 分隔符（网址 / 文件名）时继续半角，避免 www。baidu。
+        // Shift 的显式覆盖优先于偏好与网址保护；半角交还宿主，全角由会话直接上屏。
         if composition.isEmpty {
+            if let fullWidth = punctuationWidthOverride {
+                guard fullWidth else { return .ignored }
+                let mapped = InputSession.fullWidthPunctuation(symbol)
+                guard mapped != symbol else { return .ignored }
+                state = .idle
+                return output(handled: true, committedText: mapped)
+            }
+            // 默认仍是中文全角、英文半角；网址 / 文件名后继续半角。
             guard configuration.mode == .chinese, !lastCommitEndedWithASCIISeparator else {
                 return .ignored
             }
@@ -678,13 +704,13 @@ public final class InputSession {
                 return .ignored
             }
         }
-        // 只有合法拼音才跟随输入状态切全角；网址、文件名、英文和数字保持半角。
-        let followsChinese = configuration.punctuationPolicy == .followInputState
-            && configuration.mode == .chinese
-            && !lastCommitEndedWithASCIISeparator
+        let validChinese = configuration.mode == .chinese
             && PinyinSyllables.segmentation(composition) != nil
-        // 原样上屏用 rawComposition：URL / 文件名 / 含大写字母的混输串
-        // 必须原封不动交给宿主，不能把 `U盘` 或 `README` 压成小写。
+        // 只有未显式覆盖时，网址 / 文件名才沿用半角与原文上屏策略。
+        let followsChinese = punctuationWidthOverride == nil
+            && configuration.punctuationPolicy == .followInputState
+            && validChinese
+            && !lastCommitEndedWithASCIISeparator
         let original = ScriptNormalizer.normalizedText(rawComposition, script: configuration.outputScript)
         let rawPrefix = (userExplicitlySelected ? selectedCandidate?.content.primary : nil) ?? original
         let prefix: String
@@ -692,25 +718,33 @@ public final class InputSession {
         case .rawPreferred:
             prefix = rawPrefix
         case .followInputState:
-            prefix = followsChinese ? (selectedCandidate?.content.primary ?? original) : rawPrefix
+            if punctuationWidthOverride != nil {
+                // 显式宽度只改变符号，不把中文候选退化成原始拼音。
+                prefix = validChinese ? (selectedCandidate?.content.primary ?? original) : rawPrefix
+            } else {
+                prefix = followsChinese ? (selectedCandidate?.content.primary ?? original) : rawPrefix
+            }
         case .selectedCandidate, .fullWidth:
             prefix = selectedCandidate?.content.primary ?? original
         }
         // 英文模式是硬约束：任何情况下都不能借标点键把汉字带出去。
         let safePrefix = configuration.outputScript == .english && !ScriptNormalizer.isASCII(prefix)
             ? rawComposition : prefix
-        let mapped = (configuration.punctuationPolicy == .fullWidth || followsChinese)
-            ? InputSession.fullWidthPunctuation(symbol) : symbol
-        // 标点强制断开粘接链：不能把 URL / 文件名两侧的中文片段粘成新词。
+        let useFullWidth = punctuationWidthOverride
+            ?? (configuration.punctuationPolicy == .fullWidth || followsChinese)
+        let mapped = useFullWidth ? InputSession.fullWidthPunctuation(symbol) : symbol
         return finishCommit(safePrefix + mapped, recordWord: safePrefix, boundary: true)
     }
 
-    /// 中文全角标点映射，仅在 fullWidth 策略下使用；URL / 文件名策略一律保持半角原样。
+    /// 中文全角标点映射；Shift 显式覆盖优先，未覆盖时网址 / 文件名仍保持半角。
     private static func fullWidthPunctuation(_ symbol: String) -> String {
         let table: [String: String] = [
             ",": "，", ".": "。", "?": "？", "!": "！", ":": "：", ";": "；",
             "(": "（", ")": "）", "[": "【", "]": "】", "<": "《", ">": "》",
-            "\\": "、", "\"": "“", "'": "‘", "_": "——", "-": "－"
+            "\\": "、", "\"": "“", "'": "‘", "_": "——", "-": "－",
+            "`": "·", "~": "～", "@": "＠", "#": "＃", "$": "＄", "%": "％",
+            "^": "＾", "&": "＆", "*": "＊", "+": "＋", "=": "＝", "/": "／",
+            "|": "｜", "{": "｛", "}": "｝"
         ]
         return table[symbol] ?? symbol
     }
@@ -721,14 +755,25 @@ public final class InputSession {
             guard !composition.isEmpty else { return .ignored }
             return commitRaw(rawComposition)
         case .firstCandidate:
-            if let first = candidates.first { return commit(first) }
+            if let first = candidates.first { return englishSpaced(commit(first)) }
             if !composition.isEmpty { return commitRaw(rawComposition) }
             return .ignored
         case .selectedCandidate:
-            if let candidate = selectedCandidate { return commit(candidate) }
+            if let candidate = selectedCandidate { return englishSpaced(commit(candidate)) }
             if !composition.isEmpty { return commitRaw(rawComposition) }
             return .ignored
         }
+    }
+
+    /// 英文模式空格选词后自动补一个空格（hallelujah 行为，可在偏好设置关闭）。
+    /// 只补「候选上屏」；原始串原样上屏不补，回车选词也不走这里。
+    private func englishSpaced(_ result: SessionOutput) -> SessionOutput {
+        guard configuration.mode == .english, configuration.englishAutoSpace,
+              let text = result.committedText, !text.isEmpty, !text.hasSuffix(" ")
+        else { return result }
+        var copy = result
+        copy.committedText = text + " "
+        return copy
     }
 
     private func handleReturn() -> SessionOutput {

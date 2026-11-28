@@ -9,7 +9,7 @@
 #   DURN_LEXICON_TIER=0..3   语料层级上限（默认 2；0=仅 Durn 自有 574 条）
 #   DURN_LEXICON_MANIFEST    自定义语料清单（开放语料生态）
 #   DURN_EXTRA_LEXICON       追加单个用户自有词库文件
-#   DURN_EXTRA_FORMAT        tsv|rime|rime-en|rime-phrase|rime-cnen|rime-freq|rime-auto
+#   DURN_EXTRA_FORMAT        tsv|rime|rime-en|rime-phrase|rime-cnen|rime-freq|rime-auto|rime-auto-literary
 #   DURN_FORCE_DICT=1        忽略缓存，强制重编译
 #   DURN_SKIP_FETCH=1        不重新定位上游源（已手工放好 vendor/lexicons 时用）
 set -euo pipefail
@@ -51,7 +51,8 @@ compute_stamp() {
   {
     echo "tier=$TIER manifest=$MANIFEST"
     shasum -a 256 "$MANIFEST" "$ROOT_DIR/assets/durn-base.tsv" \
-      "$ROOT_DIR/assets/personal-frequency.tsv" 2>/dev/null || true
+      "$ROOT_DIR/assets/personal-frequency.tsv" "$ROOT_DIR/assets/chinese-frequency.tsv" \
+      "$ROOT_DIR/assets/chinese-xiehouyu.tsv" "$ROOT_DIR/assets/chinese-quotes.tsv" 2>/dev/null || true
     shasum -a 256 "$ROOT_DIR/vendor/lexicons/MANIFEST.txt" 2>/dev/null || true
     shasum -a 256 "$TOOL" 2>/dev/null || true
     echo "extra=${DURN_EXTRA_LEXICON:-}:${DURN_EXTRA_FORMAT:-}:${DURN_EXTRA_TIER:-}"

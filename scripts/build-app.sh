@@ -35,7 +35,11 @@ cp "$ROOT_DIR/assets/personal-frequency.tsv" "$APP/Contents/Resources/personal-f
 # 中英释义词表：由 scripts/data/build-english-glossary.py 从 hallelujahIM 分发的
 # CC-CEDICT 数据生成。右侧详情区的英文单词 + 释义直接读这份随包 JSON。
 cp "$ROOT_DIR/assets/english-glossary.json" "$APP/Contents/Resources/english-glossary.json"
+# Google 词频表（前 10 万高频词）：英文候选排序与拼写纠错的优先级依据。
+# 由 scripts/data/build-english-frequency.py 生成。
+cp "$ROOT_DIR/assets/english-frequency.json" "$APP/Contents/Resources/english-frequency.json"
 cp -X "$ROOT_DIR/assets/third-party/cc-cedict-ATTRIBUTION.txt" "$APP/Contents/Resources/CC-CEDICT-ATTRIBUTION.txt"
+cp -X "$ROOT_DIR/assets/third-party/chinese-literary-ATTRIBUTION.txt" "$APP/Contents/Resources/CHINESE-LITERARY-ATTRIBUTION.txt"
 # K-030：本地 ASR 兜底是「可插拔、不随包模型」，只随包一份真实可执行的安装脚本；
 # composer 的「安装本地兜底」按钮会把这个路径复制给用户去终端执行。
 cp -X "$ROOT_DIR/scripts/install-local-asr.sh" "$APP/Contents/Resources/install-local-asr.sh"

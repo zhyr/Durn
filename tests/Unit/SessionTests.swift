@@ -337,7 +337,8 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         let typed = typeText(session, "hel")
         try expectEqual(typed.candidates.first?.content.primary, "hello")
         let committed = session.handle(KeyInput(key: "space"))
-        try expectEqual(committed.committedText, "hello")
+        // 英文模式空格选词默认自动补一个空格。
+        try expectEqual(committed.committedText, "hello ")
         session.setMode(.chinese)
         try expectEqual(session.configuration.mode, .chinese)
     },
