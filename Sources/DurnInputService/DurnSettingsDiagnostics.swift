@@ -48,6 +48,7 @@ public struct DurnSettingsDiagnosticsReport: Codable, Equatable {
     public var statusCarriesStalePlistPath: Bool
     public var aboutCarriesRealPath: Bool
     public var pageSizePopupOptions: Int
+    public var appearancePopupOptions: [String]
     public var scriptPopupHasTraditional: Bool
     public var windowMapped: Bool
     public var screenshotSource: String
@@ -91,9 +92,9 @@ public enum DurnSettingsDiagnostics {
             && readBack.outputScript == .traditional
             && readBack.appearanceMode == .dark
 
-        // ② 真实菜单树 + 真实 IMK 命令路由。
-        // 先把隔离域设成与目标值不同的基线，再点菜单改回去：否则
-        // 「点 7 个 → 读回 7」在动作根本没执行时也成立，是假阳性。
+        // ② 真实 IMK 命令路由 + 真实动作写盘。
+        // 这三项已从菜单移到偏好设置，不再依赖菜单树；仍用带 payload 的菜单项
+        // 走一遍系统命令通道，验证动作本身没有随菜单移除而失效。
         var baseline = DurnSettings.default
         baseline.pageSize = 5
         baseline.outputScript = .simplified
@@ -105,18 +106,23 @@ public enum DurnSettingsDiagnostics {
         var menuStoreRestored = false
         var routedCommands = 0
         do {
-            let menu = DurnMenuActions.makeMenu(settings: isolated.load())
-            if let item = child(in: menu, parent: "每页候选数", title: "7 个"),
-               DurnIMKMenuCommandRouter.handle(
-                   #selector(DurnMenuActions.setCandidateCount(_:)),
-                   info: [kIMKCommandMenuItemName: item]) {
+            let pageSizeItem = NSMenuItem(
+                title: "7 个", action: #selector(DurnMenuActions.setCandidateCount(_:)),
+                keyEquivalent: "")
+            pageSizeItem.representedObject = "pageSize:7"
+            if DurnIMKMenuCommandRouter.handle(
+                #selector(DurnMenuActions.setCandidateCount(_:)),
+                info: [kIMKCommandMenuItemName: pageSizeItem]) {
                 routedCommands += 1
                 menuPageSizeOK = isolated.load().pageSize == 7
             }
-            if let item = child(in: menu, parent: "中 / 英文切换", title: "繁体中文"),
-               DurnIMKMenuCommandRouter.handle(
-                   #selector(DurnMenuActions.setOutputScript(_:)),
-                   info: [kIMKCommandMenuItemName: item]) {
+            let scriptItem = NSMenuItem(
+                title: "繁体中文", action: #selector(DurnMenuActions.setOutputScript(_:)),
+                keyEquivalent: "")
+            scriptItem.representedObject = "script:\(DurnOutputScript.traditional.rawValue)"
+            if DurnIMKMenuCommandRouter.handle(
+                #selector(DurnMenuActions.setOutputScript(_:)),
+                info: [kIMKCommandMenuItemName: scriptItem]) {
                 routedCommands += 1
                 menuScriptOK = isolated.load().outputScript == .traditional
             }
@@ -225,6 +231,7 @@ public enum DurnSettingsDiagnostics {
             statusCarriesStalePlistPath: statusCarriesStalePlistPath,
             aboutCarriesRealPath: aboutCarriesRealPath,
             pageSizePopupOptions: windowState.pageSizePopupOptions.count,
+            appearancePopupOptions: windowState.appearancePopupOptions,
             scriptPopupHasTraditional: windowState.scriptPopupOptions.contains("繁体中文"),
             windowMapped: windowMapped,
             screenshotSource: screenshotSource,
@@ -243,16 +250,10 @@ public enum DurnSettingsDiagnostics {
             && imkMenuOpensWindow && imkMenuEventLogged
             && sessionConsumes && statusCarriesRealPath && !statusCarriesStalePlistPath
             && aboutCarriesRealPath && windowState.pageSizePopupOptions.count == 10
+            && windowState.appearancePopupOptions.count == 3
             && windowState.scriptPopupOptions.contains("繁体中文")
             && windowMapped && screenshotUsable && screenshotBytes > 2_048
         return report
-    }
-
-    private static func child(in menu: NSMenu, parent: String, title: String) -> NSMenuItem? {
-        for item in menu.items where item.title == parent {
-            for child in item.submenu?.items ?? [] where child.title == title { return child }
-        }
-        return nil
     }
 
     private static func dateAt(_ path: String) -> Date? {

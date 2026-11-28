@@ -76,7 +76,8 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
     },
 
     TestCase(name: "punctuation_uses_explicitly_selected_candidate") {
-        let session = InputSession()
+        let session = InputSession(
+            configuration: SessionConfiguration(punctuationPolicy: .rawPreferred))
         _ = type(session, "ni")
         let moved = session.handle(KeyInput(key: "down"))
         guard moved.selectedIndex < session.candidates.count else {
@@ -98,10 +99,35 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
     },
 
     TestCase(name: "punctuation_passes_through_when_composition_is_empty") {
-        let session = InputSession()
+        let session = InputSession(
+            configuration: SessionConfiguration(punctuationPolicy: .rawPreferred))
         let dot = session.handle(KeyInput(key: "."))
         try expectEqual(dot.handled, false)
         try expect(dot.committedText == nil, "idle punctuation must not insert text")
+    },
+
+    TestCase(name: "punctuation_follows_input_state_by_default") {
+        // 中文状态：空组合串也插入全角标点。
+        let chinese = InputSession()
+        let idle = chinese.handle(KeyInput(key: ","))
+        try expectEqual(idle.committedText, "，")
+
+        // 中文拼音组合：先上屏候选，再插入全角标点。
+        let pinyin = InputSession()
+        _ = type(pinyin, "nihao")
+        try expectEqual(pinyin.handle(KeyInput(key: ",")).committedText, "你好，")
+
+        // 英文状态：保持半角；空组合串交还宿主。
+        let english = InputSession(configuration: SessionConfiguration(mode: .english))
+        _ = type(english, "hello")
+        try expectEqual(english.handle(KeyInput(key: ",")).committedText, "hello,")
+        let englishIdle = InputSession(configuration: SessionConfiguration(mode: .english))
+        try expectEqual(englishIdle.handle(KeyInput(key: ".")).handled, false)
+
+        // 网址 / 文件名不是合法拼音，仍按半角分段。
+        let url = InputSession()
+        _ = type(url, "www")
+        try expectEqual(url.handle(KeyInput(key: ".")).committedText, "www.")
     },
 
     TestCase(name: "punctuation_maps_symbols_and_hyphen_in_url") {
@@ -164,13 +190,13 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expect(session.candidates.contains { $0.content.primary == "簡體中文" }, "live candidates were not converted")
     },
 
-    TestCase(name: "legacy_settings_defaults_to_simplified_and_raw_punctuation") {
+    TestCase(name: "legacy_settings_defaults_to_simplified_and_follow_input_state") {
         let legacy = """
         {"schemaVersion":1,"pageSize":6,"defaultMode":"chinese","spacePolicy":"selectedCandidate"}
         """.data(using: .utf8)!
         let decoded = try JSONDecoder().decode(DurnSettings.self, from: legacy)
         try expectEqual(decoded.outputScript, .simplified)
-        try expectEqual(decoded.punctuationPolicy, .rawPreferred)
+        try expectEqual(decoded.punctuationPolicy, .followInputState)
         try expectEqual(decoded.pageSize, 6, "existing preferences must survive the upgrade")
     },
 

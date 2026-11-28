@@ -18,7 +18,10 @@ public final class DictionaryCandidateProvider: CandidateProvider {
                 candidateID: "cand_dict_\(record.id)",
                 sessionID: request.sessionID,
                 type: .text,
-                content: CandidateContent(primary: record.word, raw: request.input),
+                // 读音必须随候选走：部分上屏（阅粒 → 残余 duban 继续组词）依赖它。
+                content: CandidateContent(primary: record.word,
+                                          secondary: record.reading.isEmpty ? nil : record.reading,
+                                          raw: request.input),
                 metadata: CandidateMetadata(title: record.word, source: "personal_dictionary", languages: ["zh-CN"]),
                 match: CandidateMatch(
                     strategy: exactAbbreviation ? .abbreviation : (exactReading ? .exact : .prefix),

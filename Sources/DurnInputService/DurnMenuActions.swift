@@ -266,9 +266,18 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
     @objc func setCandidateCount(_ sender: NSMenuItem) {
         // 兼容旧调用方可能塞 NSNumber 的情况；新菜单一律用 `pageSize:N`。
-        let number = payload(sender, kind: "pageSize").flatMap(Int.init)
+        var number = payload(sender, kind: "pageSize").flatMap(Int.init)
             ?? (sender.representedObject as? NSNumber)?.intValue
-        guard let number else { return }
+        // 系统输入法菜单在部分版本会丢掉 representedObject；按「每页候选数」
+        // 子菜单里的位置兜底（固定 1...10，位置即数值），绝不按标题文本猜测。
+        if number == nil, let menu = sender.menu {
+            let items = menu.items.filter { $0.action == #selector(setCandidateCount(_:)) }
+            if let index = items.firstIndex(where: { $0 === sender }) { number = index + 1 }
+        }
+        guard let number else {
+            DurnEventLog.record("candidate page size action without payload")
+            return
+        }
         var settings = store.load()
         settings.pageSize = number
         // 候选池必须至少铺得满一页，否则「设置 7 个」在候选池只有 5 条时仍看不出变化。
@@ -489,43 +498,13 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             MenuPayload.make(kind, value)
         }
 
-        // ① 版本信息：纯展示行，不再是塞满重复配置的子菜单。
-        menu.addItem(disabled("启椟 Durn \(versionText) · build \(info.buildNumber) · \(info.channel)"))
-        menu.addItem(.separator())
+        // ① 版本信息只放在「关于与更新」和偏好设置的关于页，菜单顶部不再占用一行。
 
         // ② 唯一的偏好设置入口。
         menu.addItem(item("偏好设置…", #selector(DurnMenuActions.openSettings), ","))
         menu.addItem(.separator())
 
-        // ③ 输入行为分组：一个配置只出现一次。
-        var modeItems: [NSMenuItem] = DurnOutputScript.allCases.map { script in
-            item(script.displayName, #selector(DurnMenuActions.setOutputScript(_:)),
-                 object: payload("script", script.rawValue), tip: script.explanatoryText)
-        }
-        modeItems.append(.separator())
-        modeItems.append(item("使用英文标点符号", #selector(DurnMenuActions.setPunctuationStyle(_:)),
-                              object: payload("punct", "half"),
-                              tip: "半角标点：www.baidu.com、report.md 可正确分段"))
-        modeItems.append(item("使用全角输入", #selector(DurnMenuActions.setPunctuationStyle(_:)),
-                              object: payload("punct", "full"), tip: "，。？！：；等中文全角标点"))
-        modeItems.append(.separator())
-        modeItems.append(item("切换中 / 英文输入", #selector(DurnMenuActions.toggleMode)))
-        menu.addItem(parent("中 / 英文切换", modeItems, tip: "支持简体中文、繁体中文、英文输出"))
-
-        menu.addItem(parent("每页候选数", (1...10).map { count in
-            item("\(count) 个", #selector(DurnMenuActions.setCandidateCount(_:)),
-                 object: payload("pageSize", "\(count)"))
-        }, tip: "每页最多显示 N 条候选；词库候选不足时按实际数量显示。修改后立即生效，无需重装输入法。"))
-
-        var appearanceItems: [NSMenuItem] = DurnAppearanceMode.allCases.map { mode in
-            item(mode.displayName, #selector(DurnMenuActions.setAppearance(_:)),
-                 object: payload("appearance", mode.rawValue), tip: mode.explanatoryText)
-        }
-        appearanceItems.append(.separator())
-        appearanceItems.append(item("重置候选窗位置", #selector(DurnMenuActions.resetPanelPosition),
-                                  tip: "清掉拖拽记忆，回到「屏幕中间底部」默认锚点"))
-        menu.addItem(parent("外观", appearanceItems))
-
+        // ③ 中/英文切换、每页候选数、外观只在偏好设置里配置，菜单不再重复暴露。
         let fuzzyItems: [NSMenuItem] = FuzzyPinyinRules.groups.map { group in
             item(group.name, #selector(DurnMenuActions.toggleFuzzyRule(_:)),
                  object: payload("fuzzy", group.id), tip: group.note)
@@ -622,7 +601,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             tip: hasNewer ? "发现新版本，打开下载或发布说明页面，不会自动下载安装" : "打开发布说明 / 社区页面"
         )
         menu.addItem(parent("关于与更新", [
-            disabled("启椟 Durn \(info.version) · build \(info.buildNumber)"),
+            disabled("启椟 Durn \(versionText) · build \(info.buildNumber)"),
             disabled("渠道 \(info.channel) · \(info.gitCommit)"),
             .separator(),
             item("检查更新…", #selector(DurnMenuActions.checkUpdates)),

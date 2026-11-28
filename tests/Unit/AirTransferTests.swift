@@ -174,15 +174,16 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
             note: code.digest)
         try expect(envelope.isValid, "测试报文必须通过完整性校验")
         coordinator.lanTransport(lan, didReceive: envelope, fromDeviceID: "remote-device")
-        try expectEqual(coordinator.pending?.kind, "pair",
-                        "正确连接码必须进入接收端人工确认队列")
-        try expect(coordinator.pending?.detail.contains("连接码") == true,
-                   "确认文案必须说明这是 5 分钟连接码")
+        try expectEqual(coordinator.pending, nil,
+                        "有效连接码本身就是双向授权，接收端不应再停在人工确认")
         try expectEqual(codes.active(), nil, "成功校验后连接码必须被消费作废")
+        try expect(coordinator.syncStore.state().pairedDevices.contains {
+            $0.deviceID == "remote-device" && $0.trusted
+        }, "接收端必须真实写入已授权设备")
+        try expect(coordinator.lastMessage.contains("完成配对"),
+                   "接收端也必须显示连接成功，不能只有发起方有提示")
 
         let second = codes.issue(deviceID: coordinator.deviceID, deviceName: coordinator.deviceName)
-        // 通过真实的用户拒绝动作清空待确认队列（pending 是 private(set)，不允许外部直接改）。
-        coordinator.confirmPending(accept: false)
         let bad = SyncEnvelope(
             kind: .pairRequest, deviceID: "remote-device", deviceName: "另一台 Mac",
             pairDigest: "remote-digest", channel: .lan,
@@ -191,6 +192,33 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
         try expectEqual(coordinator.pending, nil, "错误连接码必须被拒绝")
         try expectEqual(codes.active()?.code, second.code, "错误尝试不能作废正确码")
         try expect(coordinator.lastMessage.contains("拒绝"), "拒绝原因必须写进真实状态")
+    },
+
+    TestCase(name: "pairing_completion_is_announced_on_both_sides") {
+        let root = airTempRoot()
+        let codes = isolatedCodeStore(root)
+        let coordinator = isolatedCoordinator(root, codes: codes)
+        var peers: [String] = []
+        var initiators: [Bool] = []
+        let token = NotificationCenter.default.addObserver(
+            forName: LocalSyncCoordinator.didPairNotification, object: nil, queue: nil
+        ) { note in
+            peers.append(note.userInfo?["peer"] as? String ?? "")
+            initiators.append(note.userInfo?["initiator"] as? Bool ?? false)
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        let lan = LANTransport(identity: DeviceIdentity())
+        let code = codes.issue(deviceID: coordinator.deviceID, deviceName: coordinator.deviceName)
+        let request = SyncEnvelope(
+            kind: .pairRequest, deviceID: "remote-a", deviceName: "A 机",
+            pairDigest: "a-digest", channel: .lan, note: code.digest)
+        coordinator.lanTransport(lan, didReceive: request, fromDeviceID: "remote-a")
+        let accept = SyncEnvelope(
+            kind: .pairAccept, deviceID: "remote-b", deviceName: "B 机",
+            pairDigest: "b-digest", channel: .lan)
+        coordinator.lanTransport(lan, didReceive: accept, fromDeviceID: "remote-b")
+        try expectEqual(peers, ["A 机", "B 机"], "两侧都必须提示完成配对")
+        try expectEqual(initiators, [false, true], "接收方与发起方分别标记")
     },
 
     TestCase(name: "persistent_pair_code_still_works_after_adding_ephemeral_code") {

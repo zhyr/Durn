@@ -355,11 +355,17 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             appendAudit(envelope, result: lastMessage, confirmed: false)
             return
         }
+        // 连接码本身就是双向授权凭证：发起方在 5 分钟内输入本机屏幕上的一次性码，
+        // 等价于本机已经授权它连接。若仍要求本机二次确认，发起方会显示成功而本机
+        // 停在「等待确认」，出现「只有一方提示连接成功」的单边状态。
+        if matchesTemporary {
+            commitPair(deviceID: envelope.deviceID, name: envelope.deviceName,
+                       digest: envelope.pairDigest, envelope: envelope, channel: channel)
+            return
+        }
         let request = SyncPendingRequest(
             kind: "pair", deviceID: envelope.deviceID, deviceName: envelope.deviceName,
-            detail: matchesTemporary
-                ? "对方已正确输入本机 5 分钟有效的连接码，是否信任这台设备？"
-                : "对方已正确输入本机串码，是否信任这台设备？",
+            detail: "对方已正确输入本机串码，是否信任这台设备？",
             preview: "", payload: [], digest: envelope.pairDigest
         )
         if store.state().requireReceiveConfirmation {
@@ -387,6 +393,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         }
         lastMessage = "已与 \(envelope.deviceName) 完成配对"
         appendAudit(envelope, result: lastMessage, confirmed: true)
+        postPairNotification(peer: envelope.deviceName, initiator: true)
     }
 
     private func handleSnapshot(_ envelope: SyncEnvelope, channel: SyncChannel) {
@@ -492,6 +499,15 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             timestamp: Date().timeIntervalSince1970, kind: .pairAccept, channel: channel,
             peerName: name, scopeNames: [], recordCount: 0, confirmed: true,
             result: lastMessage))
+        // 接收端同样要提示「已连接」，否则只有发起方能看到成功。
+        postPairNotification(peer: name, initiator: false)
+    }
+
+    /// 配对成功在两侧各广播一次，UI 用它刷新连接提示。
+    private func postPairNotification(peer: String, initiator: Bool) {
+        NotificationCenter.default.post(
+            name: LocalSyncCoordinator.didPairNotification, object: nil,
+            userInfo: ["peer": peer, "initiator": initiator])
     }
 
     private func applyRecords(_ records: [SyncRecord], peerName: String,
@@ -559,4 +575,6 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     }
 
     public static let didAcceptTransferNotification = Notification.Name("com.durn.sync.transferAccepted")
+    /// 任一方向完成配对时广播；发起方与接收方都会收到，用于双侧提示。
+    public static let didPairNotification = Notification.Name("com.durn.sync.didPair")
 }

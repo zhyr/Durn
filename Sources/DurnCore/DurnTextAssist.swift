@@ -71,6 +71,30 @@ public enum DurnTextAssistPolicy {
         "codebuddy", "codex", "npx", "asda", "agus", "git-lfs", "swiftc", "xcodebuild"
     ]
 
+    /// 只有终端 / 代码编辑器才把「命令根 + 空格」当字面输入。
+    /// 微信、备忘录等普通文本框里 he / zi / du 是合法拼音，若按命令前缀处理，
+    /// 空格会被写成字面空格而不是上屏，表现为「单字无法空格上屏」。
+    public static let commandCapableBundleIdentifiers: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable",
+        "dev.warp.Warp", "com.mitchellh.ghostty", "net.kovidgoyal.kit",
+        "co.zeit.hyper", "io.alacritty", "org.alacritty", "com.github.wez.wezterm",
+        "com.termius.mac", "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders",
+        "com.apple.dt.Xcode", "com.sublimetext.4", "com.sublimetext.3",
+        "dev.zed.Zed", "com.todesktop.230313mzl4w4u92",
+        "com.google.android.studio", "com.android.studio"
+    ]
+
+    /// JetBrains 系 IDE 的 bundle id 不固定，按前缀匹配。
+    public static let commandCapableBundlePrefixes = ["com.jetbrains."]
+
+    /// 未注入宿主（诊断 / 单测）时保持既有判定；真实应用只在终端 / 编辑器里启用命令语义。
+    public static func allowsCommandContext(_ host: DurnHostContextSnapshot) -> Bool {
+        let id = host.bundleIdentifier
+        if id.isEmpty { return true }
+        if commandCapableBundleIdentifiers.contains(id) { return true }
+        return commandCapableBundlePrefixes.contains { id.hasPrefix($0) }
+    }
+
     /// 已知浏览器 bundle id（含国内常用浏览器）。扩列不影响其它应用。
     public static let browserBundleIdentifiers: Set<String> = [
         "com.apple.Safari", "com.apple.SafariTechnologyPreview",
@@ -119,12 +143,13 @@ public enum DurnTextAssistPolicy {
         if host.isAddressBar || host.isBrowser {
             if text.contains(".") || text.contains(":") { return .url }
         }
-        // command：第一个 token 是已知命令根，或整个串是命令根的严格前缀。
-        let firstToken = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-            .first.map(String.init) ?? ""
-        if commandRoots.contains(firstToken) { return .command }
-        if firstToken.count >= 2, commandRoots.contains(where: { $0.hasPrefix(firstToken) }) {
-            return .command
+        // command：只有终端 / 编辑器里、且第一个 token 完整等于已知命令根才算。
+        // 不再按「命令根前缀」判定：he（helm）、zi（zip）这类正常拼音不能被当成命令，
+        // 否则空格会被写成字面空格，单字永远无法上屏。
+        if allowsCommandContext(host) {
+            let firstToken = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+                .first.map(String.init) ?? ""
+            if commandRoots.contains(firstToken) { return .command }
         }
         return .none
     }

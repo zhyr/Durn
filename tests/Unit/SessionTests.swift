@@ -12,6 +12,30 @@ private func typeText(_ session: InputSession, _ text: String) -> SessionOutput 
     return last
 }
 
+/// 精确读音 → 词映射：用于验证回退链在指定前缀层命中指定词条。
+private final class ExactMappingEngine: InputEngine {
+    let identifier = "test.exact-mapping"
+    let isAvailable = true
+    var statusMessage: String { "exact mapping test engine" }
+    private let table: [String: [String]]
+    init(_ table: [String: [String]]) { self.table = table }
+    func candidates(for request: MatchRequest, limit: Int) -> [Candidate] {
+        guard let words = table[request.input.lowercased()] else { return [] }
+        return words.enumerated().prefix(limit).map { index, word in
+            Candidate(
+                candidateID: "cand_exact_\(request.input)_\(index)_\(word)",
+                sessionID: request.sessionID,
+                type: .word,
+                content: CandidateContent(primary: word, secondary: request.input),
+                metadata: CandidateMetadata(source: "test.exact-mapping", languages: ["zh-CN"]),
+                match: CandidateMatch(strategy: .exact, trigger: request.input, score: 0.95),
+                ranking: CandidateRanking(priority: 50)
+            )
+        }
+    }
+    func reset() {}
+}
+
 private func asyncCandidate(sessionID: String, primary: String) -> Candidate {
     Candidate(
         candidateID: "cand_async_" + primary,
@@ -95,6 +119,81 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         try expectEqual(full.committedText, "你好")
         try expectEqual(full.composition, "")
         try expectEqual(full.state, .idle)
+    },
+
+    TestCase(name: "backoff_chain_lists_prefixes_and_recombines") {
+        // yueliduban 没有整词时，左侧必须给出从右往左逐字符缩短的回退链：
+        // 有词条的层给词（阅粒 / 阅），没词条的层给原样前缀（yueliduba …）。
+        let engine = ExactMappingEngine(["yueli": ["阅粒"], "yue": ["阅"], "duban": ["读伴"]])
+        let session = InputSession(chineseEngine: engine)
+        _ = typeText(session, "yueliduban")
+        let primaries = session.allCandidates.map { $0.content.primary }
+        for prefix in ["yueliduba", "yuelidub", "yuelid"] {
+            try expect(primaries.contains(prefix), "缺少原样前缀位 \(prefix)，实际 \(primaries)")
+        }
+        guard let i9 = primaries.firstIndex(of: "yueliduba"),
+              let i8 = primaries.firstIndex(of: "yuelidub"),
+              let i7 = primaries.firstIndex(of: "yuelid") else {
+            try expect(false, "原样前缀位不全")
+            return
+        }
+        try expect(i9 < i8 && i8 < i7, "原样前缀位应按从长到短排列")
+        try expect(primaries.contains("阅粒"), "yueli 层应给出「阅粒」，实际 \(primaries)")
+        try expect(primaries.contains("阅"), "yue 层应给出「阅」，实际 \(primaries)")
+
+        // 选中「阅粒」：只上屏前缀，残余 duban 自动带出「读伴」，零删除组出阅粒读伴。
+        guard let yueli = session.allCandidates.first(where: { $0.content.primary == "阅粒" }) else {
+            return
+        }
+        let first = session.commit(yueli)
+        try expectEqual(first.committedText, "阅粒")
+        try expectEqual(first.composition, "duban")
+        guard let duban = session.candidates.first(where: { $0.content.primary == "读伴" }) else {
+            try expect(false, "残余 duban 应出「读伴」")
+            return
+        }
+        let second = session.commit(duban)
+        try expectEqual(second.committedText, "读伴")
+        try expectEqual(second.composition, "")
+    },
+
+    TestCase(name: "backoff_raw_prefix_commits_partially") {
+        // 原样前缀位自身也走部分上屏：上屏 yueliduba 后残余 n 继续输入。
+        let session = InputSession(chineseEngine: ExactMappingEngine([:]))
+        _ = typeText(session, "yueliduban")
+        guard let raw = session.allCandidates.first(where: { $0.content.primary == "yueliduba" }) else {
+            try expect(false, "空词库也必须给出原样前缀位")
+            return
+        }
+        let output = session.commit(raw)
+        try expectEqual(output.committedText, "yueliduba")
+        try expectEqual(output.composition, "n")
+    },
+
+    TestCase(name: "left_column_prefers_the_longest_prefix") {
+        // 整串有匹配时，覆盖最长前缀的候选必须排第一，而不是只吃掉 wo 的「我」。
+        let session = InputSession(chineseEngine: DurnNativeEngine())
+        _ = typeText(session, "woyaohele")
+        guard let first = session.candidates.first else {
+            try expect(false, "woyaohele 应有候选")
+            return
+        }
+        let reading = (first.content.secondary ?? first.match.matchedTerms.first ?? "")
+            .lowercased()
+        try expect(reading.count >= 6,
+                   "首位应覆盖最长前缀，实际 \(first.content.primary)/\(reading)")
+
+        // 整串无匹配时，从右向左回退到最长的可匹配前缀。
+        let backoff = InputSession(chineseEngine: DurnNativeEngine())
+        _ = typeText(backoff, "woyaohel")
+        guard let fallback = backoff.candidates.first else {
+            try expect(false, "woyaohel 应有回退候选")
+            return
+        }
+        let fallbackReading = (fallback.content.secondary ?? fallback.match.matchedTerms.first ?? "")
+            .lowercased()
+        try expect(fallbackReading.count >= 6,
+                   "回退后应命中较长前缀，实际 \(fallback.content.primary)/\(fallbackReading)")
     },
 
     TestCase(name: "continuous_commit_is_bounded_by_natural_sentence") {

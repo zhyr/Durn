@@ -65,11 +65,37 @@ public final class DurnAirTransferWindowController: NSObject {
         NotificationCenter.default.addObserver(
             self, selector: #selector(syncStateDidChange(_:)),
             name: DurnSyncPluginRuntimeState.didChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(pairDidComplete(_:)),
+            name: LocalSyncCoordinator.didPairNotification, object: nil)
     }
 
     @objc private func syncStateDidChange(_ note: Notification) {
         coordinator.restart()
         refresh()
+    }
+
+    /// 配对成功在两侧各广播一次；接收方即使停在主界面也要看到「已连接」，
+    /// 不能只让发起方看到成功提示。
+    @objc private func pairDidComplete(_ note: Notification) {
+        let peer = note.userInfo?["peer"] as? String ?? "对方"
+        let initiator = note.userInfo?["initiator"] as? Bool ?? false
+        let text = initiator
+            ? "已与 \(peer) 完成配对，双方已授权连接"
+            : "\(peer) 已通过连接码连接本机，双方已授权"
+        let apply = { [weak self] in
+            guard let self else { return }
+            if !initiator, self.window?.isVisible != true {
+                // 接收方原本没开窗口时也要有可见提示，否则就是「另一方没有提示」。
+                self.show()
+            } else {
+                self.refresh()
+            }
+            self.statusLabel.stringValue = text
+            if self.codePageVisible { self.connectResultLabel.stringValue = text }
+            DurnEventLog.record("air transfer paired peer=\(peer) initiator=\(initiator)")
+        }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
     }
 
     /// 允许诊断 / 测试注入隔离的 coordinator，避免污染真机配对表。

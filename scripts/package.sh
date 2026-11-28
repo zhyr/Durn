@@ -8,7 +8,11 @@ APP="$ROOT_DIR/dist/Durn.app"
 
 # 每次归档都重新构建：只在 app 不存在时构建会把上一轮的二进制打进新 zip。
 # 同时保证 .build/manual/bin 下的三个辅助 CLI 存在（缓存被清理后也能工作）。
-"$ROOT_DIR/scripts/build-app.sh"
+# 发布链路（release.sh）传 DURN_REUSE_APP=1：复用已签名/已 staple 的 app，
+# 重建会用 ad-hoc 二进制覆盖 Developer ID 签名与公证 ticket。
+if [[ "${DURN_REUSE_APP:-0}" != "1" ]]; then
+  "$ROOT_DIR/scripts/build-app.sh"
+fi
 codesign --verify --strict "$APP" >/dev/null 2>&1 || { echo "app signature invalid" >&2; exit 1; }
 
 VERSION="$DURN_VERSION"

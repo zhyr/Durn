@@ -132,7 +132,7 @@ public struct SessionConfiguration {
         autoExpandOnExact: Bool = false,
         fuzzyMatchEnabled: Bool = true,
         outputScript: DurnOutputScript = .simplified,
-        punctuationPolicy: DurnPunctuationPolicy = .rawPreferred,
+        punctuationPolicy: DurnPunctuationPolicy = .followInputState,
         pinyinCorrectionEnabled: Bool = true,
         continuousBondingEnabled: Bool = true,
         shiftInsertsUppercase: Bool = true,
@@ -225,6 +225,8 @@ public final class InputSession {
     private var lastEditAt: TimeInterval?
     /// 本轮组合串内的按键时间戳，用于计算连续输入的 offset。
     private var keyTimestamps: [TimeInterval] = []
+    /// 上一段上屏是否以 ASCII 分隔符收尾，用于网址 / 文件名继续使用半角标点。
+    private var lastCommitEndedWithASCIISeparator = false
     /// 本轮组合周期内「连续上屏」已累计的汉字数：把一次连续上屏限制在一个自然
     /// 句段内（目标 16 汉字收尾，硬上限 24 汉字），避免无限串联。
     private var partialCommitHanzi = 0
@@ -660,21 +662,44 @@ public final class InputSession {
     /// 然后本轮组合结束，用户可以继续输入下一段（www → . → baidu → . → com）。
     /// 组合为空时不拦截标点，保持宿主应用原本的标点输入行为。
     private func handlePunctuation(_ symbol: String) -> SessionOutput {
-        guard !composition.isEmpty else { return .ignored }
+        // 组合串为空：中文状态直接插入全角标点；英文 / 数字交给宿主输出半角。
+        // 刚提交过 ASCII 分隔符（网址 / 文件名）时继续半角，避免 www。baidu。
+        if composition.isEmpty {
+            guard configuration.mode == .chinese, !lastCommitEndedWithASCIISeparator else {
+                return .ignored
+            }
+            switch configuration.punctuationPolicy {
+            case .followInputState, .fullWidth:
+                let mapped = InputSession.fullWidthPunctuation(symbol)
+                guard mapped != symbol else { return .ignored }
+                state = .idle
+                return output(handled: true, committedText: mapped)
+            case .rawPreferred, .selectedCandidate:
+                return .ignored
+            }
+        }
+        // 只有合法拼音才跟随输入状态切全角；网址、文件名、英文和数字保持半角。
+        let followsChinese = configuration.punctuationPolicy == .followInputState
+            && configuration.mode == .chinese
+            && !lastCommitEndedWithASCIISeparator
+            && PinyinSyllables.segmentation(composition) != nil
         // 原样上屏用 rawComposition：URL / 文件名 / 含大写字母的混输串
         // 必须原封不动交给宿主，不能把 `U盘` 或 `README` 压成小写。
         let original = ScriptNormalizer.normalizedText(rawComposition, script: configuration.outputScript)
+        let rawPrefix = (userExplicitlySelected ? selectedCandidate?.content.primary : nil) ?? original
         let prefix: String
         switch configuration.punctuationPolicy {
         case .rawPreferred:
-            prefix = (userExplicitlySelected ? selectedCandidate?.content.primary : nil) ?? original
+            prefix = rawPrefix
+        case .followInputState:
+            prefix = followsChinese ? (selectedCandidate?.content.primary ?? original) : rawPrefix
         case .selectedCandidate, .fullWidth:
             prefix = selectedCandidate?.content.primary ?? original
         }
         // 英文模式是硬约束：任何情况下都不能借标点键把汉字带出去。
         let safePrefix = configuration.outputScript == .english && !ScriptNormalizer.isASCII(prefix)
             ? rawComposition : prefix
-        let mapped = configuration.punctuationPolicy == .fullWidth
+        let mapped = (configuration.punctuationPolicy == .fullWidth || followsChinese)
             ? InputSession.fullWidthPunctuation(symbol) : symbol
         // 标点强制断开粘接链：不能把 URL / 文件名两侧的中文片段粘成新词。
         return finishCommit(safePrefix + mapped, recordWord: safePrefix, boundary: true)
@@ -890,6 +915,10 @@ public final class InputSession {
     ) -> SessionOutput {
         // 输出脚本是硬约束：即使是从 Provider / 原始串 / 详情动作来的文本也统一归一。
         let committed = ScriptNormalizer.normalizedText(text, script: configuration.outputScript)
+        // 记录上一段是否以 ASCII 分隔符收尾：网址 / 文件名后续分段保持半角标点。
+        lastCommitEndedWithASCIISeparator = committed.last.map {
+            $0.isASCII && ".,/:;-_".contains($0)
+        } ?? false
         let now = Date()
         let edited = compositionEdited
             || (now.timeIntervalSinceReferenceDate - (lastEditAt ?? 0) < 5)
@@ -936,7 +965,9 @@ public final class InputSession {
         let remainder = composition.dropFirst(reading.count)
         guard let first = remainder.first, first.isASCII, first.isLowercase else { return nil }
         let wordHanzi = Self.hanziCount(of: candidate.content.primary)
-        guard wordHanzi > 0,
+        // 回退链的「原样前缀」是纯字母占位位：允许按前缀部分上屏，残余继续组词。
+        let isRawBackoff = candidate.metadata.tags.contains("prefix-backoff")
+        guard wordHanzi > 0 || isRawBackoff,
               partialCommitHanzi + wordHanzi <= NaturalSegment.hardHanzi else { return nil }
         return reading
     }
@@ -980,6 +1011,7 @@ public final class InputSession {
                 return output(handled: true, committedText: committed)
             }
             guard let next = candidates.first,
+                  Self.hanziCount(of: next.content.primary) > 0,
                   let reading = partialCommitConsumedReading(for: next) else { break }
             committed += performPartialCommit(next, consumedReading: reading, now: now)
         }
@@ -1005,8 +1037,9 @@ public final class InputSession {
         let word = candidate.content.primary
         let committed = ScriptNormalizer.normalizedText(candidate.commitText, script: configuration.outputScript)
         // 连续输入粘接：用被消费的前缀读音记录，下一轮用剩余串继续粘接。
+        // 纯字母的「原样前缀」不是中文词，不进习惯词库。
         if configuration.continuousBondingEnabled, configuration.mode == .chinese,
-           configuration.outputScript != .english {
+           configuration.outputScript != .english, Self.hanziCount(of: word) > 0 {
             let canonical = ScriptNormalizer.normalizedText(word, script: .simplified)
             let proposals = continuousInput.recordCommit(
                 word: canonical, reading: consumedReading,
@@ -1156,6 +1189,77 @@ public final class InputSession {
         return habits + candidates.filter { !identifiers.contains($0.candidateID) }
     }
 
+    /// 回退链最多逐层缩短的层数：10 字母的串覆盖到 yue / yu 层足够组词，
+    /// 更长串只保留最近 12 层，避免每键触发几十次词库查询。
+    private static let maxBackoffDepth = 12
+
+    /// 回退链的「原样前缀」占位位：该前缀没有词条时给出纯字母候选，
+    /// 选中后只上屏这段前缀，残余字母继续组词（部分上屏）。
+    private static func backoffRawCandidate(prefix: String, sessionID: String) -> Candidate {
+        Candidate(
+            candidateID: "cand_backoff_\(prefix)",
+            sessionID: sessionID,
+            type: .word,
+            content: CandidateContent(primary: prefix, secondary: prefix, raw: prefix),
+            metadata: CandidateMetadata(
+                title: prefix,
+                description: "只上屏 \(prefix)，剩余字母继续组词",
+                source: "durn.backoff",
+                tags: ["prefix-backoff"],
+                languages: ["en", "zh-CN"]
+            ),
+            match: CandidateMatch(
+                strategy: .engine, trigger: prefix,
+                score: 0.30, confidence: "low", matchedTerms: [prefix]
+            ),
+            ranking: CandidateRanking(priority: 18, personalWeight: 0, usageWeight: 0)
+        )
+    }
+
+    /// 候选读音与输入串从第 0 位开始连续相同的字符数。
+    /// 纠错候选是「猜出来的读音」，不参与最长前缀排序，避免抢占正常词条。
+    private static func prefixCoverage(of candidate: Candidate, input: String) -> Int {
+        let tags = candidate.metadata.tags
+        if tags.contains("pinyin-correction") || tags.contains("raw-fallback") { return 0 }
+        let reading = (candidate.content.secondary ?? candidate.match.matchedTerms.first ?? "")
+            .lowercased()
+        let text = input.lowercased()
+        guard !reading.isEmpty, !text.isEmpty else { return 0 }
+        // 只有真正从第 0 位对齐的才算前缀匹配：
+        // 读音是输入的已输入前缀，或读音在输入基础上继续扩展。
+        if text.hasPrefix(reading) { return reading.count }
+        if reading.hasPrefix(text) { return text.count }
+        return 0
+    }
+
+    /// 第一列稳定排序：吃掉输入前缀越长的候选越靠前，等长时保持原有次序。
+    private static func orderByLongestMatch(
+        _ candidates: [Candidate], input: String
+    ) -> [Candidate] {
+        guard input.count > 1 else { return candidates }
+        // 拼音修正候选是整串纠错假设，不该被「测 / ce」这类单音节噪声挤下去，
+        // 但必须让位给至少覆盖 3 个字符的真实前缀词条（我要和乐 / 我要和）。
+        // 回退链里的词条按覆盖长度正常插队；纯字母的「原样前缀」占位位殿后，
+        // 排在真实词条与纠错之后、整串兜底位之前，绝不抢中文候选的位置。
+        func score(_ candidate: Candidate) -> Int {
+            let tags = candidate.metadata.tags
+            if tags.contains("prefix-backoff"), hanziCount(of: candidate.content.primary) == 0 {
+                return -1
+            }
+            if tags.contains("pinyin-correction") {
+                return min(3, input.count)
+            }
+            return prefixCoverage(of: candidate, input: input)
+        }
+        let scores = candidates.map(score)
+        return candidates.enumerated().sorted { lhs, rhs in
+            let left = scores[lhs.offset]
+            let right = scores[rhs.offset]
+            if left != right { return left > right }
+            return lhs.offset < rhs.offset
+        }.map { $0.element }
+    }
+
     // MARK: - Query
 
     /// 返回非 nil 表示「精确快捷码自动上屏」已产生提交结果。
@@ -1193,17 +1297,63 @@ public final class InputSession {
             ))
         }
 
+        // 最大子串回退链：从右向左逐字符缩短组合串，每层取该前缀的最佳候选词；
+        // 该前缀没有词条时放一个「原样前缀」占位位。例：yueliduban →
+        // yueliduba / yuelidub / yuelid … / 阅粒(yueli) / 阅(yue)。
+        // 选中任意一层只上屏对应前缀，残余字母留在组合串里继续组词，
+        // 用户不删一个字母就能翻页重新组配出目标词（阅粒 + 读伴）。
+        if configuration.mode == .chinese, configuration.outputScript != .english,
+           composition.count >= 4 {
+            var length = composition.count - 1
+            let stop = max(1, composition.count - Self.maxBackoffDepth)
+            while length >= stop {
+                let prefix = String(composition.prefix(length))
+                let request = MatchRequest(
+                    sessionID: configuration.sessionID, input: prefix,
+                    mode: configuration.mode)
+                var hits = currentEngine.candidates(for: request, limit: 6)
+                hits.append(contentsOf: candidateManager.query(
+                    request, limit: 6,
+                    allowedProviders: configuration.enabledProviderIDs
+                ).candidates)
+                let matched = hits.filter {
+                    InputSession.prefixCoverage(of: $0, input: composition) == length
+                }
+                // 每层最多取前 3 个词条：yue 层只有「月」时「阅」也能翻到。
+                let best = RankingEngine().rank(matched).prefix(3)
+                if best.isEmpty {
+                    results.append(Self.backoffRawCandidate(
+                        prefix: prefix, sessionID: configuration.sessionID))
+                } else {
+                    for hit in best {
+                        var candidate = hit
+                        candidate.metadata.tags = Array(Set(candidate.metadata.tags
+                            + ["prefix-backoff"])).sorted()
+                        results.append(candidate)
+                    }
+                }
+                length -= 1
+            }
+        }
+
         if !configuration.fuzzyMatchEnabled {
             results.removeAll { $0.match.strategy == .fuzzy }
         }
 
-        // 同一候选只保留最高排序位置。
-        var seen = Set<String>()
+        // 同一候选只保留最高排序位置；五笔简码与拼音同字时保留带 wubi 标记的那条，
+        // 否则「五笔简码」会被拼音候选去重掉，用户永远看不到它。
+        var indexByKey: [String: Int] = [:]
         var merged: [Candidate] = []
         for candidate in results {
             let key = "\(candidate.type.rawValue)|\(candidate.content.primary)"
-            guard !seen.contains(key) else { continue }
-            seen.insert(key)
+            if let index = indexByKey[key] {
+                if candidate.metadata.source.hasPrefix("wubi."),
+                   !merged[index].metadata.source.hasPrefix("wubi.") {
+                    merged[index] = candidate
+                }
+                continue
+            }
+            indexByKey[key] = merged.count
             merged.append(candidate)
         }
         let ranked = RankingEngine().rank(merged)
@@ -1214,7 +1364,25 @@ public final class InputSession {
         // usageWeight，纯靠评分无法稳定压过；用显式置顶而不是把分数调到荒谬的高。
         let prioritized = InputSession.prioritizeHabitWords(
             reordered, input: composition, limit: 2)
-        allCandidates = Array(prioritized.prefix(configuration.maxCandidates))
+        // 第一列按「最长前缀匹配」排序：吃掉输入前缀越多的候选越靠前。
+        // woyaohele 必须先把「我要和乐」排出来，而不是只匹配 wo 的「我」。
+        let matched = InputSession.orderByLongestMatch(prioritized, input: composition)
+        // 五笔一级简码：单字母输入时固定放进第一页最后一格。
+        // 它的排序分低于拼音候选，不固定位置就会被挤出可视区，表现为「简码未生效」。
+        var ordered = matched
+        if composition.count == 1, configuration.pageSize > 1,
+           let index = ordered.firstIndex(where: { $0.metadata.source.hasPrefix("wubi.") }) {
+            let wubi = ordered.remove(at: index)
+            ordered.insert(wubi, at: min(configuration.pageSize - 1, ordered.count))
+        }
+        // 回退链（含原样前缀位）不参与 maxCandidates 截断：长串组词要靠翻页
+        // 翻到「阅粒 / 阅 / 原样前缀」这些层，截掉就等于功能失效。
+        var normalCount = 0
+        allCandidates = ordered.filter { candidate in
+            if candidate.metadata.tags.contains("prefix-backoff") { return true }
+            normalCount += 1
+            return normalCount <= configuration.maxCandidates
+        }
         applyPage()
         state = candidates.isEmpty ? .composing : .presenting
 

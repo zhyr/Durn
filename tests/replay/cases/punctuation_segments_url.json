@@ -315,8 +315,9 @@
       "modifiers": [],
       "input_mode": "chinese",
       "composition_after": "",
-      "expected_handled": false,
-      "note": "空组合时标点交还原应用"
+      "expected_commit": "。",
+      "expected_handled": true,
+      "note": "中文状态下空组合也按全角标点上屏"
     }
   ]
 }

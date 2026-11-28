@@ -1,7 +1,9 @@
 import Foundation
 import DurnCore
+import DurnEngines
 import DurnPlugins
 import DurnProtocol
+import DurnSession
 
 // MARK: - 五笔单键简码
 
@@ -36,6 +38,40 @@ let wubiSingleKeySuite = TestSuite(name: "WubiSingleKey", cases: [
                    "非字母键不参与")
         let upper = provider.match(MatchRequest(sessionID: "test", input: "G"))
         try expectEqual(upper.first?.content.primary, "一", "大写输入同样命中")
+    },
+
+    TestCase(name: "single_key_candidate_stays_visible_on_first_page") {
+        let manager = CandidateManager(providers: [DurnWubiSingleKeyProvider()])
+        let session = InputSession(
+            configuration: SessionConfiguration(
+                sessionID: "wubi-visible", mode: .chinese, maxCandidates: 30, pageSize: 5,
+                enabledProviderIDs: [DurnWubiProviderIDs.singleKey]),
+            chineseEngine: PinyinEngine(), englishEngine: EnglishEngine(),
+            candidateManager: manager)
+        _ = session.handle(KeyInput(key: "a"))
+        let index = session.candidates.firstIndex { $0.metadata.source.hasPrefix("wubi.") }
+        try expect(index != nil, "单键简码必须出现在候选里")
+        try expect((index ?? 99) < 5, "单键简码必须落在第一页，否则用户看不到")
+        try expectEqual(session.candidates[index ?? 0].content.primary, "工")
+    },
+
+    TestCase(name: "native_engine_single_key_wubi_candidate_stays_visible") {
+        for key in ["a", "g", "x"] {
+            let engine = DurnNativeEngine(
+                userFrequencyURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("durn-wubi-\(UUID().uuidString).json"))
+            let manager = CandidateManager(providers: [DurnWubiSingleKeyProvider()])
+            let session = InputSession(
+                configuration: SessionConfiguration(
+                    sessionID: "wubi-native-\(key)", mode: .chinese, maxCandidates: 30,
+                    pageSize: 5, enabledProviderIDs: [DurnWubiProviderIDs.singleKey]),
+                chineseEngine: engine, englishEngine: EnglishEngine(),
+                candidateManager: manager)
+            _ = session.handle(KeyInput(key: key))
+            let index = session.candidates.firstIndex { $0.metadata.source.hasPrefix("wubi.") }
+            try expect(index != nil, "原生引擎下 '\(key)' 必须产生单键简码候选")
+            try expect((index ?? 99) < 5, "原生引擎下 '\(key)' 的简码必须落在第一页")
+        }
     },
 
     TestCase(name: "plugin_is_enabled_by_default_and_owns_the_provider") {

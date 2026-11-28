@@ -172,23 +172,26 @@ public enum DurnOutputScript: String, Codable, CaseIterable, Equatable {
 /// 组合串尚未上屏时按下标点的处理策略。
 /// 网址 / 文件名 + 后缀要求「www」+「.」→「www.」，因此默认是 rawPreferred。
 public enum DurnPunctuationPolicy: String, Codable, CaseIterable, Equatable {
+    case followInputState
     case rawPreferred
     case selectedCandidate
     case fullWidth
 
     public var displayName: String {
         switch self {
-        case .rawPreferred: return "未选词时原样上屏 + 半角标点"
-        case .selectedCandidate: return "总是上屏选中候选 + 半角标点"
-        case .fullWidth: return "总是上屏选中候选 + 中文全角标点"
+        case .followInputState: return "跟随输入状态（中文全角 / 英文半角）"
+        case .rawPreferred: return "网址友好（原样 + 半角）"
+        case .selectedCandidate: return "候选 + 半角"
+        case .fullWidth: return "候选 + 全角"
         }
     }
 
     public var explanatoryText: String {
         switch self {
-        case .rawPreferred: return "未用上下键 / 数字键 / 鼠标显式选词时，组合串原样与半角标点一起上屏，保证 www.baidu.com、report.md 正确；显式选词后则上屏该候选"
-        case .selectedCandidate: return "传统中文输入法习惯：先上屏当前选中候选，再插入半角标点"
-        case .fullWidth: return "先上屏当前选中候选，再把 , . ? ! : ; 等映射为中文全角标点"
+        case .followInputState: return "中文拼音输入插入全角标点；英文、数字和网址保持半角"
+        case .rawPreferred: return "组合串原样上屏并插入半角标点，适合网址和文件名"
+        case .selectedCandidate: return "先上屏当前候选，再插入半角标点"
+        case .fullWidth: return "先上屏当前候选，再插入中文全角标点"
         }
     }
 }
@@ -225,12 +228,12 @@ public enum DurnChineseEngine: String, Codable, CaseIterable, Equatable {
 /// Provider / 扩展功能标识集中定义，避免 UI 与会话层各写一套字符串。
 public enum DurnFeatureID {
     public static let providers: [(id: String, name: String, note: String)] = [
-        ("durn.native", "Durn 原生中文引擎", "C++17 内核 + 预编译词库，默认启用，不依赖任何第三方引擎"),
-        ("pinyin.fallback", "内置全拼兜底", "原生内核不可用时自动接管的极小词表"),
-        ("english.offline", "离线英文补全", "本地词表，无网络请求"),
-        ("dictionary.personal", "个人词库", "user_dictionary 精确读音 / 缩写"),
-        ("phrase.personal", "常用短语与句子", "trigger_code 快捷码召回"),
-        ("prompt.library", "Prompt 与意图召回", "触发词 / 关键词 / 模糊匹配"),
+        ("durn.native", "Durn 中文引擎", "默认中文输入引擎"),
+        ("pinyin.fallback", "内置全拼", "原生引擎不可用时自动启用"),
+        ("english.offline", "离线英文补全", "本地英文词表"),
+        ("dictionary.personal", "个人词库", "个人添加的词与读音"),
+        ("phrase.personal", "常用短语", "用快捷码展开短语"),
+        ("prompt.library", "Prompt 与意图", "按触发词给出候选"),
     ]
 
     /// PRD 3.2：后续阶段能力。开关默认关闭，UI 明确标注「规划中」，不伪装成已实现。
@@ -241,10 +244,10 @@ public enum DurnFeatureID {
         ("voiceInput", "语音输入", "Phase 3"),
         ("clipboard", "剪贴板同步与召回", "Phase 3"),
         ("aiAssistant", "AI 助手与文本改写", "Phase 3"),
-        ("promptExecution", "Prompt 执行 / Agent 调用", "Phase 3"),
+        ("promptExecution", "提示词执行", "Phase 3"),
         ("sync", "自定义同步服务", "Phase 4"),
         ("airTransfer", "隔空传送", "Phase 4"),
-        ("pluginEcosystem", "第三方插件与 Agent Connector", "Phase 5"),
+        ("pluginEcosystem", "第三方插件", "Phase 5"),
     ]
 
     public static let syncProviders = ["none", "icloud", "webdav", "https", "s3", "lan"]
@@ -345,7 +348,7 @@ public struct DurnSettings: Codable, Equatable {
         modeSwitchShortcut: DurnModeSwitchShortcut = .optionSpace,
         defaultMode: DurnDefaultMode = .chinese,
         outputScript: DurnOutputScript = .simplified,
-        punctuationPolicy: DurnPunctuationPolicy = .rawPreferred,
+        punctuationPolicy: DurnPunctuationPolicy = .followInputState,
         showTypeBadge: Bool = true,
         showEnglishGloss: Bool = true,
         glossStyle: DurnGlossStyle = .parentheses,

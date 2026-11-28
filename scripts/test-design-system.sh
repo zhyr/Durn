@@ -110,11 +110,12 @@ print('OK: 基准色 8/8；Palette 外泄 0；contrastPairs %d 对；light min %
       % (len(pairs), minimum['light'], minimum['dark']))
 PY
 
-# 三态必须真的出现在菜单里，而不只是枚举定义里。
-MENU="$(perl -e 'alarm 30; exec @ARGV' "$BIN" --print-menu 2>/dev/null)"
+# 三态必须真的出现在偏好设置里（菜单不再重复暴露这些配置）。
+# 诊断命令在未要求截图时 healthy 为 false 并返回非零；这里只读取界面文案。
+SETTINGS_JSON="$(perl -e 'alarm 60; exec @ARGV' "$BIN" --diagnose-settings 2>/dev/null || true)"
 for label in 跟随系统 浅色 深色; do
-    printf '%s\n' "$MENU" | grep -Fq "$label" \
-        || { echo "FAIL: 菜单缺少外观三态「$label」" >&2; exit 1; }
+    printf '%s' "$SETTINGS_JSON" | grep -Fq "\"$label\"" \
+        || { echo "FAIL: 偏好设置缺少外观三态「$label」" >&2; exit 1; }
 done
 
 echo "PASS: 设计系统色板 / 双主题对比度 / 三态菜单 / 文案与图标纪律门禁"

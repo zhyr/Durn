@@ -47,16 +47,17 @@ let k042Suite = TestSuite(name: "K042", cases: [
         defer { DurnMenuActions.setStoreForTesting(DurnSettingsStore()) }
 
         let menu = DurnMenuActions.makeMenu(settings: store.load())
-        let pageSizeMenu = menu.items.first { $0.title == "每页候选数" }?.submenu
-        let seven = pageSizeMenu?.items.first { $0.title == "7 个" }
-        try expect(seven != nil, "菜单树里找不到「每页候选数 → 7 个」")
-        guard let seven else { return }
-        // 命令字典必须带 NSMenuItem：动作靠 representedObject 取 payload，
-        // 传 nil 时 setCandidateCount 会静默不写盘。
+        let mixed = menu.items.first { $0.title == "输入习惯" }?.submenu?
+            .items.first { $0.title == "中英混输自动识别" }
+        try expect(mixed != nil, "菜单树里找不到「中英混输自动识别」")
+        guard let mixed else { return }
+        // 命令字典必须带 NSMenuItem：动作靠 representedObject 取 payload。
+        let before = store.load().mixedInputEnabled
         let sent = DurnIMKMenuCommandRouter.handle(
-            NSSelectorFromString("setCandidateCount:"),
-            info: [kIMKCommandMenuItemName: seven])
+            NSSelectorFromString("toggleMixedInput:"),
+            info: [kIMKCommandMenuItemName: mixed])
         try expect(sent, "IMK 命令没有送达动作")
-        try expectEqual(store.load().pageSize, 7, "菜单命令没有把 7 个写进隔离偏好")
+        try expectEqual(store.load().mixedInputEnabled, !before,
+                        "菜单命令没有把开关写进隔离偏好")
     }
 ])

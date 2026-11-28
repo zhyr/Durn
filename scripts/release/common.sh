@@ -20,6 +20,23 @@ durn_warn() { printf '!!  %s\n' "$*" >&2; }
 durn_die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 durn_require_cmd() { command -v "$1" >/dev/null 2>&1 || durn_die "缺少命令: $1"; }
 
+## 每次打包构建把版本号尾号 +1（0.1.0 → 0.1.1），并刷新派生哈希。
+## 只在正式打包入口调用一次，避免测试 / 诊断也推进版本。
+durn_bump_patch_version() {
+  local current major minor patch next
+  current="$(tr -d '[:space:]' < "$DURN_VERSION_FILE")"
+  IFS='.' read -r major minor patch <<< "$current"
+  [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ && "$patch" =~ ^[0-9]+$ ]] \
+    || durn_die "无法把版本号尾号 +1，当前: $current"
+  next="$major.$minor.$((patch + 1))"
+  printf '%s\n' "$next" > "$DURN_VERSION_FILE"
+  DURN_VERSION="$next"
+  DURN_VERSION_HASH="$(printf '%s|%s|%s' \
+    "$DURN_VERSION" "$DURN_BUILD_NUMBER" "$DURN_GIT_COMMIT" | shasum -a 256 | cut -c1-8)"
+  export DURN_VERSION DURN_VERSION_HASH
+  durn_log "版本号已推进到 $DURN_VERSION"
+}
+
 ## 产物架构标签：从 Mach-O 实际 slice 推断，绝不用 `uname -m` 冒充产物架构。
 ## 旧实现把构建主机的架构写进 zip 文件名，在 Intel 上编出的 x86_64-only 包
 ## 会被叫作 macos-x86_64，到 Apple Silicon 上仍被安装（Distribution 允许 arm64），

@@ -34,15 +34,22 @@ private func occurrences(_ title: String, in menu: NSMenu) -> Int {
 }
 
 let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
-    TestCase(name: "version_header_is_display_only_not_a_duplicate_submenu") {
-        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        let header = menu.items.first
-        try expect(header?.title.hasPrefix("启椟 Durn 0.1.0") == true, "① 顶部版本信息")
-        try expectEqual(header?.isEnabled, false, "version row is display-only")
-        try expect(header?.submenu == nil,
-                   "version header must not carry a second copy of every setting")
+    TestCase(name: "version_info_lives_in_about_not_the_menu_header") {
+        let version = "0.1.0"
+        let menu = DurnMenuActions.makeMenu(settings: .default, version: version)
+        try expect(!menu.items.contains { $0.title.hasPrefix("启椟 Durn \(version)") },
+                   "菜单顶部不再显示版本行")
+        guard let about = submenu("关于与更新", in: menu) else {
+            try expect(false, "关于与更新分组缺失")
+            return
+        }
+        try expect(about.items.contains { $0.title.contains(version) },
+                   "版本信息必须放在「关于与更新」里")
         try expectEqual(occurrences("偏好设置…", in: menu), 1, "only one preferences entry")
-        try expectEqual(occurrences("每页候选数", in: menu), 1, "only one page-size submenu")
+        for title in ["中 / 英文切换", "每页候选数", "外观"] {
+            try expectEqual(occurrences(title, in: menu), 0,
+                            "「\(title)」只能在偏好设置里配置")
+        }
         try expectEqual(occurrences("显示 AI 助手", in: menu), 1, "only one AI assistant toggle")
         try expectEqual(occurrences("配置 AI 助手的提示词…", in: menu), 1)
         try expectEqual(occurrences("配置边写边译 Prompt…", in: menu), 1)
@@ -75,23 +82,14 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
     },
 
     TestCase(name: "annotated_menu_groups_and_submenus") {
-        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        for title in ["中 / 英文切换", "每页候选数", "外观", "输入习惯",
-                      "AI 优化", "插件管理…", "数据与个性化", "关于与更新"] {
+        let version = DurnBuildInfo.current.version
+        let menu = DurnMenuActions.makeMenu(settings: .default, version: version)
+        for title in ["输入习惯", "AI 优化", "插件管理…", "数据与个性化", "关于与更新"] {
             try expect(submenu(title, in: menu) != nil, "missing group: \(title)")
         }
-        try expectEqual(submenu("每页候选数", in: menu)?.items.count, 10,
-                        "candidate count submenu should offer 1...10")
-
-        let modeMenu = submenu("中 / 英文切换", in: menu)
-        if let modeMenu = modeMenu {
-            for title in ["简体中文", "繁体中文", "英文", "使用英文标点符号", "使用全角输入",
-                          "切换中 / 英文输入"] {
-                try expect(contains(title, in: modeMenu), "mode submenu missing \(title)")
-            }
-            try expectEqual(entry("简体中文", in: modeMenu)?.state, .on, "default output script")
-        } else {
-            try expect(false, "mode submenu missing")
+        for title in ["中 / 英文切换", "每页候选数", "外观"] {
+            try expect(submenu(title, in: menu) == nil,
+                       "「\(title)」已移到偏好设置，菜单不应再有子菜单")
         }
 
         // 数据组：每个入口都指向不同的真实动作。
@@ -102,7 +100,7 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
 
         let aboutMenu = submenu("关于与更新", in: menu)
         if let aboutMenu = aboutMenu {
-            try expect(aboutMenu.items.first?.title.contains("0.1.0") == true,
+            try expect(aboutMenu.items.first?.title.contains(version) == true,
                        "about submenu must show version")
             for title in ["检查更新…", "访问社区", "帮助与支持", "帮助与反馈", "关于启椟 Durn…"] {
                 try expect(contains(title, in: aboutMenu), "about submenu missing \(title)")
@@ -143,19 +141,6 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
             showAIAssistant: true
         )
         let menu = DurnMenuActions.makeMenu(settings: settings, version: "0.2.0")
-        if let countMenu = submenu("每页候选数", in: menu) {
-            try expectEqual(entry("7 个", in: countMenu)?.state, .on, "page size checkmark")
-            try expectEqual(entry("5 个", in: countMenu)?.state, .off, "only one checked page size")
-        } else {
-            try expect(false, "candidate count submenu missing")
-        }
-        if let modeMenu = submenu("中 / 英文切换", in: menu) {
-            try expectEqual(entry("繁体中文", in: modeMenu)?.state, .on, "traditional script")
-            try expectEqual(entry("使用全角输入", in: modeMenu)?.state, .on, "full-width punctuation")
-            try expectEqual(entry("使用英文标点符号", in: modeMenu)?.state, .off, "mutually exclusive")
-        } else {
-            try expect(false, "mode submenu missing")
-        }
         if let aiMenu = submenu("AI 优化", in: menu) {
             try expectEqual(entry("默认显示第三列", in: aiMenu)?.state, .on, "AI column enabled")
             try expectEqual(entry("显示 AI 助手", in: aiMenu)?.state, .on, "AI assistant enabled")

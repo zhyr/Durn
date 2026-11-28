@@ -34,6 +34,7 @@ public struct DurnSettingsWindowDiagnostics: Codable, Equatable {
     public var windowNumber: Int
     public var pageSizePopupOptions: [String]
     public var scriptPopupOptions: [String]
+    public var appearancePopupOptions: [String]
     public var brandLightFingerprint: String
     public var brandDarkFingerprint: String
     public var brandVisible: Bool
@@ -271,6 +272,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         var iconNote = ""
         var pageSizeOptions: [String] = []
         var scriptOptions: [String] = []
+        var appearanceOptions: [String] = []
         func scan(_ view: NSView, _ visit: (NSView) -> Void) {
             visit(view)
             for subview in view.subviews { scan(subview, visit) }
@@ -278,8 +280,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         if let about = pages[.about] {
             scan(about) { view in
                 if let label = view as? NSTextField {
-                    if label.stringValue.contains("偏好设置文件") { aboutText = label.stringValue }
-                    if label.stringValue.contains("菜单栏图标由 macOS") { iconNote = label.stringValue }
+                    if label.stringValue.contains("偏好：") { aboutText = label.stringValue }
+                    if label.stringValue.contains("黑色图标") { iconNote = label.stringValue }
                 }
             }
         }
@@ -289,6 +291,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                 let titles = popup.itemTitles
                 if titles.contains("7 个") && titles.contains("10 个") { pageSizeOptions = titles }
                 if titles.contains("繁体中文") && titles.contains("简体中文") { scriptOptions = titles }
+                if titles.contains("跟随系统") && titles.contains("深色") { appearanceOptions = titles }
             }
         }
         // 品牌图标：两套资源必须真的不同，关于页必须显示当前主题那张，
@@ -312,6 +315,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             windowNumber: window?.windowNumber ?? -1,
             pageSizePopupOptions: pageSizeOptions,
             scriptPopupOptions: scriptOptions,
+            appearancePopupOptions: appearanceOptions,
             brandLightFingerprint: lightFP,
             brandDarkFingerprint: darkFP,
             brandVisible: brandImageView?.image != nil,
@@ -548,61 +552,52 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         // 不再向用户暴露引擎选择，避免「Rime / 原生」这类与输入体验无关的选项。
         page.section("中文输入引擎")
         let probe = DurnNativeEngine()
-        if probe.isAvailable {
-            page.paragraph("原生引擎状态：\(probe.entryCount) 条词条已加载 · \(probe.statusMessage)", height: 28)
-            page.paragraph(DurnChineseEngine.native.explanatoryText, height: 32)
-        } else {
-            page.paragraph("原生引擎不可用：\(probe.statusMessage)。当前已自动回落到内置极简全拼兜底；运行 scripts/build-dict.sh 生成词库后重启输入法即可恢复完整词库。", height: 44)
-        }
+        page.paragraph(probe.isAvailable ? "词库：\(probe.entryCount) 条" : "原生词库不可用，已使用内置全拼。", height: 20)
 
         page.section("外观")
         popup(page, "主题", options: DurnAppearanceMode.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.appearanceMode.rawValue },
-              set: { $0.appearanceMode = DurnAppearanceMode(rawValue: $1) ?? .system },
-              note: "切换后立即生效。")
+              set: { $0.appearanceMode = DurnAppearanceMode(rawValue: $1) ?? .system })
 
         page.section("候选窗口")
         popup(page, "每页候选数", options: (1...10).map { ("\($0) 个", "\($0)") },
               get: { String($0.pageSize) }, set: { $0.pageSize = Int($1) ?? 5 },
-              note: "每页最多显示的候选条数，立即生效；词库候选不足时按实际数量显示。候选池上限需 ≥ 此值。")
+              note: "每页显示的候选条数。")
         slider(page, "候选池上限", min: 9, max: 100, get: { $0.maxCandidates },
-               set: { $0.maxCandidates = $1 }, suffix: " 项", note: "一轮输入最多保留多少候选用于分页。")
+               set: { $0.maxCandidates = $1 }, suffix: " 项", note: "参与分页的候选总数。")
         checkbox(page, "启用候选分页", get: { $0.pagingEnabled },
-                 set: { $0.pagingEnabled = $1 }, note: "翻页：PageUp / PageDown，或点面板右下角箭头；↑↓ 与 - / = 均用于移动选中项，到页尾自动翻页。")
+                 set: { $0.pagingEnabled = $1 }, note: "开启后可用 PageUp / PageDown 翻页。")
         slider(page, "候选字号", min: 11, max: 24, get: { Int($0.candidateFontSize) },
                set: { $0.candidateFontSize = Double($1) }, suffix: " pt")
         slider(page, "候选列表宽度", min: 180, max: 520, get: { Int($0.panelWidth) },
                set: { $0.panelWidth = Double($1) }, suffix: " pt")
         popup(page, "候选窗固定位置", options: DurnPanelAnchor.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.panelAnchor.rawValue },
-              set: { $0.panelAnchor = DurnPanelAnchor(rawValue: $1) ?? .bottomCenter },
-              note: DurnPanelAnchor.bottomCenter.explanatoryText)
+              set: { $0.panelAnchor = DurnPanelAnchor(rawValue: $1) ?? .bottomCenter })
         slider(page, "底部保留边距", min: 0, max: 320, get: { Int($0.panelBottomInset) },
                set: { $0.panelBottomInset = Double($1) }, suffix: " px",
-               note: "默认 123 像素；候选窗不再跟随光标或输入框漂移，右侧详情与 AI 第三列一起固定。")
+               note: "候选窗距屏幕底部的距离。")
 
         page.section("输入习惯")
         popup(page, "中英切换快捷键", options: DurnModeSwitchShortcut.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.modeSwitchShortcut.rawValue }, set: { $0.modeSwitchShortcut = DurnModeSwitchShortcut(rawValue: $1) ?? .optionSpace },
-              note: "这里是「附加」快捷键。Caps Lock 始终独立用于中英互切：任意输入状态下按一下就清空组合串与候选，切到只输出 ASCII 的全新英文态，再按一下回中文；灯亮期间不产生全大写，Shift 仍出大写。")
+              note: "Caps Lock 始终可切换中英文；这里设置额外的切换快捷键。")
         popup(page, "默认输入模式", options: DurnDefaultMode.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.defaultMode.rawValue }, set: { $0.defaultMode = DurnDefaultMode(rawValue: $1) ?? .chinese })
         checkbox(page, "拼音习惯纠错", get: { $0.pinyinCorrectionEnabled },
                  set: { $0.pinyinCorrectionEnabled = $1 },
-                 note: "按汉语音节表与真实拼写错误习惯修正，例如 celue 可修正为 celve；修正候选排在正常词条之后，不抢占输入。")
+                 note: "自动修正常见拼写错误，如 celue → celve。")
         checkbox(page, "连续输入自动组词", get: { $0.continuousBondingEnabled },
                  set: { $0.continuousBondingEnabled = $1 },
-                 note: "连续选单字上屏会自动粘成新词；二次确认后写入本机个人词库。按按键时间偏移自适应断句。")
+                 note: "连续选单字后自动拼成新词。")
         checkbox(page, "中英混输自动识别", get: { $0.mixedInputEnabled },
                  set: { $0.mixedInputEnabled = $1 },
-                 note: "组合串含大写字母或不是合法拼音时，给一个保留原样大小写的 ASCII 上屏候选。")
+                 note: "非拼音内容保留原样英文候选。")
         checkbox(page, "Shift+字母直接输入大写字母", get: { $0.shiftInsertsUppercase },
                  set: { $0.shiftInsertsUppercase = $1 },
-                 note: "组合串为空时直接上屏大写字母；组合串非空且有右侧相关候选时 Shift+D 进入右侧焦点；其余情况按中英混输继续输入。→ 始终是稳定的焦点入口。")
+                 note: "组合为空时 Shift+字母直接上屏大写。")
 
         page.section("模糊音")
-        page.paragraph("按汉语音节切分后逐音节替换，结果必须通过音节表校验；每组可独立开关，关闭后不再生成对应修正候选。", height: 30)
-        let resolvedRules = FuzzyPinyinRules.resolved(settings.enabledFuzzyPinyinRules)
         for group in FuzzyPinyinRules.groups {
             let ruleID = group.id
             checkbox(page, group.name,
@@ -614,7 +609,6 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                      },
                      note: group.note)
         }
-        page.paragraph("当前启用 \(resolvedRules.count)/\(FuzzyPinyinRules.groups.count) 组；个性化调频词表可在「数据管理」或系统输入法菜单里打开编辑。", height: 28)
 
         page.section("输出模式")
         popup(page, "输出字符脚本", options: DurnOutputScript.allCases.map { ($0.displayName, $0.rawValue) },
@@ -623,60 +617,54 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                   value.outputScript = DurnOutputScript(rawValue: raw) ?? .simplified
                   value.defaultMode = value.outputScript == .english ? .english : .chinese
               },
-              note: "硬约束：选中后候选列表与上屏文本只输出该模式的编码；也可从系统输入法菜单快速切换。")
-        page.paragraph("简体：繁体词条自动转简体；繁体：简体词条自动转繁体；英文：只保留 ASCII 候选，汉字不进入列表，适用于网址和文件名场景。转换由本机 ICU 完成，不联网。", height: 42)
+              note: "候选与上屏只输出所选字形。")
 
         page.section("组合串中的标点")
         popup(page, "中间标点策略", options: DurnPunctuationPolicy.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.punctuationPolicy.rawValue },
               set: { $0.punctuationPolicy = DurnPunctuationPolicy(rawValue: $1) ?? .rawPreferred },
-              note: DurnPunctuationPolicy.rawPreferred.explanatoryText)
-        page.paragraph("组合串未上屏时按标点会结束当前段并继续下一段：www → . → baidu → . → com，或 report → . → md。组合为空时标点仍交还原应用。", height: 42)
-        page.paragraph("说明：按键与设置修改后立即生效，无需重新安装输入法；切换输入源或重新激活时会重载偏好。", height: 32)
+              note: "中文输入用全角，英文与数字用半角。")
 
         page.section("软件更新")
         checkbox(page, "打开偏好设置时检查更新", get: { $0.checkUpdatesOnLaunch },
                  set: { $0.checkUpdatesOnLaunch = $1 },
-                 note: "默认关闭。开启后只向配置的 HTTPS 更新源发一个 GET 请求，不上传任何本机数据，也不会自动下载或安装。")
-        let info = DurnBuildInfo.current
-        page.paragraph("当前版本 \(info.version) · build \(info.buildNumber) · 渠道 \(info.channel)。正式更新包由 Developer ID 签名并经 Apple 公证；安装仍需手动运行安装包。", height: 36)
+                 note: "只提示新版本，不自动安装。")
     }
 
     private func buildCandidates(_ page: SettingsPage) {
         page.section("候选内容")
         checkbox(page, "显示候选类型标签", get: { $0.showTypeBadge }, set: { $0.showTypeBadge = $1 })
         checkbox(page, "选中候选后向右展开详情", get: { $0.horizontalDetail }, set: { $0.horizontalDetail = $1 },
-                 note: "PRD 4.2：详情区出现在候选列表右侧，Tab 展开 / 收起，Esc 只收起详情。")
+                 note: "在候选列表右侧显示详情。")
         checkbox(page, "精确快捷码自动展开", get: { $0.autoExpandOnExact }, set: { $0.autoExpandOnExact = $1 })
 
         page.section("英文扩展")
         checkbox(page, "选中候选右侧显示英文扩展", get: { $0.showEnglishGloss }, set: { $0.showEnglishGloss = $1 },
-                 note: "选中候选后在右侧以 (English) 括号形式给出英文；数据来自内置词表 + 自定义 JSON，全程本地。")
+                 note: "在候选右侧显示英文释义。")
         popup(page, "英文展示样式", options: DurnGlossStyle.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.glossStyle.rawValue }, set: { $0.glossStyle = DurnGlossStyle(rawValue: $1) ?? .parentheses })
         checkbox(page, "详情区显示释义、例句与扩展词句", get: { $0.showEnglishInDetail }, set: { $0.showEnglishInDetail = $1 })
         checkbox(page, "学单词模式", get: { $0.learningMode }, set: { $0.learningMode = $1 },
-                 note: "输入中文时优先展示该候选的英文翻译、释义、例句与扩展词句。")
-        textField(page, "自定义词表 JSON", placeholder: "留空则使用 ~/Library/Application Support/Durn/glossary.json",
+                 note: "优先显示英文翻译与例句。")
+        textField(page, "自定义词表 JSON", placeholder: "留空则使用默认词表",
                   get: { $0.customGlossaryPath }, set: { $0.customGlossaryPath = $1 },
-                  note: "格式：{\"输入法\": {\"primary\": \"input method\", \"examples\": [\"...\"]}}")
+                  note: "JSON 格式，留空使用默认词表。")
 
         page.section("AI 优化")
         checkbox(page, "默认显示第三列 AI 优化", get: { $0.showAIOptimizationColumn },
                  set: { $0.showAIOptimizationColumn = $1 },
-                 note: "候选列表与相关详情之外再展开一列；默认关闭，也可从系统输入法菜单快速切换。")
+                 note: "在候选右侧显示第三列。")
         checkbox(page, "在第三列显示 AI 助手", get: { $0.showAIAssistant },
                  set: { $0.showAIAssistant = $1 },
-                 note: "开启时会自动显示第三列；当前只显示本地配置状态，不调用任何模型。")
+                 note: "在第三列显示 AI 助手。")
         aiAssistantPromptField = textField(page, "AI 助手提示词",
                   placeholder: "使用 {text} 表示当前候选文本",
                   get: { $0.aiAssistantPrompt }, set: { $0.aiAssistantPrompt = $1 },
-                  note: "本地保存，供后续接入模型时使用；不会发起网络请求。")
+                  note: "本地保存，不联网。")
         translatePromptField = textField(page, "边写边译 Prompt",
                   placeholder: "使用 {text} 表示当前候选文本",
                   get: { $0.translatePrompt }, set: { $0.translatePrompt = $1 },
-                  note: "本地保存；在线翻译尚未接入，本版本不会自动执行。")
-        page.paragraph("第三列是本地配置与状态的可视入口：当前版本未接入远程或本地模型，不生成 AI 结果、不发送输入内容、不上传任何数据。开关与提示词也可从系统输入法菜单的「AI 优化」直接调整。", height: 56)
+                  note: "本地保存，不联网。")
     }
 
     private func buildCommit(_ page: SettingsPage) {
@@ -687,14 +675,13 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
               get: { $0.returnPolicy.rawValue }, set: { $0.returnPolicy = DurnReturnPolicy(rawValue: $1) ?? .rawComposition })
         popup(page, "数字键", options: DurnDigitPolicy.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.digitPolicy.rawValue }, set: { $0.digitPolicy = DurnDigitPolicy(rawValue: $1) ?? .commit },
-              note: "数字键仅选择时，需要再按空格 / 回车上屏；默认直接上屏对应候选。")
+              note: "数字键只选择时，需再按空格或回车。")
         checkbox(page, "精确快捷码唯一命中时直接上屏", get: { $0.autoCommitExactShortcut },
-                 set: { $0.autoCommitExactShortcut = $1 }, note: "PRD 4.3.2：仅对唯一且精确匹配的缩写候选生效。")
-        page.paragraph("上屏与 Agent / Prompt 执行是两个不同动作。任何需要确认的动作都必须在右侧详情中明确点击，不会因候选选择自动执行。", height: 42)
+                 set: { $0.autoCommitExactShortcut = $1 }, note: "唯一精确匹配时直接上屏。")
     }
 
     private func buildSources(_ page: SettingsPage) {
-        page.section("召回数据源")
+        page.section("候选来源")
         for entry in DurnFeatureID.providers {
             checkbox(page, entry.name,
                      get: { $0.isProviderEnabled(entry.id) },
@@ -703,10 +690,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
         page.section("匹配策略")
         checkbox(page, "允许模糊匹配候选", get: { $0.fuzzyMatchEnabled }, set: { $0.fuzzyMatchEnabled = $1 },
-                 note: "关闭后过滤 fuzzy 策略候选；精确、前缀、缩写、关键词召回不受影响。")
-        checkbox(page, "本地向量语义召回", get: { $0.semanticRecallEnabled },
-                 set: { $0.semanticRecallEnabled = $1 },
-                 note: "Phase 2 能力：当前版本只记录偏好，不会发起模型或网络请求。")
+                 note: "允许模糊匹配候选。")
     }
 
     private func buildData(_ page: SettingsPage) {
@@ -761,7 +745,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
         kindPopup.target = self
         kindPopup.action = #selector(kindChanged(_:))
-        page.row("编辑对象", kindPopup, note: "导入 / 部署会替换当前词库快照，可回滚；手工添加的数据请先导出或备份。")
+        page.row("编辑对象", kindPopup, note: "导入会替换当前数据，可回滚。")
         loadDataRows()
         tableView.reloadData()
     }
@@ -769,7 +753,6 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     // MARK: - 插件（readme 功能清单 → 统一插件形态）
 
     private func buildPlugins(_ page: SettingsPage) {
-        page.paragraph("所有扩展能力统一登记为插件：每个插件声明权限、交付形态、负责的候选 Provider 与实际入口。未实现的能力标注「规划中」且开关禁用，不产生任何网络、语音、剪贴板或 Agent 行为；已可用插件关闭后，其 Provider 立即退出候选召回。", height: 56)
         let snapshot = settings
         for descriptor in pluginRegistry.descriptors {
             let enabled = pluginRegistry.isEnabled(descriptor.id, settings: snapshot)
@@ -782,13 +765,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             button.identifier = NSUserInterfaceItemIdentifier(descriptor.id)
             button.setAccessibilityLabel(descriptor.name)
             button.setAccessibilityHelp(descriptor.summary)
-            page.row("", button, note: "\(descriptor.phase) · 权限：\(descriptor.permission.displayName) · \(descriptor.summary)")
+            page.row("", button, note: descriptor.summary)
             if !descriptor.entryHint.isEmpty {
                 page.paragraph("入口：\(descriptor.entryHint)", height: 16)
             }
         }
-        page.section("说明")
-        page.paragraph("插件开关与「数据源」页共用同一份偏好，切换后立即广播配置变更；基础中文 / 英文引擎不属于任何插件，永远不会因插件配置失效。语音、录音笔、AI 助手等尚未接入本地模型的能力不会被伪装成已实现。", height: 48)
     }
 
     @objc private func pluginToggled(_ sender: NSButton) {
@@ -804,32 +785,31 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         let coordinator = syncCoordinator()
         let state = coordinator.syncStore.state()
 
-        page.paragraph("Durn 是 Localbase：同步只在「同一局域网」或「蓝牙 / 点对点」直连完成，不经过任何云端服务器。每台设备本地生成串码用于识别；网络里只传串码摘要，配对、数据写入和隔空传送都必须由接收端确认。同步失败不影响本地数据，冲突记录保留两份。", height: 60)
+        page.paragraph("只在本机网络内直连，不经过云端；接收端确认后才写入。", height: 20)
 
         page.section("本机设备")
         let code = NSTextField(labelWithString: coordinator.deviceCode)
         code.font = DS.Font.bold(16)
         code.tag = 2
         code.setAccessibilityLabel("本机设备串码 \(coordinator.deviceCode)")
-        page.row("设备串码", code, note: "把这一串码输入到另一台设备的「配对」窗口；串码本身不会发送到网络。")
+        page.row("设备串码", code, note: "在另一台设备输入这串码完成配对。")
         page.attach(actionRow([
             ("复制串码", #selector(copyDeviceCode)),
             ("重置串码…", #selector(resetCode)),
             ("打开同步目录…", #selector(openSyncFolder))
         ]), height: 28)
-        page.paragraph("设备名：\(coordinator.deviceName) · 数据目录：~/Library/Application Support/Durn/sync/", height: 20)
 
         page.section("通道与授权")
         syncToggle(page, "启用本地同步", get: { $0.enabled }, set: { $0.enabled = $1 },
-                   note: "默认关闭。只有打开本开关才会启动网络发现；输入进程不参与同步。")
-        syncToggle(page, "同一局域网 Bonjour + TCP", get: { $0.lanEnabled }, set: { $0.lanEnabled = $1 },
-                   note: "_durn-sync._tcp 广播 + 直连 TCP；局域网通道传输明文 JSON，请只在可信网络使用。")
-        syncToggle(page, "蓝牙 / 点对点 Multipeer", get: { $0.bluetoothEnabled }, set: { $0.bluetoothEnabled = $1 },
-                   note: "MCSession 强制加密，系统会在蓝牙与点对点 Wi-Fi 之间自动选择。")
+                   note: "开启后才会发现设备。")
+        syncToggle(page, "同一局域网", get: { $0.lanEnabled }, set: { $0.lanEnabled = $1 },
+                   note: "局域网直连，明文传输，仅在可信网络使用。")
+        syncToggle(page, "蓝牙 / 点对点", get: { $0.bluetoothEnabled }, set: { $0.bluetoothEnabled = $1 },
+                   note: "加密传输。")
         syncToggle(page, "接收端必须确认", get: { $0.requireReceiveConfirmation }, set: { $0.requireReceiveConfirmation = $1 },
-                   note: "Phase 4 验收要求：设备间传送与同步写入必须经过接收端确认。")
+                   note: "接收数据前需要本机确认。")
         syncToggle(page, "自动同步已配对设备", get: { $0.autoSync }, set: { $0.autoSync = $1 },
-                   note: "默认关闭；开启后仍只同步下方勾选的范围。")
+                   note: "自动同步下方勾选的范围。")
 
         page.section("同步范围")
         for scope in SyncScope.allCases {
@@ -871,7 +851,6 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             ("隔空传送文本…", #selector(sendText)),
             ("停止同步", #selector(stopSync))
         ]), height: 28)
-        page.paragraph("「发送剪贴板」只在点击时读取剪贴板；隔空传送的内容在接收端确认后才会写入。", height: 20)
 
         page.section("已配对设备")
         let paired = coordinator.syncStore.state().pairedDevices
@@ -1109,6 +1088,15 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     }
 
     private func presentSyncRequest(_ request: SyncPendingRequest) {
+        // 协调器可能在网络线程回调；UI 一律回主线程。
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.presentSyncRequest(request) }
+            return
+        }
+        // 设置窗可能从未打开过。不先显示窗口，确认 sheet 就没有宿主，
+        // 接收端会表现为「对方发起了配对，但本机没有任何提示」。
+        if window == nil { show(tab: .sync) }
+        window?.makeKeyAndOrderFront(nil)
         let title: String
         switch request.kind {
         case "pair": title = "信任设备「\(request.deviceName)」？"
@@ -1144,10 +1132,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         let brand = DurnBrandImageView(size: 96)
         brandImageView = brand
         page.attach(brand, height: 96)
-        page.paragraph("浅色 / 深色分别使用你指定的黑色图标 / 白色图标；菜单栏图标由 macOS 按明暗自动着色。", height: 30)
         page.section("版本")
-        page.paragraph("\(info.fullLabel)\nLocal-first、可编程、以用户为中心的个人输入与人机交互 Agent。", height: 44)
-        page.paragraph("中文引擎：Durn 自有 C++17 内核 · 词库与偏好全部保存在本机 · 更新只提示、不自动安装", height: 30)
+        page.paragraph(info.fullLabel, height: 20)
 
         page.section("软件更新")
         let check = NSButton(title: "检查更新…", target: self, action: #selector(checkForUpdatesClicked(_:)))
@@ -1177,7 +1163,6 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         status.setAccessibilityLabel("更新状态")
         updateStatusLabel = status
         page.attach(status, height: 18)
-        page.paragraph("检查只向更新源发只读 HTTPS 请求，不上传任何本机数据；安装包需手动下载并以管理员权限安装。", height: 30)
 
         page.section("社区与支持")
         let community = NSButton(title: "访问社区", target: self, action: #selector(openCommunity(_:)))
@@ -1191,16 +1176,17 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         links.orientation = .horizontal
         links.spacing = DS.Space.sm
         page.row("", links)
-        page.paragraph("社区：\(info.communityURL)\n帮助与支持：\(info.supportURL)\n反馈：\(info.feedbackURL)", height: 48)
         let copy = NSButton(title: "复制诊断信息", target: self, action: #selector(copyDiagnostics(_:)))
         copy.bezelStyle = .rounded
         copy.setAccessibilityHelp("复制版本、系统、架构与引擎状态，不包含输入内容或个人词库")
         page.row("", copy)
 
-        page.section("安装与注册")
-        page.paragraph("Bundle ID：com.durn.inputmethod.durn\n输入源 ID：com.durn.inputmethod.durn\n输入源类型：传统单模式\n安装目录：/Library/Input Methods/Durn.app", height: 72)
+        page.section("安装位置")
+        page.paragraph("安装目录：/Library/Input Methods/Durn.app", height: 20)
+        page.section("品牌图标")
+        page.paragraph("浅色模式用黑色图标，深色模式用白色图标。", height: 20)
         page.section("数据与偏好")
-        page.paragraph("偏好设置文件：\(DurnSettingsStore.settingsFileDisplayPath)\n兼容镜像：~/Library/Preferences/\(DurnSettingsStore.suiteName).plist\n该镜像仅供 defaults read 诊断，可能为空，不代表没保存。\n数据库：~/Library/Application Support/Durn/database/durn.sqlite\n自定义中英词表：~/Library/Application Support/Durn/glossary.json", height: 84)
+        page.paragraph("偏好：\(DurnSettingsStore.settingsFileDisplayPath)\n数据库：~/Library/Application Support/Durn/database/durn.sqlite\n自定义中英词表：~/Library/Application Support/Durn/glossary.json", height: 56)
         page.section("快捷键")
         page.paragraph("Option+Space 中英切换 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消", height: 34)
         let open = NSButton(title: "打开数据目录…", target: DurnMenuActions.shared, action: #selector(DurnMenuActions.openDataFolder))

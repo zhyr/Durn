@@ -56,13 +56,13 @@ let k040Suite = TestSuite(name: "K040", cases: [
         DurnMenuActions.setStoreForTesting(isolated)
         defer { DurnMenuActions.setStoreForTesting(DurnSettingsStore()) }
         let menu = DurnMenuActions.makeMenu(settings: isolated.load())
-        let pageSizeItem = menu.items
-            .first { $0.title == "每页候选数" }?.submenu?.items
-            .first { $0.title == "7 个" }
-        let scriptItem = menu.items
-            .first { $0.title == "中 / 英文切换" }?.submenu?.items
-            .first { $0.title == "繁体中文" }
-        guard let pageSizeItem, let scriptItem else {
+        let assistantItem = menu.items
+            .first { $0.title == "AI 优化" }?.submenu?.items
+            .first { $0.title == "显示 AI 助手" }
+        let mixedItem = menu.items
+            .first { $0.title == "输入习惯" }?.submenu?.items
+            .first { $0.title == "中英混输自动识别" }
+        guard let assistantItem, let mixedItem else {
             throw AssertionFailure(message: "真实菜单树里缺少两个配置入口",
                                    file: #filePath, line: #line)
         }
@@ -77,11 +77,14 @@ let k040Suite = TestSuite(name: "K040", cases: [
                                        file: #filePath, line: #line)
             }
         }
-        try click(pageSizeItem)
-        try expectEqual(isolated.load().pageSize, 7, "点「7 个」必须写盘")
-        try click(scriptItem)
-        try expectEqual(isolated.load().outputScript, .traditional, "点「繁体中文」必须写盘")
-        try expectEqual(isolated.load().pageSize, 7, "改输出模式不能把每页候选数写回 5")
+        try click(assistantItem)
+        try expectEqual(isolated.load().showAIAssistant, true, "点「显示 AI 助手」必须写盘")
+        let mixedBefore = isolated.load().mixedInputEnabled
+        try click(mixedItem)
+        try expectEqual(isolated.load().mixedInputEnabled, !mixedBefore,
+                        "点「中英混输自动识别」必须写盘")
+        try expectEqual(isolated.load().showAIAssistant, true,
+                        "改另一个开关不能把前一次点击写回旧值")
     },
 
     TestCase(name: "light_and_dark_brand_icons_are_two_distinct_real_resources") {

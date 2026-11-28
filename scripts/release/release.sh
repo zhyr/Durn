@@ -34,6 +34,9 @@ for arg in "$@"; do
   esac
 done
 
+# 每次真实打包都推进尾号；--help 在上面已经退出，不会被误加。
+durn_bump_patch_version
+
 durn_log "发布模式=$MODE version=$DURN_VERSION build=$DURN_BUILD_NUMBER channel=$DURN_CHANNEL"
 
 # 1) 配置体检：正式模式必须齐备，ad-hoc 不阻断。

@@ -120,6 +120,50 @@ let textAssistSuite = TestSuite(name: "TextAssist", cases: [
                    "连字符仍是选词态方向键，不能被吞")
     },
 
+    TestCase(name: "pinyin_single_char_space_commit_is_not_hijacked_by_command") {
+        // 普通输入框：he / zi / du 都是合法拼音，不能被当成命令根 / 命令前缀。
+        let chat = DurnHostContextSnapshot(
+            bundleIdentifier: "com.tencent.xinWeChat", applicationName: "微信")
+        try expectEqual(DurnTextAssistPolicy.classify(composition: "he", host: chat), .none)
+        try expectEqual(DurnTextAssistPolicy.classify(composition: "zi", host: chat), .none)
+        try expectEqual(DurnTextAssistPolicy.classify(composition: "du", host: chat), .none)
+        // 终端里完整命令根仍保留命令语义。
+        let terminal = DurnHostContextSnapshot(
+            bundleIdentifier: "com.apple.Terminal", applicationName: "Terminal")
+        try expectEqual(DurnTextAssistPolicy.classify(composition: "git", host: terminal), .command)
+        try expect(DurnTextAssistPolicy.shouldKeepSpaceAsLiteral(
+            composition: "git", host: terminal), "终端里命令根后的空格仍是字面字符")
+
+        let previous = DurnTextAssistEnvironment.hostContextProvider
+        DurnTextAssistEnvironment.hostContextProvider = { chat }
+        defer { DurnTextAssistEnvironment.hostContextProvider = previous }
+        let session = makeSession(true)
+        _ = type(session, ["h", "e"])
+        let output = session.handle(KeyInput(key: "space"))
+        try expect(output.committedText?.isEmpty == false, "he + 空格必须上屏单字")
+        try expect(session.composition.isEmpty, "上屏后组合串必须清空")
+    },
+
+    TestCase(name: "native_engine_he_space_commits_with_programming_assist_on") {
+        let chat = DurnHostContextSnapshot(
+            bundleIdentifier: "com.tencent.xinWeChat", applicationName: "微信")
+        let previous = DurnTextAssistEnvironment.hostContextProvider
+        DurnTextAssistEnvironment.hostContextProvider = { chat }
+        defer { DurnTextAssistEnvironment.hostContextProvider = previous }
+        var configuration = SessionConfiguration(sessionID: "native-he", mode: .chinese)
+        configuration.textAssistEnabled = true
+        let session = InputSession(
+            configuration: configuration,
+            chineseEngine: DurnNativeEngine(
+                userFrequencyURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("durn-he-\(UUID().uuidString).json")),
+            englishEngine: EnglishEngine())
+        _ = type(session, ["h", "e"])
+        let output = session.handle(KeyInput(key: "space"))
+        try expect(output.committedText?.isEmpty == false, "原生引擎下 he + 空格必须上屏")
+        try expect(session.composition.isEmpty, "上屏后组合串必须清空")
+    },
+
     TestCase(name: "session_keeps_email_and_url_characters_literal") {
         let on = makeSession(true)
         _ = type(on, ["r", "y", "e", "@", "g", "m", "a", "i", "l", ".", "c"])

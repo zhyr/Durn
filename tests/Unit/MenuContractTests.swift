@@ -111,34 +111,13 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
                    "menu must have a delegate to refresh state on every open")
     },
 
-    TestCase(name: "clicking_page_size_7_persists_and_moves_the_checkmark") {
-        let iso = IsolatedSettings()
-        defer { iso.cleanup() }
-        DurnMenuActions.setStoreForTesting(iso.store)
-        let menu = DurnMenuActions.makeMenu(settings: iso.store.load(), version: "0.1.0")
-        guard let countMenu = contractSubmenu("每页候选数", in: menu),
-              let seven = contractEntry("7 个", in: countMenu),
-              let five = contractEntry("5 个", in: countMenu) else {
-            try expect(false, "candidate count submenu missing")
-            return
+    TestCase(name: "preferences_only_settings_are_not_repeated_in_the_menu") {
+        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
+        for title in ["中 / 英文切换", "每页候选数", "外观"] {
+            try expect(contractSubmenu(title, in: menu) == nil,
+                       "「\(title)」只能在偏好设置里配置，菜单不得重复暴露")
         }
-        try expectEqual(seven.state, .off)
-        click(seven)
-
-        let persisted = iso.store.load()
-        try expectEqual(persisted.pageSize, 7, "menu click must write pageSize=7")
-        try expect(persisted.maxCandidates >= 7, "candidate pool must cover a full page")
-        try expectEqual(seven.state, .on, "checkmark must move immediately")
-        try expectEqual(five.state, .off, "old checkmark must clear immediately")
-        // 另一个 store 实例（等价于另一个进程）也必须读到 7。
-        try expectEqual(iso.secondInstance().load().pageSize, 7,
-                        "settings must be visible across processes")
-        // 生产会话配置跟着变，不是只写了个漂亮的偏好值。
-        try expectEqual(SessionConfiguration.applying(persisted).pageSize, 7)
-        // 文件真源可读、可诊断。
-        let data = try Data(contentsOf: iso.fileURL)
-        try expect(String(data: data, encoding: .utf8)?.contains("\"pageSize\":7") == true,
-                   "settings.json must contain the real pageSize")
+        try expect(contractEntry("偏好设置…", in: menu) != nil, "偏好设置入口必须保留")
     },
 
     TestCase(name: "page_size_really_changes_the_number_of_visible_rows") {
@@ -164,19 +143,18 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
         defer { iso.cleanup() }
         DurnMenuActions.setStoreForTesting(iso.store)
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        let countMenu = contractSubmenu("每页候选数", in: menu)
-        try expectEqual(contractEntry("5 个", in: countMenu ?? NSMenu())?.state, .on)
+        let aiMenu = contractSubmenu("AI 优化", in: menu)
+        let assistant = contractEntry("显示 AI 助手", in: aiMenu ?? NSMenu())
+        try expectEqual(assistant?.state, .off)
 
         // 模拟另一个进程（--settings / defaults / 手工编辑 settings.json）改偏好。
         var external = iso.secondInstance().load()
-        external.pageSize = 9
+        external.showAIAssistant = true
         iso.secondInstance().save(external)
-        try expectEqual(contractEntry("9 个", in: countMenu ?? NSMenu())?.state, .off,
-                        "stale checkmark before the menu opens")
+        try expectEqual(assistant?.state, .off, "stale checkmark before the menu opens")
         DurnMenuActions.shared.menuNeedsUpdate(menu)
-        try expectEqual(contractEntry("9 个", in: countMenu ?? NSMenu())?.state, .on,
+        try expectEqual(assistant?.state, .on,
                         "menuNeedsUpdate must re-read persisted settings")
-        try expectEqual(contractEntry("5 个", in: countMenu ?? NSMenu())?.state, .off)
     },
 
     TestCase(name: "toggle_actions_write_real_settings_and_refresh_state") {
@@ -196,16 +174,6 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
             try expectEqual(column.state, .on, "coupled toggle must refresh too")
         } else {
             try expect(false, "AI submenu missing")
-        }
-
-        let modeMenu = contractSubmenu("中 / 英文切换", in: menu)
-        if let traditional = contractEntry("繁体中文", in: modeMenu ?? NSMenu()) {
-            click(traditional)
-            try expectEqual(iso.store.load().outputScript, .traditional)
-            try expectEqual(traditional.state, .on)
-            try expectEqual(contractEntry("简体中文", in: modeMenu ?? NSMenu())?.state, .off)
-        } else {
-            try expect(false, "mode submenu missing")
         }
 
         let habitMenu = contractSubmenu("输入习惯", in: menu)
@@ -237,14 +205,14 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
         try expectEqual(iso.store.load().pageSize, 8)
     },
 
-    TestCase(name: "settings_window_never_overwrites_a_menu_change") {
+    TestCase(name: "settings_window_never_overwrites_a_concurrent_page_size_change") {
         let iso = IsolatedSettings()
         defer { iso.cleanup() }
         var value = DurnSettings.default
         value.pageSize = 7
         iso.store.save(value)
 
-        // 模拟「窗口还显示旧的 5 个」，用户只点了一个外观开关。
+        // 模拟「窗口还显示旧的 5 个」，用户只动了另一个控件。
         let stalePopup = NSControl(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
         let themeControl = NSControl(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
         let writers: [(NSControl, (inout DurnSettings) -> Void)] = [
