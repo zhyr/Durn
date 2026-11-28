@@ -151,7 +151,7 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
 
     public var note: String {
         switch self {
-        case .sync: return "本机设备发现、配对与同步状态（真 Bonjour / socket）"
+        case .sync: return "本机设备发现、配对与同步状态，经真实 Bonjour / socket"
         case .clipboard: return "最近 99 条去重剪贴板、按天每屏 10 条、LIKE 搜索、复制 / 上屏 / 发送"
         case .airTransfer: return "真实设备列表与 6 位 / 5 分钟连接码"
         case .voice: return "把候选窗整体切成语音输入，再按一次返回键盘输入"
@@ -167,7 +167,7 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .frequency: return "打开本机 personal-frequency.tsv"
         case .reloadData: return "广播重新载入通知，让改动过的本机数据生效"
         case .dataFolder: return "在 Finder 打开 Durn 数据目录"
-        case .logs: return "打开本机 durn.log（只记动作，不含输入内容）"
+        case .logs: return "打开本机 durn.log，只记动作，不含输入内容"
         }
     }
 }

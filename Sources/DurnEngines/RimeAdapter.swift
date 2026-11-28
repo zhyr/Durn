@@ -63,7 +63,7 @@ public enum RimeRuntimeProbe {
             dlclose(handle)
             if symbol != nil {
                 let version = RimeLibraryInspector.currentVersion(path: path)
-                let versionNote = version.map { "（librime \($0)）" } ?? ""
+                let versionNote = version.map { " · librime \($0)" } ?? ""
                 let dataNote = dataDirectory.map { "；Rime 用户数据：\($0)" } ?? "；未发现 Rime 用户数据"
                 let sharedNote = sharedDirectory.map { "；共享数据：\($0)" } ?? "；未发现 Rime 共享数据"
                 return RimeRuntimeStatus(
@@ -276,7 +276,7 @@ public final class RimeInputEngine: InputEngine {
 
         let result = durn_rime_open(library, shared, user, "rime.durn")
         guard result == 0 else {
-            statusMessage = "打开 librime 失败（\(result)）：\(String(cString: durn_rime_last_error()))"
+            statusMessage = "打开 librime 失败，错误码 \(result)：\(String(cString: durn_rime_last_error()))"
             return
         }
 

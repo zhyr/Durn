@@ -13,11 +13,15 @@ public struct CandidatePanelAppearance: Equatable {
     public var showEnglishInDetail: Bool
     public var horizontalDetail: Bool
     public var showDetail: Bool
+    /// 当前输出模式：简体中文 / 繁体中文 / 英文。只用于底部状态栏展示，不改变任何切换方式。
+    public var outputScript: DurnOutputScript
     /// 第三列「AI 优化」：默认关闭，只展示本地配置骨架，不产生 AI 结果。
     public var showAIOptimizationColumn: Bool
     public var showAIAssistant: Bool
     public var aiAssistantPrompt: String
     public var translatePrompt: String
+    /// 第三列的真实状态：待机 / 生成中 / 结果 / 失败。由控制器异步回填。
+    public var aiOptimization: DurnAIOptimizationState
     /// 固定锚点：默认屏幕中间底部（横向居中 + 123px 底边距），不跟随 caretRect。
     public var panelAnchor: DurnPanelAnchor
     public var panelBottomInset: CGFloat
@@ -35,10 +39,12 @@ public struct CandidatePanelAppearance: Equatable {
         showEnglishInDetail: Bool = true,
         horizontalDetail: Bool = true,
         showDetail: Bool = true,
+        outputScript: DurnOutputScript = .simplified,
         showAIOptimizationColumn: Bool = false,
         showAIAssistant: Bool = false,
         aiAssistantPrompt: String = "",
         translatePrompt: String = "",
+        aiOptimization: DurnAIOptimizationState = .idle,
         panelAnchor: DurnPanelAnchor = .bottomCenter,
         panelBottomInset: CGFloat = 123,
         pagingEnabled: Bool = true,
@@ -54,10 +60,12 @@ public struct CandidatePanelAppearance: Equatable {
         self.showEnglishInDetail = showEnglishInDetail
         self.horizontalDetail = horizontalDetail
         self.showDetail = showDetail
+        self.outputScript = outputScript
         self.showAIOptimizationColumn = showAIOptimizationColumn
         self.showAIAssistant = showAIAssistant
         self.aiAssistantPrompt = aiAssistantPrompt
         self.translatePrompt = translatePrompt
+        self.aiOptimization = aiOptimization
         self.panelAnchor = panelAnchor
         self.panelBottomInset = panelBottomInset
         self.pagingEnabled = pagingEnabled
@@ -77,6 +85,7 @@ public struct CandidatePanelAppearance: Equatable {
             showEnglishInDetail: normalized.showEnglishInDetail,
             horizontalDetail: normalized.horizontalDetail,
             showDetail: normalized.horizontalDetail || normalized.learningMode,
+            outputScript: normalized.outputScript,
             showAIOptimizationColumn: normalized.showAIOptimizationColumn,
             showAIAssistant: normalized.showAIAssistant,
             aiAssistantPrompt: normalized.aiAssistantPrompt,
@@ -426,8 +435,7 @@ final class CandidateDetailView: DSView {
             } else if let meaning = gloss.meaning {
                 addLabel(meaning, semantic: 1)
             }
-            let examples = gloss.examples.isEmpty
-                ? ["e.g. \"\(gloss.primary)\" in a sentence."] : gloss.examples
+            let examples = gloss.examples
             for example in examples.prefix(2) { addLabel("例：" + example, semantic: 1) }
             if !gloss.extensions.isEmpty {
                 addLabel("扩展：" + gloss.extensions.prefix(3).joined(separator: " / "), semantic: 2)
@@ -441,13 +449,8 @@ final class CandidateDetailView: DSView {
                 addLabel("读音：" + reading, semantic: 2)
             }
         } else {
-            addLabel("英文释义显示已关闭（可在偏好设置开启）", semantic: 2)
+            addLabel("英文释义显示已关闭，可在偏好设置开启", semantic: 2)
         }
-        addLabel(candidate.metadata.description ?? "", semantic: 2)
-
-        var meta: [String] = [candidate.type.displayName, candidate.metadata.source]
-        if !candidate.metadata.languages.isEmpty { meta.append(candidate.metadata.languages.joined(separator: "/")) }
-        addLabel(meta.joined(separator: " · "), semantic: 2)
 
         separator.frame = NSRect(x: DS.Space.md, y: 38, width: width - DS.Space.md * 2, height: 1)
         let separatorLine = separator
@@ -571,9 +574,9 @@ final class AIConfigRowView: DSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 }
 
-/// 第三列：只显示本机配置状态与两个 Prompt 预览。
-/// 当前版本未接入远程或本地模型，因此这里不生成任何「AI 优化结果」，
-/// 明确写出「本地配置 · 未接入模型」，避免把开关伪装成 AI 已经工作。
+/// 第三列：本机模型优化结果。
+/// 状态真实来自控制器：待机 / 生成中 / 已返回 / 失败，任何一种都会明确写出来，
+/// 不会把「开关打开」伪装成「AI 已经在工作」。
 final class AIOptimizationColumnView: DSView {
     private var textLabels: [NSTextField] = []
     private let separator = DSView()
@@ -588,14 +591,18 @@ final class AIOptimizationColumnView: DSView {
         layer?.cornerRadius = DS.Radius.medium
 
         func addLabel(_ text: String, y: CGFloat, size: CGFloat = 11,
-                      weight: NSFont.Weight = .regular, semantic: Int = 0) {
+                      weight: NSFont.Weight = .regular, semantic: Int = 0,
+                      lines: Int = 1) {
             guard !text.isEmpty else { return }
-            let lineHeight: CGFloat = size + 4
+            let lineHeight: CGFloat = size + 5
             let label = NSTextField(labelWithString: text)
             label.font = DS.Font.scaled(size, weight: weight)
-            label.lineBreakMode = .byTruncatingTail
-            label.frame = NSRect(x: DS.Space.md, y: y - lineHeight,
-                                 width: width - DS.Space.md * 2, height: lineHeight)
+            label.lineBreakMode = lines > 1 ? .byWordWrapping : .byTruncatingTail
+            label.maximumNumberOfLines = lines
+            label.cell?.wraps = lines > 1
+            label.frame = NSRect(x: DS.Space.md, y: y - lineHeight * CGFloat(lines),
+                                 width: width - DS.Space.md * 2,
+                                 height: lineHeight * CGFloat(lines))
             label.tag = semantic
             label.setAccessibilityLabel(text)
             addSubview(label)
@@ -605,12 +612,35 @@ final class AIOptimizationColumnView: DSView {
         var y = height - 8
         addLabel("AI 优化 · 第三列", y: y, size: 13, weight: .semibold, semantic: 3)
         y -= 22
-        addLabel("本地配置 · 未接入模型", y: y, semantic: 2)
+
+        switch appearance.aiOptimization {
+        case .unavailable(let reason):
+            addLabel("未启用 · \(reason)", y: y, semantic: 2)
+            y -= 18
+        case .idle:
+            addLabel("本机模型 · 等待输入", y: y, semantic: 2)
+            y -= 18
+        case .loading(let model):
+            addLabel("本机生成中 · \(model)", y: y, semantic: 1)
+            y -= 18
+        case .ready(let text, let model):
+            addLabel("本机 Ollama · \(model)", y: y, semantic: 2)
+            y -= 18
+            addLabel("优化结果", y: y - 2, size: 11, weight: .medium, semantic: 3)
+            y -= 18
+            let lines = Self.wrapped(text, perLine: 11).prefix(4)
+            for lineText in lines {
+                addLabel(lineText, y: y, size: 12, semantic: 4)
+                y -= 18
+            }
+        case .failed(let reason):
+            addLabel("本机模型不可用", y: y, semantic: 1)
+            y -= 18
+            addLabel(reason, y: y, semantic: 2, lines: 2)
+            y -= 40
+        }
+        addLabel("仅 localhost · 不发送到云端", y: y, semantic: 2)
         y -= 18
-        addLabel("AI 助手：\(appearance.showAIAssistant ? "已显示" : "已隐藏")", y: y, semantic: 1)
-        y -= 18
-        addLabel("不联网 · 不发送输入内容", y: y, semantic: 2)
-        y -= 22
 
         separator.frame = NSRect(x: DS.Space.md, y: y, width: width - DS.Space.md * 2, height: 1)
         let line = separator
@@ -618,13 +648,6 @@ final class AIOptimizationColumnView: DSView {
         line.applyTheme()
         addSubview(line)
         y -= 8
-
-        if appearance.showAIAssistant {
-            addLabel("AI 助手 · 本机占位", y: y, size: 12, weight: .medium, semantic: 3)
-            y -= 20
-            addLabel("未调用模型 · 执行需显式确认", y: y, semantic: 2)
-            y -= 26
-        }
 
         let rows: [(String, String, String)] = [
             ("AI 助手提示词", appearance.aiAssistantPrompt, "assistant"),
@@ -657,6 +680,24 @@ final class AIOptimizationColumnView: DSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// 中文结果按固定宽度折行，避免在 190pt 的窄列里被截断成一行。
+    static func wrapped(_ text: String, perLine: Int) -> [String] {
+        let cleaned = text.replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return [] }
+        var lines: [String] = []
+        var current = ""
+        for character in cleaned {
+            current.append(character)
+            if current.count >= perLine {
+                lines.append(current)
+                current = ""
+            }
+        }
+        if !current.isEmpty { lines.append(current) }
+        return lines
+    }
 }
 
 // MARK: - 面板
@@ -666,7 +707,8 @@ final class AIOptimizationColumnView: DSView {
 final class CandidatePanel: NSPanel {
     private static let detailWidth: CGFloat = 240
     private static let aiColumnWidth: CGFloat = 190
-    private static let aiColumnMinHeight: CGFloat = 220
+    /// 第三列高度：标题 + 状态 + 最多四行结果 + 两条 Prompt 配置行。
+    private static let aiColumnMinHeight: CGFloat = 300
     private static let footerHeight: CGFloat = 22
     /// 顶部组合串（preedit）条高度：用户要求标注 1 的位置显示当前输入的字符。
     private static let preeditHeight: CGFloat = 34
@@ -1009,12 +1051,28 @@ final class CandidatePanel: NSPanel {
         if let correctionHint = correctionHint, !correctionHint.isEmpty {
             hints.insert(correctionHint, at: 0)
         }
-        if appearance.showDetail { hints.append("Tab 展开详情") }
-        if !relatedCandidates.isEmpty { hints.append("→ / ⇧D 相关候选 · ← 返回") }
+        if !relatedCandidates.isEmpty { hints.append("Tab 切换列 · 数字选当前列") }
+        if appearance.showDetail { hints.append("⇧Tab 展开详情") }
         if canPage { hints.append("PageUp/PageDown 翻页") }
-        footerLabel.stringValue = canPage
-            ? "第 \(appearance.pageIndex + 1)/\(appearance.pageCount) 页 · 共 \(appearance.totalCandidateCount) 项 · " + hints.joined(separator: " · ")
-            : hints.joined(separator: " · ")
+        // 选中候选的类型 / 来源 / 语言属于状态信息，统一放到底部状态栏，
+        // 不再占用右侧详情主区域（详情区只展示释义、例句与相关候选）。
+        if candidates.indices.contains(selectedIndex) {
+            let selected = candidates[selectedIndex]
+            var meta = [selected.type.displayName]
+            if !selected.metadata.source.isEmpty { meta.append(selected.metadata.source) }
+            if !selected.metadata.languages.isEmpty {
+                meta.append(selected.metadata.languages.joined(separator: "/"))
+            }
+            hints.insert(meta.joined(separator: " · "), at: 0)
+        }
+        // 当前输入模式固定放在最左：footer 右对齐 + 尾部截断，放末尾会被截掉。
+        var footerParts = [appearance.outputScript.displayName]
+        if canPage {
+            footerParts.append("第 \(appearance.pageIndex + 1)/\(appearance.pageCount) 页")
+            footerParts.append("共 \(appearance.totalCandidateCount) 项")
+        }
+        footerParts.append(contentsOf: hints)
+        footerLabel.stringValue = footerParts.joined(separator: " · ")
         footerLabel.frame = NSRect(
             x: DS.Space.sm,
             y: 3,

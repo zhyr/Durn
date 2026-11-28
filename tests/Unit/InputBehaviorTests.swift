@@ -22,7 +22,7 @@ private final class FixedEngine: InputEngine {
                 candidateID: "cand_fixed_\(index)_\(word)",
                 sessionID: request.sessionID,
                 type: .word,
-                content: CandidateContent(primary: word, secondary: "ceshi"),
+                content: CandidateContent(primary: word, secondary: request.input),
                 metadata: CandidateMetadata(source: "test.fixed", languages: ["zh-CN"]),
                 match: CandidateMatch(strategy: .exact, trigger: request.input,
                                       score: 0.92 - Double(index) * 0.04),
@@ -248,9 +248,29 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
             fixedCandidate("好你", id: "r5", score: 0.2, reading: "haoni")
         ]
         let related = RelatedCandidateSelector.top(3, anchor: anchor, from: pool)
-        try expectEqual(related.count, 3)
+        // 2026-11-28：第二列只收「同音 / 共享读音前缀」的候选，
+        // 测试（ceshi）、无关（wuguan）、好你（haoni）都与 nihao 无关，必须被排除。
+        try expectEqual(related.count, 2)
         try expect(!related.contains { $0.content.primary == "你好" }, "anchor must be excluded")
         try expectEqual(related.first?.content.primary, "你豪", "same reading should rank first")
+        try expect(!related.contains { $0.content.primary == "测试" }, "无关候选不能进第二列")
+    },
+
+    TestCase(name: "related_column_prefers_homophones_over_prefix_extensions") {
+        // 第二列口径（2026-11-28）：同音不同字优先；只是共享输入前缀的长词靠后。
+        let anchor = fixedCandidate("第三", id: "anchor", score: 0.9, reading: "disan")
+        let pool = [
+            anchor,
+            fixedCandidate("第三百三十", id: "p1", score: 0.8, reading: "disanbaisanshi"),
+            fixedCandidate("第叁", id: "h1", score: 0.5, reading: "disan"),
+            fixedCandidate("地三", id: "h2", score: 0.4, reading: "disan")
+        ]
+        let related = RelatedCandidateSelector.top(3, anchor: anchor, from: pool, input: "disan")
+        try expectEqual(related.first?.content.primary, "第叁",
+                        "同音不同字必须排在共享前缀的长扩展词之前")
+        try expect(!related.contains { $0.content.primary == "第三" }, "锚点自身不进第二列")
+        try expect(related.contains { $0.content.primary == "第三百三十" },
+                   "同音词不足时仍保留共享前缀的高频短语")
     },
 
     TestCase(name: "right_key_and_shift_d_focus_first_related_candidate") {

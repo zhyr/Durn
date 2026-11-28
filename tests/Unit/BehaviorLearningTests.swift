@@ -323,10 +323,10 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
             return
         }
         let titles = submenu.items.map { $0.title }
-        try expect(titles.contains("拼音习惯纠错（celue → celve）"), "纠错开关必须在菜单里")
+        try expect(titles.contains("拼音习惯纠错"), "纠错开关必须在菜单里")
         try expect(titles.contains("连续输入自动组词"), "粘接开关必须在菜单里")
         try expect(titles.contains("查看学习习惯模型…"), "本机模型文件入口必须存在")
-        try expectEqual(submenu.items.first { $0.title.contains("celue") }?.state, .on)
+        try expectEqual(submenu.items.first { $0.title == "拼音习惯纠错" }?.state, .on)
     },
 
     TestCase(name: "legacy_settings_keep_new_switches_enabled") {
@@ -337,5 +337,47 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
         try expectEqual(decoded.fuzzyMatchEnabled, false)
         try expectEqual(decoded.pinyinCorrectionEnabled, true)
         try expectEqual(decoded.continuousBondingEnabled, true)
+    },
+
+    // MARK: 2026-11-28 用户实机反馈：he / zi / disan 第一位必须是词库词
+
+    /// 用户本机 continuous-input.json 里真实存在的脏习惯词：
+    /// hezi|和子、zizi|字子、disanlieliecong|第三类列从。
+    /// 它们只是把输入串当前缀，绝不能因为「学过一次」就顶到第一列首位。
+    TestCase(name: "junk_habit_extension_never_outranks_exact_word") {
+        let now = Date().timeIntervalSinceReferenceDate
+        let model = ContinuousInputModel(bonds: [
+            "hezi|和子": BondRecord(word: "和子", reading: "hezi", confirmations: 1,
+                                    score: 0.9, lastUpdated: now),
+            "zizi|字子": BondRecord(word: "字子", reading: "zizi", confirmations: 1,
+                                    score: 0.9, lastUpdated: now),
+            "disanlieliecong|第三类列从": BondRecord(
+                word: "第三类列从", reading: "disanlieliecong",
+                confirmations: 1, score: 0.9, lastUpdated: now)
+        ])
+        let engine = MappingEngine([
+            "he": ["和", "何", "合"],
+            "zi": ["子", "自", "字"],
+            "disan": ["第三"]
+        ])
+        let session = InputSession(chineseEngine: engine, continuousInput: model)
+
+        _ = typeKeys(session, "he")
+        try expectEqual(session.candidates.first?.content.primary, "和",
+                        "he 的第一位必须是 和，不能是习惯扩展词 和子")
+        let heCommitted = session.handle(KeyInput(key: "1"))
+        try expectEqual(heCommitted.committedText, "和", "he + 1 必须上屏 和")
+
+        _ = typeKeys(session, "zi")
+        try expectEqual(session.candidates.first?.content.primary, "子",
+                        "zi 的第一位必须是 子，不能是习惯扩展词 字子")
+        let ziCommitted = session.handle(KeyInput(key: "1"))
+        try expectEqual(ziCommitted.committedText, "子", "zi + 1 必须上屏 子")
+
+        _ = typeKeys(session, "disan")
+        try expectEqual(session.candidates.first?.content.primary, "第三",
+                        "disan 的第一位必须是 第三，不能是习惯扩展词 第三类列从")
+        let disanCommitted = session.handle(KeyInput(key: "1"))
+        try expectEqual(disanCommitted.committedText, "第三", "disan + 1 必须上屏 第三")
     }
 ])

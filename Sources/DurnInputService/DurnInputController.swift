@@ -42,6 +42,14 @@ public final class DurnInputController: IMKInputController {
     private var lastSavedContinuousModel: ContinuousInputModel?
     /// 偏好文件变更令牌的兜底轮询：通知被系统丢掉、或用户直接改 settings.json 时仍能生效。
     private var settingsToken: String = ""
+    /// 第三列 AI 优化的真实状态；请求在后台进行，结果回来才重画面板。
+    private var aiOptimizationState: DurnAIOptimizationState = .idle
+    /// 当前请求的键（选中词 | 同音短语）。键不变就不重复请求。
+    private var aiRequestKey: String?
+    private var aiTask: Task<Void, Never>?
+    private var aiCache: [String: DurnAIOptimizationState] = [:]
+    /// 最近一次渲染出去的会话输出，AI 结果回填时据此重画同一个面板。
+    private var lastShownOutput: SessionOutput?
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         let store = DurnSettingsStore()
@@ -72,6 +80,9 @@ public final class DurnInputController: IMKInputController {
     // MARK: - 组装
 
     private static func makeGlossary(store: DurnSettingsStore, settings: DurnSettings) -> EnglishGlossary {
+        // 10MB 随包词表不能在控制器 init / 输入法切换时同步解析：后台排队预解析，
+        // 第一次真正查词时若尚未完成才同步等待。
+        EnglishGlossary.preload()
         let glossary = EnglishGlossary()
         if let custom = try? EnglishGlossary.loadCustom(from: store.customGlossaryURL(settings)) {
             glossary.merge(custom)
@@ -86,20 +97,21 @@ public final class DurnInputController: IMKInputController {
         runtime: DurnRuntime?,
         plugins: DurnPluginRegistry
     ) -> (session: InputSession, native: DurnNativeEngine?) {
-        let fallback: InputEngine = settings.isProviderEnabled("pinyin.fallback") ? PinyinEngine() : DisabledEngine()
+        // 中文引擎由 Durn 自己调度：优先原生内核（共享句柄，避免每个客户端控制器
+        // 重复加载词库），内核不可用时自动回落到内置极简全拼兜底。用户不再选择引擎。
+        let fallback: InputEngine = PinyinEngine()
+        let engine = DurnNativeEngine.shared
+        engine.clearUserEntries()
+        injectPersonalDictionary(into: engine, runtime: runtime, settings: settings)
+        injectPersonalFrequency(into: engine)
         var native: DurnNativeEngine?
         let chinese: InputEngine
-        switch settings.chineseEngine {
-        case .native:
-            let engine = DurnNativeEngine()
-            injectPersonalDictionary(into: engine, runtime: runtime, settings: settings)
-            injectPersonalFrequency(into: engine)
-            native = engine.isAvailable ? engine : nil
+        if engine.isAvailable {
+            native = engine
+            chinese = engine
+        } else {
             // 词库缺失等异常情况下仍保证中文可输入，不让用户卡在无候选状态。
-            chinese = engine.isAvailable ? engine : fallback
-        case .rime:
-            chinese = settings.isProviderEnabled("rime") ? RimeInputEngine(fallback: fallback) : fallback
-        case .fallback:
+            native = nil
             chinese = fallback
         }
         let english: InputEngine = settings.isProviderEnabled("english.offline") ? EnglishEngine() : DisabledEngine()
@@ -308,7 +320,41 @@ public final class DurnInputController: IMKInputController {
         settings = settingsStore.load()
         settingsToken = settingsStore.changeToken()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-        return DurnMenuActions.makeMenu(settings: settings, version: version)
+        let menu = DurnMenuActions.makeMenu(settings: settings, version: version)
+        return menu
+    }
+
+    /// `retargetActionableItems` 把消息引到控制器后，控制器本身并不实现这些动作；
+    /// 这里统一转发给唯一真源，并把**原始 NSMenuItem**（含 representedObject）
+    /// 原样传下去，payload 解析与直接点菜单完全一致。
+    public override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if let aSelector, DurnMenuActions.shared.responds(to: aSelector) {
+            return DurnMenuActions.shared
+        }
+        return super.forwardingTarget(for: aSelector)
+    }
+
+    /// IMKInputController 头文件明确要求「输入法自己为每个菜单项提供 action」，
+    /// 系统在投递前会先 `respondsToSelector:` 判断控制器是否实现；而
+    /// `respondsToSelector:` **不会**查询 forwardingTarget。不在这里声明，
+    /// 系统就认为没人响应，点击被静默丢弃——这正是实机日志里只有
+    /// `(InputMethodKit) Menu`、没有任何动作记录的根因。
+    /// 声明后系统才会把点击交给本控制器，再由 forwardingTarget 送到动作真源。
+    public override func responds(to aSelector: Selector!) -> Bool {
+        if let aSelector, DurnMenuActions.shared.responds(to: aSelector) {
+            return true
+        }
+        return super.responds(to: aSelector)
+    }
+
+    /// IMK 菜单点击的真实入口（Apple: `doCommandBySelector:commandDictionary:`）。
+    /// 系统不会直接给 NSMenuItem.target 发消息，而是把点击转成 selector + 命令字典；
+    /// 父类默认实现只在 self 上找 selector，Durn 的动作真源却是
+    /// `DurnMenuActions.shared`。不在这里转发，实机点任何菜单项都静默失效，
+    /// 而诊断里的 sendAction 会误报全绿。
+    public override func doCommand(by selector: Selector!, command infoDictionary: [AnyHashable : Any]!) {
+        if DurnIMKMenuCommandRouter.handle(selector, info: infoDictionary) { return }
+        super.doCommand(by: selector, command: infoDictionary)
     }
 
     // MARK: - Lifecycle
@@ -589,23 +635,40 @@ public final class DurnInputController: IMKInputController {
 
         // 语音模式下宿主仍可正常打字上屏，但 composer 不能被普通候选列表覆盖。
         if voiceSession.isActive { return }
+        lastShownOutput = output
         if output.candidates.isEmpty {
+            cancelAIOptimization()
             hidePanelUnlessVoice()
             return
         }
+        refreshAIOptimization(for: output)
+        showPanel(for: output)
+    }
 
+    /// 候选项面板的唯一渲染入口：控制器状态变化（设置、AI 结果回填）都走这里，
+    /// 保证面板永远渲染「当前会话 + 当前 AI 状态」，不会两份状态各画一半。
+    private func showPanel(for output: SessionOutput) {
+        guard !output.candidates.isEmpty else {
+            hidePanelUnlessVoice()
+            return
+        }
         // 右侧详情：Tab 展开时由会话给出；默认选中候选即展开（用户可在设置中关闭）。
         let detail: CandidateDetail? = output.detail ?? {
-            guard let candidate = output.candidates.indices.contains(output.selectedIndex)
-                ? output.candidates[output.selectedIndex] : nil else { return nil }
+            guard output.candidates.indices.contains(output.selectedIndex) else { return nil }
+            let candidate = output.candidates[output.selectedIndex]
             return CandidateDetail(candidate: candidate, availableActions: candidate.actions)
         }()
-        let appearance = CandidatePanelAppearance.applying(
+        var appearance = CandidatePanelAppearance.applying(
             settings,
             outputPageIndex: output.pageIndex,
             outputPageCount: output.pageCount,
             total: output.totalCandidateCount
         )
+        // 模式显示以会话为准：英文模式优先显示「英文」，中文下再区分简/繁。
+        appearance.outputScript = session.configuration.mode == .english
+            ? .english
+            : session.configuration.outputScript
+        appearance.aiOptimization = aiOptimizationState
         panel.show(
             candidates: output.candidates,
             selectedIndex: output.selectedIndex,
@@ -619,6 +682,68 @@ public final class DurnInputController: IMKInputController {
             correctionHint: output.correctionHint,
             composition: output.composition
         )
+    }
+
+    // MARK: - 第三列：本机模型优化
+
+    /// 用户停手后再请求本机模型：选中词 + 第二列同音短语作为输入。
+    /// 连续敲键会不断取消上一个任务，只有最后一次组合真正发出去。
+    private func refreshAIOptimization(for output: SessionOutput) {
+        guard settings.showAIOptimizationColumn else {
+            aiOptimizationState = .unavailable("已在偏好设置中关闭")
+            aiRequestKey = nil
+            aiTask?.cancel()
+            aiTask = nil
+            return
+        }
+        // 组合串为空（已上屏 / 空闲）时不请求，避免把上屏后的状态当成新输入。
+        guard let anchor = output.candidates.indices.contains(output.selectedIndex)
+                ? output.candidates[output.selectedIndex] : nil,
+              !session.composition.isEmpty else {
+            aiOptimizationState = .idle
+            aiRequestKey = nil
+            aiTask?.cancel()
+            aiTask = nil
+            return
+        }
+        // 第二列当前焦点的短语（未移动焦点时就是第一条）。
+        let relatedIndex = output.relatedCandidates.indices.contains(output.relatedSelectedIndex)
+            ? output.relatedSelectedIndex : 0
+        let phrase = output.relatedCandidates.indices.contains(relatedIndex)
+            ? output.relatedCandidates[relatedIndex].content.primary : ""
+        let word = anchor.content.primary
+        let key = "\(word)|\(phrase)"
+        guard key != aiRequestKey else { return }
+        aiRequestKey = key
+        aiTask?.cancel()
+        if let cached = aiCache[key] {
+            aiOptimizationState = cached
+            return
+        }
+        let config = DurnAIConfigStore.load()
+        let template = settings.aiAssistantPrompt
+        aiOptimizationState = .loading(model: config.model)
+        aiTask = Task { @MainActor [weak self] in
+            // 350ms 去抖：正常打字节奏内不会每个字母都打一次模型。
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            let state = await DurnAIService.optimizeInput(
+                word: word, phrase: phrase,
+                promptTemplate: template, config: config
+            )
+            guard !Task.isCancelled, self.aiRequestKey == key else { return }
+            self.aiOptimizationState = state
+            if case .ready = state { self.aiCache[key] = state }
+            guard let latest = self.lastShownOutput else { return }
+            self.showPanel(for: latest)
+        }
+    }
+
+    private func cancelAIOptimization() {
+        aiTask?.cancel()
+        aiTask = nil
+        aiRequestKey = nil
+        aiOptimizationState = .idle
     }
 
     /// ② 全局词频学习可由策略关闭；开启时也只按缩放系数作为弱先验。

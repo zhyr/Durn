@@ -220,16 +220,30 @@ public enum DurnHotKeyDiagnostics {
         let windowCarriesKeys = keys.allSatisfy { windowText.contains($0) }
             && state.settingTitles.count == 8
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        var tips = ""
-        func collect(_ target: NSMenu) {
+        // K-041 之后菜单快捷键的唯一真源是 DurnFunctionShortcutID：17 个功能项
+        // 各带 Ctrl+Option+字母，由 NSMenuItem.keyEquivalent 展示、IMK 路由。
+        // K-039 的四个输入态业务热键不属于菜单 keyEquivalent（Ctrl+A 是宿主
+        // 「移到行首」、Command+S 是宿主「保存」），真实展示位置是设置窗口，
+        // 由上面的 windowCarriesKeys 覆盖。这里逐项核对真源，不再在菜单文字里
+        // 找已经不存在的 "Ctrl+A" 字样，也不放宽为「只要非空就算通过」。
+        let shortcuts = DurnFunctionShortcutID.allCases
+        var matchedShortcuts = Set<String>()
+        func collectShortcuts(_ target: NSMenu) {
             for item in target.items {
-                tips += item.toolTip ?? ""
-                tips += item.title
-                if let sub = item.submenu { collect(sub) }
+                if let id = shortcuts.first(where: { $0.title == item.title }) {
+                    let mods = item.keyEquivalentModifierMask
+                    if item.keyEquivalent == id.character
+                        && mods.contains(.control) && mods.contains(.option)
+                        && !mods.contains(.command) && !mods.contains(.shift)
+                        && item.action != nil {
+                        matchedShortcuts.insert(id.rawValue)
+                    }
+                }
+                if let sub = item.submenu { collectShortcuts(sub) }
             }
         }
-        collect(menu)
-        let menuCarriesKeys = keys.allSatisfy { tips.contains($0) }
+        collectShortcuts(menu)
+        let menuCarriesKeys = shortcuts.count == 17 && matchedShortcuts.count == shortcuts.count
 
         let healthy = allResolved && oldBindingsRetired && strict && capsLockIgnored
             && switchesEffective

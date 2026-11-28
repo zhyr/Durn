@@ -5,6 +5,10 @@
 #   ./scripts/release/release.sh --sign          # Developer ID 签名（不公证）
 #   ./scripts/release/release.sh --notarize       # 签名 + Apple 公证 + staple（正式分发）
 #   ./scripts/release/release.sh --notarize --publish
+#   ./scripts/release/release.sh --notarize --no-feishu   # 不写飞书版本表
+#
+# 正式模式在产物生成后自动把版本记录写入飞书多维表格（scripts/release/.feishu.env）；
+# 写入失败只告警，不推翻已经签名/公证的本地产物。
 #
 # 与 DAGit 一致：--notarize 绝不跳过测试门禁；测试失败必须先修，不允许带病发布。
 # 凭据与 URL 全部来自 scripts/release/.env（模板 env.example），由你填写。
@@ -16,13 +20,16 @@ durn_init
 
 MODE="adhoc"
 DO_PUBLISH=0
+FEISHU_MODE="auto"   # auto：正式模式自动写；force：ad-hoc 也写；off：不写
 for arg in "$@"; do
   case "$arg" in
     --notarize) MODE="notarize" ;;
     --sign) MODE="sign" ;;
     --adhoc-only) MODE="adhoc" ;;
     --publish) DO_PUBLISH=1 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --feishu) FEISHU_MODE="force" ;;
+    --no-feishu) FEISHU_MODE="off" ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) durn_die "未知参数: $arg" ;;
   esac
 done
@@ -75,8 +82,23 @@ fi
 durn_log "构建 zip 归档（复用当前 app，不重建以免覆盖签名）"
 DURN_REUSE_APP=1 "$ROOT/scripts/package.sh"
 
-# 10) 产物哈希 → appcast.json（客户端检查更新的数据源）。
+# 10) 产物哈希 → appcast.json（客户端检查更新的兜底数据源）。
 "$SCRIPT_DIR/make-appcast.sh"
+
+# 10.1) 写入飞书多维表格版本表（客户端优先读它；失败不推翻本地产物）。
+if [[ "$FEISHU_MODE" != "off" && ( "$MODE" != "adhoc" || "$FEISHU_MODE" == "force" ) ]]; then
+  durn_load_feishu_env
+  if durn_feishu_configured; then
+    durn_log "写入飞书版本表"
+    if "$SCRIPT_DIR/feishu.sh" ensure-schema; then
+      "$SCRIPT_DIR/feishu.sh" publish || durn_warn "飞书版本表写入失败（本地发布产物不受影响）"
+    else
+      durn_warn "飞书版本表建列失败，跳过写入"
+    fi
+  else
+    durn_warn "未配置 scripts/release/.feishu.env，跳过飞书版本表"
+  fi
+fi
 
 # 11) 最终自检：签名、plist、原生引擎、候选窗。
 durn_log "最终校验"
@@ -93,5 +115,5 @@ fi
 echo
 durn_log "发布产物 ($MODE):"
 ls -lh "$DURN_DIST_DIR"/Durn-"$DURN_VERSION"* "$DURN_DIST_DIR/appcast.json" "$DURN_DIST_DIR"/SHA256SUMS-"$DURN_VERSION".txt 2>/dev/null || true
-[[ "$MODE" == "notarize" ]] && durn_log "公证包: $FINAL_PKG（install-dev.sh 会优先使用它）"
-durn_log "完成。下一步：把 appcast.json 上传到 DURN_UPDATE_FEED_URL 指向的地址。"
+[[ "$MODE" == "notarize" ]] && durn_log "公证包: ${FINAL_PKG}（install-dev.sh 会优先使用它）"
+durn_log "完成。版本记录以飞书版本表为准；appcast.json 仅作客户端兜底，可上传到 DURN_UPDATE_FEED_URL。"

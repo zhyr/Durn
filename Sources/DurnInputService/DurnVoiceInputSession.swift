@@ -289,7 +289,7 @@ public final class DurnVoiceInputSession {
     public var statusLine: String {
         if isRecording {
             switch resolution.route {
-            case "system": return "● 录音中 · macOS 系统语音识别（设备端）"
+            case "system": return "● 录音中 · macOS 系统语音识别，设备端"
             case "local-fallback": return "● 录音中 · 本地离线模型兜底"
             default: return "● 仅录音 · 无可用识别引擎，可手动编辑"
             }

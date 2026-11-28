@@ -13,7 +13,15 @@ APP="${DURN_APP_PATH:-$DURN_DIST_DIR/Durn.app}"
 ENTITLEMENTS="$DURN_ROOT_DIR/packaging/entitlements.plist"
 
 sign_app() {
-  durn_require_signing_config
+  # 只签 app 不应被「pkg 签名身份缺失」阻断：两者是不同证书、不同阶段。
+  # 完整发布链路由 check-config.sh --strict 统一要求两者齐备；这里只校验
+  # app 阶段真正需要的东西，并把「钥匙串命中」从 warn 升级为 fail-fast。
+  [[ -n "${DURN_SIGN_IDENTITY:-}" ]] || \
+    durn_die "签名 app 需要 DURN_SIGN_IDENTITY（见 scripts/release/env.example）"
+  durn_require_cmd codesign
+  durn_require_cmd security
+  security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$DURN_SIGN_IDENTITY" || \
+    durn_die "钥匙串里没有 app 签名身份: $DURN_SIGN_IDENTITY"
   [[ -d "$APP" ]] || durn_die "app 不存在: $APP"
   [[ -f "$ENTITLEMENTS" ]] || durn_die "缺少 entitlements: $ENTITLEMENTS"
   durn_log "Developer ID Application 签名: $DURN_SIGN_IDENTITY"

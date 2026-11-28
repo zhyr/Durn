@@ -101,7 +101,7 @@ public enum DurnPanelAnchor: String, Codable, CaseIterable, Equatable {
 
     public var displayName: String {
         switch self {
-        case .bottomCenter: return "屏幕中间底部（推荐）"
+        case .bottomCenter: return "屏幕中间底部"
         case .screenCenter: return "屏幕正中央"
         }
     }
@@ -121,9 +121,9 @@ public enum DurnModeSwitchShortcut: String, Codable, CaseIterable, Equatable {
 
     public var displayName: String {
         switch self {
-        case .optionSpace: return "Option + Space（推荐）"
+        case .optionSpace: return "Option + Space"
         case .shift: return "单击 Shift"
-        case .controlSpace: return "Control + Space（与系统冲突，慎用）"
+        case .controlSpace: return "Control + Space"
         }
     }
 }
@@ -156,7 +156,7 @@ public enum DurnOutputScript: String, Codable, CaseIterable, Equatable {
         switch self {
         case .simplified: return "所有候选统一转为简体字，繁体词条不会以繁体字形上屏"
         case .traditional: return "所有候选统一转为繁体字，简体词条不会以简体字形上屏"
-        case .english: return "只输出 ASCII 英文字母、数字与符号，汉字候选不进入列表（网址、文件名场景）"
+        case .english: return "只输出 ASCII 英文字母、数字与符号，汉字候选不进入列表"
         }
     }
 
@@ -178,7 +178,7 @@ public enum DurnPunctuationPolicy: String, Codable, CaseIterable, Equatable {
 
     public var displayName: String {
         switch self {
-        case .rawPreferred: return "未选词时原样上屏 + 半角标点（推荐）"
+        case .rawPreferred: return "未选词时原样上屏 + 半角标点"
         case .selectedCandidate: return "总是上屏选中候选 + 半角标点"
         case .fullWidth: return "总是上屏选中候选 + 中文全角标点"
         }
@@ -201,15 +201,15 @@ public enum CandidateFocus: String, Codable, Equatable {
 
 /// 中文输入引擎选择。默认使用 Durn 自有的 C++17 内核，
 /// 不再依赖系统里安装的 librime / Squirrel 才能输入中文。
+/// 中文输入引擎。调度完全由 Durn 内部决定：优先自有 C++17 内核，
+/// 词库缺失等异常时自动回落到内置极简全拼兜底，不再向用户暴露选择项。
 public enum DurnChineseEngine: String, Codable, CaseIterable, Equatable {
     case native
-    case rime
     case fallback
 
     public var displayName: String {
         switch self {
-        case .native: return "Durn 原生引擎（C++17，推荐）"
-        case .rime: return "Rime 兼容引擎（需本机 librime）"
+        case .native: return "Durn 原生引擎"
         case .fallback: return "内置极简全拼兜底"
         }
     }
@@ -217,7 +217,6 @@ public enum DurnChineseEngine: String, Codable, CaseIterable, Equatable {
     public var explanatoryText: String {
         switch self {
         case .native: return "自有词库 + 音节切分 + 全拼/简拼/自定义缩写 + 短语组合，词库由 Rust 预编译并 mmap 加载，零外部依赖"
-        case .rime: return "调用本机 Squirrel 的 librime 与 rime_ice 方案，仅作兼容对照；未安装时自动回退"
         case .fallback: return "仅用于诊断的极小词表，覆盖度有限"
         }
     }
@@ -227,8 +226,7 @@ public enum DurnChineseEngine: String, Codable, CaseIterable, Equatable {
 public enum DurnFeatureID {
     public static let providers: [(id: String, name: String, note: String)] = [
         ("durn.native", "Durn 原生中文引擎", "C++17 内核 + 预编译词库，默认启用，不依赖任何第三方引擎"),
-        ("rime", "Rime 兼容引擎", "仅在「中文输入引擎」选择 Rime 时生效；需本机 librime"),
-        ("pinyin.fallback", "内置全拼兜底", "诊断用极小词表，不是主引擎"),
+        ("pinyin.fallback", "内置全拼兜底", "原生内核不可用时自动接管的极小词表"),
         ("english.offline", "离线英文补全", "本地词表，无网络请求"),
         ("dictionary.personal", "个人词库", "user_dictionary 精确读音 / 缩写"),
         ("phrase.personal", "常用短语与句子", "trigger_code 快捷码召回"),
@@ -239,7 +237,7 @@ public enum DurnFeatureID {
     public static let roadmap: [(id: String, name: String, phase: String)] = [
         ("semanticRecall", "本地向量语义召回", "Phase 2"),
         ("translation", "边写边译", "Phase 2"),
-        ("vocabularyLearning", "学单词模式（增强释义）", "Phase 2"),
+        ("vocabularyLearning", "学单词模式", "Phase 2"),
         ("voiceInput", "语音输入", "Phase 3"),
         ("clipboard", "剪贴板同步与召回", "Phase 3"),
         ("aiAssistant", "AI 助手与文本改写", "Phase 3"),
@@ -415,6 +413,10 @@ public struct DurnSettings: Codable, Equatable {
         // 这里登记为默认启用；插件默认禁用时注册表会 subtract 掉它们。
         for id in DurnTextAssistProviderIDs.all where providers[id] == nil {
             providers[id] = true
+        }
+        // 五笔单键简码默认启用：只补一条一级简码候选，不改变拼音召回。
+        if providers[DurnWubiProviderIDs.singleKey] == nil {
+            providers[DurnWubiProviderIDs.singleKey] = true
         }
         providers.merge(enabledProviders) { _, new in new }
         self.enabledProviders = providers
@@ -593,7 +595,13 @@ public final class DurnSettingsStore {
     private let fileURL: URL?
 
     public init(suiteName: String = DurnSettingsStore.suiteName, fileURL: URL? = nil) {
-        self.defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        // 生产 suite 与 bundle id 相同；直接再创建同名 suite 会触发 AppKit 警告。
+        // 这里使用应用自己的 standard 域，诊断/测试传入的其他隔离 suite 不受影响。
+        if suiteName == DurnSettingsStore.suiteName, Bundle.main.bundleIdentifier == suiteName {
+            self.defaults = .standard
+        } else {
+            self.defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        }
         self.fileURL = fileURL ?? (suiteName == DurnSettingsStore.suiteName
                                    ? DurnSettingsStore.settingsFileURL : nil)
         migrateLegacyIfNeeded()
@@ -622,17 +630,25 @@ public final class DurnSettingsStore {
         return decoded.normalized()
     }
 
-    public func save(_ settings: DurnSettings) {
+    @discardableResult
+    public func save(_ settings: DurnSettings) -> Bool {
         let normalized = settings.normalized()
-        guard let data = try? JSONEncoder().encode(normalized) else { return }
-        if let fileURL {
-            try? FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: fileURL, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(normalized)
+            if let fileURL {
+                try FileManager.default.createDirectory(
+                    at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: fileURL, options: .atomic)
+            }
+            defaults.set(data, forKey: DurnSettingsStore.storageKey)
+            defaults.synchronize()
+            broadcast()
+            return true
+        } catch {
+            // 配置写入失败不能仍然发“已变更”通知；同时进入统一日志供生产取证。
+            NSLog("[durn] settings save failed: %@", error.localizedDescription)
+            return false
         }
-        defaults.set(data, forKey: DurnSettingsStore.storageKey)
-        defaults.synchronize()
-        broadcast()
     }
 
     public func reset() {

@@ -66,7 +66,7 @@ let recorderSuite = TestSuite(name: "Recorder", cases: [
 
         var denied = base
         denied.microphoneAuthorized = false
-        denied.microphoneStatus = "已拒绝（到系统设置开启）"
+        denied.microphoneStatus = "已拒绝，请到系统设置开启"
         try expect(!denied.canRecord, "denied microphone must block recording")
         try expect(denied.blockingReason.contains("麦克风"), "reason must be specific")
 

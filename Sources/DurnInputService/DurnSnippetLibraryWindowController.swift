@@ -101,7 +101,7 @@ public final class DurnSnippetLibraryWindowController: NSObject, NSSearchFieldDe
     private func ensureLibrary() -> DurnSnippetLibrary? {
         if let library { return library }
         guard let runtime = try? DurnRuntime() else {
-            lastError = "本机数据库不可用（~/Library/Application Support/Durn/database/durn.sqlite）"
+            lastError = "本机数据库不可用，路径 ~/Library/Application Support/Durn/database/durn.sqlite"
             return nil
         }
         let created = DurnSnippetLibrary(runtime: runtime)
@@ -154,7 +154,7 @@ public final class DurnSnippetLibraryWindowController: NSObject, NSSearchFieldDe
         listPage.addSubview(statsLabel)
 
         searchField.frame = NSRect(x: 24, y: 78, width: 560, height: 28)
-        searchField.placeholderString = "搜索编码 / 名称 / 正文（输入即搜）"
+        searchField.placeholderString = "搜索编码 / 名称 / 正文"
         searchField.font = DS.Font.scaled(12)
         searchField.delegate = self
         searchField.sendsSearchStringImmediately = true
@@ -194,7 +194,7 @@ public final class DurnSnippetLibraryWindowController: NSObject, NSSearchFieldDe
         refreshButton.frame = NSRect(x: 20, y: 534, width: 76, height: 28)
         configureButton(commitButton, title: "上屏选中", action: #selector(commitSelected(_:)))
         commitButton.frame = NSRect(x: 104, y: 534, width: 100, height: 28)
-        commitButton.toolTip = "把列表中第一条记录的正文全文发送到当前输入框（与录音笔 / 剪贴板同一通道）"
+        commitButton.toolTip = "把列表中第一条记录的正文全文发送到当前输入框，与录音笔 / 剪贴板同一通道"
         listPage.addSubview(refreshButton)
         listPage.addSubview(commitButton)
 
@@ -244,7 +244,7 @@ public final class DurnSnippetLibraryWindowController: NSObject, NSSearchFieldDe
         editorHintLabel.lineBreakMode = .byWordWrapping
         editorPage.addSubview(editorHintLabel)
 
-        let bodyCaption = NSTextField(labelWithString: "指令正文 / 常用语全文（选中候选时插入的内容）")
+        let bodyCaption = NSTextField(labelWithString: "指令正文 / 常用语全文，选中候选时插入的内容")
         configureLabel(bodyCaption, size: 12, color: DS.current.textSecondary)
         bodyCaption.frame = NSRect(x: 294, y: 70, width: 480, height: 18)
         editorPage.addSubview(bodyCaption)
@@ -306,7 +306,7 @@ public final class DurnSnippetLibraryWindowController: NSObject, NSSearchFieldDe
         if let library = ensureLibrary() {
             do {
                 let seeded = try library.seedBuiltinsIfNeeded()
-                if seeded > 0 { statusText = "已载入 \(seeded) 条内置指令（来自 durn-base.tsv）" }
+                if seeded > 0 { statusText = "已载入 \(seeded) 条内置指令，来自 durn-base.tsv" }
             } catch {
                 lastError = "内置清单载入失败：\(error)"
             }

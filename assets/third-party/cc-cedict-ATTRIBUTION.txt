@@ -1,0 +1,15 @@
+english-glossary.json 数据来源与许可
+===================================
+
+本目录中的 assets/english-glossary.json 由 scripts/data/build-english-glossary.py
+从 hallelujahIM 项目分发的 dictionary/cedict.json 转换生成。
+
+上游项目：https://github.com/dongyuwei/hallelujahIM
+上游文件：https://raw.githubusercontent.com/dongyuwei/hallelujahIM/master/dictionary/cedict.json
+数据来源：CC-CEDICT（https://cc-cedict.org/）
+CC-CEDICT 采用 Creative Commons Attribution-ShareAlike 4.0 International
+（CC BY-SA 4.0）许可：https://creativecommons.org/licenses/by-sa/4.0/
+
+Durn 仅提取其中的中文词条与英文释义，生成中英对照 JSON 随包分发；
+生成文件同样遵循 CC BY-SA 4.0。英文释义保持上游原文，未人工改写、
+未生成占位内容。

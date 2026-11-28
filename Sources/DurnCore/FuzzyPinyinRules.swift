@@ -71,7 +71,7 @@ public enum FuzzyPinyinRules {
             legacyRuleIDs: []
         ),
         FuzzyPinyinGroup(
-            id: "initial-fh", name: "声母 f/h（含 hu/fu）模糊",
+            id: "initial-fh", name: "声母 f/h、hu/fu 模糊",
             note: "fang↔hang、fu↔hu；借鉴 Rime 常见模糊音配置",
             defaultEnabled: false,
             legacyRuleIDs: []

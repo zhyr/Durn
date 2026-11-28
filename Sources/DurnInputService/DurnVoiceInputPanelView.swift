@@ -249,7 +249,7 @@ final class DurnVoiceInputPanelView: NSObject, NSTextViewDelegate {
             isProgrammaticUpdate = false
             lastRenderedText = text
         }
-        resultHeader.stringValue = "本次转译结果 · 可编辑 / 复制 / 发送 / 清空（\(session.transcript.sentences) 句）"
+        resultHeader.stringValue = "本次转译结果 · 可编辑 / 复制 / 发送 / 清空 · 共 \(session.transcript.sentences) 句"
         engineLabel.stringValue = "\(session.resolution.backend.displayName) · \(session.resolution.reason)"
 
         copyButton.isEnabled = !text.isEmpty

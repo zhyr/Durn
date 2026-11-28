@@ -77,7 +77,7 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
     TestCase(name: "annotated_menu_groups_and_submenus") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
         for title in ["中 / 英文切换", "每页候选数", "外观", "输入习惯",
-                      "AI 优化（第三列）", "插件管理…", "数据与个性化", "关于与更新"] {
+                      "AI 优化", "插件管理…", "数据与个性化", "关于与更新"] {
             try expect(submenu(title, in: menu) != nil, "missing group: \(title)")
         }
         try expectEqual(submenu("每页候选数", in: menu)?.items.count, 10,
@@ -156,7 +156,7 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
         } else {
             try expect(false, "mode submenu missing")
         }
-        if let aiMenu = submenu("AI 优化（第三列）", in: menu) {
+        if let aiMenu = submenu("AI 优化", in: menu) {
             try expectEqual(entry("默认显示第三列", in: aiMenu)?.state, .on, "AI column enabled")
             try expectEqual(entry("显示 AI 助手", in: aiMenu)?.state, .on, "AI assistant enabled")
         } else {

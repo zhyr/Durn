@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import InputMethodKit
 import DurnProtocol
 import DurnSession
 
@@ -28,6 +29,14 @@ public struct DurnSettingsDiagnosticsReport: Codable, Equatable {
     public var menuPageSizeOK: Bool
     public var menuScriptOK: Bool
     public var menuStoreRestored: Bool
+
+    /// K-042：IMK 菜单点击真实路径（doCommand → selector → 命令字典 → 动作）。
+    /// 以前的诊断直接 NSApp.sendAction，绕过了系统点击，才会「全绿但实机没反应」。
+    public var imkMenuActionBound: Bool
+    public var imkMenuCommandRouted: Bool
+    public var imkMenuOpenSettingsSent: Bool
+    public var imkMenuOpensWindow: Bool
+    public var imkMenuEventLogged: Bool
 
     public var sessionPageSize: Int
     public var sessionOutputScript: String
@@ -82,23 +91,37 @@ public enum DurnSettingsDiagnostics {
             && readBack.outputScript == .traditional
             && readBack.appearanceMode == .dark
 
-        // ② 真实菜单树 + 真实 action。makeMenu 用 shared.store，注入隔离域后
-        // 整条「点击 → payload → 写盘 → 刷新勾选」链路都落在临时目录。
+        // ② 真实菜单树 + 真实 IMK 命令路由。
+        // 先把隔离域设成与目标值不同的基线，再点菜单改回去：否则
+        // 「点 7 个 → 读回 7」在动作根本没执行时也成立，是假阳性。
+        var baseline = DurnSettings.default
+        baseline.pageSize = 5
+        baseline.outputScript = .simplified
+        baseline.appearanceMode = .light
+        isolated.save(baseline)
         DurnMenuActions.setStoreForTesting(isolated)
         var menuPageSizeOK = false
         var menuScriptOK = false
         var menuStoreRestored = false
+        var routedCommands = 0
         do {
             let menu = DurnMenuActions.makeMenu(settings: isolated.load())
-            if let item = child(in: menu, parent: "每页候选数", title: "7 个") {
-                DurnMenuActions.shared.setCandidateCount(item)
+            if let item = child(in: menu, parent: "每页候选数", title: "7 个"),
+               DurnIMKMenuCommandRouter.handle(
+                   #selector(DurnMenuActions.setCandidateCount(_:)),
+                   info: [kIMKCommandMenuItemName: item]) {
+                routedCommands += 1
                 menuPageSizeOK = isolated.load().pageSize == 7
             }
-            if let item = child(in: menu, parent: "中 / 英文切换", title: "繁体中文") {
-                DurnMenuActions.shared.setOutputScript(item)
+            if let item = child(in: menu, parent: "中 / 英文切换", title: "繁体中文"),
+               DurnIMKMenuCommandRouter.handle(
+                   #selector(DurnMenuActions.setOutputScript(_:)),
+                   info: [kIMKCommandMenuItemName: item]) {
+                routedCommands += 1
                 menuScriptOK = isolated.load().outputScript == .traditional
             }
         }
+        let imkMenuCommandRouted = routedCommands == 2
         // 无论菜单链路是否成功，都必须把生产存储域放回去。
         DurnMenuActions.setStoreForTesting(DurnSettingsStore())
         menuStoreRestored = true
@@ -112,6 +135,29 @@ public enum DurnSettingsDiagnostics {
         let productionURL = DurnSettingsStore.settingsFileURL
         let productionAttributes = try? FileManager.default.attributesOfItem(atPath: productionURL.path)
         let productionBytes = (productionAttributes?[.size] as? NSNumber)?.int64Value ?? 0
+
+        // ④.5 K-042：真走 IMK 菜单命令路径，验证「点偏好设置…」会打开窗口。
+        // 必须在下面 window.show(tab:) 之前做，否则无法证明窗口是被菜单命令打开的。
+        let preferencesSelector = #selector(DurnMenuActions.openSettings)
+        let preferencesItem = DurnIMKMenuCommandRouter.menuItem(for: preferencesSelector)
+        // target 必须指向进程内动作单例：实机点击走标准 target/action；
+        // doCommand 通道仍保留为兜底。target 为 nil 的版本实测无任何事件。
+        let imkMenuActionBound = preferencesItem?.action == preferencesSelector
+            && preferencesItem?.isEnabled == true
+            && (preferencesItem?.target as? DurnMenuActions) === DurnMenuActions.shared
+        var commandInfo: [AnyHashable: Any] = [:]
+        if let preferencesItem { commandInfo[kIMKCommandMenuItemName] = preferencesItem }
+        let logURL = DurnDataPaths.logFile
+        let logBefore = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        let imkMenuOpenSettingsSent = DurnIMKMenuCommandRouter.handle(
+            preferencesSelector, info: commandInfo)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let imkWindow = DurnSettingsWindowController.shared
+        let imkMenuOpensWindow = DurnWindowPresentation.isPresentable(imkWindow.window)
+        let logAfter = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        let appended = logAfter.hasPrefix(logBefore)
+            ? String(logAfter.dropFirst(logBefore.count)) : logAfter
+        let imkMenuEventLogged = appended.contains("open settings")
 
         let window = DurnSettingsWindowController.shared
         window.show(tab: .general)
@@ -165,6 +211,11 @@ public enum DurnSettingsDiagnostics {
             menuPageSizeOK: menuPageSizeOK,
             menuScriptOK: menuScriptOK,
             menuStoreRestored: menuStoreRestored,
+            imkMenuActionBound: imkMenuActionBound,
+            imkMenuCommandRouted: imkMenuCommandRouted,
+            imkMenuOpenSettingsSent: imkMenuOpenSettingsSent,
+            imkMenuOpensWindow: imkMenuOpensWindow,
+            imkMenuEventLogged: imkMenuEventLogged,
             sessionPageSize: configured.pageSize,
             sessionOutputScript: configured.outputScript.rawValue,
             sessionConsumesSettings: sessionConsumes,
@@ -188,6 +239,8 @@ public enum DurnSettingsDiagnostics {
             installedIsOlderThanDist: installedIsOlderThanDist,
             healthy: false)
         report.healthy = isolatedWriteOK && menuPageSizeOK && menuScriptOK && menuStoreRestored
+            && imkMenuActionBound && imkMenuCommandRouted && imkMenuOpenSettingsSent
+            && imkMenuOpensWindow && imkMenuEventLogged
             && sessionConsumes && statusCarriesRealPath && !statusCarriesStalePlistPath
             && aboutCarriesRealPath && windowState.pageSizePopupOptions.count == 10
             && windowState.scriptPopupOptions.contains("繁体中文")

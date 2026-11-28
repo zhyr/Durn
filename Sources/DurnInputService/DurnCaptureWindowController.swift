@@ -247,7 +247,7 @@ public final class DurnCaptureWindowController: NSObject {
                 tab.frame = NSRect(x: 24 + CGFloat(index) * 132, y: height - 44, width: 124, height: 28)
                 tab.bezelStyle = .rounded
                 tab.font = DS.Font.scaled(12)
-                tab.toolTip = "切换到\(title)页（所有页面共用同一张真实截图）"
+                tab.toolTip = "切换到\(title)页"
                 page.addSubview(tab)
                 buttons.append(tab)
             }
@@ -289,7 +289,7 @@ public final class DurnCaptureWindowController: NSObject {
                x: 696, y: height - 268, width: 100, page: page)
 
         _ = box(NSRect(x: 24, y: height - 392, width: width - 48, height: 108), in: page)
-        let recordTitle = label("录屏（系统 screencapture -v）", size: 13, bold: true)
+        let recordTitle = label("录屏", size: 13, bold: true)
         // 非翻转坐标系里 y 越大越靠上：标题必须在按钮上方（K-028 同款坑）。
         recordTitle.frame = NSRect(x: 40, y: height - 314, width: 400, height: 22)
         page.addSubview(recordTitle)
@@ -312,7 +312,7 @@ public final class DurnCaptureWindowController: NSObject {
         // 全部是「保存文件结果到本地」的真动作，不是只显示路径的说明文字。
         button("保存截图为…", action: #selector(saveScreenshotAs(_:)),
                x: 24, y: 312, width: 130, page: page,
-               tip: "用系统保存面板把当前截图另存为你指定的本地文件（真复制并校验字节数）")
+               tip: "把当前截图另存为你指定的本地文件，复制后校验字节数")
         button("保存录屏为…", action: #selector(saveRecordingAs(_:)),
                x: 162, y: 312, width: 130, page: page,
                tip: "用系统保存面板把最近一次录屏的 MOV 另存为本地文件")
@@ -358,7 +358,7 @@ public final class DurnCaptureWindowController: NSObject {
 
     private func buildAnnotatePage(width: CGFloat, height: CGFloat) {
         let page = annotatePage
-        let title = label("标注（拖拽图片添加，真实烧进像素）", size: 17, bold: true)
+        let title = label("标注", size: 17, bold: true)
         title.frame = NSRect(x: 24, y: height - 82, width: 620, height: 26)
         page.addSubview(title)
 
@@ -377,7 +377,7 @@ public final class DurnCaptureWindowController: NSObject {
         }
 
         annotationTextField.frame = NSRect(x: 24, y: height - 158, width: 300, height: 26)
-        annotationTextField.placeholderString = "文字 / 编号标注的内容（编号可留空）"
+        annotationTextField.placeholderString = "文字或编号标注的内容，编号可留空"
         annotationTextField.font = DS.Font.scaled(11)
         page.addSubview(annotationTextField)
 
@@ -415,7 +415,7 @@ public final class DurnCaptureWindowController: NSObject {
 
     private func buildTranslatePage(width: CGFloat, height: CGFloat) {
         let page = translatePage
-        let title = label("截图翻译（OCR → 系统翻译 / LLM API / Apple 端侧模型）", size: 16, bold: true)
+        let title = label("截图翻译：OCR → 系统翻译 / LLM API / Apple 端侧模型", size: 16, bold: true)
         title.frame = NSRect(x: 24, y: height - 82, width: width - 48, height: 26)
         page.addSubview(title)
 
@@ -430,7 +430,7 @@ public final class DurnCaptureWindowController: NSObject {
         button("清空", action: #selector(clearTranslation(_:)),
                x: 384, y: height - 118, width: 76, page: page)
 
-        let ocrTitle = label("OCR 原文（可手动修改后再翻译）", size: 12, bold: true)
+        let ocrTitle = label("OCR 原文，可手动修改后再翻译", size: 12, bold: true)
         ocrTitle.frame = NSRect(x: 24, y: height - 158, width: 400, height: 20)
         page.addSubview(ocrTitle)
         configureTextView(ocrTextView, editable: true)
@@ -468,13 +468,13 @@ public final class DurnCaptureWindowController: NSObject {
             buttons.last?.tag = index
         }
 
-        let configTitle = label("LLM API 配置（保存在本机，权限 0600，密钥不写日志）", size: 12, bold: true)
+        let configTitle = label("LLM API 配置，保存在本机，权限 0600，密钥不写日志", size: 12, bold: true)
         configTitle.frame = NSRect(x: 24, y: 140, width: 560, height: 20)
         page.addSubview(configTitle)
         for (field, placeholder, x, w) in [
             (endpointField, "端点，如 http://localhost:11434/v1/chat/completions", 24, CGFloat(400)),
             (modelField, "模型，如 qwen3.5", 436, CGFloat(160)),
-            (apiKeyField, "API Key（留空表示不修改）", 608, CGFloat(width - 632))
+            (apiKeyField, "API Key，留空表示不修改", 608, CGFloat(width - 632))
         ] as [(NSTextField, String, CGFloat, CGFloat)] {
             field.frame = NSRect(x: x, y: 108, width: w, height: 26)
             field.placeholderString = placeholder
@@ -543,7 +543,7 @@ public final class DurnCaptureWindowController: NSObject {
             + "本机存储：\(state.capability.storageWritable ? "可写" : "不可写") · "
             + "显示器：\(state.capability.displayCount) 台\n"
             + state.capability.note + "\n"
-            + "保存目录：\(state.paths.root)（只写本机，不上传任何内容）"
+            + "保存目录：\(state.paths.root)，只写本机，不上传任何内容"
         capabilityLabel.stringValue = text
         saveDirectoryLabel.stringValue = "默认保存目录：\(state.paths.root)"
         imageInfoLabel.stringValue = state.imageLabel

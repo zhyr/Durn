@@ -443,37 +443,65 @@ public enum SelectionRankingStore {
 
 // MARK: - 右侧相关性候选
 
-/// 右侧扩展列表：以左侧选中项为锚，从本轮全部候选里选出相关性最高的 3 条。
-/// 相关性由「同读音 / 共享汉字 / 同策略 / 词长接近 / 引擎分数」加权，
-/// 不调用网络、不调用模型，纯本地可单测。
+/// 右侧扩展列表（第二列）：以左侧选中项为锚，从本轮全部候选里选出最相关的 3 条。
+///
+/// 2026-11-28 用户口径：第二列必须是「同音不同字」的高频短语——
+/// `danzi` → 单子 / 掸子 / 胆子 / 担子，`he` → 和 / 何 / 合 / 喝 / 河。
+/// 因此排序权重以「读音完全相同」为第一优先；只是把输入串当前缀的
+/// 长扩展词（`disan` → 第三百三十）只保留弱权重，作为同音词不足时的补充。
+/// 已在第一列当前页显示的候选降权，避免两列看起来重复。
+/// 全程不调用网络、不调用模型，纯本地可单测。
 public enum RelatedCandidateSelector {
-    public static func top(_ limit: Int = 3, anchor: Candidate, from candidates: [Candidate]) -> [Candidate] {
+    public static func top(
+        _ limit: Int = 3,
+        anchor: Candidate,
+        from candidates: [Candidate],
+        input: String? = nil,
+        visible: [Candidate] = []
+    ) -> [Candidate] {
         guard limit > 0 else { return [] }
         let anchorText = anchor.content.primary
+        let anchorReading = anchor.content.secondary ?? ""
+        let query = (input?.isEmpty == false ? input! : anchorReading)
+        let visibleIDs = Set(visible.map { $0.candidateID })
         let pool = candidates.filter {
             $0.candidateID != anchor.candidateID && $0.content.primary != anchorText
         }
         return pool.enumerated().map { (index, candidate) in
-            (index, candidate, relatedness(anchor, candidate))
-        }.sorted { lhs, rhs in
+            var score = relatedness(anchor, candidate, queryReading: query)
+            // 第一列当前页已经看到的词在第二列降权；仍有空间时才会补进来。
+            if visibleIDs.contains(candidate.candidateID) { score -= 0.10 }
+            return (index, candidate, score)
+        }
+        .filter { isReadingRelated($0.1, query: query) && $0.2 > 0.10 }
+        .sorted { lhs, rhs in
             if lhs.2 != rhs.2 { return lhs.2 > rhs.2 }
             return lhs.0 < rhs.0
         }.prefix(limit).map { $0.1 }
     }
 
-    public static func relatedness(_ anchor: Candidate, _ other: Candidate) -> Double {
+    /// 读音相关性闸门：与输入读音不同音、也不共享前缀的候选不进第二列，
+    /// 避免「相关候选」退化成毫不相干的随机补位。
+    private static func isReadingRelated(_ candidate: Candidate, query: String) -> Bool {
+        guard !query.isEmpty, let reading = candidate.content.secondary, !reading.isEmpty else {
+            return false
+        }
+        return reading == query || reading.hasPrefix(query) || query.hasPrefix(reading)
+    }
+
+    public static func relatedness(
+        _ anchor: Candidate, _ other: Candidate, queryReading: String = ""
+    ) -> Double {
         var score = 0.0
         let anchorReading = anchor.content.secondary ?? ""
         let otherReading = other.content.secondary ?? ""
+        let query = queryReading.isEmpty ? anchorReading : queryReading
         if !anchorReading.isEmpty, anchorReading == otherReading {
-            score += 0.45
-        } else if !anchorReading.isEmpty, !otherReading.isEmpty {
-            var shared = 0
-            for (left, right) in zip(anchorReading, otherReading) {
-                guard left == right else { break }
-                shared += 1
-            }
-            if shared >= 2 { score += 0.12 }
+            // 完全同音：同音不同字的第一顺位。
+            score += 0.62
+        } else if !query.isEmpty, !otherReading.isEmpty {
+            if otherReading.hasPrefix(query) { score += 0.22 }
+            else if query.hasPrefix(otherReading) { score += 0.15 }
         }
 
         let anchorCharacters = Set(anchor.content.primary)
@@ -481,13 +509,14 @@ public enum RelatedCandidateSelector {
         if !anchorCharacters.isEmpty, !otherCharacters.isEmpty {
             let union = anchorCharacters.union(otherCharacters)
             let intersection = anchorCharacters.intersection(otherCharacters)
-            score += 0.25 * Double(intersection.count) / Double(max(1, union.count))
+            // 用字重合只作为弱 tiebreak：同音不同字本来就常常共用一个字。
+            score += 0.10 * Double(intersection.count) / Double(max(1, union.count))
         }
 
-        if anchor.match.strategy == other.match.strategy { score += 0.06 }
-        if anchor.type == other.type { score += 0.04 }
+        if anchor.match.strategy == other.match.strategy { score += 0.04 }
+        if anchor.type == other.type { score += 0.03 }
         let lengthDelta = abs(anchor.content.primary.count - other.content.primary.count)
-        score += 0.08 / (1.0 + Double(lengthDelta))
+        score += 0.05 / (1.0 + Double(lengthDelta))
         score += 0.10 * min(1.0, max(0.0, other.match.score))
         return score
     }

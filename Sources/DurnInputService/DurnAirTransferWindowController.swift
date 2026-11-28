@@ -216,7 +216,7 @@ public final class DurnAirTransferWindowController: NSObject {
         add(ssidButton, to: envCard, x: envCard.frame.width - 136, y: 8, width: 120, height: 24)
         add("局域网发现：\(env.lanRunning ? "运行中" : "未启动") · 蓝牙通道：\(env.bluetoothChannelRunning ? "运行中" : "未启动") · 蓝牙授权：\(env.bluetoothAuthorization)",
             to: envCard, x: 16, y: 32, width: envCard.frame.width - 32, height: 20, size: 11)
-        let ssidText = env.wifiSSID.map { " · SSID：\($0)" } ?? " · SSID：未读取（不主动申请定位权限）"
+        let ssidText = env.wifiSSID.map { " · SSID：\($0)" } ?? " · SSID：未读取"
         add("Wi-Fi 接口：\(env.wifiInterfaceName)\(ssidText) · 定位授权：\(env.locationAuthorization)",
             to: envCard, x: 16, y: 52, width: envCard.frame.width - 32, height: 20, size: 11)
         let boundary = label("已发现 \(env.discoveredCount) 台 / 已配对 \(env.pairedCount) 台 · " + env.note,
@@ -229,7 +229,7 @@ public final class DurnAirTransferWindowController: NSObject {
         // 同步总开关：默认关闭，必须用户显式点按钮才启动广播 / socket / MCSession。
         let state = coordinator.syncStore.state()
         let banner = card(page, x: 20, y: y, width: width - 40, height: 46)
-        add(state.enabled ? "本地发现已启用（Bonjour + TCP / Multipeer）" : "本地发现未启用（默认关闭，不广播、不开端口）",
+        add(state.enabled ? "本地发现已启用，Bonjour + TCP / Multipeer 正在广播" : "本地发现未启用，默认关闭，不广播、不开端口",
             to: banner, x: 16, y: 13, width: banner.frame.width - 190, height: 20, size: 12)
         if state.enabled {
             let restart = button("重启发现", #selector(restartDiscovery(_:)))
@@ -290,7 +290,7 @@ public final class DurnAirTransferWindowController: NSObject {
         y += pairedHeight + 10
 
         // 「附近设备」：真实 Bonjour / MPC 发现结果。
-        add("附近设备（真实发现）", to: page, x: 24, y: y, width: 320, height: 22, size: 13, bold: true)
+        add("附近设备", to: page, x: 24, y: y, width: 320, height: 22, size: 13, bold: true)
         y += 30
         let shownPeers = Array(peers.prefix(2))
         let nearbyHeight = CGFloat(max(1, shownPeers.count)) * 56 + 12
@@ -317,7 +317,7 @@ public final class DurnAirTransferWindowController: NSObject {
         add("关联其他设备", to: page, x: 24, y: y, width: 300, height: 22, size: 13, bold: true)
         y += 28
         let associateCard = card(page, x: 20, y: y, width: width - 40, height: 52)
-        add("在另一台设备输入本机 6 位连接码，即可向本机发起配对（5 分钟内有效）",
+        add("在另一台设备输入本机 6 位连接码，即可向本机发起配对；连接码 5 分钟内有效",
             to: associateCard, x: 16, y: 16, width: associateCard.frame.width - 180,
             height: 20, size: 11, color: DS.current.textSecondary)
         let generate = button("生成本机连接码…", #selector(generateCode(_:)), tint: DS.current.brand)
@@ -328,7 +328,7 @@ public final class DurnAirTransferWindowController: NSObject {
         add("传给其他人", to: page, x: 24, y: y, width: 300, height: 22, size: 13, bold: true)
         y += 28
         let sendCard = card(page, x: 20, y: y, width: width - 40, height: 52)
-        add("把剪贴板文本发送到所有在线的已配对设备（接收端确认后才写入）",
+        add("把剪贴板文本发送到所有在线的已配对设备，接收端确认后才写入",
             to: sendCard, x: 16, y: 16, width: sendCard.frame.width - 180,
             height: 20, size: 11, color: DS.current.textSecondary)
         let sendAll = button("发送剪贴板文本", #selector(sendClipboard(_:)), tint: DS.current.tealText)
@@ -474,7 +474,7 @@ public final class DurnAirTransferWindowController: NSObject {
             peerPopup.itemArray.first?.isEnabled = false
         } else {
             for peer in peers {
-                peerPopup.addItem(withTitle: "\(peer.name)（\(peer.channel == .lan ? "局域网" : "蓝牙")）")
+                peerPopup.addItem(withTitle: "\(peer.name) · \(peer.channel == .lan ? "局域网" : "蓝牙")")
                 peerPopup.itemArray.last?.representedObject = peer.key
             }
         }
@@ -713,7 +713,7 @@ public enum DurnAirTransferDeviceCapabilities {
         }
         var result = [
             channel == .bluetooth ? "蓝牙 / 点对点" : "局域网 Bonjour + TCP",
-            "发送剪贴板文本（接收端确认）",
+            "发送剪贴板文本",
             "同步词库 / 常用语 / 提示词 / 偏好",
         ]
         if channel == nil { result[0] = "通道未知 · 仅本机记录" }

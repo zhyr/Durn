@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import DurnCore
 import DurnPlugins
 import DurnProtocol
@@ -126,7 +127,10 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     }
 
     private func commit(_ settings: DurnSettings, event: String, sender: NSMenuItem?) {
-        store.save(settings)
+        guard store.save(settings) else {
+            DurnEventLog.record("settings save failed")
+            return
+        }
         DurnEventLog.record(event)
         refresh(from: sender)
     }
@@ -448,6 +452,10 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             shortcut: DurnFunctionShortcutID? = nil
         ) -> NSMenuItem {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            // 输入法菜单由系统转发点击。target 指向进程内动作单例，
+            // 标准 target/action 通道可直接到达真源；即使系统改走 IMK
+            // doCommandBySelector，控制器仍会经 DurnIMKMenuCommandRouter 兜底。
+            // 之前把 target 置 nil 后，实机点击完全没有任何事件日志。
             entry.target = actions
             entry.representedObject = object ?? shortcut.map { "shortcut:\($0.rawValue)" }
             entry.state = .off
@@ -523,10 +531,10 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
                  object: payload("fuzzy", group.id), tip: group.note)
         }
         menu.addItem(parent("输入习惯", [
-            item("拼音习惯纠错（celue → celve）", #selector(DurnMenuActions.togglePinyinCorrection(_:)),
+            item("拼音习惯纠错", #selector(DurnMenuActions.togglePinyinCorrection(_:)),
                  object: payload("toggle", "pinyinCorrection"),
                  tip: "按汉语音节与常见拼写错误修正读音；只在没有高置信度词条时触发"),
-            parent("模糊音规则（鼠须管风格）", fuzzyItems,
+            parent("模糊音规则", fuzzyItems,
                    tip: "逐组启停平翘舌、前后鼻音、n/l、f/h、ü/v 等模糊音"),
             item("中英混输自动识别", #selector(DurnMenuActions.toggleMixedInput(_:)),
                  object: payload("toggle", "mixedInput"),
@@ -542,7 +550,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
                  tip: "打开本机 continuous-input.json，可直接调整阈值参数")
         ], tip: "全部在本机计算与保存，不联网、不上传输入内容"))
 
-        menu.addItem(parent("AI 优化（第三列）", [
+        menu.addItem(parent("AI 优化", [
             item("默认显示第三列", #selector(DurnMenuActions.toggleAIColumn(_:)),
                  object: payload("toggle", "aiColumn")),
             item("显示 AI 助手", #selector(DurnMenuActions.toggleAIAssistant(_:)),
@@ -611,7 +619,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         let updateItem = item(
             hasNewer ? "更新至最新版本 \(hint?.version ?? "")" : "更新至最新版本…",
             #selector(DurnMenuActions.openUpdatePage),
-            tip: hasNewer ? "发现新版本，打开下载或发布说明页面（不自动下载安装）" : "打开发布说明 / 社区页面"
+            tip: hasNewer ? "发现新版本，打开下载或发布说明页面，不会自动下载安装" : "打开发布说明 / 社区页面"
         )
         menu.addItem(parent("关于与更新", [
             disabled("启椟 Durn \(info.version) · build \(info.buildNumber)"),
@@ -656,20 +664,46 @@ enum DurnEventLog {
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\r", with: " ")
         let line = "\(timestamp()) \(String(sanitized.prefix(160)))\n"
-        guard let data = line.data(using: .utf8) else { return }
+        let url = DurnDataPaths.logFile
         do {
-            let url = DurnDataPaths.logFile
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if !FileManager.default.fileExists(atPath: url.path) {
-                try "# Durn 事件日志（只记录动作，不含输入内容）\n".data(using: .utf8)?.write(to: url)
-            }
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         } catch {
-            FileHandle.standardError.write("[durn] log write failed: \(error)\n".data(using: .utf8) ?? Data())
+            logFailure(error)
+            return
         }
+        if !FileManager.default.fileExists(atPath: url.path) {
+            append("# Durn 事件日志 · 只记录动作，不含输入内容\n", to: url)
+        }
+        append(line, to: url)
+    }
+
+    /// 用 O_APPEND 单次追加：文件偏移由内核原子更新，多进程并发不会互相覆盖。
+    /// 此前 `FileHandle(forWritingTo:) + seekToEnd()` 在 IMK 高频写
+    /// 「settings reloaded in session」与诊断并写时会覆盖彼此，日志里出现过
+    /// `sion` / ` session` 撕裂行，取证不可靠（K-042）。
+    private static func append(_ text: String, to url: URL) {
+        let bytes = Array(text.utf8)
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND, mode_t(0o600))
+        guard fd >= 0 else { logFailure(posixError()); return }
+        defer { close(fd) }
+        var offset = 0
+        while offset < bytes.count {
+            let written = bytes.withUnsafeBytes { raw -> Int in
+                Int(write(fd, raw.baseAddress!.advanced(by: offset), raw.count - offset))
+            }
+            if written <= 0 { logFailure(posixError()); return }
+            offset += written
+        }
+    }
+
+    private static func posixError() -> Error {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: nil)
+    }
+
+    private static func logFailure(_ error: Error) {
+        FileHandle.standardError.write(
+            "[durn] log write failed: \(error)\n".data(using: .utf8) ?? Data())
     }
 
     static func reveal() {

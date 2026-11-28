@@ -89,7 +89,7 @@ public final class DurnClipboardHistoryCenter: NSObject {
         captureConfig = DurnClipboardCaptureConfig(captureEnabled: enabled, configured: true)
         saveConfig()
         applyCapture()
-        lastActionMessage = enabled ? "已开始记录剪贴板（每 0.5 秒轮询）" : "已暂停记录剪贴板"
+        lastActionMessage = enabled ? "已开始记录剪贴板，每 0.5 秒轮询" : "已暂停记录剪贴板"
         onChange?()
     }
 

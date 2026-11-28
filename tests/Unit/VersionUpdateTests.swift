@@ -89,6 +89,7 @@ let versionUpdateSuite = TestSuite(name: "VersionUpdate", cases: [
         try expect(!DurnReleaseConfig.feedbackURL.isEmpty, "反馈入口必须有兜底")
         let info = DurnBuildInfo.current
         try expect(!info.version.isEmpty, "运行期版本不得为空")
+        try expect(!info.versionHash.isEmpty, "运行期版本哈希必须有兜底")
         try expect(info.fullLabel.contains(info.version), "关于页版本标签应包含版本号")
         let text = info.diagnosticsText
         try expect(text.contains(info.version), "诊断信息应包含版本")
@@ -104,6 +105,65 @@ let versionUpdateSuite = TestSuite(name: "VersionUpdate", cases: [
         try expectEqual(settings.pageSize, 7, "旧偏好值必须保留")
         try expectEqual(settings.appearanceMode, .dark)
         try expectEqual(settings.checkUpdatesOnLaunch, false, "历史快照默认不发起任何网络请求")
+    },
+
+    TestCase(name: "feishu_version_rows_parse_and_filter") {
+        let json = """
+        {"data":{"items":[
+          {"fields":{"版本号":"0.2.0","下载地址":"https://example.com/Durn-0.2.0.pkg",
+                     "更新说明":"修复输入","status":"stable","versionhashcode":"AbC123xY9"}},
+          {"fields":{"版本号":"0.1.9","下载地址":{"link":"https://example.com/old.pkg","text":"old"}}},
+          {"fields":{"版本号":"0.3.0","下载地址":"https://example.com/gone.pkg","status":"已废弃"}},
+          {"fields":{"版本号":"","下载地址":"https://example.com/empty.pkg"}}
+        ]}}
+        """
+        let rows = DurnFeishuUpdate.parseRows(from: Data(json.utf8))
+        try expectEqual(rows.count, 3, "空版本号的行必须丢弃")
+        try expectEqual(rows[0].versionHash, "abc123xy", "哈希统一小写并截断 8 位")
+        try expectEqual(rows[1].downloadURL, "https://example.com/old.pkg", "超链接对象应取 link")
+        try expect(!DurnFeishuUpdate.isEligible(rows[2]), "废弃行不得参与更新判断")
+        try expect(rows[2].status == "已废弃", "status 文本应原样保留")
+    },
+
+    TestCase(name: "feishu_select_update_by_semver_and_hash") {
+        let rows = [
+            DurnFeishuVersionRow(version: "0.2.0", downloadURL: "https://example.com/0.2.0.pkg",
+                                 status: "stable", versionHash: "aaaa1111"),
+            DurnFeishuVersionRow(version: "0.1.9", downloadURL: "https://example.com/0.1.9.pkg",
+                                 versionHash: "bbbb2222"),
+            DurnFeishuVersionRow(version: "0.3.0", downloadURL: "https://example.com/0.3.0.pkg",
+                                 status: "disabled", versionHash: "cccc3333"),
+        ]
+        let newer = DurnFeishuUpdate.selectUpdate(rows: rows, currentVersion: "0.1.0", currentHash: "deadbeef")
+        try expectEqual(newer?.version, "0.2.0", "应选未下线的最高版本")
+        let sameHash = DurnFeishuUpdate.selectUpdate(rows: rows, currentVersion: "0.2.0", currentHash: "aaaa1111")
+        try expect(sameHash == nil, "同版本同哈希不得重复提示")
+        let hotfix = DurnFeishuUpdate.selectUpdate(rows: rows, currentVersion: "0.2.0", currentHash: "ffff9999")
+        try expectEqual(hotfix?.version, "0.2.0", "同 semver 不同哈希应提示热修")
+        let noLocalHash = DurnFeishuUpdate.selectUpdate(rows: rows, currentVersion: "0.2.0", currentHash: "unknown")
+        try expectEqual(noLocalHash?.version, "0.2.0", "本机无哈希时，远端哈希仍算一次更新")
+        let ahead = DurnFeishuUpdate.selectUpdate(rows: rows, currentVersion: "0.4.0", currentHash: "aaaa1111")
+        try expect(ahead == nil, "本机版本更高时不应降级提示")
+        try expectEqual(DurnFeishuUpdate.effectiveHash("unknown"), "")
+    },
+
+    TestCase(name: "feishu_row_maps_to_update_release") {
+        let row = DurnFeishuVersionRow(
+            version: "0.2.0", downloadURL: "https://example.com/Durn-0.2.0.pkg",
+            releaseNotes: "https://example.com/notes", status: "stable", versionHash: "abcd1234"
+        )
+        let release = DurnFeishuUpdate.release(from: row, channel: "stable")
+        try expectEqual(release.version, "0.2.0")
+        try expectEqual(release.pkgDownload?.url, "https://example.com/Durn-0.2.0.pkg")
+        try expectEqual(release.releaseNotesURL, "https://example.com/notes")
+        try expectEqual(release.channel, "stable")
+        let plainNotes = DurnFeishuUpdate.release(
+            from: DurnFeishuVersionRow(version: "0.2.1", downloadURL: "https://example.com/x.pkg",
+                                      releaseNotes: "修复若干问题", versionHash: "abcd1234"),
+            channel: "stable"
+        )
+        try expectEqual(plainNotes.releaseNotesURL, "", "纯文本更新说明不应冒充 URL")
+        try expect(!DurnFeishuConfig().isConfigured, "空配置必须视为未配置")
     },
 
     TestCase(name: "update_check_fails_closed_without_network") {

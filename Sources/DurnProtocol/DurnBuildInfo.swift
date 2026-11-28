@@ -9,6 +9,8 @@ public struct DurnBuildInfo: Codable, Equatable {
     public var version: String
     public var buildNumber: String
     public var gitCommit: String
+    /// 同版本重打的热修哈希（8 位）。版本号不变时客户端靠它判断是否需要更新。
+    public var versionHash: String
     public var channel: String
     public var communityURL: String
     public var supportURL: String
@@ -20,6 +22,7 @@ public struct DurnBuildInfo: Codable, Equatable {
         version: String = DurnReleaseConfig.version,
         buildNumber: String = "dev",
         gitCommit: String = "unknown",
+        versionHash: String = "unknown",
         channel: String = DurnReleaseConfig.channel,
         communityURL: String = DurnReleaseConfig.communityURL,
         supportURL: String = DurnReleaseConfig.supportURL,
@@ -30,6 +33,7 @@ public struct DurnBuildInfo: Codable, Equatable {
         self.version = version
         self.buildNumber = buildNumber
         self.gitCommit = gitCommit
+        self.versionHash = versionHash
         self.channel = channel
         self.communityURL = communityURL
         self.supportURL = supportURL
@@ -48,6 +52,7 @@ public struct DurnBuildInfo: Codable, Equatable {
             version: read("CFBundleShortVersionString", DurnReleaseConfig.version),
             buildNumber: read("CFBundleVersion", "dev"),
             gitCommit: read("DurnGitCommit", "unknown"),
+            versionHash: read("DurnVersionHashCode", "unknown"),
             channel: read("DurnReleaseChannel", DurnReleaseConfig.channel),
             communityURL: read("DurnCommunityURL", DurnReleaseConfig.communityURL),
             supportURL: read("DurnSupportURL", DurnReleaseConfig.supportURL),
@@ -77,15 +82,23 @@ public struct DurnBuildInfo: Codable, Equatable {
             return "unknown"
             #endif
         }()
-        let feed = updateFeedURL.isEmpty ? "未配置" : updateFeedURL
+        let feed: String
+        if DurnFeishuConfig.current.isConfigured {
+            feed = "飞书多维表格版本表"
+        } else if updateFeedURL.isEmpty {
+            feed = "未配置"
+        } else {
+            feed = updateFeedURL
+        }
         return [
             "启椟 Durn \(version) (build \(buildNumber), \(gitCommit), \(channel))",
+            "版本哈希: \(versionHash.isEmpty ? "unknown" : versionHash)",
             "Bundle ID: com.durn.inputmethod.durn",
             "安装路径: /Library/Input Methods/Durn.app",
             "macOS: \(os)",
             "架构: \(arch)",
             "更新源: \(feed)",
-            "中文引擎: Durn 自有 C++17 内核（durn.native）",
+            "中文引擎: Durn 自有 C++17 内核 durn.native",
         ].joined(separator: "\n")
     }
 }
@@ -300,25 +313,73 @@ public struct DurnUpdateChecker {
     }
 
     /// 手动检查入口。completion 不保证在主线程，UI 侧需自行切回主线程。
+    /// 优先读飞书多维表格版本表（Forge 同款）；未配置、空表或读取失败时回退 appcast。
     public func check(
         feedURLString: String,
         current: DurnBuildInfo = .current,
         systemVersion: String? = nil,
         session: URLSession = .shared,
+        feishuConfig: DurnFeishuConfig = .current,
         completion: @escaping (DurnUpdateOutcome) -> Void
     ) {
         let trimmed = feedURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { completion(.unconfigured); return }
-        guard let url = DurnUpdateChecker.validateFeedURL(trimmed) else {
+        let system = systemVersion ?? {
+            let v = ProcessInfo.processInfo.operatingSystemVersion
+            return "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+        }()
+        let fallback: (String?) -> Void = { feishuError in
+            guard !trimmed.isEmpty else {
+                if let feishuError {
+                    completion(.failed(feishuError))
+                } else {
+                    completion(.unconfigured)
+                }
+                return
+            }
+            self.checkAppcast(
+                feedURLString: trimmed, current: current,
+                systemVersion: system, session: session, completion: completion
+            )
+        }
+
+        guard feishuConfig.isConfigured else {
+            fallback(nil)
+            return
+        }
+        DurnFeishuUpdate.fetchRows(config: feishuConfig, session: session) { result in
+            switch result {
+            case .success(let rows):
+                guard rows.contains(where: DurnFeishuUpdate.isEligible) else {
+                    fallback("飞书版本表没有可用版本记录")
+                    return
+                }
+                if let row = DurnFeishuUpdate.selectUpdate(
+                    rows: rows, currentVersion: current.version, currentHash: current.versionHash
+                ) {
+                    completion(.available(DurnFeishuUpdate.release(from: row, channel: current.channel)))
+                } else {
+                    completion(.upToDate(current.version))
+                }
+            case .failure(let error):
+                fallback("飞书版本表读取失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// appcast 兜底：只接受 https，GET 后按渠道 / 系统版本筛选最高版本。
+    private func checkAppcast(
+        feedURLString: String,
+        current: DurnBuildInfo,
+        systemVersion: String,
+        session: URLSession,
+        completion: @escaping (DurnUpdateOutcome) -> Void
+    ) {
+        guard let url = DurnUpdateChecker.validateFeedURL(feedURLString) else {
             completion(.failed("更新源必须是合法的 HTTPS 地址")); return
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let system = systemVersion ?? {
-            let v = ProcessInfo.processInfo.operatingSystemVersion
-            return "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
-        }()
         let task = session.dataTask(with: request) { data, response, error in
             if let error = error { completion(.failed("网络请求失败：\(error.localizedDescription)")); return }
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -329,7 +390,7 @@ public struct DurnUpdateChecker {
                 let feed = try JSONDecoder().decode(DurnUpdateFeed.self, from: data)
                 if let release = DurnUpdateChecker.bestRelease(
                     in: feed, currentVersion: current.version,
-                    channel: current.channel, systemVersion: system
+                    channel: current.channel, systemVersion: systemVersion
                 ) {
                     completion(.available(release))
                 } else {

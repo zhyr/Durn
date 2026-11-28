@@ -77,7 +77,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     public func start() {
         let state = store.state()
         guard state.enabled else {
-            lastMessage = "同步未启用（默认关闭）"
+            lastMessage = "同步未启用，默认关闭"
             onChange?()
             return
         }
@@ -499,7 +499,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         let result = store.apply(remote: records, peerName: peerName,
                                  channel: channel, confirmed: confirmed)
         store.updateState { $0.lastSyncAt = Date().timeIntervalSince1970 }
-        lastMessage = "应用 \(result.appliedRemote) 条，冲突 \(result.conflicts.count) 条（已保留两份）"
+        lastMessage = "应用 \(result.appliedRemote) 条，冲突 \(result.conflicts.count) 条，两份均已保留"
         return result
     }
 

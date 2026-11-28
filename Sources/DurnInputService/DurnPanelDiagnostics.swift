@@ -42,6 +42,17 @@ public struct DurnPanelDiagnosticsReport: Codable, Equatable {
     /// backing store，此时必须回退到视图层真实重绘；值为 blank / none 代表取证失败。
     public var screenshotSource: String
     public var aiScreenshotSource: String
+    /// DURN_DIAG_COMMIT 指定按键（如 "1" / "space"）时，真实会话上屏的文本与残余组合串。
+    /// 用于验证「数字键上屏 / 空格上屏当前列」在生产二进制里确实生效；未设置时为 nil。
+    public var committedText: String?
+    public var compositionAfterCommit: String?
+    /// 第一列候选摘要（按排序）：`词|读音|来源|分数`。用于复盘用户实机截图里
+    /// 「he 第一位是不是 和」「zi 第一位是不是 子」这类排序问题，不记录用户输入内容以外的东西。
+    public var candidateSummaries: [String]
+    /// 第二列（同音不同字）候选摘要，格式同上。
+    public var relatedSummaries: [String]
+    /// DURN_DIAG_AI=1 时真实调用本机模型的结果；未开启时为 nil。
+    public var aiOptimizationResult: String?
     public var conclusion: String
 }
 
@@ -72,27 +83,42 @@ public enum DurnPanelDiagnostics {
         settings.outputScript = .simplified
         settings.defaultMode = .chinese
         settings.pagingEnabled = true
+        // 基础对照必须固定为「两列」：否则用户偏好里开了第三列时，
+        // base 与 ai 宽度相同，回归脚本会把「第三列没让面板变宽」误判成失败。
+        settings.showAIOptimizationColumn = false
         settings.maxCandidates = max(settings.normalized().maxCandidates, settings.normalized().pageSize)
         settings = settings.normalized()
 
         let native = DurnNativeEngine()
         let engine: InputEngine = native.isAvailable ? native : PinyinEngine()
         let configuration = SessionConfiguration.applying(settings)
+        // 与生产控制器一致：真实加载本机个性化排序与连续输入习惯模型。
+        // 这样沙箱里能直接复现「用户自己机器上 he / zi / disan 的第一位是什么」。
         let session = InputSession(
             configuration: configuration,
             chineseEngine: engine,
             englishEngine: EnglishEngine(),
-            candidateManager: CandidateManager()
+            candidateManager: CandidateManager(),
+            selectionPolicy: SelectionRankingStore.load(),
+            continuousInput: ContinuousInputStore.load()
         )
         var output = SessionOutput.ignored
         for character in input { output = session.handle(KeyInput(key: String(character))) }
         let candidates = output.candidates
         let poolCount = output.totalCandidateCount
         let pageSize = configuration.pageSize
+        func summarize(_ items: [Candidate]) -> [String] {
+            items.map { candidate in
+                let reading = candidate.content.secondary ?? ""
+                return "\(candidate.content.primary)|\(reading)|\(candidate.metadata.source)"
+            }
+        }
+        let candidateSummaries = summarize(Array(session.allCandidates.prefix(12)))
+        let relatedSummaries = summarize(output.relatedCandidates)
 
         let panel = CandidatePanel()
         let detail = candidates.first.map { CandidateDetail(candidate: $0, availableActions: []) }
-        let related = Array(candidates.dropFirst().prefix(3))
+        let related = output.relatedCandidates
         let appearance = CandidatePanelAppearance.applying(
             settings,
             outputPageIndex: output.pageIndex,
@@ -134,6 +160,44 @@ public enum DurnPanelDiagnostics {
         aiAppearance.showAIAssistant = true
         aiAppearance.aiAssistantPrompt = "改写：{text}"
         aiAppearance.translatePrompt = "翻译：{text}"
+
+        // DURN_DIAG_AI=1：真实请求本机模型，验证第三列不是占位骨架。
+        // 只写「成功 / 失败原因 + 模型名」，最多 40 字，不记录用户输入以外的内容。
+        var aiOptimizationResult: String?
+        if ProcessInfo.processInfo.environment["DURN_DIAG_AI"] == "1" {
+            let word = candidates.first?.content.primary ?? input
+            let phrase = related.first?.content.primary ?? ""
+            let config = DurnAIConfigStore.load()
+            let template = settings.aiAssistantPrompt
+            var state: DurnAIOptimizationState = .failed("请求超时")
+            let semaphore = DispatchSemaphore(value: 0)
+            Task {
+                state = await DurnAIService.optimizeInput(
+                    word: word, phrase: phrase,
+                    promptTemplate: template, config: config
+                )
+                semaphore.signal()
+            }
+            // URLSession 的回调需要主 RunLoop 继续转动。
+            while semaphore.wait(timeout: .now()) == .timedOut {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            switch state {
+            case .ready(let text, let model):
+                aiOptimizationResult = "ok|\(model)|\(text.prefix(40))"
+                aiAppearance.aiOptimization = .ready(text: text, model: model)
+            case .failed(let reason):
+                aiOptimizationResult = "failed|\(reason.prefix(60))"
+                aiAppearance.aiOptimization = .failed(String(reason.prefix(60)))
+            case .loading(let model):
+                aiOptimizationResult = "loading|\(model)"
+            case .idle:
+                aiOptimizationResult = "idle"
+            case .unavailable(let reason):
+                aiOptimizationResult = "unavailable|\(reason)"
+            }
+        }
+
         panel.show(
             candidates: candidates,
             selectedIndex: output.selectedIndex,
@@ -153,6 +217,16 @@ public enum DurnPanelDiagnostics {
             _ = DurnWindowCapture.writePNG(aiCapture.image, to: path)
         }
         panel.hidePanel()
+
+        // DURN_DIAG_COMMIT：用同一个真实会话按一次键，验证「数字键上屏当前列」在
+        // 生产二进制里确实提交了候选；不设置时完全不影响既有回归口径。
+        var committedText: String?
+        var compositionAfterCommit: String?
+        if let key = ProcessInfo.processInfo.environment["DURN_DIAG_COMMIT"], !key.isEmpty {
+            let commitOutput = session.handle(KeyInput(key: key))
+            committedText = commitOutput.committedText
+            compositionAfterCommit = commitOutput.composition
+        }
 
         let expectedRows = min(pageSize, poolCount)
         let conclusion: String
@@ -189,6 +263,11 @@ public enum DurnPanelDiagnostics {
             usesCustomPosition: usesCustomPosition,
             screenshotSource: capture.source,
             aiScreenshotSource: aiCapture.source,
+            committedText: committedText,
+            compositionAfterCommit: compositionAfterCommit,
+            candidateSummaries: candidateSummaries,
+            relatedSummaries: relatedSummaries,
+            aiOptimizationResult: aiOptimizationResult,
             conclusion: conclusion
         )
     }

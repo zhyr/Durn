@@ -238,7 +238,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         // 此前 keyEquivalent="\r" 把关闭按钮设成默认按钮：在任意文本框按回车都会关窗，
         // 未提交的编辑内容随之丢失。改为 Escape 显式关闭，⌘W 由系统窗口处理。
         close.keyEquivalent = "\u{1b}"
-        close.toolTip = "关闭（Esc）"
+        close.toolTip = "关闭偏好设置窗口，快捷键 Esc"
         close.setAccessibilityHelp("关闭偏好设置窗口")
         close.frame = NSRect(x: 638, y: 10, width: 66, height: 24)
         content.addSubview(close)
@@ -278,7 +278,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         if let about = pages[.about] {
             scan(about) { view in
                 if let label = view as? NSTextField {
-                    if label.stringValue.contains("偏好（唯一真源）") { aboutText = label.stringValue }
+                    if label.stringValue.contains("偏好设置文件") { aboutText = label.stringValue }
                     if label.stringValue.contains("菜单栏图标由 macOS") { iconNote = label.stringValue }
                 }
             }
@@ -544,17 +544,15 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     }
 
     private func buildGeneral(_ page: SettingsPage) {
+        // 中文引擎调度由 Durn 内部决定：原生内核优先，不可用时自动回落到极简全拼兜底。
+        // 不再向用户暴露引擎选择，避免「Rime / 原生」这类与输入体验无关的选项。
         page.section("中文输入引擎")
-        popup(page, "引擎", options: DurnChineseEngine.allCases.map { ($0.displayName, $0.rawValue) },
-              get: { $0.chineseEngine.rawValue },
-              set: { $0.chineseEngine = DurnChineseEngine(rawValue: $1) ?? .native },
-              note: "默认使用 Durn 自有 C++17 内核；切换后重建输入会话，无需重新安装输入法。")
         let probe = DurnNativeEngine()
         if probe.isAvailable {
             page.paragraph("原生引擎状态：\(probe.entryCount) 条词条已加载 · \(probe.statusMessage)", height: 28)
             page.paragraph(DurnChineseEngine.native.explanatoryText, height: 32)
         } else {
-            page.paragraph("原生引擎不可用：\(probe.statusMessage)。请运行 scripts/build-dict.sh 生成词库，或临时切换到 Rime 兼容引擎。", height: 40)
+            page.paragraph("原生引擎不可用：\(probe.statusMessage)。当前已自动回落到内置极简全拼兜底；运行 scripts/build-dict.sh 生成词库后重启输入法即可恢复完整词库。", height: 44)
         }
 
         page.section("外观")
@@ -586,23 +584,23 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.section("输入习惯")
         popup(page, "中英切换快捷键", options: DurnModeSwitchShortcut.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.modeSwitchShortcut.rawValue }, set: { $0.modeSwitchShortcut = DurnModeSwitchShortcut(rawValue: $1) ?? .optionSpace },
-              note: "这里是「附加」快捷键。Caps Lock 始终独立用于中英互切：任意输入状态下按一下就清空组合串与候选，切到全新英文态（只输出 ASCII），再按一下回中文；灯亮期间不产生全大写，Shift 仍出大写。")
+              note: "这里是「附加」快捷键。Caps Lock 始终独立用于中英互切：任意输入状态下按一下就清空组合串与候选，切到只输出 ASCII 的全新英文态，再按一下回中文；灯亮期间不产生全大写，Shift 仍出大写。")
         popup(page, "默认输入模式", options: DurnDefaultMode.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.defaultMode.rawValue }, set: { $0.defaultMode = DurnDefaultMode(rawValue: $1) ?? .chinese })
-        checkbox(page, "拼音习惯纠错（celue → celve）", get: { $0.pinyinCorrectionEnabled },
+        checkbox(page, "拼音习惯纠错", get: { $0.pinyinCorrectionEnabled },
                  set: { $0.pinyinCorrectionEnabled = $1 },
-                 note: "按汉语音节表与真实拼写错误习惯修正；修正候选排在正常词条之后，不抢占输入。")
+                 note: "按汉语音节表与真实拼写错误习惯修正，例如 celue 可修正为 celve；修正候选排在正常词条之后，不抢占输入。")
         checkbox(page, "连续输入自动组词", get: { $0.continuousBondingEnabled },
                  set: { $0.continuousBondingEnabled = $1 },
                  note: "连续选单字上屏会自动粘成新词；二次确认后写入本机个人词库。按按键时间偏移自适应断句。")
-        checkbox(page, "中英混输自动识别（U盘 / prompt）", get: { $0.mixedInputEnabled },
+        checkbox(page, "中英混输自动识别", get: { $0.mixedInputEnabled },
                  set: { $0.mixedInputEnabled = $1 },
                  note: "组合串含大写字母或不是合法拼音时，给一个保留原样大小写的 ASCII 上屏候选。")
         checkbox(page, "Shift+字母直接输入大写字母", get: { $0.shiftInsertsUppercase },
                  set: { $0.shiftInsertsUppercase = $1 },
                  note: "组合串为空时直接上屏大写字母；组合串非空且有右侧相关候选时 Shift+D 进入右侧焦点；其余情况按中英混输继续输入。→ 始终是稳定的焦点入口。")
 
-        page.section("模糊音（参考鼠须管 / Rime 策略）")
+        page.section("模糊音")
         page.paragraph("按汉语音节切分后逐音节替换，结果必须通过音节表校验；每组可独立开关，关闭后不再生成对应修正候选。", height: 30)
         let resolvedRules = FuzzyPinyinRules.resolved(settings.enabledFuzzyPinyinRules)
         for group in FuzzyPinyinRules.groups {
@@ -618,7 +616,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
         page.paragraph("当前启用 \(resolvedRules.count)/\(FuzzyPinyinRules.groups.count) 组；个性化调频词表可在「数据管理」或系统输入法菜单里打开编辑。", height: 28)
 
-        page.section("输出模式（简体 / 繁体 / 英文）")
+        page.section("输出模式")
         popup(page, "输出字符脚本", options: DurnOutputScript.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.outputScript.rawValue },
               set: { value, raw in
@@ -626,7 +624,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                   value.defaultMode = value.outputScript == .english ? .english : .chinese
               },
               note: "硬约束：选中后候选列表与上屏文本只输出该模式的编码；也可从系统输入法菜单快速切换。")
-        page.paragraph("简体：繁体词条自动转简体；繁体：简体词条自动转繁体；英文：只保留 ASCII 候选，汉字不进入列表（网址、文件名场景）。转换由本机 ICU 完成，不联网。", height: 42)
+        page.paragraph("简体：繁体词条自动转简体；繁体：简体词条自动转繁体；英文：只保留 ASCII 候选，汉字不进入列表，适用于网址和文件名场景。转换由本机 ICU 完成，不联网。", height: 42)
 
         page.section("组合串中的标点")
         popup(page, "中间标点策略", options: DurnPunctuationPolicy.allCases.map { ($0.displayName, $0.rawValue) },
@@ -641,7 +639,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                  set: { $0.checkUpdatesOnLaunch = $1 },
                  note: "默认关闭。开启后只向配置的 HTTPS 更新源发一个 GET 请求，不上传任何本机数据，也不会自动下载或安装。")
         let info = DurnBuildInfo.current
-        page.paragraph("当前版本 \(info.version)（build \(info.buildNumber)）· 渠道 \(info.channel)。正式更新包由 Developer ID 签名并经 Apple 公证；安装仍需手动运行安装包。", height: 36)
+        page.paragraph("当前版本 \(info.version) · build \(info.buildNumber) · 渠道 \(info.channel)。正式更新包由 Developer ID 签名并经 Apple 公证；安装仍需手动运行安装包。", height: 36)
     }
 
     private func buildCandidates(_ page: SettingsPage) {
@@ -651,19 +649,19 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                  note: "PRD 4.2：详情区出现在候选列表右侧，Tab 展开 / 收起，Esc 只收起详情。")
         checkbox(page, "精确快捷码自动展开", get: { $0.autoExpandOnExact }, set: { $0.autoExpandOnExact = $1 })
 
-        page.section("英文扩展（学单词模式）")
+        page.section("英文扩展")
         checkbox(page, "选中候选右侧显示英文扩展", get: { $0.showEnglishGloss }, set: { $0.showEnglishGloss = $1 },
                  note: "选中候选后在右侧以 (English) 括号形式给出英文；数据来自内置词表 + 自定义 JSON，全程本地。")
         popup(page, "英文展示样式", options: DurnGlossStyle.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.glossStyle.rawValue }, set: { $0.glossStyle = DurnGlossStyle(rawValue: $1) ?? .parentheses })
         checkbox(page, "详情区显示释义、例句与扩展词句", get: { $0.showEnglishInDetail }, set: { $0.showEnglishInDetail = $1 })
         checkbox(page, "学单词模式", get: { $0.learningMode }, set: { $0.learningMode = $1 },
-                 note: "输入中文时优先展示该候选的英文翻译、释义、例句与扩展词句（PRD 3.2 / readme）。")
+                 note: "输入中文时优先展示该候选的英文翻译、释义、例句与扩展词句。")
         textField(page, "自定义词表 JSON", placeholder: "留空则使用 ~/Library/Application Support/Durn/glossary.json",
                   get: { $0.customGlossaryPath }, set: { $0.customGlossaryPath = $1 },
                   note: "格式：{\"输入法\": {\"primary\": \"input method\", \"examples\": [\"...\"]}}")
 
-        page.section("AI 优化（第三列）")
+        page.section("AI 优化")
         checkbox(page, "默认显示第三列 AI 优化", get: { $0.showAIOptimizationColumn },
                  set: { $0.showAIOptimizationColumn = $1 },
                  note: "候选列表与相关详情之外再展开一列；默认关闭，也可从系统输入法菜单快速切换。")
@@ -678,7 +676,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                   placeholder: "使用 {text} 表示当前候选文本",
                   get: { $0.translatePrompt }, set: { $0.translatePrompt = $1 },
                   note: "本地保存；在线翻译尚未接入，本版本不会自动执行。")
-        page.paragraph("第三列是本地配置与状态的可视入口：当前版本未接入远程或本地模型，不生成 AI 结果、不发送输入内容、不上传任何数据。开关与提示词也可从系统输入法菜单的「AI 优化（第三列）」直接调整。", height: 56)
+        page.paragraph("第三列是本地配置与状态的可视入口：当前版本未接入远程或本地模型，不生成 AI 结果、不发送输入内容、不上传任何数据。开关与提示词也可从系统输入法菜单的「AI 优化」直接调整。", height: 56)
     }
 
     private func buildCommit(_ page: SettingsPage) {
@@ -692,11 +690,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
               note: "数字键仅选择时，需要再按空格 / 回车上屏；默认直接上屏对应候选。")
         checkbox(page, "精确快捷码唯一命中时直接上屏", get: { $0.autoCommitExactShortcut },
                  set: { $0.autoCommitExactShortcut = $1 }, note: "PRD 4.3.2：仅对唯一且精确匹配的缩写候选生效。")
-        page.paragraph("上屏（commit）与 Agent / Prompt 执行是两个不同动作。任何需要确认的动作都必须在右侧详情中明确点击，不会因候选选择自动执行。", height: 42)
+        page.paragraph("上屏与 Agent / Prompt 执行是两个不同动作。任何需要确认的动作都必须在右侧详情中明确点击，不会因候选选择自动执行。", height: 42)
     }
 
     private func buildSources(_ page: SettingsPage) {
-        page.section("召回数据源（V1.0 已实现）")
+        page.section("召回数据源")
         for entry in DurnFeatureID.providers {
             checkbox(page, entry.name,
                      get: { $0.isProviderEnabled(entry.id) },
@@ -706,13 +704,13 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.section("匹配策略")
         checkbox(page, "允许模糊匹配候选", get: { $0.fuzzyMatchEnabled }, set: { $0.fuzzyMatchEnabled = $1 },
                  note: "关闭后过滤 fuzzy 策略候选；精确、前缀、缩写、关键词召回不受影响。")
-        checkbox(page, "本地向量语义召回（接口预留）", get: { $0.semanticRecallEnabled },
+        checkbox(page, "本地向量语义召回", get: { $0.semanticRecallEnabled },
                  set: { $0.semanticRecallEnabled = $1 },
                  note: "Phase 2 能力：当前版本只记录偏好，不会发起模型或网络请求。")
     }
 
     private func buildData(_ page: SettingsPage) {
-        page.section("个人数据（SQLite / 本地）")
+        page.section("个人数据")
         let scroll = NSScrollView(frame: .zero)
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
@@ -822,7 +820,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.paragraph("设备名：\(coordinator.deviceName) · 数据目录：~/Library/Application Support/Durn/sync/", height: 20)
 
         page.section("通道与授权")
-        syncToggle(page, "启用本地同步（总开关）", get: { $0.enabled }, set: { $0.enabled = $1 },
+        syncToggle(page, "启用本地同步", get: { $0.enabled }, set: { $0.enabled = $1 },
                    note: "默认关闭。只有打开本开关才会启动网络发现；输入进程不参与同步。")
         syncToggle(page, "同一局域网 Bonjour + TCP", get: { $0.lanEnabled }, set: { $0.lanEnabled = $1 },
                    note: "_durn-sync._tcp 广播 + 直连 TCP；局域网通道传输明文 JSON，请只在可信网络使用。")
@@ -833,7 +831,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         syncToggle(page, "自动同步已配对设备", get: { $0.autoSync }, set: { $0.autoSync = $1 },
                    note: "默认关闭；开启后仍只同步下方勾选的范围。")
 
-        page.section("同步范围（用户决定哪些数据同步）")
+        page.section("同步范围")
         for scope in SyncScope.allCases {
             let button = NSButton(checkboxWithTitle: scope.displayName, target: self,
                                   action: #selector(syncControlChanged(_:)))
@@ -1046,7 +1044,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         let peer = syncPeers[table.selectedRow]
         let alert = NSAlert()
         alert.messageText = "与「\(peer.name)」配对"
-        alert.informativeText = "输入对方设备上显示的串码（例如 DURN-XXXX-XXXX）。串码只用于本地校验，不会发送到网络。"
+        alert.informativeText = "输入对方设备上显示的串码，例如 DURN-XXXX-XXXX。串码只用于本地校验，不会发送到网络。"
         alert.addButton(withTitle: "发送配对请求")
         alert.addButton(withTitle: "取消")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
@@ -1164,9 +1162,14 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         updateButtons.orientation = .horizontal
         updateButtons.spacing = DS.Space.sm
         page.row("", updateButtons)
-        let initial = info.updateFeedURL.isEmpty
-            ? "更新源未配置：在 scripts/release/.env 填 DURN_UPDATE_FEED_URL 后重新打包。"
-            : "更新源：\(info.updateFeedURL)"
+        let initial: String
+        if DurnFeishuConfig.current.isConfigured {
+            initial = "更新源：飞书多维表格版本表"
+        } else if info.updateFeedURL.isEmpty {
+            initial = "更新源未配置：在 scripts/release/.feishu.env 配置版本表，或填 DURN_UPDATE_FEED_URL 后重新打包。"
+        } else {
+            initial = "更新源：\(info.updateFeedURL)"
+        }
         let status = NSTextField(labelWithString: initial)
         status.font = DS.Font.scaled(11)
         status.tag = 3
@@ -1174,7 +1177,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         status.setAccessibilityLabel("更新状态")
         updateStatusLabel = status
         page.attach(status, height: 18)
-        page.paragraph("检查只向更新源发一个 HTTPS GET，不上传任何本机数据；安装包需手动下载并以管理员权限安装。", height: 30)
+        page.paragraph("检查只向更新源发只读 HTTPS 请求，不上传任何本机数据；安装包需手动下载并以管理员权限安装。", height: 30)
 
         page.section("社区与支持")
         let community = NSButton(title: "访问社区", target: self, action: #selector(openCommunity(_:)))
@@ -1195,9 +1198,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.row("", copy)
 
         page.section("安装与注册")
-        page.paragraph("Bundle ID：com.durn.inputmethod.durn\n输入源 ID：com.durn.inputmethod.durn（传统单模式）\n安装目录：/Library/Input Methods/Durn.app", height: 60)
+        page.paragraph("Bundle ID：com.durn.inputmethod.durn\n输入源 ID：com.durn.inputmethod.durn\n输入源类型：传统单模式\n安装目录：/Library/Input Methods/Durn.app", height: 72)
         page.section("数据与偏好")
-        page.paragraph("偏好（唯一真源）：\(DurnSettingsStore.settingsFileDisplayPath)\n兼容镜像：~/Library/Preferences/\(DurnSettingsStore.suiteName).plist（仅供 defaults read 诊断，可能为空，不代表没保存）\n数据库：~/Library/Application Support/Durn/database/durn.sqlite\n自定义中英词表：~/Library/Application Support/Durn/glossary.json", height: 72)
+        page.paragraph("偏好设置文件：\(DurnSettingsStore.settingsFileDisplayPath)\n兼容镜像：~/Library/Preferences/\(DurnSettingsStore.suiteName).plist\n该镜像仅供 defaults read 诊断，可能为空，不代表没保存。\n数据库：~/Library/Application Support/Durn/database/durn.sqlite\n自定义中英词表：~/Library/Application Support/Durn/glossary.json", height: 84)
         page.section("快捷键")
         page.paragraph("Option+Space 中英切换 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消", height: 34)
         let open = NSButton(title: "打开数据目录…", target: DurnMenuActions.shared, action: #selector(DurnMenuActions.openDataFolder))
@@ -1230,7 +1233,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         text += "\n引擎状态: \(engine.statusMessage)"
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        statusLabel.stringValue = "诊断信息已复制到剪贴板（不含输入内容与词库）"
+        statusLabel.stringValue = "诊断信息已复制到剪贴板，不含输入内容与词库"
     }
 
     @objc private func checkForUpdatesClicked(_ sender: Any?) { performUpdateCheck(automatic: false) }
@@ -1244,8 +1247,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     private func performUpdateCheck(automatic: Bool) {
         let info = DurnBuildInfo.current
-        guard !info.updateFeedURL.isEmpty else {
-            if !automatic { setUpdateStatus("未配置更新源：在 scripts/release/.env 填 DURN_UPDATE_FEED_URL 后重新打包") }
+        let hasSource = DurnFeishuConfig.current.isConfigured || !info.updateFeedURL.isEmpty
+        guard hasSource else {
+            if !automatic { setUpdateStatus("未配置更新源：在 scripts/release/.feishu.env 配置飞书版本表，或填 DURN_UPDATE_FEED_URL") }
             return
         }
         if !automatic { setUpdateStatus("正在检查更新…") }
@@ -1276,7 +1280,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                 version: release.version, buildNumber: release.buildNumber,
                 pageURL: pendingUpdateURL?.absoluteString ?? raw
             ))
-            setUpdateStatus("发现新版本 \(release.version)（build \(release.buildNumber)）· 请手动下载安装")
+            setUpdateStatus("发现新版本 \(release.version) · build \(release.buildNumber) · 请手动下载安装")
         case .unconfigured:
             if !automatic { setUpdateStatus("未配置更新源") }
         case .failed(let message):
@@ -1308,12 +1312,12 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         // 菜单里刚把「每页候选数」改成 7，只要在窗口里动任意一个开关就会被写回 5。
         // 现在只写被改动的字段，其余字段一律保留磁盘上的最新值。
         settings = Self.mergedSettings(from: store, sender: sender, writers: writers)
-        store.save(settings)
+        let saved = store.save(settings)
         // K-040：不能只说「已保存」。真回读一次，把实际落盘的值与真实路径一起显示，
         // 用户无需去猜配置存到了哪、有没有写进去；回读不一致时如实报错，不假装成功。
         let readBack = store.load()
         let path = DurnSettingsStore.settingsFileDisplayPath
-        if readBack == settings {
+        if saved && readBack == settings {
             statusLabel.stringValue = "已保存并回读一致 · 每页 \(readBack.pageSize) 条 · "
                 + "\(readBack.outputScript.displayName) · \(path)"
         } else {
@@ -1509,7 +1513,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         var types: [UTType] = [.json, .commaSeparatedText, .plainText]
         if let yaml = UTType(filenameExtension: "yaml") { types.append(yaml) }
         panel.allowedContentTypes = types
-        panel.message = "选择词库 / 短语 / Prompt 文件（JSON / CSV / Rime dict.yaml），导入并部署为新版本"
+        panel.message = "选择词库 / 短语 / Prompt 文件，支持 JSON / CSV / Rime dict.yaml；导入并部署为新版本"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let format = detectImportFormat(url)
         guard let kind = ImportKind(rawValue: dataKind) else { return }
@@ -1523,7 +1527,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             statusLabel.stringValue = "已部署版本 \(record.id)"
             NotificationCenter.default.post(name: DurnMenuActions.reloadDataNotification, object: nil)
         } catch {
-            statusLabel.stringValue = "导入失败（当前数据未受影响）：\(error)"
+            statusLabel.stringValue = "导入失败，当前数据未受影响：\(error)"
         }
     }
 

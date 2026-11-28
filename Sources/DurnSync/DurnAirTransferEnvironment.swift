@@ -106,7 +106,7 @@ public enum DurnAirTransferEnvironmentProbe {
         case .authorizedWhenInUse: return "使用期间允许"
         case .denied: return "已拒绝"
         case .restricted: return "受系统限制"
-        case .notDetermined: return "尚未授权（Durn 不主动申请）"
+        case .notDetermined: return "尚未授权，Durn 不主动申请"
         @unknown default: return "未知"
         }
         #else

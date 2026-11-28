@@ -117,7 +117,7 @@ public final class DurnClipboardHistoryWindowController: NSObject, NSSearchField
         root.addSubview(statsLabel)
 
         searchField.frame = NSRect(x: 24, y: 78, width: 478, height: 28)
-        searchField.placeholderString = "搜索剪贴板内容（输入即搜）"
+        searchField.placeholderString = "搜索剪贴板内容"
         searchField.font = DS.Font.scaled(12)
         searchField.delegate = self
         searchField.sendsSearchStringImmediately = false
@@ -243,7 +243,7 @@ public final class DurnClipboardHistoryWindowController: NSObject, NSSearchField
         captureButton.title = center.captureEnabled ? "暂停记录" : "开始记录"
         captureButton.toolTip = center.captureEnabled
             ? "停止 0.5 秒剪贴板轮询，期间不再采集"
-            : "开始 0.5 秒剪贴板轮询（RunLoop .common），采集结果写入本机 SQLite"
+            : "开始 0.5 秒剪贴板轮询，RunLoop 使用 .common 模式，采集结果写入本机 SQLite"
         newerButton.isEnabled = center.hasNewer
         olderButton.isEnabled = center.hasOlder
         backButton.title = center.mode == .search ? "返回历史" : "返回"
@@ -317,7 +317,7 @@ public final class DurnClipboardHistoryWindowController: NSObject, NSSearchField
                 button.frame = NSRect(x: CGFloat(540 + offset * 52), y: 7, width: 48, height: 26)
                 rowView.addSubview(button)
             }
-            copy.toolTip = "复制到剪贴板（自身复制只更新时间戳，不新增历史条目）"
+            copy.toolTip = "复制到剪贴板，自身复制只更新时间戳，不新增历史条目"
             commit.toolTip = "把正文插入当前输入框"
             send.toolTip = "通过已配对的本地设备发送，接收端需确认"
 

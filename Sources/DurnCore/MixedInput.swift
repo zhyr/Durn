@@ -39,7 +39,7 @@ public enum MixedInputDetector {
             content: CandidateContent(primary: raw, secondary: query, raw: query),
             metadata: CandidateMetadata(
                 title: raw,
-                description: "中英混输 · 原样上屏（兜底位）",
+                description: "中英混输 · 原样上屏，兜底位",
                 source: "durn.mixed",
                 tags: ["mixed-input", "raw-fallback"],
                 languages: ["en", "zh-CN"]

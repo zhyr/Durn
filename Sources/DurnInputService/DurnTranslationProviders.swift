@@ -182,7 +182,7 @@ public enum DurnTranslationProviders {
             guard availability.pairStatus == "installed" else {
                 return DurnTranslationOutcome(
                     channel: "apple", status: "languagePackMissing",
-                    detail: "系统翻译语言包未下载（\(availability.pairStatus)）。到「系统设置 → 通用 → 语言与地区 → 翻译语言」下载，或改用 LLM API。")
+                    detail: "系统翻译语言包未下载，当前状态 \(availability.pairStatus)。到「系统设置 → 通用 → 语言与地区 → 翻译语言」下载，或改用 LLM API。")
             }
             guard #available(macOS 26.0, *) else {
                 return DurnTranslationOutcome(
@@ -239,7 +239,7 @@ public enum DurnTranslationProviders {
                                      parse: { data in
                 let text = DurnAIService.parseChatText(data)
                 return text.isEmpty ? nil : text
-            }, channelDetail: "Ollama 原生 /api/chat（think:false，本机推理）")
+            }, channelDetail: "Ollama 原生 /api/chat，think 关闭，本机推理")
         }
 
         let body = DurnAIService.chatPayload(messages: messages, config: aiConfig,
@@ -321,7 +321,7 @@ public enum DurnTranslationProviders {
             }
         case .unavailable(let reason):
             return DurnTranslationOutcome(channel: "foundation", status: "deviceNotEligible",
-                                          detail: "本机 Apple Intelligence 不可用（\(reason)）；此通道在当前设备上无法使用。")
+                                          detail: "本机 Apple Intelligence 不可用，原因：\(reason)；此通道在当前设备上无法使用。")
         @unknown default:
             return DurnTranslationOutcome(channel: "foundation", status: "unavailable",
                                           detail: "端侧模型状态未知")

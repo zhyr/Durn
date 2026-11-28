@@ -228,7 +228,8 @@ let snippetLibrarySuite = TestSuite(name: "SnippetLibrary", cases: [
         try expect(real, "入口必须指向真实窗口动作")
         // 旧的「编辑自定义短语…」不能是空壳，也指向同一个管理窗口（由 scan 递归收集）。
         try expect(phraseEntry?.action == #selector(DurnMenuActions.openPhrases), "旧入口仍在")
-        try expect(phraseEntry?.target != nil, "旧入口必须有 target")
+        try expect((phraseEntry?.target as? DurnMenuActions) === DurnMenuActions.shared,
+                   "旧入口 target 必须指向动作单例")
     },
 
     TestCase(name: "intent_matcher_name_recall_does_not_break_existing_strategies") {

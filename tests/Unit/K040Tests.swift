@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import InputMethodKit
 import DurnInputService
 import DurnProtocol
 import DurnSession
@@ -65,14 +66,16 @@ let k040Suite = TestSuite(name: "K040", cases: [
             throw AssertionFailure(message: "真实菜单树里缺少两个配置入口",
                                    file: #filePath, line: #line)
         }
-        // 通过菜单项自己的 target/action 动态派发，和真实点击走同一条路径；
+        // 走真实 IMK 投递路径：菜单项不带 target，点击转成 selector +
+        // 命令字典交给控制器，再由路由器取回 NSMenuItem 送到动作真源。
         // action 是 @objc internal，测试模块不能直接静态调用。
         func click(_ item: NSMenuItem) throws {
-            guard let target = item.target as? NSObject, let action = item.action else {
-                throw AssertionFailure(message: "菜单项缺少 target/action",
+            guard let action = item.action,
+                  DurnIMKMenuCommandRouter.handle(
+                    action, info: [kIMKCommandMenuItemName: item]) else {
+                throw AssertionFailure(message: "菜单项缺少 action 或 IMK 路由失败",
                                        file: #filePath, line: #line)
             }
-            _ = target.perform(action, with: item)
         }
         try click(pageSizeItem)
         try expectEqual(isolated.load().pageSize, 7, "点「7 个」必须写盘")

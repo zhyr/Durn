@@ -97,7 +97,7 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
             for item in menu.items {
                 if item.isSeparatorItem { print(indent + "────────"); continue }
                 let mark = item.state == .on ? "✓ " : "  "
-                let suffix = item.isEnabled ? "" : "（禁用）"
+                let suffix = item.isEnabled ? "" : " · 已禁用"
                 print("\(indent)\(mark)\(item.title)\(suffix)")
                 if let sub = item.submenu { dump(sub, indent + "    ") }
             }
@@ -424,7 +424,7 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
             semaphore.signal()
         }
         if semaphore.wait(timeout: .now() + 15) == .timedOut {
-            outcome = .failed("检查超时（15s）")
+            outcome = .failed("检查超时，15 秒内未返回")
         }
         switch outcome {
         case .upToDate(let version):
@@ -436,7 +436,7 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
             if !release.releaseNotesURL.isEmpty { print("notes: \(release.releaseNotesURL)") }
             exit(3)
         case .unconfigured:
-            print("update feed not configured: 在 scripts/release/.env 填 DURN_UPDATE_FEED_URL 后重新打包")
+            print("update feed not configured: 在 scripts/release/.feishu.env 配置飞书版本表，或填 DURN_UPDATE_FEED_URL 后重新打包")
             exit(2)
         case .failed(let message):
             print("update check failed: \(message)")

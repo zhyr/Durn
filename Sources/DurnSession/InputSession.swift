@@ -225,6 +225,9 @@ public final class InputSession {
     private var lastEditAt: TimeInterval?
     /// 本轮组合串内的按键时间戳，用于计算连续输入的 offset。
     private var keyTimestamps: [TimeInterval] = []
+    /// 本轮组合周期内「连续上屏」已累计的汉字数：把一次连续上屏限制在一个自然
+    /// 句段内（目标 16 汉字收尾，硬上限 24 汉字），避免无限串联。
+    private var partialCommitHanzi = 0
     private var currentCorrectionHint: String?
     private var currentBondedWord: String?
 
@@ -426,6 +429,12 @@ public final class InputSession {
             return handleShiftLetter(key.key)
         }
 
+        // 焦点停在右侧列但该列已无候选（组合变化 / 候选收缩）时先退回左侧：
+        // 否则数字键与空格会被「第二列没有第 N 项」静默吞掉，表现为按 1 没反应。
+        if focus == .detail, relatedCandidates.isEmpty {
+            focus = .list
+            state = candidates.isEmpty ? .composing : .presenting
+        }
         // 右侧相关性列表拿到焦点时，方向键 / 数字键 / 空格都作用于右侧三项；
         // 其余按键（字母、标点、退格）先退回左侧，再按正常流程处理。
         if focus == .detail {
@@ -462,7 +471,9 @@ public final class InputSession {
         case "down":
             return moveSelection(by: 1)
         case "tab":
-            return expandSelection()
+            // Tab 在候选列之间移动焦点（第一列 → 第二列 → 回到第一列）；
+            // ⇧Tab 保留原语义：展开 / 收起候选详情。
+            return key.modifiers.contains(.shift) ? expandSelection() : advanceFocusColumn()
         case "left":
             // 组合串存在时吞掉 ←，避免宿主把光标移进 marked text 破坏本轮输入；
             // 右侧焦点下的 ← 已在 handleDetailFocus 里拦截为「返回左侧」。
@@ -508,8 +519,11 @@ public final class InputSession {
             return moveRelatedSelection(by: -1)
         case "down":
             return moveRelatedSelection(by: 1)
-        case "right", "tab":
+        case "right":
             return output(handled: true)
+        case "tab":
+            // Tab 在列之间循环：第二列再按 Tab 回到第一列。
+            return leaveDetail()
         case "space", "return", "enter":
             return commitSelectedRelated()
         default:
@@ -535,6 +549,14 @@ public final class InputSession {
         return output(handled: true)
     }
 
+    /// Tab 的列焦点推进：第一列（主列表）→ 第二列（相关候选）→ 回到第一列。
+    /// 没有相关候选时退回旧语义（展开 / 收起详情），不吞掉按键。
+    private func advanceFocusColumn() -> SessionOutput {
+        if focus == .detail { return leaveDetail() }
+        guard !relatedCandidates.isEmpty else { return expandSelection() }
+        return focusDetail()
+    }
+
     private func leaveDetail() -> SessionOutput {
         focus = .list
         relatedSelectedIndex = 0
@@ -553,14 +575,19 @@ public final class InputSession {
         return commitRelated(at: relatedSelectedIndex)
     }
 
-    /// 以左侧选中项为锚，从本轮全部候选里取相关性前三。
+    /// 以左侧选中项为锚，从本轮全部候选里取「同音不同字」前三。
+    /// 传入当前组合串与当前页，第二列优先展示同读音的其他写法，
+    /// 已经出现在第一列当前页的词只作为补充位。
     private func refreshRelated() {
         guard let anchor = selectedCandidate else {
             relatedCandidates = []
             relatedSelectedIndex = 0
             return
         }
-        relatedCandidates = RelatedCandidateSelector.top(3, anchor: anchor, from: allCandidates)
+        relatedCandidates = RelatedCandidateSelector.top(
+            3, anchor: anchor, from: allCandidates,
+            input: composition, visible: candidates
+        )
         relatedSelectedIndex = min(relatedSelectedIndex, max(0, relatedCandidates.count - 1))
     }
 
@@ -824,6 +851,12 @@ public final class InputSession {
                                        rank: index)
             }
         }
+        // 连续上屏：当候选读音是当前组合串的真前缀（短于整串）时，只消费该前缀、
+        // 保留残余拼音并重新请求候选，使左侧列表第一候选可逐词连续上屏。
+        // 这修复了「长拼音非整词 → 候选为空 → 无法逐词上屏」的算法缺陷。
+        if let consumed = partialCommitConsumedReading(for: candidate) {
+            return finishPartialCommit(candidate, consumedReading: consumed, rank: rank, signal: signal)
+        }
         // 上屏是最强的排序反馈：必须在 resetComposition() 清空组合串之前记录。
         selectionPolicy.record(signal, input: composition, word: candidate.content.primary,
                                rank: rank)
@@ -888,6 +921,127 @@ public final class InputSession {
         return output(handled: true, committedText: committed)
     }
 
+    // MARK: - 连续逐词上屏（partial commit）
+
+    /// 候选读音是当前组合串的真前缀时返回该前缀，否则 nil。
+    /// 仅在中文模式、读音为纯小写拼音、且严格短于组合串时触发，避免 provider/raw 候选误消费。
+    /// 同时受自然句段硬上限约束：单次连续上屏不得超过 24 汉字。
+    private func partialCommitConsumedReading(for candidate: Candidate) -> String? {
+        guard configuration.mode == .chinese else { return nil }
+        guard partialCommitHanzi < NaturalSegment.hardHanzi else { return nil }
+        guard let reading = candidate.content.secondary, !reading.isEmpty else { return nil }
+        guard reading.allSatisfy({ $0.isASCII && $0.isLowercase }) else { return nil }
+        guard reading.count < composition.count else { return nil }
+        guard composition.hasPrefix(reading) else { return nil }
+        let remainder = composition.dropFirst(reading.count)
+        guard let first = remainder.first, first.isASCII, first.isLowercase else { return nil }
+        let wordHanzi = Self.hanziCount(of: candidate.content.primary)
+        guard wordHanzi > 0,
+              partialCommitHanzi + wordHanzi <= NaturalSegment.hardHanzi else { return nil }
+        return reading
+    }
+
+    /// 只消费被选中前缀，保留残余组合串；达到自然句段长度时自动整句收尾。
+    ///
+    /// 一个自然句段按 7~16 汉字设计（目标 16，硬上限 24，见 `NaturalSegment`）：
+    /// 累计达到目标长度后，把剩余拼音按第一候选连续转换并结束本轮组合，
+    /// 不再需要用户逐次按键；超过硬上限时切到下一句段继续，既不丢字也不无限串联。
+    private func finishPartialCommit(
+        _ candidate: Candidate,
+        consumedReading: String,
+        rank: Int,
+        signal: SelectionRankingPolicy.Signal
+    ) -> SessionOutput {
+        let now = Date()
+        // 选词反馈在改写组合串之前记录（与 finishCommit 同语义）。
+        selectionPolicy.record(signal, input: consumedReading, word: candidate.content.primary, rank: rank)
+        var committed = performPartialCommit(candidate, consumedReading: consumedReading, now: now)
+
+        if composition.isEmpty {
+            resetComposition()
+            state = .idle
+            return output(handled: true, committedText: committed)
+        }
+        // 尚未达到一个自然句段的长度：保留残余，等用户继续上屏。
+        if partialCommitHanzi < NaturalSegment.targetHanzi {
+            _ = requestCandidates()
+            return output(handled: true, committedText: committed)
+        }
+
+        // 达到自然句段长度：自动整句收尾，把剩余拼音按第一候选连续转换（受硬上限约束）。
+        var guardCount = 0
+        while !composition.isEmpty,
+              partialCommitHanzi < NaturalSegment.hardHanzi,
+              guardCount < 32 {
+            guardCount += 1
+            if let auto = requestCandidates() {
+                // 残余恰好命中唯一缩写等自动上屏路径：并入本次上屏文本后结束。
+                committed += auto.committedText ?? ""
+                return output(handled: true, committedText: committed)
+            }
+            guard let next = candidates.first,
+                  let reading = partialCommitConsumedReading(for: next) else { break }
+            committed += performPartialCommit(next, consumedReading: reading, now: now)
+        }
+        // 句段结束：残余为空即整句收尾；否则在硬上限处切到下一句段。
+        continuousInput.markBoundary()
+        if composition.isEmpty {
+            resetComposition()
+            state = .idle
+        } else {
+            partialCommitHanzi = 0
+            _ = requestCandidates()
+        }
+        return output(handled: true, committedText: committed)
+    }
+
+    /// 消费候选前缀并返回上屏文本；不改动 state / candidates。
+    @discardableResult
+    private func performPartialCommit(
+        _ candidate: Candidate,
+        consumedReading: String,
+        now: Date
+    ) -> String {
+        let word = candidate.content.primary
+        let committed = ScriptNormalizer.normalizedText(candidate.commitText, script: configuration.outputScript)
+        // 连续输入粘接：用被消费的前缀读音记录，下一轮用剩余串继续粘接。
+        if configuration.continuousBondingEnabled, configuration.mode == .chinese,
+           configuration.outputScript != .english {
+            let canonical = ScriptNormalizer.normalizedText(word, script: .simplified)
+            let proposals = continuousInput.recordCommit(
+                word: canonical, reading: consumedReading,
+                editedBeforeCommit: compositionEdited, keyOffsetMs: nil, now: now, boundary: false
+            )
+            if let longest = proposals.max(by: { $0.word.count < $1.word.count }) {
+                currentBondedWord = longest.word
+            }
+        }
+        // 只消费前缀：组合串与原始串同步去掉相同长度的前缀，保留残余继续输入。
+        let dropCount = consumedReading.count
+        composition = String(composition.dropFirst(dropCount))
+        rawComposition = String(rawComposition.dropFirst(dropCount))
+        partialCommitHanzi += Self.hanziCount(of: word)
+        compositionEdited = true
+        lastEditAt = now.timeIntervalSinceReferenceDate
+        keyTimestamps.removeAll()
+        return committed
+    }
+
+    /// 自然句段长度（汉字）：目标长度触发整句收尾，硬上限保证单段不超过一个自然句。
+    /// 最短句段 7 汉字由「只在达到目标长度时收尾」天然满足。
+    private enum NaturalSegment {
+        static let targetHanzi = 16
+        static let hardHanzi = 24
+    }
+
+    private static func hanziCount(of text: String) -> Int {
+        text.unicodeScalars.reduce(0) { count, scalar in
+            let value = scalar.value
+            let isHanzi = (0x4E00...0x9FFF).contains(value) || (0x3400...0x4DBF).contains(value)
+            return count + (isHanzi ? 1 : 0)
+        }
+    }
+
     // MARK: - 拼音习惯纠错 / 离线习惯候选
 
     /// 用汉语拼音错误习惯生成修正读音，再查一次引擎。只有「原串没有高置信度精确
@@ -900,7 +1054,13 @@ public final class InputSession {
               configuration.mode == .chinese, configuration.outputScript != .english,
               input.count >= 4, input.count <= max(16, configuration.maxCompositionLength),
               input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }),
-              !existing.contains(where: { $0.match.strategy == .exact && $0.match.score >= 0.85 }) else {
+              !existing.contains(where: {
+                  guard $0.match.strategy == .exact, $0.match.score >= 0.85 else { return false }
+                  // 前导音节段候选（reading 短于整串）不是「原串已精确命中」，
+                  // 不能据此跳过纠错；否则 celue 的 ce* 前导候选会吞掉
+                  // celve→策略 的修正召回。
+                  return ($0.content.secondary?.count ?? 0) >= input.count
+              }) else {
             return ([], nil)
         }
         let corrections = PinyinHabitCorrector.corrections(
@@ -941,13 +1101,19 @@ public final class InputSession {
         return ([], nil)
     }
 
-    /// 连续输入粘接产生的新词：按用户已确认的习惯优先展示，不调用模型、不联网。
+    /// 连续输入粘接产生的新词：按用户已确认的习惯展示，不调用模型、不联网。
+    ///
+    /// 排序原则（2026-11-28 用户反馈）：第一列是「以输入拼音开头」的候选按先后扩展，
+    /// 读音精确等于输入串的习惯词才配排在词库词之前；读音只是把输入串当**前缀**的
+    /// 扩展词（he → 和子 / zi → 字子 / disan → 第三类列从）只能作为尾部扩展位，
+    /// 绝不能因为「学过一次」就把 `he` 的第一位顶成 `和子`、`zi` 的第一位顶成 `字子`。
     private func habitCandidates(for input: String) -> [Candidate] {
         guard configuration.continuousBondingEnabled,
               configuration.mode == .chinese, configuration.outputScript != .english,
-              input.count >= 3 else { return [] }
+              input.count >= 2 else { return [] }
         return continuousInput.suggestions(for: input, limit: 3).map { suggestion in
-            Candidate(
+            let exact = suggestion.reading == input
+            return Candidate(
                 candidateID: "cand_habit_\(suggestion.reading)_\(suggestion.word)",
                 sessionID: configuration.sessionID,
                 type: suggestion.word.count > 3 ? .phrase : .word,
@@ -960,18 +1126,31 @@ public final class InputSession {
                 ),
                 match: CandidateMatch(
                     strategy: .engine, trigger: input,
-                    score: min(0.95, 0.78 + suggestion.score * 0.15),
-                    confidence: "medium", matchedTerms: [suggestion.reading]
+                    // 精确读音才给高分；前缀扩展词只拿一个低分，交给词库词排在前面。
+                    score: exact
+                        ? min(0.95, 0.82 + suggestion.score * 0.13)
+                        : min(0.60, 0.42 + suggestion.score * 0.18),
+                    confidence: exact ? "high" : "low", matchedTerms: [suggestion.reading]
                 ),
-                ranking: CandidateRanking(priority: 92, personalWeight: 0.9, usageWeight: 0)
+                ranking: CandidateRanking(
+                    priority: exact ? 90 : 58,
+                    personalWeight: exact ? 0.6 : 0.15,
+                    usageWeight: 0
+                )
             )
         }
     }
 
     /// 已确认的连续输入新词置顶（最多 2 条），其余保持原有相对顺序。
-    private static func prioritizeHabitWords(_ candidates: [Candidate], limit: Int) -> [Candidate] {
+    /// 只提升**读音与输入串完全一致**的习惯词；前缀扩展词一律按正常排序，
+    /// 避免一次误上屏形成的脏词长期霸占第一列首位。
+    private static func prioritizeHabitWords(
+        _ candidates: [Candidate], input: String, limit: Int
+    ) -> [Candidate] {
         guard limit > 0 else { return candidates }
-        let habits = Array(candidates.filter { $0.metadata.source == "durn.habit" }.prefix(limit))
+        let habits = Array(candidates.filter {
+            $0.metadata.source == "durn.habit" && $0.content.secondary == input
+        }.prefix(limit))
         guard !habits.isEmpty else { return candidates }
         let identifiers = Set(habits.map { $0.candidateID })
         return habits + candidates.filter { !identifiers.contains($0.candidateID) }
@@ -1033,7 +1212,8 @@ public final class InputSession {
         let reordered = selectionPolicy.reorder(normalized, input: composition)
         // 用户自己反复确认过的词应该排第一。个人词库候选带 priority 95 +
         // usageWeight，纯靠评分无法稳定压过；用显式置顶而不是把分数调到荒谬的高。
-        let prioritized = InputSession.prioritizeHabitWords(reordered, limit: 2)
+        let prioritized = InputSession.prioritizeHabitWords(
+            reordered, input: composition, limit: 2)
         allCandidates = Array(prioritized.prefix(configuration.maxCandidates))
         applyPage()
         state = candidates.isEmpty ? .composing : .presenting
@@ -1082,6 +1262,7 @@ public final class InputSession {
         userExplicitlySelected = false
         compositionEdited = false
         keyTimestamps.removeAll()
+        partialCommitHanzi = 0
     }
 
     private func output(handled: Bool, committedText: String? = nil) -> SessionOutput {

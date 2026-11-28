@@ -160,7 +160,7 @@ public enum PinyinHabitCorrector {
             var replaced = chars
             replaced[index] = "v"
             add(String(replaced), rule: "u-to-v", confidence: 0.90,
-                note: "l/n 后的 u 常对应词库里的 v（ü）")
+                note: "l/n 后的 u 常对应词库里的 v，即 ü")
         }
         if input.contains("v") {
             add(input.replacingOccurrences(of: "v", with: "u"), rule: "v-to-u",

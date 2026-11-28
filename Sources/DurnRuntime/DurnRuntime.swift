@@ -75,7 +75,9 @@ public final class DurnRuntime {
             dictionaryProvider, phraseProvider, promptProvider,
             DurnCommandCompletionProvider(catalog: textAssistCatalog),
             DurnURLCompletionProvider(catalog: textAssistCatalog),
-            DurnEmailCompletionProvider(catalog: textAssistCatalog)
+            DurnEmailCompletionProvider(catalog: textAssistCatalog),
+            // 五笔一级简码：默认启用，仅在单键输入时补一条候选。
+            DurnWubiSingleKeyProvider()
         ])
     }
 

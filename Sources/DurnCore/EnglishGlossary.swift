@@ -26,63 +26,87 @@ public struct EnglishGloss: Codable, Equatable {
 }
 
 public final class EnglishGlossary {
-    private var entries: [String: EnglishGloss]
-    private var reverse: [String: EnglishGloss]
+    /// 用户自定义词表（或显式 entries）；默认构造时为空，查词时再叠加随包数据。
+    private var customEntries: [String: EnglishGloss] = [:]
+    private var customReverse: [String: EnglishGloss] = [:]
+    private let usesBundled: Bool
 
-    /// 默认构造 = 内置中英对照表（baseEntries + extendedEntries，均为手工编写的
-    /// 真实释义与例句）。若 Bundle Resources 里存在 `english-glossary.json` 会额外合并；
+    /// 默认构造 = 随包中英词表 + 内置手工词条。随包词表由
+    /// `scripts/data/build-english-glossary.py` 从 hallelujahIM 分发的
+    /// CC-CEDICT（dictionary/cedict.json）生成，覆盖 11 万条中文词/短语的
+    /// 真实英文释义；内置手工词条带真实例句，优先于随包数据。
     /// 用户也可把自有 JSON 放到 `~/Library/Application Support/Durn/glossary.json`，
-    /// 由控制器 `merge` 覆盖内置项。显式传入 entries 时保持调用方语义，不自动合并。
+    /// 由控制器 `merge` 覆盖以上两项。显式传入 entries 时保持调用方语义。
     ///
-    /// 注意：**当前发行包没有随包 JSON**，95 万条词库候选里绝大多数没有英文释义。
-    /// 未收录时右侧会明确显示「本地词表暂未收录 + 导入通道 + 读音」，
-    /// 不伪造释义、也不像旧版那样回退成 `xiufu / 单词 · durn.native` 内部元数据。
-    public init(entries: [String: EnglishGloss]? = nil) {
-        var base = EnglishGlossary.builtIn
-        if entries == nil,
-           let url = Bundle.main.url(forResource: "english-glossary", withExtension: "json"),
-           let custom = try? EnglishGlossary.loadCustom(from: url) {
-            for (key, value) in custom { base[key] = value }
+    /// 随包词表是 10MB JSON：这里只做静态懒加载，控制器 init / 输入法切换
+    /// 绝不解析；`preload()` 在进程启动后后台预解析，避免第一次选词时卡主线程。
+    private static let bundled: (entries: [String: EnglishGloss], reverse: [String: EnglishGloss]) = {
+        var merged: [String: EnglishGloss] = [:]
+        if let url = Bundle.main.url(forResource: "english-glossary", withExtension: "json"),
+           let loaded = try? EnglishGlossary.loadCustom(from: url) {
+            merged = loaded
         }
-        if let explicit = entries { base = explicit }
-        self.entries = base
+        for (key, value) in EnglishGlossary.builtIn { merged[key] = value }
+        return (merged, makeReverse(merged))
+    }()
+
+    private static let preloadLock = NSLock()
+    private static var didPreload = false
+
+    /// 后台预解析随包词表；失败/缺少资源时静默退化为内置词条。
+    /// 进程内只触发一次：控制器会随客户端反复创建，不能每次 init 都排队解析。
+    public static func preload() {
+        preloadLock.lock()
+        if didPreload {
+            preloadLock.unlock()
+            return
+        }
+        didPreload = true
+        preloadLock.unlock()
+        DispatchQueue.global(qos: .utility).async { _ = EnglishGlossary.bundled }
+    }
+
+    private static func makeReverse(_ source: [String: EnglishGloss]) -> [String: EnglishGloss] {
         var reverse: [String: EnglishGloss] = [:]
-        for gloss in base.values {
-            reverse[gloss.primary.lowercased()] = EnglishGloss(
-                primary: gloss.primary,
-                partOfSpeech: gloss.partOfSpeech,
-                meaning: gloss.meaning,
-                examples: gloss.examples,
-                extensions: gloss.extensions
-            )
+        for gloss in source.values {
+            reverse[gloss.primary.lowercased()] = gloss
         }
-        self.reverse = reverse
+        return reverse
+    }
+
+    public init(entries: [String: EnglishGloss]? = nil) {
+        if let explicit = entries {
+            customEntries = explicit
+            customReverse = EnglishGlossary.makeReverse(explicit)
+            usesBundled = false
+        } else {
+            usesBundled = true
+        }
+    }
+
+    /// 自定义项 > 内置手工词条 > 随包 CC-CEDICT。
+    /// 内置词条先查，命中时不会触发 10MB 随包词表解析。
+    private func lookup(_ key: String) -> EnglishGloss? {
+        if let hit = customEntries[key] { return hit }
+        if let hit = customReverse[key.lowercased()] { return hit }
+        guard usesBundled else { return nil }
+        if let hit = EnglishGlossary.builtIn[key] { return hit }
+        let bundle = EnglishGlossary.bundled
+        if let hit = bundle.entries[key] { return hit }
+        return bundle.reverse[key.lowercased()]
     }
 
     /// 中文候选 → 英文释义；英文候选 → 该词本身（详情区展示中文释义与例句）。
-    /// 未收录的纯 ASCII 候选（prompt / report.md 这类中英混输串）
-    /// 不再返回 nil 让详情区退化成 `xiufu · 单词 · durn.native` 元数据，
-    /// 而是合成一条可读的英文词条 + 例句。未收录的中文词仍返回 nil，
-    /// 由 UI 明确提示未收录，绝不编造英文单词。
-    /// 右侧详情区承诺「英文单词 + 例句」：内置表里部分早期条目只写了
-    /// primary / meaning 没写 examples（如「提示词 → prompt」），英文反查命中
-    /// 它们时例句会整块消失（K-025 回归实测）。这里统一补一条说明性例句，
-    /// 措辞明确是占位用法提示，不伪装成真实语料例句。
-    private func withExample(_ gloss: EnglishGloss) -> EnglishGloss {
-        guard gloss.examples.isEmpty else { return gloss }
-        var filled = gloss
-        filled.examples = ["Use \"\(gloss.primary)\" in a sentence."]
-        return filled
-    }
-
+    /// 未收录的纯 ASCII 候选（prompt / report.md 这类中英混输串）会合成一条
+    /// 可读的英文词条；未收录的中文词返回 nil，由 UI 明确提示未收录，
+    /// 绝不编造英文单词，也不补占位例句。
     public func gloss(for text: String) -> EnglishGloss? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return nil }
-        if let exact = entries[trimmed] { return withExample(exact) }
-        if let exact = reverse[trimmed.lowercased()] { return withExample(exact) }
+        if let exact = lookup(trimmed) { return exact }
         // 长词回退：去掉尾部标点再查一次。
         let cleaned = trimmed.trimmingCharacters(in: .punctuationCharacters)
-        if let exact = entries[cleaned] ?? reverse[cleaned.lowercased()] { return withExample(exact) }
+        if let exact = lookup(cleaned) { return exact }
         // 英文 / 中英混输串：本地词表没有对应中文词条时，至少给出英文原词与例句。
         if !cleaned.isEmpty, cleaned.unicodeScalars.allSatisfy({ $0.value < 0x80 }) {
             return EnglishGloss(
@@ -106,12 +130,11 @@ public final class EnglishGlossary {
         }
     }
 
-    /// 合并用户自定义词表；自定义项优先于内置项。
+    /// 合并用户自定义词表；自定义项优先于内置项与随包词表。
     public func merge(_ custom: [String: EnglishGloss]) {
         for (key, value) in custom {
-            let gloss = withExample(value)
-            entries[key] = gloss
-            reverse[gloss.primary.lowercased()] = gloss
+            customEntries[key] = value
+            customReverse[value.primary.lowercased()] = value
         }
     }
 
@@ -120,7 +143,13 @@ public final class EnglishGlossary {
         return try JSONDecoder().decode([String: EnglishGloss].self, from: data)
     }
 
-    public func exportEntries() -> [String: EnglishGloss] { entries }
+    /// 供设置页导出的当前生效词表；只有显式要求导出时才合并随包数据。
+    public func exportEntries() -> [String: EnglishGloss] {
+        guard usesBundled else { return customEntries }
+        var merged = EnglishGlossary.bundled.entries
+        for (key, value) in customEntries { merged[key] = value }
+        return merged
+    }
 
     /// 基础中英对照：产品文档示例与 Prompt 词条。用户可在设置中扩充。
     private static let baseEntries: [String: EnglishGloss] = [

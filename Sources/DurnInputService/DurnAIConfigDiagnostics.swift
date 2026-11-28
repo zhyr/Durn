@@ -184,7 +184,7 @@ public enum DurnAIConfigDiagnostics {
                 if item.title == "AI API 配置…" {
                     menuCount += 1
                     menuActionIsReal = item.action == #selector(DurnMenuActions.openAIConfig)
-                        && item.target != nil
+                        && (item.target as? DurnMenuActions) === DurnMenuActions.shared
                 }
                 if let sub = item.submenu { scan(sub) }
             }

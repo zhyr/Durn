@@ -253,7 +253,8 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
             return
         }
         try expect(entry.action != nil, "入口必须绑定真实动作")
-        try expect(entry.target === DurnMenuActions.shared, "动作目标必须是菜单动作对象")
+        try expect((entry.target as? DurnMenuActions) === DurnMenuActions.shared,
+                   "入口 target 必须指向动作单例，实机点击才能到达真源")
         try expect(entry.isEnabled, "入口不能是禁用占位")
         let plugins = menu.items.first(where: { $0.title == "插件管理…" })?.submenu
         try expect(plugins?.items.contains { $0.title == "隔空传送" } == false,
@@ -262,7 +263,7 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
 
     TestCase(name: "device_feature_rows_only_list_real_capabilities") {
         let online = DurnAirTransferDeviceCapabilities.features(paired: true, online: true, channel: .lan)
-        try expect(online.contains("发送剪贴板文本（接收端确认）"), "必须列出真实的定向传送")
+        try expect(online.contains("发送剪贴板文本"), "必须列出真实的定向传送")
         try expect(online.contains("同步词库 / 常用语 / 提示词 / 偏好"), "必须列出真实的同步能力")
         let offline = DurnAirTransferDeviceCapabilities.features(paired: true, online: false, channel: nil)
         try expect(offline.contains("离线 · 需等待设备上线"), "离线设备不能显示可传送")

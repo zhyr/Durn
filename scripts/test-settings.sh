@@ -36,6 +36,11 @@ check '"isolatedReadBackScript"[[:space:]]*:[[:space:]]*"traditional"' "繁体�
 check '"menuPageSizeOK"[[:space:]]*:[[:space:]]*true' "点菜单「每页候选数 → 7 个」没有写进设置"
 check '"menuScriptOK"[[:space:]]*:[[:space:]]*true' "点菜单「中 / 英文切换 → 繁体中文」没有写进设置"
 check '"menuStoreRestored"[[:space:]]*:[[:space:]]*true' "诊断注入隔离存储后没有把生产存储域放回去"
+check '"imkMenuActionBound"[[:space:]]*:[[:space:]]*true' "「偏好设置…」菜单项的 target/action 没有绑定到动作真源"
+check '"imkMenuCommandRouted"[[:space:]]*:[[:space:]]*true' "IMK 菜单命令没有把带 payload 的 NSMenuItem 送到动作"
+check '"imkMenuOpenSettingsSent"[[:space:]]*:[[:space:]]*true' "IMK 菜单命令没有送达「偏好设置…」动作"
+check '"imkMenuOpensWindow"[[:space:]]*:[[:space:]]*true' "IMK 菜单命令执行后偏好设置窗口没有真正上屏"
+check '"imkMenuEventLogged"[[:space:]]*:[[:space:]]*true' "IMK 菜单命令没有在事件日志里留下真实记录"
 check '"sessionConsumesSettings"[[:space:]]*:[[:space:]]*true' "输入会话没有真的消费 pageSize / outputScript"
 check '"sessionPageSize"[[:space:]]*:[[:space:]]*7' "会话里的每页候选数不是 7"
 check '"statusCarriesRealPath"[[:space:]]*:[[:space:]]*true' "状态栏没有显示真实 settings.json 路径"
@@ -46,6 +51,14 @@ check '"scriptPopupHasTraditional"[[:space:]]*:[[:space:]]*true' "输出模式 p
 check '"windowMapped"[[:space:]]*:[[:space:]]*true' "偏好设置窗口没有真正映射到屏幕"
 check '"screenshotUsable"[[:space:]]*:[[:space:]]*true' "偏好设置窗口截图是空白图"
 check '"screenshotBytes"[[:space:]]*:[[:space:]]*[1-9]' "偏好设置窗口截图没有真实字节"
+
+# K-042：实机点击走的是 IMKInputController.doCommand(by:command:)，
+# 不是 NSMenuItem.target/action。少了这个 override，菜单点击会静默失效。
+if ! grep -q 'override func doCommand(by' \
+    "$ROOT_DIR/Sources/DurnInputService/DurnInputController.swift"; then
+  echo "FAIL: IMKInputController 没有 override doCommand，菜单点击不会送达动作" >&2
+  exit 1
+fi
 
 # JSON 里的 / 会被转义成 \/，路径断言用真实 JSON 解析而不是 grep 字面量。
 if ! printf '%s\n' "$OUTPUT" | python3 -c '

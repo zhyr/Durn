@@ -18,13 +18,13 @@ public enum DurnPluginPermission: String, Codable, CaseIterable, Equatable {
     public var displayName: String {
         switch self {
         case .none: return "无"
-        case .clipboardRead: return "读取剪贴板（需授权）"
-        case .microphone: return "麦克风（需授权）"
-        case .screenCapture: return "屏幕录制（需系统授权）"
+        case .clipboardRead: return "读取剪贴板"
+        case .microphone: return "麦克风"
+        case .screenCapture: return "屏幕录制"
         case .localNetwork: return "本地网络"
         case .bluetooth: return "蓝牙 / 点对点"
-        case .remoteModel: return "远程模型（需授权）"
-        case .agentExecution: return "Agent 执行（需明确确认）"
+        case .remoteModel: return "远程模型"
+        case .agentExecution: return "Agent 执行"
         }
     }
 }
@@ -88,6 +88,12 @@ public struct DurnPluginDescriptor: Codable, Equatable {
 public enum DurnBuiltInPlugins {
     public static let all: [DurnPluginDescriptor] = [
         DurnPluginDescriptor(
+            id: DurnWubiProviderIDs.pluginID, name: "五笔单键简码",
+            summary: "五笔 86 / 98 一级简码：输入单个字母给出对应常用字，空格或数字确认上屏；两版冲突时以 98 为准",
+            phase: "本轮交付", permission: .none, availability: .available,
+            providerIDs: [DurnWubiProviderIDs.singleKey], defaultEnabled: true,
+            entryHint: "输入单个字母即出现简码候选，如 g → 一；不新增五笔输入模式，拼音召回不受影响"),
+        DurnPluginDescriptor(
             id: "phraseLibrary", name: "常用语 / 短语与句子",
             summary: "快捷码召回词、短语和完整句子，数据存本地 SQLite",
             phase: "V1.0", permission: .none, availability: .available,
@@ -126,7 +132,7 @@ public enum DurnBuiltInPlugins {
             entryHint: "偏好设置 → 设备与同步；需双方确认串码后才会传输"),
         DurnPluginDescriptor(
             id: "clipboard", name: "剪贴板同步与召回",
-            summary: "复用 Perch 剪贴板历史（列表 / 保存 / 搜索）；采集需用户显式授权，发送走本地通道且需接收端确认",
+            summary: "复用 Perch 剪贴板历史；采集需用户显式授权，发送走本地通道且需接收端确认",
             phase: "本轮交付", permission: .clipboardRead, availability: .requiresSetup,
             defaultEnabled: false,
             entryHint: "菜单 → 剪贴板历史…；窗口内可复制 / 上屏 / 发送到已配对设备，开关真实控制 SyncState.enabled"),
@@ -173,7 +179,7 @@ public enum DurnBuiltInPlugins {
             defaultEnabled: false,
             entryHint: "当前版本只提供统一插件注册表，未开放第三方加载"),
         DurnPluginDescriptor(
-            id: "translation", name: "边写边译（在线翻译）",
+            id: "translation", name: "边写边译",
             summary: "在线翻译服务尚未接入；本地中英对照由「学单词模式」承担",
             phase: "Phase 2", permission: .remoteModel, availability: .planned,
             defaultEnabled: false,
@@ -183,7 +189,7 @@ public enum DurnBuiltInPlugins {
             summary: "CGDisplayCreateImage 真抓屏、透明 overlay 区域选区、七种标注烧进像素；PNG 只存本机",
             phase: "Phase 3", permission: .screenCapture, availability: .requiresSetup,
             defaultEnabled: false,
-            entryHint: "菜单 → 截图 / 翻译 / 录屏…；权限归 Durn 输入进程（CGPreflight/CGRequest），不另起 helper、不上传内容"),
+            entryHint: "菜单 → 截图 / 翻译 / 录屏…；权限归 Durn 输入进程，不另起 helper、不上传内容"),
         DurnPluginDescriptor(
             id: "screenRecording", name: "录屏",
             summary: "系统 /usr/sbin/screencapture -v 真录制，停止后校验 MOV 真实字节数；文件只存本机",

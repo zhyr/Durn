@@ -522,7 +522,7 @@ public final class DurnRecordingSession {
         // 如实写收尾事实：显示器休眠 / 无 GUI 录制会话时，系统进程会忽略 SIGINT
         // 并停在事件循环里，这里必须明确写出「已强制终止」，绝不伪装成录屏成功。
         let systemOutput = lastDiagnostic.isEmpty
-            ? "（系统未输出任何 stdout/stderr）" : lastDiagnostic
+            ? "系统未输出任何 stdout/stderr" : lastDiagnostic
         stopDetail = forcedTermination
             ? "SIGINT 后 8s 进程仍未退出，已发送 SIGTERM 强制终止；\(systemOutput)；最终 MOV \(bytes) 字节"
             : "SIGINT 后进程已退出；\(systemOutput)；最终 MOV \(bytes) 字节"

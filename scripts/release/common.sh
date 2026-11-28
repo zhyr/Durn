@@ -9,6 +9,7 @@ set -euo pipefail
 DURN_ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DURN_VERSION_FILE="$DURN_ROOT_DIR/scripts/VERSION"
 DURN_ENV_FILE="$DURN_ROOT_DIR/scripts/release/.env"
+DURN_FEISHU_ENV_FILE="$DURN_ROOT_DIR/scripts/release/.feishu.env"
 DURN_ENV_EXAMPLE="$DURN_ROOT_DIR/scripts/release/env.example"
 DURN_DIST_DIR="$DURN_ROOT_DIR/dist"
 DURN_PLIST_TEMPLATE="$DURN_ROOT_DIR/packaging/Info.plist"
@@ -49,6 +50,26 @@ durn_release_zip() {
   return 1
 }
 
+# 飞书凭据单独放在 .feishu.env：只在需要时加载，避免所有脚本都拿到 app_secret。
+# 文件可能被外部工具改写成非 KEY=VALUE 文本，因此逐行校验，绝不直接 source。
+durn_load_feishu_env() {
+  [[ -f "$DURN_FEISHU_ENV_FILE" ]] || return 0
+  local line key value
+  while IFS='=' read -r key value; do
+    key="${key%%[[:space:]]}"
+    [[ -z "$key" || "$key" == \#* ]] && continue
+    [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || continue
+    value="${value%\"}"; value="${value#\"}"
+    value="${value%\'}"; value="${value#\'}"
+    export "$key=$value"
+  done < "$DURN_FEISHU_ENV_FILE"
+}
+
+durn_feishu_configured() {
+  [[ -n "${FEISHU_APP_ID:-}" && -n "${FEISHU_APP_SECRET:-}" \
+    && -n "${FEISHU_BITABLE_TOKEN:-}" && -n "${FEISHU_VERSION_TABLE_ID:-}" ]]
+}
+
 # 只报告「已配置 / 缺失」，绝不打印密钥内容。
 durn_env_state() {
   local name="$1"
@@ -66,6 +87,8 @@ durn_check_https() {
 }
 
 durn_init() {
+  # 调用方显式传入的 build 优先于 .env；后者里的空占位符不能把命令行覆盖掉。
+  local requested_build_number="${DURN_BUILD_NUMBER:-}"
   [[ -f "$DURN_VERSION_FILE" ]] || durn_die "缺少版本真源 $DURN_VERSION_FILE"
   DURN_VERSION="$(tr -d '[:space:]' < "$DURN_VERSION_FILE")"
   [[ "$DURN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]] || \
@@ -81,15 +104,24 @@ durn_init() {
     DURN_ENV_LOADED=0
   fi
 
-  # build 号优先取用户显式配置；其次继承已构建 app 的 CFBundleVersion，
-  # 保证同一条发布链里 app / pkg / zip / appcast / 日志的 build 号完全一致；
-  # app 不存在时才生成新的时间戳。
+  # build 号优先取用户显式配置；只有 release.sh 显式复用已签名 app 时才继承
+  # 旧 CFBundleVersion，保证公证前后一致。普通构建必须生成新号，否则改了源码、
+  # 重打了 pkg，菜单里却仍显示上一轮 build，无法辨认用户究竟装了哪一版。
   local app_plist="$DURN_ROOT_DIR/dist/Durn.app/Contents/Info.plist"
-  if [[ -z "${DURN_BUILD_NUMBER:-}" && -f "$app_plist" ]]; then
+  if [[ -n "$requested_build_number" ]]; then
+    DURN_BUILD_NUMBER="$requested_build_number"
+  fi
+  if [[ -z "${DURN_BUILD_NUMBER:-}" && "${DURN_REUSE_APP:-0}" == "1" && -f "$app_plist" ]]; then
     DURN_BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_plist" 2>/dev/null || true)"
   fi
-  DURN_BUILD_NUMBER="${DURN_BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
+  DURN_BUILD_NUMBER="${DURN_BUILD_NUMBER:-$(date +%Y%m%d%H%M%S)}"
   DURN_GIT_COMMIT="$(git -C "$DURN_ROOT_DIR" rev-parse --short=7 HEAD 2>/dev/null || printf 'unknown')"
+  # 同版本重打：版本号可以不变，但每次构建必须换一个 8 位哈希，客户端据此判断热修。
+  # release.sh 会把计算值导出给子脚本，保证 app 与飞书表写的是同一个哈希。
+  DURN_VERSION_HASH="${DURN_VERSION_HASH:-}"
+  if [[ -z "$DURN_VERSION_HASH" ]]; then
+    DURN_VERSION_HASH="$(printf '%s|%s|%s' "$DURN_VERSION" "$DURN_BUILD_NUMBER" "$DURN_GIT_COMMIT" | shasum -a 256 | cut -c1-8)"
+  fi
   DURN_CHANNEL="${DURN_CHANNEL:-stable}"
   DURN_COMMUNITY_URL="${DURN_COMMUNITY_URL:-https://haxitag.com/community/durn}"
   # 支持与反馈未填时回退到社区页：关于页永远不会有「点了没反应」的按钮。
@@ -105,7 +137,7 @@ durn_init() {
   durn_check_https DURN_UPDATE_FEED_URL
   durn_check_https DURN_DOWNLOAD_BASE_URL
 
-  export DURN_ROOT_DIR DURN_VERSION DURN_BUILD_NUMBER DURN_GIT_COMMIT DURN_CHANNEL
+  export DURN_ROOT_DIR DURN_VERSION DURN_BUILD_NUMBER DURN_GIT_COMMIT DURN_VERSION_HASH DURN_CHANNEL
   export DURN_COMMUNITY_URL DURN_SUPPORT_URL DURN_FEEDBACK_URL DURN_RELEASE_NOTES_URL
   export DURN_UPDATE_FEED_URL DURN_DOWNLOAD_BASE_URL DURN_DIST_DIR DURN_ENV_LOADED
 }
@@ -171,6 +203,7 @@ durn_inject_info_plist() {
   local pair
   for pair in \
     "DurnGitCommit|$DURN_GIT_COMMIT" \
+    "DurnVersionHashCode|$DURN_VERSION_HASH" \
     "DurnReleaseChannel|$DURN_CHANNEL" \
     "DurnCommunityURL|$DURN_COMMUNITY_URL" \
     "DurnSupportURL|$DURN_SUPPORT_URL" \
@@ -184,5 +217,23 @@ durn_inject_info_plist() {
       "$pb" -c "Add :$key string $value" "$plist"
     fi
   done
+
+  # 飞书版本表（版本更新管理）：客户端「检查更新」优先直连多维表格，失败回退 appcast。
+  # 凭据只注入 app 内的 Info.plist，不写进源码模板；未配置时整组跳过。
+  durn_load_feishu_env
+  if durn_feishu_configured; then
+    for pair in \
+      "DurnFeishuAppID|$FEISHU_APP_ID" \
+      "DurnFeishuAppSecret|$FEISHU_APP_SECRET" \
+      "DurnFeishuBitableToken|$FEISHU_BITABLE_TOKEN" \
+      "DurnFeishuVersionTableID|$FEISHU_VERSION_TABLE_ID"; do
+      local key="${pair%%|*}" value="${pair#*|}"
+      if "$pb" -c "Print :$key" "$plist" >/dev/null 2>&1; then
+        "$pb" -c "Set :$key $value" "$plist"
+      else
+        "$pb" -c "Add :$key string $value" "$plist"
+      fi
+    done
+  fi
   plutil -lint "$plist" >/dev/null
 }

@@ -154,7 +154,7 @@ public enum DurnMenuActionDiagnostics {
         // 破坏性动作：验证它确实是可点的菜单项，但绝不真执行。
         if let reset = dataMenu?.items.first(where: { $0.title == "恢复默认设置…" }),
            reset.isEnabled, reset.action == #selector(DurnMenuActions.resetSettings),
-           reset.target === DurnMenuActions.shared {
+           (reset.target as? DurnMenuActions) === DurnMenuActions.shared {
             sideEffects.append("恢复默认设置…:actionVerified")
         }
         notExecuted.append("恢复默认设置…")

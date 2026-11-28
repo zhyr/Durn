@@ -128,6 +128,32 @@ let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
         try expect(!shurufa.contains("输入发"), "单字组合必须被禁止")
     },
 
+    TestCase(name: "long_pinyin_without_exact_word_still_yields_chinese") {
+        let engine = DurnNativeEngine()
+        // xiangdanran 不是词库整词：过去只剩拼音原样兜底，现在必须召回中文候选，
+        // 且存在 reading 短于整串的前导候选，供会话层逐词（第一候选）连续上屏。
+        let cands = engine.candidates(for: request("xiangdanran"), limit: 9)
+        try expect(!cands.isEmpty, "xiangdanran 不得为空")
+        try expect(primary(cands).contains("想"), "应召回前导字「想」")
+        let leading = cands.first { ($0.content.secondary?.count ?? 0) < "xiangdanran".count }
+        try expect(leading != nil, "应有 reading 短于整串的前导候选")
+        try expectEqual(leading?.content.secondary, "xiang")
+        // 不破坏精确词：仍首位精确命中，且不被前导候选污染。
+        try expectEqual(primary(engine.candidates(for: request("rengongzhinengzhuanxing"), limit: 9)).first,
+                        "人工智能转型")
+        try expectEqual(primary(engine.candidates(for: request("shurufa"), limit: 9)).first, "输入法")
+    },
+
+    TestCase(name: "leading_candidates_do_not_displace_full_match") {
+        // 用户词的整串真实命中必须保留在前几位，不能被前导单字挤出 limit 窗口。
+        let (engine2, _) = isolatedEngine()
+        engine2.addUserEntries([
+            (word: "启椟测试", reading: "qiduceshi", abbrev: "qdc", frequency: 9000, type: 1)
+        ])
+        try expect(primary(engine2.candidates(for: request("qiduceshi"), limit: 9)).contains("启椟测试"),
+                   "用户词全拼必须精确命中且不被前导候选挤出")
+    },
+
     TestCase(name: "user_dictionary_injection_and_clear") {
         let (engine, _) = isolatedEngine()
         // 用自定义缩写 qdc 检查：长度 3 不会触发短语组合，才能干净地验证注入前后。

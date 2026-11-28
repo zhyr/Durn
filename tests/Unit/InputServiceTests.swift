@@ -1,3 +1,4 @@
+import DurnEngines
 import DurnInputService
 import DurnProtocol
 import DurnSession
@@ -49,5 +50,33 @@ let keyEventSuite = TestSuite(name: "KeyEvents", cases: [
         let output = session.handle(input)
         try expect(output.handled, "session must consume option+space")
         try expectEqual(output.mode, .english)
+    },
+
+    /// 用户 2026-11-28 反馈「he 按 1 没反应 / zi 按 1 没反应」。
+    /// 这里锁死事件层的真实路由：候选窗可见时裸数字键必须原样到达会话，
+    /// 既不能被 Ctrl+1 等热键吞掉，也不能被 -/= 方向键映射改写。
+    TestCase(name: "bare_digit_reaches_session_while_candidates_visible") {
+        let snapshot = DurnKeyEventSnapshot(
+            keyCode: 18, characters: "1", charactersIgnoringModifiers: "1",
+            composition: "he", candidateCount: 5, panelVisible: true
+        )
+        let mapped = DurnInputController.keyInput(for: snapshot)
+        try expectEqual(mapped?.key, "1")
+        try expect(mapped?.modifiers.isEmpty == true, "裸 1 不能带任何修饰键")
+        try expect(DurnHotKeyCatalog.resolve(snapshot) == nil,
+                   "裸 1 不能被 Ctrl+1 等热键命中")
+        try expect(DurnFunctionShortcutCatalog.resolve(snapshot) == nil,
+                   "裸 1 不能被 Ctrl+Option 功能快捷键命中")
+
+        // 同时验证数字键与空格在真实会话里都能上屏第一列第一项。
+        let session = InputSession(chineseEngine: DurnNativeEngine())
+        _ = session.handle(KeyInput(key: "h"))
+        let output = session.handle(KeyInput(key: "e"))
+        guard let first = output.candidates.first?.content.primary else {
+            throw AssertionFailure(message: "he must produce candidates", file: #file, line: #line)
+        }
+        let committed = session.handle(KeyInput(key: "1"))
+        try expectEqual(committed.committedText, first)
+        try expectEqual(committed.composition, "")
     }
 ])

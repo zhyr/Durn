@@ -25,7 +25,7 @@ public struct PinyinLexiconEntry: Codable, Equatable {
 public final class PinyinEngine: InputEngine {
     public let identifier = "pinyin.fallback"
     public private(set) var isAvailable = true
-    public var statusMessage: String { "内置全拼词表（\(lexicon.count) 条）" }
+    public var statusMessage: String { "内置全拼词表 · \(lexicon.count) 条" }
 
     private var lexicon: [PinyinLexiconEntry]
     private var sequence = 0
@@ -75,7 +75,8 @@ public final class PinyinEngine: InputEngine {
                 candidateID: "cand_pinyin_\(sequence)",
                 sessionID: request.sessionID,
                 type: item.entry.type,
-                content: CandidateContent(primary: item.entry.word, raw: input),
+                content: CandidateContent(primary: item.entry.word,
+                                          secondary: item.entry.reading, raw: input),
                 metadata: CandidateMetadata(
                     title: item.entry.word,
                     source: "pinyin.fallback",

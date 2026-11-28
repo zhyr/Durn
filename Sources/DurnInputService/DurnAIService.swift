@@ -25,6 +25,21 @@ public struct DurnAIChatResult: Codable, Equatable {
     public var detail: String
 }
 
+/// 第三列「AI 优化」的状态。输入法只在用户停手后请求一次，
+/// 结果异步回填面板；任何失败都如实展示原因，不伪造成功。
+public enum DurnAIOptimizationState: Equatable {
+    /// 功能关闭 / 地址不支持（例如用户把模型地址指向了云端）。
+    case unavailable(String)
+    /// 还没有可优化的组合串。
+    case idle
+    /// 正在请求本机模型。
+    case loading(model: String)
+    /// 拿到可用结果。
+    case ready(text: String, model: String)
+    /// 请求失败，附本机可读原因。
+    case failed(String)
+}
+
 public enum DurnAIService {
     /// 连通检测超时独立且更短：参考 DocCraft 的 8s，不要把「本机没起服务」
     /// 拖成用户等 90 秒。
@@ -164,7 +179,7 @@ public enum DurnAIService {
                 ok: true, status: "ok", httpCode: code, elapsedMilliseconds: elapsed,
                 endpoint: url.absoluteString, models: models,
                 detail: models.isEmpty
-                    ? "服务可达，但没有返回模型列表（接口可能不提供 /models）"
+                    ? "服务可达，但没有返回模型列表，接口可能不提供 /models"
                     : "服务可达，发现 \(models.count) 个模型")
         } catch {
             let elapsed = Int(Date().timeIntervalSince(start) * 1000)
@@ -220,7 +235,7 @@ public enum DurnAIService {
                     elapsedMilliseconds: elapsed, answer: "",
                     endpoint: url.absoluteString,
                     detail: reason.isEmpty
-                        ? "服务有响应但没解析出答案（思考型模型可能只返回 reasoning）"
+                        ? "服务有响应但没解析出答案，思考型模型可能只返回 reasoning"
                         : "服务返回错误：\(reason)")
             }
             return DurnAIChatResult(
@@ -234,5 +249,93 @@ public enum DurnAIService {
                 elapsedMilliseconds: elapsed, answer: "",
                 endpoint: url.absoluteString, detail: "对话请求失败：\(error.localizedDescription)")
         }
+    }
+
+    // MARK: - 候选面板第三列：本机模型优化
+
+    /// 候选优化的请求超时：用户正在打字，不能让面板等太久。
+    public static let optimizationTimeoutSeconds: Double = 20
+
+    /// 用「第一列选中词 + 第二列同音短语」请求本机模型，返回面板可直接展示的状态。
+    ///
+    /// 硬约束：
+    /// 1. 只允许本机地址（127.0.0.1 / localhost / ::1），不把用户输入发到云端；
+    /// 2. prompt 来自用户偏好里的「AI 助手提示词」，`{text}` 会被替换成候选组合；
+    /// 3. 任何失败都返回 `.failed` 并带上可读原因，面板不会显示假的成功结果。
+    public static func optimizeInput(
+        word: String,
+        phrase: String,
+        promptTemplate: String,
+        config: DurnAIConfiguration,
+        session: URLSession = .shared
+    ) async -> DurnAIOptimizationState {
+        let endpoints = config.endpoints
+        guard let url = endpoints.chatURL, !endpoints.chatURLString.isEmpty else {
+            return .failed("模型地址无效")
+        }
+        guard endpoints.isLocal else {
+            return .failed("仅支持本机模型地址")
+        }
+        let model = await resolveChatModel(config: config, session: session)
+        guard !model.isEmpty else { return .failed("本机没有可用对话模型") }
+
+        let payload = phrase.isEmpty || phrase == word
+            ? "选中词：\(word)"
+            : "选中词：\(word)\n同音短语：\(phrase)"
+        let instruction = promptTemplate
+            .replacingOccurrences(of: "{text}", with: payload)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let messages: [[String: String]] = [
+            ["role": "system",
+             "content": "你是中文输入法的候选优化助手。只输出优化后的短语本身，最多 20 个汉字，不要解释、不要加引号。"],
+            ["role": "user",
+             "content": instruction.isEmpty
+                ? "请把下面两个候选组合成更自然的高频短语：\(payload)"
+                : instruction]
+        ]
+        var body = chatPayload(messages: messages, config: config, style: endpoints.style)
+        body["model"] = model
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else {
+            return .failed("请求体构造失败")
+        }
+        var request = authorizedRequest(url: url, config: config,
+                                        timeout: optimizationTimeoutSeconds)
+        request.httpMethod = "POST"
+        request.httpBody = data
+        do {
+            let (responseData, response) = try await session.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            guard code == 200 else {
+                let reason = parseError(responseData)
+                return .failed(reason.isEmpty ? "HTTP \(code)" : reason)
+            }
+            let answer = parseChatText(responseData)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !answer.isEmpty else { return .failed("模型没有返回可用文本") }
+            return .ready(text: answer, model: model)
+        } catch {
+            return .failed("连接失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 本机 Ollama 常以 `name:latest` 存储模型，而配置里可能只写了 `qwen3.5`。
+    /// 这里读一次 /api/tags，优先匹配用户配置的模型，其次取第一个非 embedding 模型，
+    /// 避免「模型名差一个 :latest 就 404」。
+    public static func resolveChatModel(
+        config: DurnAIConfiguration, session: URLSession = .shared
+    ) async -> String {
+        let endpoints = config.endpoints
+        guard endpoints.style == .ollamaNative, let url = endpoints.modelsURL else {
+            return config.model
+        }
+        var request = URLRequest(url: url, timeoutInterval: 3)
+        request.httpMethod = "GET"
+        guard let (data, _) = try? await session.data(for: request) else { return config.model }
+        let names = parseModels(data).filter { !$0.lowercased().contains("embed") }
+        let configured = config.model
+        if let hit = names.first(where: { $0 == configured || $0.hasPrefix(configured + ":") }) {
+            return hit
+        }
+        return names.first ?? configured
     }
 }

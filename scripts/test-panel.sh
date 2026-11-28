@@ -75,7 +75,7 @@ echo "PASS: 候选窗视觉证据来自真实窗口渲染，非全透明白图�
 BASE_WIDTH="$(printf '%s\n' "$OUTPUT" | grep -Eo '"basePanelWidth"[[:space:]]*:[[:space:]]*[0-9]+' | grep -Eo '[0-9]+$' || true)"
 AI_WIDTH="$(printf '%s\n' "$OUTPUT" | grep -Eo '"aiPanelWidth"[[:space:]]*:[[:space:]]*[0-9]+' | grep -Eo '[0-9]+$' || true)"
 if [[ -z "$BASE_WIDTH" || -z "$AI_WIDTH" ]] || (( AI_WIDTH < BASE_WIDTH + 100 )); then
-  echo "FAIL: 第三列未使面板变宽（base=$BASE_WIDTH ai=$AI_WIDTH）" >&2
+  echo "FAIL: 第三列未使面板变宽（base=${BASE_WIDTH} ai=${AI_WIDTH}）" >&2
   exit 1
 fi
 echo "PASS: 候选已生成，两列 / 三列窗口在屏幕上均真实可见（$BASE_WIDTH → $AI_WIDTH pt）"

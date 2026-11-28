@@ -272,7 +272,17 @@ public enum DurnClipboardHistoryDiagnostics {
             }
         }
         guard count("剪贴板历史…", in: menu.items) == 1 else { return false }
-        guard let entry = menu.items.first(where: { $0.title == "剪贴板历史…" }) else { return false }
+        // K-041 把功能项收进「插件管理…」子菜单后，入口已不在顶层；
+        // 必须递归查找，否则唯一性数到 1 却取不到 item，产生假阴性。
+        func find(_ title: String, in items: [NSMenuItem]) -> NSMenuItem? {
+            for item in items {
+                if item.title == title { return item }
+                if let submenu = item.submenu,
+                   let found = find(title, in: submenu.items) { return found }
+            }
+            return nil
+        }
+        guard let entry = find("剪贴板历史…", in: menu.items) else { return false }
         return entry.action == #selector(DurnMenuActions.openClipboardHistory)
             && entry.isEnabled
     }

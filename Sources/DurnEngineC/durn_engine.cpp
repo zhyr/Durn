@@ -526,6 +526,7 @@ void compose(durn_engine *engine,
     }
     const size_t remaining = input.size() - position;
     const size_t upper = std::min<size_t>(remaining, 24);
+    bool matchedMulti = false;
     for (size_t length = upper; length >= 2; --length) {
         const std::string segment = input.substr(position, length);
         // 在按 reading 排序的数组中二分定位精确段。
@@ -536,9 +537,10 @@ void compose(durn_engine *engine,
         int taken = 0;
         for (auto it = low; it != engine->entries.end() &&
                             it->reading == std::string_view(segment) && taken < 2; ++it) {
-            // 组合段必须是双字以上的词。允许单字会拼出「输入发」「人工智能专型」
+            // 组合段优先取双字以上的词。允许单字会拼出「输入发」「人工智能专型」
             // 这类看似合法、实际毫无价值的短语，挤占竖向候选列表。
             if (it->word.size() < 6) continue;  // UTF-8 汉字 3 字节 → 至少 2 个汉字
+            matchedMulti = true;
             ++taken;
             words.push_back(std::string(it->word));
             compose(engine, input, position + length, depth + 1, words,
@@ -547,18 +549,38 @@ void compose(durn_engine *engine,
             if (budget <= 0) return;
         }
     }
+    // 单字兜底：该位置没有任何 ≥2 字词段命中时（整串不是词库整词、也无前缀多字词），
+    // 回退到音节精确命中的单字，让 xiangdanran 这类长串仍能拼出可读组合，
+    // 而不是只剩拼音原样上屏位。仅当 matchedMulti 为假时触发，且组合候选总数
+    // 受 queryCandidates 的上限约束，避免噪音泛滥。
+    if (!matchedMulti) {
+        const size_t upper1 = std::min<size_t>(remaining, 6);  // 单字全拼最长 6 字母
+        for (size_t length = upper1; length >= 1; --length) {
+            const std::string segment = input.substr(position, length);
+            auto low = std::lower_bound(engine->entries.begin(), engine->entries.end(), segment,
+                                        [](const EntryView &entry, const std::string &value) {
+                                            return entry.reading < value;
+                                        });
+            int taken = 0;
+            for (auto it = low; it != engine->entries.end() &&
+                                it->reading == std::string_view(segment) && taken < 2; ++it) {
+                if (it->word.size() < 3) continue;  // 至少 1 个汉字
+                ++taken;
+                words.push_back(std::string(it->word));
+                compose(engine, input, position + length, depth + 1, words,
+                        accumulated + std::log10(static_cast<double>(it->frequency) + 1.0), out, budget);
+                words.pop_back();
+                if (budget <= 0) return;
+            }
+            if (taken > 0) break;  // 取最长可匹配音节，避免 xi/xiang 同时发散
+        }
+    }
 }
 
-int queryCandidates(durn_engine *engine,
-                    const std::string &input,
-                    durn_candidate_t *out,
-                    int limit) {
-    if (engine == nullptr || out == nullptr || limit <= 0 || input.empty()) return 0;
-    if (!engine->sorted) rebuildIndexes(engine);
-    const auto started = std::chrono::steady_clock::now();
-    std::vector<Scored> collected;
-    collected.reserve(8192);
-
+// 收集 input 的基础候选：全拼精确/前缀、短前缀索引、缩写、短语组合、模糊音。
+// 不含「前导音节段递归」与「拼音原样兜底」，供主查询与前导段探测复用，避免递归发散。
+static void queryPlain(durn_engine *engine, const std::string &input,
+                       std::vector<Scored> &out, int limit) {
     // 1) 全拼精确 + 前缀：二分定位下界后只扫前缀区间。
     auto lower = std::lower_bound(engine->entries.begin(), engine->entries.end(), input,
                                   [](const EntryView &entry, const std::string &value) {
@@ -573,45 +595,32 @@ int queryCandidates(durn_engine *engine,
         if (reading.size() < input.size() || reading.substr(0, input.size()) != input) break;
         const bool exact = reading.size() == input.size();
         if (exact) {
-            // 同一 reading 的精确候选按词频降序连续排列。大词库下单音节可能
-            // 有 40+ 个生僻同音字，全部收进 collected 会挤掉高频前缀词。
-            // 2026-11-26 修正：原限流 8 条会把「意义」(yiyi 第 9 位) 直接砍掉，
-            // 因为前 8 位全是封顶词频 900000 的生僻叠字。现在：
-            //   ① Durn 自有 tier0 词条不占配额，全部纳入；
-            //   ② 上游词条配额放宽到 16 条；
-            //   ③ 生僻叠字在 scoreFor 里降权，最终排序由分数决定。
             hasExactMatch = true;
             if (it->tier != 0 && ++exactScanned > 16) continue;
         } else if (++prefixScanned > 128) {
-            // 单字母/双字母前缀在 95 万条词库下可能覆盖十几万条；高频词由
-            // 下面的短前缀索引保证，这里只做小范围字典序补充，控制每键延迟。
             break;
         }
         if (++scanned > 4096) break;
-        appendCandidate(collected, engine, *it, input,
+        appendCandidate(out, engine, *it, input,
                         exact ? DURN_STRATEGY_EXACT : DURN_STRATEGY_PREFIX,
                         userCountFor(engine, std::string(it->word)), 1);
     }
 
     // 1b) 短前缀高频索引：1~3 字母输入时，补入全库该前缀下最高频的 24 条。
-    //     纯字典序扫描会卡在 nia* / sha* 这类大分组里，漏掉 nihao→「你好」。
     if (input.size() <= kShortPrefixMaxLength) {
         auto found = engine->shortPrefixIndex.find(input);
         if (found != engine->shortPrefixIndex.end()) {
             for (uint32_t index : found->second) {
                 if (index >= engine->entries.size()) continue;
                 const auto &entry = engine->entries[index];
-                // 精确项由 1) 的连续区间负责，这里只补前缀词，
-                // 避免把被限流的生僻同音字重新塞回列表。
                 if (entry.reading.size() <= input.size()) continue;
-                appendCandidate(collected, engine, entry, input, DURN_STRATEGY_PREFIX,
+                appendCandidate(out, engine, entry, input, DURN_STRATEGY_PREFIX,
                                 userCountFor(engine, std::string(entry.word)), 1);
             }
         }
     }
 
     // 2) 自定义缩写 / 简拼：排序数组上二分定位前缀区间。
-    //    早期实现遍历 unordered_map 全表，词库到 95 万条时单次按键要几十毫秒。
     const std::string_view inputView(input);
     auto abbrevLow = std::lower_bound(
         engine->abbrevKeys.begin(), engine->abbrevKeys.end(), inputView,
@@ -622,35 +631,32 @@ int queryCandidates(durn_engine *engine,
     for (auto it = abbrevLow; it != engine->abbrevKeys.end() && it->first == inputView; ++it) {
         if (it->second >= engine->entries.size()) continue;
         const auto &entry = engine->entries[it->second];
-        appendCandidate(collected, engine, entry, input, DURN_STRATEGY_ABBREVIATION,
+        appendCandidate(out, engine, entry, input, DURN_STRATEGY_ABBREVIATION,
                         userCountFor(engine, std::string(entry.word)), 1);
     }
-    // 2b) 缩写前缀（严格长于输入）。排序后以 input 开头的 key 是连续区间，
-    //     遇到第一个非前缀即 break，不必扫全表。
+    // 2b) 缩写前缀（严格长于输入）。
     size_t abbrevHits = 0;
     for (auto it = abbrevLow; it != engine->abbrevKeys.end(); ++it) {
         const std::string_view key = it->first;
-        if (key.size() <= input.size()) continue;  // 精确项已在 2a 处理
+        if (key.size() <= input.size()) continue;
         if (key.substr(0, input.size()) != inputView) break;
         if (++abbrevHits > 64) break;
         if (it->second >= engine->entries.size()) continue;
         const auto &entry = engine->entries[it->second];
-        appendCandidate(collected, engine, entry, input, DURN_STRATEGY_ABBREVIATION,
+        appendCandidate(out, engine, entry, input, DURN_STRATEGY_ABBREVIATION,
                         userCountFor(engine, std::string(entry.word)), 1);
     }
 
     // 3) 短语 / 句子组合：只在整串没有精确词条时做 DP。
-    //    已有精确命中（如 rengongzhinengzhuanxing → 人工智能转型）时，
-    //    再拼出的多段组合只会变成噪音。
     if (input.size() >= 6 && !hasExactMatch) {
         int budget = 12;
         std::vector<std::string> words;
         words.reserve(3);
-        compose(engine, input, 0, 0, words, 0.0, collected, budget);
+        compose(engine, input, 0, 0, words, 0.0, out, budget);
     }
 
     // 4) 模糊音兜底：结果不足时补充，避免抢占正常候选。
-    if (static_cast<int>(collected.size()) < limit) {
+    if (static_cast<int>(out.size()) < limit) {
         auto fuzzy = engine->fuzzyIndex.find(fuzzyKey(input));
         int added = 0;
         if (fuzzy != engine->fuzzyIndex.end()) {
@@ -658,10 +664,73 @@ int queryCandidates(durn_engine *engine,
                 if (index >= engine->entries.size() || added >= 4) break;
                 const auto &entry = engine->entries[index];
                 if (entry.reading == input) continue;
-                appendCandidate(collected, engine, entry, input, DURN_STRATEGY_FUZZY,
+                appendCandidate(out, engine, entry, input, DURN_STRATEGY_FUZZY,
                                 userCountFor(engine, std::string(entry.word)), 1);
                 ++added;
             }
+        }
+    }
+}
+
+int queryCandidates(durn_engine *engine,
+                    const std::string &input,
+                    durn_candidate_t *out,
+                    int limit) {
+    if (engine == nullptr || out == nullptr || limit <= 0 || input.empty()) return 0;
+    if (!engine->sorted) rebuildIndexes(engine);
+    const auto started = std::chrono::steady_clock::now();
+    std::vector<Scored> collected;
+    collected.reserve(8192);
+
+    queryPlain(engine, input, collected, limit);
+
+    // 3b) 前导音节段候选：整串没有「真实词典命中」（精确/前缀/缩写/模糊）时，
+    //     取最长可召回的前导音节段前缀并入，让用户能逐词（第一候选）连续上屏。
+    //     只要整串本身有真实命中（如用户词 qiduceshi、纠错 celue→策略），就绝
+    //     不并入前导候选——前导单字是 EXACT 分数带(~0.90)，会把整串真实命中
+    //     （甚至 0.48 的模糊纠错）挤出 limit 窗口，破坏用户词与纠错召回。
+    bool hasGenuineFullMatch = false;
+    for (const auto &c : collected) {
+        if (c.strategy == DURN_STRATEGY_EXACT || c.strategy == DURN_STRATEGY_PREFIX ||
+            c.strategy == DURN_STRATEGY_ABBREVIATION || c.strategy == DURN_STRATEGY_FUZZY) {
+            hasGenuineFullMatch = true;
+            break;
+        }
+    }
+    if (!hasGenuineFullMatch && input.size() >= 4) {
+        const auto splits = splitAll(input);
+        std::unordered_set<std::string> tried;
+        // 前导候选只取少量席位：它们是 EXACT 分数带(~0.96)，若不限量会灌满
+        // limit 窗口，把会话层纠错（celue→策略）、DP 组合等候选挤掉。4 条足够
+        // 让「第一候选连续上屏」成立，同时给其它解释留出位置。
+        const size_t kLeadingCap = 4;
+        size_t leadingMerged = 0;
+        for (const auto &syls : splits) {
+            if (syls.size() < 2) continue;
+            std::string acc;
+            bool merged = false;
+            for (size_t i = 0; i + 1 < syls.size(); ++i) {
+                acc += syls[i];
+                if (acc.size() >= input.size()) break;
+                if (!tried.insert(acc).second) continue;
+                std::vector<Scored> probe;
+                probe.reserve(32);
+                queryPlain(engine, acc, probe, limit);
+                if (probe.empty()) continue;
+                for (auto &c : probe) {
+                    if (leadingMerged >= kLeadingCap) break;
+                    // 只并入前导段精确命中（reading == acc），reading 短于整串，
+                    // 会话层据此只消费该前缀、保留残余继续输入。
+                    if (c.reading != acc || c.word.empty()) continue;
+                    collected.push_back(std::move(c));
+                    ++leadingMerged;
+                    merged = true;
+                }
+                if (leadingMerged >= kLeadingCap) break;
+                if (merged) break;  // 该切法取最长有结果的前导段即可
+            }
+            if (leadingMerged >= kLeadingCap) break;
+            if (merged) break;  // 优先采用最长音节优先的自然切法
         }
     }
 

@@ -27,7 +27,7 @@ public enum SyncChannel: String, Codable, CaseIterable, Equatable {
     case bluetooth
 
     public var displayName: String {
-        self == .lan ? "同一局域网（Bonjour + TCP）" : "蓝牙 / 点对点（Multipeer）"
+        self == .lan ? "同一局域网 · Bonjour + TCP" : "蓝牙 / 点对点 · Multipeer"
     }
 }
 

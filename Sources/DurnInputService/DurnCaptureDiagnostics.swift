@@ -276,7 +276,7 @@ public enum DurnCaptureDiagnostics {
                 if item.title == "截图 / 翻译 / 录屏…" {
                     menuCount += 1
                     menuActionIsReal = item.action == #selector(DurnMenuActions.openCapture)
-                        && item.target != nil
+                        && (item.target as? DurnMenuActions) === DurnMenuActions.shared
                 }
                 if let sub = item.submenu { scan(sub) }
             }

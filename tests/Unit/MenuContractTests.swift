@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import InputMethodKit
 import DurnCore
 import DurnEngines
 import DurnInputService
@@ -57,8 +58,9 @@ private func allTitles(_ menu: NSMenu) -> [String] {
 }
 
 private func click(_ item: NSMenuItem) {
-    guard let action = item.action, let target = item.target as? NSObject else { return }
-    _ = target.perform(action, with: item)
+    guard let action = item.action else { return }
+    // 生产菜单项不带 target；点击由 IMK 转成 selector + 命令字典交给控制器。
+    _ = DurnIMKMenuCommandRouter.handle(action, info: [kIMKCommandMenuItemName: item])
 }
 
 /// 12 条固定候选，用来精确断言「每页 N 个」渲染出 N 行。
@@ -96,12 +98,10 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
         for item in leaves(menu) {
             if item.isEnabled {
                 try expect(item.action != nil, "enabled item 「\(item.title)」 has no action")
-                if let action = item.action, let target = item.target as? NSObject {
-                    try expect(target.responds(to: action),
-                               "「\(item.title)」 target does not implement its action")
-                } else {
-                    try expect(false, "「\(item.title)」 has no target")
-                }
+                // 实机点击走标准 target/action；target 为空不会触发 doCommand，
+                // 用户看到的就是「菜单点了没反应」。
+                try expect((item.target as? DurnMenuActions) === DurnMenuActions.shared,
+                           "「\(item.title)」 target 必须指向动作单例")
             } else {
                 try expect(item.action == nil,
                            "disabled item 「\(item.title)」 must not pretend to be clickable")
@@ -185,7 +185,7 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
         DurnMenuActions.setStoreForTesting(iso.store)
         let menu = DurnMenuActions.makeMenu(settings: iso.store.load(), version: "0.1.0")
 
-        let aiMenu = contractSubmenu("AI 优化（第三列）", in: menu)
+        let aiMenu = contractSubmenu("AI 优化", in: menu)
         if let assistant = contractEntry("显示 AI 助手", in: aiMenu ?? NSMenu()),
            let column = contractEntry("默认显示第三列", in: aiMenu ?? NSMenu()) {
             click(assistant)

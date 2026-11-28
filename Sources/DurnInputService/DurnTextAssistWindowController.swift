@@ -109,7 +109,7 @@ public final class DurnTextAssistWindowController: NSObject, NSTextFieldDelegate
                           size: 13, bold: true, frame: NSRect(x: 20, y: 14, width: 940, height: 22))
         container.addSubview(title)
 
-        let toggle = NSButton(checkboxWithTitle: "启用「编程优化」插件（写入设置并立即生效）",
+        let toggle = NSButton(checkboxWithTitle: "启用「编程优化」插件",
                               target: self, action: #selector(pluginToggled(_:)))
         toggle.frame = NSRect(x: 20, y: 42, width: 430, height: 24)
         toggle.font = DS.Font.scaled(12)
@@ -136,7 +136,7 @@ public final class DurnTextAssistWindowController: NSObject, NSTextFieldDelegate
         scenePopup = popup
 
         let search = NSSearchField(frame: NSRect(x: 228, y: 104, width: 292, height: 26))
-        search.placeholderString = "搜索命令 / 站点 / 域名（如 git、github、gmail）"
+        search.placeholderString = "搜索命令 / 站点 / 域名"
         search.delegate = self
         container.addSubview(search)
         datasetSearch = search
@@ -147,7 +147,7 @@ public final class DurnTextAssistWindowController: NSObject, NSTextFieldDelegate
         datasetTable = dTable.1
 
         // 右：真试输入 + 真候选
-        container.addSubview(label("试输入（走真实 CandidateManager 召回）", size: 12, bold: true,
+        container.addSubview(label("试输入", size: 12, bold: true,
                                    frame: NSRect(x: 540, y: 78, width: 420, height: 20)))
         let trial = NSTextField(frame: NSRect(x: 540, y: 104, width: 420, height: 26))
         trial.placeholderString = "git / gst / rye@ / rye@g / www. / github"
@@ -276,7 +276,7 @@ public final class DurnTextAssistWindowController: NSObject, NSTextFieldDelegate
         hostLabel?.stringValue = "前台：\(host.applicationName.isEmpty ? "未知" : host.applicationName) · \(detail)\n"
             + "地址栏：\(host.isAddressBar ? "AX 已确认" : "未确认") · 探测：\(host.detection) · AX 授权：\(host.axTrusted ? "已授予" : "未授予")"
         if sender != nil {
-            setStatus("宿主环境已刷新：\(host.detection)（AX 未授权时不会谎称已确认地址栏）")
+            setStatus("宿主环境已刷新：\(host.detection)")
             runTrial()
         }
     }
@@ -320,7 +320,7 @@ public final class DurnTextAssistWindowController: NSObject, NSTextFieldDelegate
 
     @objc private func clearPersonalization(_ sender: Any?) {
         DurnInputPersonalizationStore.clear()
-        setStatus("本机个性化特征已清空（0600 文件已删除）")
+        setStatus("本机个性化特征已清空，0600 文件已删除")
         refreshPersonalization()
         runTrial()
     }
@@ -362,7 +362,7 @@ public final class DurnTextAssistWindowController: NSObject, NSTextFieldDelegate
         personalizationLabel?.stringValue =
             "已学特征：邮箱域名 \(p.emailDomains.count) · 完整邮箱 \(p.emails.count) · "
             + "命令 \(p.commands.count) · 网址 \(p.urls.count)\n"
-            + "优先域名：\(domains.isEmpty ? "暂无（上屏一次邮箱即自动记住）" : domains)"
+            + "优先域名：\(domains.isEmpty ? "暂无，上屏一次邮箱即自动记住" : domains)"
     }
 
     /// 真召回：不经过任何「演示用」静态列表，候选全部来自三个生产 Provider。

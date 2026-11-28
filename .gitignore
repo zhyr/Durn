@@ -19,6 +19,10 @@ vendor/socorin/.git/
 # .notarize.env 出现在未跟踪列表里）。
 scripts/release/.env
 scripts/release/*.env
+# 根目录曾有一份同内容的飞书密钥副本；统一忽略，避免误提交。
+/.feishu.env
+*.feishu.env
+__pycache__/
 *.p8
 *.p12
 *.keychain-db

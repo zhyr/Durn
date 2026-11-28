@@ -55,7 +55,7 @@ public final class DurnSystemASRBackend: DurnASRBackend {
         let ok = caps.canTranscribe
         return DurnASRBackendStatus(
             identifier: "system",
-            displayName: "macOS 系统语音识别（设备端）",
+            displayName: "macOS 系统语音识别",
             available: ok,
             detail: ok
                 ? "麦克风已授权 · 中文识别器可用 · 仅设备端模型，音频不离开本机"
@@ -182,7 +182,7 @@ public final class DurnLocalASRBackend: DurnASRBackend {
             detail = "本地兜底未安装：CLI 已就绪，但缺少 ggml 中文模型。运行 scripts/install-local-asr.sh"
         }
         return DurnASRBackendStatus(
-            identifier: "local", displayName: "本地离线模型（whisper.cpp 可插拔）",
+            identifier: "local", displayName: "本地离线模型",
             available: available, detail: detail,
             binaryPath: binary?.path, modelPath: model?.path
         )
@@ -259,7 +259,7 @@ public final class DurnLocalASRBackend: DurnASRBackend {
         startedAt = Date()
         // 离线模型没有流式 partial：明确告知 UI，不伪造「实时转写」。
         onPartial(canTranscribe
-                  ? "离线模型整段识别中…（停止录音后出结果）"
+                  ? "离线模型整段识别中…，停止录音后出结果"
                   : "本地兜底未安装 · 本次只录音，可手动编辑文字")
         return url
     }
@@ -310,7 +310,7 @@ public final class DurnLocalASRBackend: DurnASRBackend {
         errorHandle.readabilityHandler = nil
         guard process.terminationStatus == 0 else {
             lock.lock(); let message = String(data: captured, encoding: .utf8) ?? ""; lock.unlock()
-            onError?("本地模型推理失败（exit \(process.terminationStatus)）：\(message.prefix(180))")
+            onError?("本地模型推理失败，exit \(process.terminationStatus)：\(message.prefix(180))")
             return ("", "localFailed")
         }
         let text = (try? String(contentsOfFile: outputPrefix + ".txt", encoding: .utf8)) ?? ""

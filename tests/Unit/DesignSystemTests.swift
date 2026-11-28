@@ -81,6 +81,26 @@ let designSystemSuite = TestSuite(name: "DesignSystem", cases: [
         try expectEqual(decoded.pageSize, 3)
     },
 
+    TestCase(name: "settings_store_reports_write_failure_without_broadcasting_success") {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-settings-write-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let blocker = root.appendingPathComponent("not-a-directory")
+        try Data("blocked".utf8).write(to: blocker)
+        let store = DurnSettingsStore(
+            suiteName: "com.durn.tests.write.\(UUID().uuidString)",
+            fileURL: blocker.appendingPathComponent("settings.json"))
+        var notifications = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: DurnSettingsStore.didChangeNotification, object: nil, queue: nil) { _ in
+                notifications += 1
+            }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        try expect(!store.save(.default), "写盘失败必须返回 false，不能假报保存成功")
+        try expectEqual(notifications, 0, "写盘失败不得广播设置已变更")
+    },
+
     TestCase(name: "pointer_selection_expands_detail_without_committing") {
         let session = InputSession(
             configuration: SessionConfiguration(maxCandidates: 10, pageSize: 5),

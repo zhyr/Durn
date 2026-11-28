@@ -79,14 +79,14 @@ check '"recordingSourceBytes"[[:space:]]*:[[:space:]]*[1-9]' "录屏源文件没
 check '"recordingExportBytes"[[:space:]]*:[[:space:]]*[1-9]' "录屏另存为没有真实字节"
 check '"recordingOutputRecordOK"[[:space:]]*:[[:space:]]*true' "录屏另存为没有写入输出账本"
 
-check '"menuCarriesKeys"[[:space:]]*:[[:space:]]*true' "菜单文案没有同步四个快捷键"
+check '"menuCarriesKeys"[[:space:]]*:[[:space:]]*true' "菜单功能项没有与 17 个 Ctrl+Option 直达快捷键真源逐项对齐（标题 / 键位 / 修饰键 / action）"
 check '"windowCarriesKeys"[[:space:]]*:[[:space:]]*true' "窗口文案没有同步四个快捷键"
 
 for title in "启用 Ctrl+A 复制翻译" "启用 Command+S 截图翻译" \
              "启用 Ctrl+1 截图并存到本地" "启用 Ctrl+Command+S 录屏并存到本地" \
              "全局注册 Ctrl+1 和 Ctrl+Command+S" "全局注册 Ctrl+A 和 Command+S" \
              "Ctrl+A 系统翻译失败时允许 LLM API 兜底" \
-             "没读到文本时放行 Ctrl+A（保护行首）"; do
+             "没读到文本时放行 Ctrl+A，保护行首"; do
   check_literal "$title" "缺少真实设置项：$title"
 done
 

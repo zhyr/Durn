@@ -309,7 +309,7 @@ public enum DurnQuickTranslateDiagnostics {
                 if item.title == "快速翻译…" {
                     menuCount += 1
                     menuActionIsReal = item.action == #selector(DurnMenuActions.openQuickTranslate)
-                        && item.target != nil
+                        && (item.target as? DurnMenuActions) === DurnMenuActions.shared
                 }
                 if let sub = item.submenu { scan(sub) }
             }

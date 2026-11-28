@@ -1,6 +1,6 @@
 {
   "case_id": "behavior_learning_bond",
-  "description": "连续单字上屏自动粘接：点击 + 调 + 权 → 点击调权，下次输入 dianji 按习惯优先展示",
+  "description": "连续单字上屏自动粘接：点击 + 调 + 权 → 点击调权；下次输入 dianji 时词库词 点击 仍排第一，习惯扩展词排在其后",
   "mode": "chinese",
   "dictionary": [
     { "word": "点击", "reading": "dianji", "weight": 1.0 },
@@ -33,6 +33,6 @@
     { "event_id": "b20", "sequence": 20, "timestamp_ms": 960, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "dia" },
     { "event_id": "b21", "sequence": 21, "timestamp_ms": 1010, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "dian" },
     { "event_id": "b22", "sequence": 22, "timestamp_ms": 1060, "event_type": "key_down", "key": "j", "modifiers": [], "input_mode": "chinese", "composition_after": "dianj" },
-    { "event_id": "b23", "sequence": 23, "timestamp_ms": 1110, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "dianji", "expected_candidates": ["点击调权"], "note": "按离线习惯模型重新组词并优先展示" }
+    { "event_id": "b23", "sequence": 23, "timestamp_ms": 1110, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "dianji", "expected_candidates": ["点击", "点击调权"], "note": "第一列按输入拼音扩展：精确词 点击 在前，习惯组合词 点击调权 作为扩展位紧随其后" }
   ]
 }

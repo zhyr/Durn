@@ -5,7 +5,7 @@ import DurnProtocol
 public final class EnglishEngine: InputEngine {
     public let identifier = "english.offline"
     public var isAvailable: Bool { true }
-    public var statusMessage: String { "离线英文词表（\(words.count) 条）" }
+    public var statusMessage: String { "离线英文词表 · \(words.count) 条" }
 
     private var words: [String]
     private var sequence = 0

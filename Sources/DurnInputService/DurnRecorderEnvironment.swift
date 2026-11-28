@@ -57,7 +57,7 @@ public struct DurnRecorderCapability: Equatable, Codable {
     /// 录音可用但转写不可用时的诚实说明。
     public var transcriptionNotice: String {
         if canTranscribe { return "本机语音转写可用 · 全程不联网" }
-        if !speechAuthorized { return "语音识别未授权（\(speechStatus)）：将只保存音频与手动文本" }
+        if !speechAuthorized { return "语音识别未授权，当前状态 \(speechStatus)，将只保存音频与手动文本" }
         if !asrLocaleAvailable { return "系统未提供中文语音识别器：将只保存音频与手动文本" }
         if !onDeviceASRAvailable { return "本机中文语音模型未就绪：将只保存音频与手动文本，不使用在线识别" }
         return "转写不可用：将只保存音频与手动文本"
@@ -136,7 +136,7 @@ public enum DurnRecorderEnvironment {
         switch status {
         case .authorized: return "已授权"
         case .notDetermined: return "待授权"
-        case .denied: return "已拒绝（到系统设置开启）"
+        case .denied: return "已拒绝，请到系统设置开启"
         case .restricted: return "受系统限制"
         @unknown default: return "未知状态"
         }
@@ -146,7 +146,7 @@ public enum DurnRecorderEnvironment {
         switch status {
         case .authorized: return "已授权"
         case .notDetermined: return "待授权"
-        case .denied: return "已拒绝（到系统设置开启）"
+        case .denied: return "已拒绝，请到系统设置开启"
         case .restricted: return "受系统限制"
         @unknown default: return "未知状态"
         }

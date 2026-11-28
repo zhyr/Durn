@@ -65,7 +65,7 @@ public final class DurnCaptureCenter {
         _ = refreshCapability()
         statusText = granted
             ? "已申请屏幕录制权限；如系统设置里仍未允许，请打开后回到本窗口"
-            : "系统未弹出授权（可能已授权、已拒绝，或当前运行位置不允许授权）"
+            : "系统未弹出授权，可能已授权、已拒绝，或当前运行位置不允许授权"
         if !granted, let issue = capability.installIssue, !issue.isEmpty {
             lastError = DurnCaptureEnvironment.installIssueMessage(issue)
         }
@@ -95,7 +95,7 @@ public final class DurnCaptureCenter {
             return nil
         }
         guard let full = DurnScreenCapture.captureDisplay() else {
-            lastError = "屏幕录制权限未授予或系统拒绝抓屏（CGDisplayCreateImage 返回空）"
+            lastError = "屏幕录制权限未授予或系统拒绝抓屏"
             statusText = "截图失败：\(lastError)"
             return nil
         }
@@ -170,7 +170,7 @@ public final class DurnCaptureCenter {
                      note: "自动保存到本机截图目录")
         let bytes = DurnCaptureOutputStore.fileSize(url.path)
         statusText = bytes > 0
-            ? "已保存 \(url.lastPathComponent)（\(bytes) 字节）→ \(paths.screenshots)"
+            ? "已保存 \(url.lastPathComponent)，\(bytes) 字节 → \(paths.screenshots)"
             : "保存失败：\(url.lastPathComponent) 文件为空"
         if bytes == 0 {
             lastError = "PNG 落盘后文件为 0 字节"
@@ -212,7 +212,7 @@ public final class DurnCaptureCenter {
 
     public func clearAnnotations() {
         annotations = []
-        statusText = "已清空标注（原图不变）"
+        statusText = "已清空标注，原图不变"
     }
 
     /// 把标注真正烧进像素并另存 PNG；原图与标注列表保留，用户可以继续编辑 / 再次导出。
@@ -231,7 +231,7 @@ public final class DurnCaptureCenter {
         }
         guard let rendered = DurnAnnotationRenderer.render(image: currentImage,
                                                            annotations: annotations) else {
-            lastError = "标注渲染失败（CGContext 无法创建）"
+            lastError = "标注渲染失败，CGContext 无法创建"
             statusText = "标注保存失败：\(lastError)"
             return nil
         }
@@ -249,7 +249,7 @@ public final class DurnCaptureCenter {
         }
         lastSavedURL = url
         recordOutput(action: "annotated", url: url, note: "标注图导出")
-        statusText = "已导出标注图 \(url.lastPathComponent)（原图与 \(annotations.count) 条标注保留）"
+        statusText = "已导出标注图 \(url.lastPathComponent)，保留原图与 \(annotations.count) 条标注"
         lastError = ""
         return url
     }
@@ -267,7 +267,7 @@ public final class DurnCaptureCenter {
         let result = DurnCaptureOCR.recognize(currentImage)
         ocrText = result.text
         statusText = result.lines.isEmpty
-            ? "OCR 完成：这张图里没有识别到文字（不会填充占位内容）"
+            ? "OCR 完成：这张图里没有识别到文字，不会填充占位内容"
             : "OCR 完成：识别到 \(result.lines.count) 行文字"
         lastError = ""
         return ocrText
@@ -297,7 +297,7 @@ public final class DurnCaptureCenter {
 
     public func clearTranslationResults() {
         outcomes = []
-        statusText = "已清空三通道译文（OCR 原文保留）"
+        statusText = "已清空三通道译文，OCR 原文保留"
         lastError = ""
     }
 
@@ -318,12 +318,12 @@ public final class DurnCaptureCenter {
         let key = apiKey.isEmpty ? llmConfig.apiKey : apiKey
         let value = DurnLLMConfig(endpoint: trimmedEndpoint, model: trimmedModel, apiKey: key)
         guard DurnLLMConfigStore.save(value, paths: paths) else {
-            lastError = "LLM 配置写入失败（本机文件不可写）"
+            lastError = "LLM 配置写入失败，本机文件不可写"
             statusText = "LLM 配置：\(lastError)"
             return false
         }
         llmConfig = value
-        statusText = "LLM 配置已保存到本机（0600）：\(value.safeSummary)"
+        statusText = "LLM 配置已保存到本机，权限 0600：\(value.safeSummary)"
         lastError = ""
         return true
     }
@@ -343,7 +343,7 @@ public final class DurnCaptureCenter {
                                           directory: paths.recordings)
             lastRecordingURL = url
             lastRecordingBytes = 0
-            statusText = "录制中 → \(url.lastPathComponent)（再点一次停止）"
+            statusText = "录制中 → \(url.lastPathComponent)，再点一次停止"
             return url
         } catch let error as DurnRecordingError {
             lastError = error.description
@@ -367,7 +367,7 @@ public final class DurnCaptureCenter {
         lastRecordingURL = result.url
         lastRecordingBytes = result.bytes
         statusText = result.exists
-            ? "录制完成：\(result.url?.lastPathComponent ?? "") · \(result.bytes) 字节（本机）"
+            ? "录制完成：\(result.url?.lastPathComponent ?? "") · \(result.bytes) 字节 · 本机"
             : "录制结束，最终路径没有有效文件：\(result.url?.lastPathComponent ?? "无输出")"
         if !result.exists {
             lastError = recordingDiagnostic.isEmpty
@@ -447,7 +447,7 @@ public final class DurnCaptureCenter {
         paths = candidate
         llmConfig = DurnLLMConfigStore.load(paths: paths)
         _ = refreshCapability()
-        statusText = "保存目录已改为 \(normalized)（已有文件不会被移动或删除）"
+        statusText = "保存目录已改为 \(normalized)，已有文件不会被移动或删除"
         lastError = ""
         NotificationCenter.default.post(name: DurnCaptureActions.didUpdateNotification,
                                         object: nil)
@@ -495,7 +495,7 @@ public final class DurnCaptureCenter {
         let result = Self.exportFile(from: source, to: destination)
         if result.ok {
             recordOutput(action: action, url: destination, note: result.note)
-            statusText = "已另存 \(destination.lastPathComponent)（\(result.bytes) 字节）→ \(destination.path)"
+            statusText = "已另存 \(destination.lastPathComponent)，\(result.bytes) 字节 → \(destination.path)"
             lastError = ""
         } else {
             lastError = result.note
@@ -521,7 +521,7 @@ public final class DurnCaptureCenter {
             return
         }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: record.path)])
-        statusText = "已在 Finder 中显示 \(record.path)（\(record.bytes) 字节）"
+        statusText = "已在 Finder 中显示 \(record.path)，\(record.bytes) 字节"
         lastError = ""
     }
 
@@ -532,7 +532,7 @@ public final class DurnCaptureCenter {
         ocrText = ""
         outcomes = []
         lastError = ""
-        statusText = "已清空当前截图与译文（本机已保存的文件不会被删除）"
+        statusText = "已清空当前截图与译文，本机已保存的文件不会被删除"
     }
 
     public var displayImage: CGImage? {

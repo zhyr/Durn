@@ -51,7 +51,20 @@ durn_env_state DURN_GITHUB_REPO
 durn_env_state DURN_PUBLISH_COMMAND
 
 echo
-echo "--- 5. 本机工具链 ---"
+echo "--- 5. 飞书版本表（版本更新管理）---"
+durn_load_feishu_env
+durn_env_state FEISHU_APP_ID
+durn_env_state FEISHU_APP_SECRET
+durn_env_state FEISHU_BITABLE_TOKEN
+durn_env_state FEISHU_VERSION_TABLE_ID
+if durn_feishu_configured; then
+  echo "  .feishu.env                    [已加载]；连通性: ./scripts/release/feishu.sh check"
+else
+  echo "  .feishu.env                    [缺失或不完整]；客户端将只能用 appcast 兜底"
+fi
+
+echo
+echo "--- 6. 本机工具链 ---"
 for tool in codesign productsign pkgbuild productbuild xcrun ditto gh; do
   if command -v "$tool" >/dev/null 2>&1; then printf '  %-16s [可用]\n' "$tool"
   else printf '  %-16s [缺失]\n' "$tool"; fi

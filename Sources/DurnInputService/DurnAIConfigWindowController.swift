@@ -86,7 +86,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
                  size: 11, secondary: true,
                  frame: NSRect(x: 20, y: 688, width: 780, height: 24))
 
-        addLabel("服务商（可输入「本地」「远程」「智谱」「kimi」等关键词筛选）", size: 12, bold: true,
+        addLabel("服务商，可输入「本地」「远程」「智谱」「kimi」等关键词筛选", size: 12, bold: true,
                  frame: NSRect(x: 20, y: 656, width: 780, height: 20))
         searchField = NSSearchField(frame: NSRect(x: 20, y: 624, width: 780, height: 28))
         searchField.placeholderString = "搜索服务商；也可直接输入 http(s) 自定义地址"
@@ -104,16 +104,16 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         vendorHintLabel.lineBreakMode = .byWordWrapping
         vendorHintLabel.maximumNumberOfLines = 3
 
-        addLabel("服务地址（留空则用预设；可直接填 http(s) 自定义）", size: 12, bold: true,
+        addLabel("服务地址，留空则用预设，也可直接填 http(s) 自定义", size: 12, bold: true,
                  frame: NSRect(x: 20, y: 552, width: 780, height: 20))
         baseField = editableField(NSRect(x: 20, y: 520, width: 780, height: 28))
         baseField.placeholderString = "http://127.0.0.1:11434/v1"
 
-        addLabel("API Key（密码态保存；留空时可用环境变量 DURN_AI_API_KEY / YUELIAI_API_KEY）",
+        addLabel("API Key，密码态保存；留空时可用环境变量 DURN_AI_API_KEY / YUELIAI_API_KEY",
                  size: 12, bold: true,
                  frame: NSRect(x: 20, y: 484, width: 780, height: 20))
         keyField = NSSecureTextField(frame: NSRect(x: 20, y: 452, width: 780, height: 28))
-        keyField.placeholderString = "可留空（本地服务通常不需要密钥）"
+        keyField.placeholderString = "可留空，本地服务通常不需要密钥"
         keyField.delegate = self
         page?.addSubview(keyField)
 
@@ -123,7 +123,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         modelCombo.isEditable = true
         modelCombo.delegate = self
         page?.addSubview(modelCombo)
-        addLabel("向量模型（预留，不参与对话）", size: 12, bold: true,
+        addLabel("向量模型，预留，不参与对话", size: 12, bold: true,
                  frame: NSRect(x: 440, y: 416, width: 360, height: 20))
         embedField = editableField(NSRect(x: 440, y: 384, width: 360, height: 28))
 
@@ -131,7 +131,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         temperatureField = editableField(NSRect(x: 20, y: 322, width: 120, height: 26))
         addLabel("max_tokens", size: 11, frame: NSRect(x: 160, y: 352, width: 120, height: 18))
         maxTokensField = editableField(NSRect(x: 160, y: 322, width: 120, height: 26))
-        addLabel("超时（秒）", size: 11, frame: NSRect(x: 300, y: 352, width: 120, height: 18))
+        addLabel("超时，秒", size: 11, frame: NSRect(x: 300, y: 352, width: 120, height: 18))
         timeoutField = editableField(NSRect(x: 300, y: 322, width: 120, height: 26))
 
         addLabel("解析后的真实端点", size: 12, bold: true,
@@ -264,7 +264,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         updateEndpointPreview()
         let vendor = DurnAIVendorCatalog.find(config.vendor)
         vendorHintLabel.stringValue = [
-            vendor.map { "预设：\($0.title)（\($0.isLocal ? "本地" : "远程")）" } ?? "自定义地址（非预设）",
+            vendor.map { "预设：\($0.title) · \($0.isLocal ? "本地" : "远程")" } ?? "自定义地址",
             DurnAIVendorCatalog.compatibilityNote(for: config.vendor) ?? ""
         ].filter { !$0.isEmpty }.joined(separator: "\n")
     }
@@ -309,7 +309,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
             filteredVendors = DurnAIVendorCatalog.all
             rebuildVendorPopup()
             render()
-            setStatus("已使用自定义地址：\(text)（点「保存配置」后生效）")
+            setStatus("已使用自定义地址：\(text)，点「保存配置」后生效")
             return
         }
         filteredVendors = DurnAIVendorCatalog.search(text)
@@ -389,7 +389,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
             return
         }
         config = next
-        setStatus("配置已保存到本机（0600）：\(next.safeSummary)")
+        setStatus("配置已保存到本机，权限 0600：\(next.safeSummary)")
         updateEndpointPreview()
     }
 
@@ -414,7 +414,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
             return
         }
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
-        setStatus("已用系统默认应用打开本机配置文件（0600，含密钥，请自行妥善保管）")
+        setStatus("已用系统默认应用打开本机配置文件，权限 0600，含密钥，请自行妥善保管")
     }
 
     @objc private func openCapture(_ sender: Any?) {

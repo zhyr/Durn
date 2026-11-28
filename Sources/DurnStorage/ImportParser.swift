@@ -95,7 +95,7 @@ public enum ImportParser {
     /// YAML 头 `---` / `...`、注释行、`- import_tables` 列表项、注音符号反查行全部跳过。
     public static func parseRime(text: String, kind: ImportKind) throws -> ImportedBundle {
         guard kind == .dictionary else {
-            throw ImportError.malformed("Rime dict.yaml 只能导入为词库（dictionary）")
+            throw ImportError.malformed("Rime dict.yaml 只能导入为词库")
         }
         var entries: [DictionaryEntry] = []
         var seen = Set<String>()
@@ -128,7 +128,7 @@ public enum ImportParser {
             ))
         }
         guard !entries.isEmpty else {
-            throw ImportError.malformed("Rime 词库里没有可用的汉字词条（检查是否为 dict.yaml 数据文件）")
+            throw ImportError.malformed("Rime 词库里没有可用的汉字词条，请检查是否为 dict.yaml 数据文件")
         }
         return ImportedBundle(
             kind: kind,

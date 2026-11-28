@@ -592,7 +592,7 @@ public final class DurnRecorderWindowController: NSObject {
             object: nil,
             userInfo: [DurnRecorderActions.textKey: text]
         )
-        stageStatus.stringValue = "已发送到当前输入框（\(text.count) 个字符）"
+        stageStatus.stringValue = "已发送到当前输入框，\(text.count) 个字符"
     }
 
     @objc private func clearTapped() {

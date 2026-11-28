@@ -92,10 +92,10 @@ public final class DurnQuickTranslateWindowController: NSObject {
         statusLabel.lineBreakMode = .byWordWrapping
         statusLabel.maximumNumberOfLines = 2
 
-        addLabel("原文（可编辑）", size: 13, bold: true,
+        addLabel("原文", size: 13, bold: true,
                  frame: NSRect(x: 20, y: 634, width: 360, height: 20))
         originalView = addTextView(frame: NSRect(x: 20, y: 456, width: 360, height: 172))
-        addLabel("译文（可编辑）", size: 13, bold: true,
+        addLabel("译文", size: 13, bold: true,
                  frame: NSRect(x: 400, y: 634, width: 360, height: 20))
         translatedView = addTextView(frame: NSRect(x: 400, y: 456, width: 360, height: 172))
 
@@ -105,7 +105,7 @@ public final class DurnQuickTranslateWindowController: NSObject {
         chainView.isEditable = false
         chainView.font = NSFont.systemFont(ofSize: 11)
 
-        addLabel("快捷键设置（改动立即写盘并重新注册热键）", size: 13, bold: true,
+        addLabel("快捷键设置，改动立即写盘并重新注册热键", size: 13, bold: true,
                  frame: NSRect(x: 20, y: 298, width: 740, height: 20))
         let rows: [(QuickSettingTag, String, CGFloat, CGFloat)] = [
             (.selectionEnabled, "启用 Ctrl+A 复制翻译", 20, 266),
@@ -113,9 +113,9 @@ public final class DurnQuickTranslateWindowController: NSObject {
             (.captureEnabled, "启用 Ctrl+1 截图并存到本地", 20, 238),
             (.recordingEnabled, "启用 Ctrl+Command+S 录屏并存到本地", 400, 238),
             (.globalHotKeys, "全局注册 Ctrl+1 和 Ctrl+Command+S", 20, 210),
-            (.globalSelection, "全局注册 Ctrl+A 和 Command+S（占用宿主快捷键）", 400, 210),
+            (.globalSelection, "全局注册 Ctrl+A 和 Command+S，会占用宿主快捷键", 400, 210),
             (.allowLLM, "Ctrl+A 系统翻译失败时允许 LLM API 兜底", 20, 182),
-            (.passThrough, "没读到文本时放行 Ctrl+A（保护行首）", 400, 182)
+            (.passThrough, "没读到文本时放行 Ctrl+A，保护行首", 400, 182)
         ]
         let conflictByTag: [QuickSettingTag: DurnHotKeyID] = [
             .selectionEnabled: .copyTranslate, .screenshotEnabled: .screenshotTranslate,
@@ -389,7 +389,7 @@ public final class DurnQuickTranslateWindowController: NSObject {
     @objc private func reregister(_ sender: Any?) {
         let report = center.registerGlobalHotKeys()
         statusLabel.stringValue = report.registrationFailures.isEmpty
-            ? "全局热键已重新注册：\(report.registeredActions.joined(separator: "、"))（回调需实机物理按键验收）"
+            ? "全局热键已重新注册：\(report.registeredActions.joined(separator: "、"))，回调需实机物理按键验收"
             : "注册失败：\(report.registrationFailures.joined(separator: "；"))"
         render()
     }
