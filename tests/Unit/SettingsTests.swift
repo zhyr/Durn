@@ -237,6 +237,7 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
         for prompt in ["[sudo] password for yr.z: ",
                        "Password:",
                        "Enter passphrase for key '/Users/a/.ssh/id_ed25519':",
+                       "Enter passphrase for \"/Users/yr.z/.ssh/id_ed25519_signing\":",
                        "Verification code:",
                        "密码：",
                        "请输入口令: "] {

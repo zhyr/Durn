@@ -247,6 +247,28 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(enter.handle(KeyInput(key: "return")).committedText, "hello")
     },
 
+    // 全角标点对表：键盘每个符号键的 Shift / 非 Shift 形态都必须出对应中文标点。
+    TestCase(name: "full_width_symbol_keys_map_to_chinese_punctuation") {
+        let pairs: [(String, String)] = [
+            (",", "，"), (".", "。"), ("?", "？"), ("!", "！"), (":", "："), (";", "；"),
+            ("(", "（"), (")", "）"), ("[", "【"), ("]", "】"), ("<", "《"), (">", "》"),
+            ("\\", "、"), ("_", "——"), ("-", "－"), ("`", "·"), ("~", "～"),
+            ("=", "＝"), ("/", "／"), ("|", "｜"), ("{", "｛"), ("}", "｝")
+        ]
+        for (key, expected) in pairs {
+            let session = InputSession()
+            try expectEqual(session.handle(KeyInput(key: key)).committedText, expected,
+                            "全角下 \(key) 应输出 \(expected)")
+        }
+        // 引号必须成对交替，不能永远只有左引号。
+        let double = InputSession()
+        try expectEqual(double.handle(KeyInput(key: "\"")).committedText, "“")
+        try expectEqual(double.handle(KeyInput(key: "\"")).committedText, "”")
+        let single = InputSession()
+        try expectEqual(single.handle(KeyInput(key: "'")).committedText, "‘")
+        try expectEqual(single.handle(KeyInput(key: "'")).committedText, "’")
+    },
+
     // 密码 / 端口 / 版本号：英文态数字必须按字面输入，不能被当成候选序号。
     TestCase(name: "english_digits_are_literal_not_candidate_selection") {
         let session = InputSession(

@@ -224,6 +224,9 @@ public final class InputSession {
     /// Shift 单击设置的标点宽度覆盖：true=全角，false=半角，nil=跟随既有偏好。
     /// 这是运行时状态，跨中英 / 简繁切换保留，但不写入 settings.json。
     public private(set) var punctuationWidthOverride: Bool?
+    /// 中文引号成对交替：同一个键先出左引号，下一次出右引号。
+    private var singleQuoteClosed = false
+    private var doubleQuoteClosed = false
     /// 本轮组合周期内用户是否用上下键 / 数字键 / 鼠标显式选过词。
     /// 决定标点键该上屏「选中候选」还是「原始组合串」。
     private var userExplicitlySelected = false
@@ -532,15 +535,26 @@ public final class InputSession {
                key.isDigit {
                 return appendCharacter(key.key)
             }
-            // 字面符号串：符号之后的数字、标点都属于这串本身（user@163.com:8080、
-            // a/b_c-d），不能再被当成选词数字键或分段标点。
+            // 全角标点优先于字面符号串：全角状态下每个符号键都必须出对应的
+            // 中文标点（\ → 、），不能被组合串吞成原样半角字符。
+            let fullWidthSymbols = configuration.punctuationPolicy == .fullWidth
+                || (configuration.punctuationPolicy == .followInputState
+                    && configuration.mode == .chinese
+                    && punctuationWidthOverride != false
+                    && !lastCommitNeedsHalfWidthPunctuation)
+            // 已经进入字面符号串（user@163.com:8080、a/b_c-d）后，后续符号与数字
+            // 都属于这串本身；这是 K041 的既有契约，全角状态下也不能打断。
             if Self.containsLiteralSymbol(composition),
                key.isPunctuation || key.isDigit {
                 return appendCharacter(key.key)
             }
-            // 技术符号（@ # + / …）：组合串里已有内容时直接追加，开启字面符号串；
+            // 中文标点键在全角状态下优先出中文标点（\ → 、），不能再被
+            // 字面符号串的起点逻辑吞成半角原字符。
+            let mapsToChinesePunctuation = !fullWidthSymbols
+                || !Self.chinesePunctuationKeys.contains(Character(key.key))
+            // 技术符号（@ # + …）：组合串里已有内容时直接追加，开启字面符号串；
             // 空组合时仅中文态允许以此开头，英文态仍把 @ 交还宿主输入框。
-            if key.isPunctuation, Self.isLiteralSymbolStart(key.key),
+            if mapsToChinesePunctuation, key.isPunctuation, Self.isLiteralSymbolStart(key.key),
                !composition.isEmpty || configuration.mode == .chinese {
                 return appendCharacter(key.key)
             }
@@ -708,6 +722,13 @@ public final class InputSession {
         symbol.count == 1 && literalSymbols.contains(Character(symbol))
     }
 
+    /// 全角下必须映射成中文标点的键。技术符号（@ # $ % ^ & * +）不在其中：
+    /// 它们仍走字面符号串 composer，保持 K041 的整串输入契约。
+    private static let chinesePunctuationKeys: Set<Character> = [
+        ",", ".", "?", "!", ":", ";", "(", ")", "[", "]", "{", "}", "<", ">",
+        "\\", "|", "`", "~", "_", "-", "/", "'", "\""
+    ]
+
     private func appendCharacter(_ character: String, typed: String? = nil) -> SessionOutput {
         if composition.count >= max(16, configuration.maxCompositionLength) {
             return .ignored
@@ -740,7 +761,7 @@ public final class InputSession {
         if composition.isEmpty {
             if let fullWidth = punctuationWidthOverride {
                 guard fullWidth else { return .ignored }
-                let mapped = InputSession.fullWidthPunctuation(symbol)
+                let mapped = fullWidthPunctuation(symbol)
                 guard mapped != symbol else { return .ignored }
                 state = .idle
                 return output(handled: true, committedText: mapped)
@@ -751,7 +772,7 @@ public final class InputSession {
             }
             switch configuration.punctuationPolicy {
             case .followInputState, .fullWidth:
-                let mapped = InputSession.fullWidthPunctuation(symbol)
+                let mapped = fullWidthPunctuation(symbol)
                 guard mapped != symbol else { return .ignored }
                 state = .idle
                 return output(handled: true, committedText: mapped)
@@ -787,22 +808,35 @@ public final class InputSession {
             ? rawComposition : prefix
         let useFullWidth = punctuationWidthOverride
             ?? (configuration.punctuationPolicy == .fullWidth || followsChinese)
-        let mapped = useFullWidth ? InputSession.fullWidthPunctuation(symbol) : symbol
+        let mapped = useFullWidth ? fullWidthPunctuation(symbol) : symbol
         return finishCommit(safePrefix + mapped, recordWord: safePrefix, boundary: true)
     }
 
     /// 中文全角标点映射；Shift 显式覆盖优先，未覆盖时网址 / 文件名仍保持半角。
-    private static func fullWidthPunctuation(_ symbol: String) -> String {
-        let table: [String: String] = [
-            ",": "，", ".": "。", "?": "？", "!": "！", ":": "：", ";": "；",
-            "(": "（", ")": "）", "[": "【", "]": "】", "<": "《", ">": "》",
-            "\\": "、", "\"": "“", "'": "‘", "_": "——", "-": "－",
-            "`": "·", "~": "～", "@": "＠", "#": "＃", "$": "＄", "%": "％",
-            "^": "＾", "&": "＆", "*": "＊", "+": "＋", "=": "＝", "/": "／",
-            "|": "｜", "{": "｛", "}": "｝"
-        ]
-        return table[symbol] ?? symbol
+    /// 引号按键成对交替，避免连续输入时永远只有左引号。
+    private func fullWidthPunctuation(_ symbol: String) -> String {
+        switch symbol {
+        case "'":
+            let text = singleQuoteClosed ? "’" : "‘"
+            singleQuoteClosed.toggle()
+            return text
+        case "\"":
+            let text = doubleQuoteClosed ? "”" : "“"
+            doubleQuoteClosed.toggle()
+            return text
+        default:
+            return Self.fullWidthPunctuationTable[symbol] ?? symbol
+        }
     }
+
+    private static let fullWidthPunctuationTable: [String: String] = [
+        ",": "，", ".": "。", "?": "？", "!": "！", ":": "：", ";": "；",
+        "(": "（", ")": "）", "[": "【", "]": "】", "<": "《", ">": "》",
+        "\\": "、", "\"": "“", "'": "‘", "_": "——", "-": "－",
+        "`": "·", "~": "～", "@": "＠", "#": "＃", "$": "＄", "%": "％",
+        "^": "＾", "&": "＆", "*": "＊", "+": "＋", "=": "＝", "/": "／",
+        "|": "｜", "{": "｛", "}": "｝"
+    ]
 
     private func handleSpace() -> SessionOutput {
         switch configuration.spacePolicy {
