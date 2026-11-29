@@ -44,6 +44,9 @@ public final class DurnInputController: IMKInputController {
     private var lastModeSwitchAt: TimeInterval = 0
     /// Shift+字母 / Shift+Command 等组合不算「单击 Shift」，松手时不得切标点宽度。
     private var shiftChordUsed = false
+    /// 密码输入保护：终端 TTY 提示 / 辅助功能密码框识别到后，本轮按键全部放行。
+    private var passwordPassthrough = false
+    private var lastPasswordProbe: TimeInterval = 0
     /// K-037：Caps Lock 是电平开关，单独记状态才能同时识别开→关与关→开两个边沿，
     /// 并避免系统重复投递同一状态的 flagsChanged 造成误切。
     private var lastCapsLockState: DurnCapsLockFlagState = .idle
@@ -478,6 +481,7 @@ public final class DurnInputController: IMKInputController {
         // 切入的下一个输入状态必须从空开始，绝不带着上一个上下文的组合串。
         session.reset()
         resetAIState()
+        passwordPassthrough = false
         lastCaretRect = nil
         // Durn 激活时 Caps Lock 可能已经是亮的；把它作为电平基线记下来，
         // 否则系统紧接着投递的一次 flagsChanged 会被误判成「刚按下」而切错模式。
@@ -504,6 +508,7 @@ public final class DurnInputController: IMKInputController {
             )
         }
         session.reset()
+        passwordPassthrough = false
         // 切走时释放这一轮输入占用的异步 AI 请求、缓存与提示窗，
         // 避免下一个输入状态继承旧候选、旧任务或残留 toast。
         resetAIState()
@@ -570,6 +575,24 @@ public final class DurnInputController: IMKInputController {
             DurnNoticeCenter.shared.hide()
             return false
         }
+        // 英文态组合串是纯 ASCII 时（密码、命令、邮箱），回车先原样上屏，
+        // 再把回车交还宿主；否则密码框 / 网页表单的提交会被组词吞掉。
+        if (event.keyCode == 36 || event.keyCode == 76),
+           event.type == .keyDown,
+           session.configuration.mode == .english,
+           !session.composition.isEmpty,
+           session.composition.unicodeScalars.allSatisfy({ $0.isASCII }) {
+            let text = session.composition
+            session.reset()
+            (sender as? IMKTextInput)?.insertText(
+                text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            dismissComposer()
+            DurnNoticeCenter.shared.hide()
+            return false
+        }
+        // 终端 TTY 密码提示 / 辅助功能密码框：整轮按键原样放行，
+        // 避免数字被当成选词、标点转全角、回车被组词吞掉导致密码反复报错。
+        if watchPasswordInput(event, client: sender) { return false }
         if event.type == .flagsChanged { return handleFlagsChanged(event, client: sender) }
         guard event.type == .keyDown else { return false }
         if event.modifierFlags.contains(.shift), lastCapsLockState.shift {
@@ -614,6 +637,56 @@ public final class DurnInputController: IMKInputController {
         if let caret = caretRect(for: textClient) { lastCaretRect = caret }
         apply(output, to: textClient)
         return true
+    }
+
+    /// 返回 true 表示这一轮按键必须原样交给宿主，输入法不得组词或消费。
+    /// 探测按 250ms 节流，避免每次按键都做辅助功能查询与终端上下文读取。
+    private func watchPasswordInput(_ event: NSEvent, client: Any?) -> Bool {
+        if passwordPassthrough {
+            // 回车 / 小键盘回车 / Esc 之后结束本轮保护，下次输入重新判断。
+            if event.type == .keyDown,
+               event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 53 {
+                passwordPassthrough = false
+            }
+            hardResetForPassword()
+            return true
+        }
+        guard event.type == .keyDown else { return false }
+        let now = Date().timeIntervalSinceReferenceDate
+        guard now - lastPasswordProbe >= 0.25 else { return false }
+        lastPasswordProbe = now
+
+        var reason: String?
+        if DurnPasswordInputGuard.focusedFieldIsSecure() {
+            reason = "辅助功能密码框"
+        } else if let textClient = client as? IMKTextInput,
+                  DurnPasswordInputGuard.isTerminal(bundleID: textClient.bundleIdentifier()),
+                  DurnPasswordInputGuard.looksLikePasswordPrompt(lineBeforeCursor(textClient)) {
+            reason = "终端密码提示"
+        }
+        guard let reason = reason else { return false }
+        passwordPassthrough = true
+        hardResetForPassword()
+        DurnEventLog.record("password passthrough: \(reason)")
+        return true
+    }
+
+    /// 与安全输入同一条硬收起路径：清组合、隐藏候选与全局提示。
+    private func hardResetForPassword() {
+        if !session.composition.isEmpty { session.reset() }
+        shiftChordUsed = false
+        dismissComposer()
+        DurnNoticeCenter.shared.hide()
+    }
+
+    /// 读取光标前一行以内的文本，只用于识别终端密码提示。
+    private func lineBeforeCursor(_ client: IMKTextInput) -> String {
+        let selection = client.selectedRange()
+        guard selection.location != NSNotFound else { return "" }
+        let length = min(240, selection.location)
+        guard length > 0 else { return "" }
+        let range = NSRange(location: selection.location - length, length: length)
+        return client.attributedSubstring(from: range)?.string ?? ""
     }
 
     /// K-037：Caps Lock 中英互切。三个旧缺陷在这里一次性收口：

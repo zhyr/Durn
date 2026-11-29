@@ -547,8 +547,15 @@ public final class InputSession {
             if key.isPunctuation {
                 return handlePunctuation(key.key)
             }
-            if key.isDigit, !candidates.isEmpty {
+            // 数字选词只属于中文候选。英文态的数字必须按字面输入：
+            // 密码、端口、版本号里数字被当成选词是「密码反复报错」的直接原因之一。
+            if key.isDigit, !candidates.isEmpty, configuration.mode == .chinese {
                 return selectCandidate(number: Int(key.key) ?? 0)
+            }
+            // 英文态已有组合串时，数字直接补进串里，保证字符顺序，
+            // 也让密码 / 端口 / 版本号原样上屏。
+            if key.isDigit, configuration.mode == .english, !composition.isEmpty {
+                return appendCharacter(key.key)
             }
             if key.isDigit, composition.isEmpty {
                 // 裸数字立即可见上屏，同时记录数字上下文；随后的 . 必须半角（0.1.4）。

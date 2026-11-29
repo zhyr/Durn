@@ -230,5 +230,32 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
             pageSize: 5, script: .simplified, previousScript: .simplified)
         try expectEqual(unchanged, "每页 5 条 · 简体中文",
                         "字形没变时不应声称发生了切换")
+    },
+
+    // 终端密码提示识别：只认行尾提示，避免正文里的 password 误触发整轮放行。
+    TestCase(name: "password_prompt_detection_covers_terminals") {
+        for prompt in ["[sudo] password for yr.z: ",
+                       "Password:",
+                       "Enter passphrase for key '/Users/a/.ssh/id_ed25519':",
+                       "Verification code:",
+                       "密码：",
+                       "请输入口令: "] {
+            try expect(DurnPasswordInputGuard.looksLikePasswordPrompt(prompt),
+                       "应识别为密码提示：\(prompt)")
+        }
+        for text in ["Password manager opened",
+                     "Last login: password policy updated",
+                     "user@host% echo password"] {
+            try expect(!DurnPasswordInputGuard.looksLikePasswordPrompt(text),
+                       "不应误判为密码提示：\(text)")
+        }
+        try expect(DurnPasswordInputGuard.isTerminal(bundleID: "com.apple.Terminal"),
+                   "Terminal 应被识别为终端")
+        try expect(DurnPasswordInputGuard.isTerminal(bundleID: "com.googlecode.iterm2"),
+                   "iTerm2 应被识别为终端")
+        try expect(!DurnPasswordInputGuard.isTerminal(bundleID: "com.tinyspeck.slackmacgap"),
+                   "普通应用不能被当成终端")
+        try expect(!DurnPasswordInputGuard.isTerminal(bundleID: nil),
+                   "未知客户端不能被当成终端")
     }
 ])

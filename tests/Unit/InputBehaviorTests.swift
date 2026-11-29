@@ -247,6 +247,18 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(enter.handle(KeyInput(key: "return")).committedText, "hello")
     },
 
+    // 密码 / 端口 / 版本号：英文态数字必须按字面输入，不能被当成候选序号。
+    TestCase(name: "english_digits_are_literal_not_candidate_selection") {
+        let session = InputSession(
+            configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
+        _ = type(session, "ab")
+        let output = session.handle(KeyInput(key: "1"))
+        try expect(output.committedText == nil,
+                   "英文态按数字不应把候选上屏：\(output.committedText ?? "")")
+        try expect(session.composition.hasSuffix("1"),
+                   "数字应进入组合串：\(session.composition)")
+    },
+
     TestCase(name: "english_mode_filters_cjk_and_commits_ascii") {
         let engine = FixedEngine(["无尾无柄轮虫", "简体中文"])
         let session = InputSession(
