@@ -77,6 +77,19 @@ const char *durn_engine_last_error(void);
 const char *durn_engine_version(void);
 
 int durn_engine_entry_count(durn_engine_t *engine);
+/*
+ * 词库分类计数（用于设置页展示真实构成，不估算）：
+ *   total    内置词条总数（不含运行期注入的用户词条）
+ *   chinese  中文单字/词条
+ *   english  ASCII 英文词条
+ *   phrase   短语
+ *   sentence 自语料整句（诗词 / 名言 / 歇后语）
+ *   user     运行期注入的用户词条（个性化 + 自定义）
+ * 四类内置计数互斥，便于直接相加核对。
+ */
+void durn_engine_entry_counts(durn_engine_t *engine,
+                              int64_t *total, int64_t *chinese, int64_t *english,
+                              int64_t *phrase, int64_t *sentence, int64_t *user);
 const char *durn_engine_status(durn_engine_t *engine);
 
 /* 注入个人词库 / 短语 / Prompt 词条；abbrev 传 NULL 时按音节首字母自动生成。 */

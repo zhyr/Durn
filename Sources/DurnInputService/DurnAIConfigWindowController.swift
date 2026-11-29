@@ -286,6 +286,13 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         statusLabel.stringValue = text
     }
 
+    /// AI 配置窗口的所有结果同时进入全局提示中心：
+    /// 成功、保存失败、连接错误在窗口失焦或用户暂时看向别处时也不会丢。
+    private func notify(_ kind: DurnNotice.Kind, _ title: String, _ detail: String? = nil) {
+        DurnNoticeCenter.shared.show(DurnNotice(kind: kind, title: title,
+                                                detail: detail, source: "ai-config"))
+    }
+
     private func updateEndpointPreview() {
         let e = config.endpoints
         endpointLabel.stringValue =
@@ -352,6 +359,15 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         setStatus(result.ok
                   ? "连接成功 · HTTP \(result.httpCode) · \(result.elapsedMilliseconds)ms · \(result.detail)"
                   : "连接失败 · \(result.status) · \(result.detail)")
+        if result.ok {
+            notify(.success,
+                   updateModels ? "已拉取 \(result.models.count) 个模型" : "AI 连接正常",
+                   "HTTP \(result.httpCode) · \(result.elapsedMilliseconds)ms · \(active.model)")
+        } else {
+            notify(.error,
+                   updateModels ? "AI 模型拉取失败" : "AI 连接失败",
+                   "\(result.status) · \(result.detail)")
+        }
     }
 
     @MainActor
@@ -363,6 +379,12 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         setStatus(result.ok
                   ? "对话成功 · HTTP \(result.httpCode) · \(result.elapsedMilliseconds)ms · 回复：\(result.answer.prefix(60))"
                   : "对话失败 · \(result.status) · \(result.detail)")
+        if result.ok {
+            notify(.success, "AI 测试对话成功",
+                   "HTTP \(result.httpCode) · \(result.elapsedMilliseconds)ms · \(active.model)")
+        } else {
+            notify(.error, "AI 测试对话失败", "\(result.status) · \(result.detail)")
+        }
     }
 
     @objc private func testConnection(_ sender: Any?) {
@@ -383,14 +405,17 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         let next = collectFromControls()
         guard !next.model.isEmpty, !next.endpoints.chatURLString.isEmpty else {
             setStatus("保存失败：模型与解析后的对话地址都不能为空")
+            notify(.error, "AI 配置未保存", "模型与解析后的对话地址不能为空")
             return
         }
         guard DurnAIConfigStore.save(next, root: configRoot) else {
             setStatus("保存失败：本机配置文件不可写")
+            notify(.error, "AI 配置保存失败", "本机配置文件不可写，未做任何修改")
             return
         }
         config = next
         setStatus("配置已保存到本机，权限 0600：\(next.safeSummary)")
+        notify(.success, "AI 配置已保存", "\(next.safeSummary) · 权限 0600")
         updateEndpointPreview()
     }
 
@@ -398,6 +423,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         let defaults = DurnAIConfiguration.default
         guard DurnAIConfigStore.save(defaults, root: configRoot) else {
             setStatus("恢复默认失败：本机配置文件不可写")
+            notify(.error, "恢复默认 AI 配置失败", "本机配置文件不可写")
             return
         }
         config = defaults
@@ -406,22 +432,26 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         rebuildVendorPopup()
         render()
         setStatus("已恢复默认配置：\(defaults.safeSummary)")
+        notify(.success, "已恢复默认 AI 配置", defaults.safeSummary)
     }
 
     @objc private func openConfigFile(_ sender: Any?) {
         let path = DurnAIConfigStore.path(root: configRoot)
         guard FileManager.default.fileExists(atPath: path) else {
             setStatus("配置文件尚不存在，请先点「保存配置」")
+            notify(.warning, "AI 配置文件尚不存在", "请先点「保存配置」写入本机")
             return
         }
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
         setStatus("已用系统默认应用打开本机配置文件，权限 0600，含密钥，请自行妥善保管")
+        notify(.warning, "AI 配置文件已打开", "文件含 API Key，请勿分享或上传")
     }
 
     @objc private func openCapture(_ sender: Any?) {
         // 真入口：K-034 窗口的 LLM 通道现在读的就是这份统一配置。
         DurnCaptureWindowController.shared.show()
         setStatus("已打开截图 / 翻译 / 录屏窗口；三通道里的 LLM 会使用当前统一配置")
+        notify(.info, "截图 / 翻译窗口已打开", "LLM 通道使用当前统一配置")
     }
 
     @objc private func closeWindow(_ sender: Any?) { window?.orderOut(nil) }

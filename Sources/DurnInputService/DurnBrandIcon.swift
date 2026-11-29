@@ -90,7 +90,10 @@ public final class DurnBrandImageView: NSImageView {
     }
 
     public func apply() {
+        // 开发 / 诊断二进制没有 bundle 资源时，退回当前进程的真实应用图标，
+        // 绝不显示空白占位，也绝不用代码重画的假 logo。
         image = DurnBrandIcon.image(isDark: forcedDark ?? DS.current.isDark)
+            ?? NSApp.applicationIconImage
         needsDisplay = true
     }
 }

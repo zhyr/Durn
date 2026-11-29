@@ -409,16 +409,21 @@ let sessionSuite = TestSuite(name: "Session", cases: [
     },
 
     TestCase(name: "option_space_toggles_chinese_english") {
-        let session = InputSession()
+        let session = InputSession(configuration: SessionConfiguration(outputScript: .traditional))
         _ = typeText(session, "nihao")
         let toggled = session.handle(KeyInput(key: "space", modifiers: [.option]))
         try expect(toggled.handled, "option+space must be consumed by the input method")
         try expectEqual(session.configuration.mode, .english)
+        try expectEqual(session.configuration.outputScript, .english,
+                        "Option+Space 必须启用英文 ASCII 硬约束")
         try expectEqual(toggled.composition, "", "mode switch must clear the previous composition")
+        try expect(toggled.candidates.isEmpty, "mode switch must clear old candidates")
 
         let back = session.handle(KeyInput(key: "space", modifiers: [.option]))
         try expect(back.handled, "second option+space must be consumed")
         try expectEqual(session.configuration.mode, .chinese)
+        try expectEqual(session.configuration.outputScript, .traditional,
+                        "返回中文时必须恢复用户原本的繁体偏好")
     },
 
     TestCase(name: "rime_engine_session_commits_nihao") {

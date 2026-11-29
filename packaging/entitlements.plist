@@ -9,5 +9,9 @@
          validation 会拒绝加载，故显式关闭这一项（只影响可选兼容路径）。 -->
     <key>com.apple.security.cs.disable-library-validation</key>
     <true/>
+    <!-- Hardened Runtime 下访问麦克风必须声明 audio-input，否则 TCC 直接拒绝，
+         系统「隐私与安全性 → 麦克风」里也不会出现 Durn 的授权申请。 -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
 </dict>
 </plist>

@@ -23,6 +23,64 @@ public struct SyncStatus: Equatable {
     public var lastSyncDescription: String
 }
 
+/// 同步结果的结构化描述。UI 不再靠字符串猜「成功还是失败」，
+/// 全局提示据此选择 info / success / warning / error 与停留时长。
+public struct SyncOutcome: Equatable {
+    public enum Kind: String, Equatable {
+        case info, success, warning, failure
+    }
+
+    public var kind: Kind
+    public var message: String
+
+    public init(kind: Kind, message: String) {
+        self.kind = kind
+        self.message = message
+    }
+}
+
+/// 同步通道健康快照。把「连接还在不在」从持续状态变成可比较的边沿，
+/// 避免每次界面刷新都把同一条状态当成新通知重复推送。
+public struct SyncHealthSnapshot: Equatable {
+    public var enabled: Bool
+    public var lanRequested: Bool
+    public var bluetoothRequested: Bool
+    public var lanRunning: Bool
+    public var bluetoothRunning: Bool
+    /// 用户主动停止或关闭同步时不算「断开」，不应弹失败提示。
+    public var stoppedByUser: Bool
+
+    public init(enabled: Bool, lanRequested: Bool, bluetoothRequested: Bool,
+                lanRunning: Bool, bluetoothRunning: Bool, stoppedByUser: Bool) {
+        self.enabled = enabled
+        self.lanRequested = lanRequested
+        self.bluetoothRequested = bluetoothRequested
+        self.lanRunning = lanRunning
+        self.bluetoothRunning = bluetoothRunning
+        self.stoppedByUser = stoppedByUser
+    }
+}
+
+public enum SyncHealth {
+    /// 返回从上一快照到当前快照中断开的通道名称。
+    /// 只有「上次在跑、这次没跑、同步仍启用且通道仍被要求」才算断开；
+    /// 首次观察（previous == nil）、主动停止、关闭通道、关闭同步都不算。
+    public static func disconnectedChannels(previous: SyncHealthSnapshot?,
+                                            current: SyncHealthSnapshot) -> [String] {
+        guard let previous,
+              previous.enabled, current.enabled,
+              !previous.stoppedByUser, !current.stoppedByUser else { return [] }
+        var names: [String] = []
+        if current.lanRequested && previous.lanRunning && !current.lanRunning {
+            names.append("局域网")
+        }
+        if current.bluetoothRequested && previous.bluetoothRunning && !current.bluetoothRunning {
+            names.append("蓝牙")
+        }
+        return names
+    }
+}
+
 /// 本地跨设备同步编排器。
 ///
 /// 设计约束（来自 PRD 8.2 / 13.1 / Phase 4）：
@@ -50,7 +108,19 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     public var onChange: (() -> Void)?
     public var onPendingRequest: ((SyncPendingRequest) -> Void)?
     public private(set) var pending: SyncPendingRequest?
-    public private(set) var lastMessage: String = "尚未启动同步"
+    public private(set) var lastOutcome = SyncOutcome(kind: .info, message: "尚未启动同步")
+    /// 结果版本号：每发布一次结果 +1，UI 据此识别「是否是新事件」，
+    /// 同一条失败文案重复刷新时不会重复弹提示。
+    public private(set) var outcomeRevision = 0
+    /// 用户是否主动停止。用于区分「用户关掉」与「通道意外断开」。
+    public private(set) var stoppedByUser = false
+    public var lastMessage: String { lastOutcome.message }
+
+    /// 同步状态与结果统一从这里写入，保证 UI 拿到的级别与文案同源。
+    private func publishOutcome(_ message: String, kind: SyncOutcome.Kind = .info) {
+        lastOutcome = SyncOutcome(kind: kind, message: message)
+        outcomeRevision += 1
+    }
 
     public init(
         identityStore: DeviceIdentityStore = DeviceIdentityStore(),
@@ -89,15 +159,26 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     // MARK: - 生命周期
 
     public func start() {
+        stoppedByUser = false
         let state = store.state()
         guard state.enabled else {
-            lastMessage = "同步未启用，默认关闭"
+            // 关闭同步是用户状态选择，不是失败事件；UI 不应弹 warning。
+            publishOutcome("同步未启用，默认关闭")
             onChange?()
             return
         }
         if state.lanEnabled { lan.start() }
         if state.bluetoothEnabled { bluetooth.start() }
-        lastMessage = "已启动：\(state.lanEnabled ? "局域网 " : "")\(state.bluetoothEnabled ? "蓝牙" : "")"
+        // 请求了通道但实际没起来时必须如实报失败，不能显示「已启动」。
+        var failed: [String] = []
+        if state.lanEnabled && !lan.isRunning { failed.append("局域网") }
+        if state.bluetoothEnabled && !bluetooth.isRunning { failed.append("蓝牙") }
+        if failed.isEmpty {
+            publishOutcome("已启动：\(state.lanEnabled ? "局域网 " : "")\(state.bluetoothEnabled ? "蓝牙" : "")")
+        } else {
+            publishOutcome("\(failed.joined(separator: " / "))通道未能启动，请检查网络后重试",
+                           kind: .failure)
+        }
         onChange?()
     }
 
@@ -108,9 +189,10 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     }
 
     public func stop() {
+        stoppedByUser = true
         lan.stop()
         bluetooth.stop()
-        lastMessage = "同步已停止"
+        publishOutcome("同步已停止")
         onChange?()
     }
 
@@ -210,7 +292,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     /// 向一台已发现的设备发起配对。code 是**对方设备上显示的串码**（持久串码或 6 位连接码）。
     public func pair(peerKey: String, code: String) {
         guard let peer = discoveredPeers.first(where: { $0.key == peerKey }) else {
-            lastMessage = "设备不在线"
+            publishOutcome("设备不在线", kind: .failure)
             onChange?()
             return
         }
@@ -224,7 +306,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             note: digest
         )
         send(envelope, to: peer)
-        lastMessage = "已向 \(peer.name) 发送配对请求，等待对方确认"
+        publishOutcome("已向 \(peer.name) 发送配对请求，等待对方确认")
         store.appendAudit(SyncAuditEntry(
             timestamp: Date().timeIntervalSince1970, kind: .pairRequest, channel: peer.channel,
             peerName: peer.name, scopeNames: [], recordCount: 0, confirmed: true,
@@ -251,7 +333,11 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             sent += 1
         }
         store.updateState { $0.lastSyncAt = Date().timeIntervalSince1970 }
-        lastMessage = sent == 0 ? "没有在线的已配对设备，本地数据未受影响" : "已向 \(sent) 台设备发送 \(records.count) 条记录"
+        if sent == 0 {
+            publishOutcome("没有在线的已配对设备，本地数据未受影响", kind: .failure)
+        } else {
+            publishOutcome("已向 \(sent) 台设备发送 \(records.count) 条记录", kind: .success)
+        }
         onChange?()
     }
 
@@ -262,7 +348,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
                                 content: text, deviceID: identity.deviceID)
         let peers = discoveredPeers.filter { isPaired($0.deviceID) }
         guard !peers.isEmpty else {
-            lastMessage = "没有在线的已配对设备"
+            publishOutcome("没有在线的已配对设备", kind: .failure)
             onChange?()
             return
         }
@@ -279,7 +365,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             )
             send(envelope, to: peer)
         }
-        lastMessage = "已发送 \(note)，等待接收端确认"
+        publishOutcome("已发送 \(note)，等待接收端确认", kind: .success)
         store.appendAudit(SyncAuditEntry(
             timestamp: Date().timeIntervalSince1970, kind: .transferRequest, channel: .lan,
             peerName: peers.map(\.name).joined(separator: ","), scopeNames: [scope.displayName],
@@ -294,7 +380,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         guard let peer = discoveredPeers.first(where: {
             $0.deviceID == deviceID && isPaired($0.deviceID)
         }) else {
-            lastMessage = "目标设备不在线或未配对，未发送"
+            publishOutcome("目标设备不在线或未配对，未发送", kind: .failure)
             onChange?()
             return
         }
@@ -305,7 +391,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             pairDigest: identity.digest, channel: peer.channel, scopes: [.clipboard],
             records: [record], note: note)
         send(envelope, to: peer)
-        lastMessage = "已向 \(peer.name) 发送 \(note)，等待接收端确认"
+        publishOutcome("已向 \(peer.name) 发送 \(note)，等待接收端确认", kind: .success)
         store.appendAudit(SyncAuditEntry(
             timestamp: Date().timeIntervalSince1970, kind: .transferRequest,
             channel: peer.channel, peerName: peer.name, scopeNames: [SyncScope.clipboard.displayName],
@@ -317,12 +403,12 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
 
     private func receive(_ envelope: SyncEnvelope, deviceID: String, channel: SyncChannel) {
         guard envelope.isValid else {
-            lastMessage = "丢弃校验失败的报文"
+            publishOutcome("丢弃校验失败的报文", kind: .failure)
             onChange?()
             return
         }
         guard envelope.protocolVersion == 1 else {
-            lastMessage = "丢弃不兼容协议版本"
+            publishOutcome("丢弃不兼容协议版本", kind: .failure)
             onChange?()
             return
         }
@@ -336,20 +422,20 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         case .pairAccept:
             handlePairAccept(envelope)
         case .pairReject:
-            lastMessage = "\(envelope.deviceName) 拒绝了配对"
+            publishOutcome("\(envelope.deviceName) 拒绝了配对", kind: .warning)
             appendAudit(envelope, result: lastMessage, confirmed: false)
         case .snapshot, .delta:
             handleSnapshot(envelope, channel: channel)
         case .transferRequest:
             handleTransfer(envelope, channel: channel)
         case .transferAccept:
-            lastMessage = "\(envelope.deviceName) 已接收内容"
+            publishOutcome("\(envelope.deviceName) 已接收内容", kind: .success)
             appendAudit(envelope, result: lastMessage, confirmed: true)
         case .transferReject:
-            lastMessage = "\(envelope.deviceName) 拒绝了接收"
+            publishOutcome("\(envelope.deviceName) 拒绝了接收", kind: .warning)
             appendAudit(envelope, result: lastMessage, confirmed: false)
         case .hello, .ping, .ack:
-            lastMessage = "收到 \(envelope.deviceName) 的 \(envelope.kind.rawValue)"
+            publishOutcome("收到 \(envelope.deviceName) 的 \(envelope.kind.rawValue)")
         }
         onChange?()
     }
@@ -365,7 +451,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             : airTransferCodes.consumeIfMatching(digest: envelope.note ?? "", at: now)
         guard matchesPersistent || matchesTemporary else {
             reply(.pairReject, to: envelope, channel: channel)
-            lastMessage = "拒绝 \(envelope.deviceName) 的配对：串码不匹配或连接码已过期"
+            publishOutcome("拒绝 \(envelope.deviceName) 的配对：串码不匹配或连接码已过期", kind: .failure)
             appendAudit(envelope, result: lastMessage, confirmed: false)
             return
         }
@@ -385,7 +471,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         if store.state().requireReceiveConfirmation {
             pending = request
             onPendingRequest?(request)
-            lastMessage = "收到 \(envelope.deviceName) 的配对请求，等待你确认"
+            publishOutcome("收到 \(envelope.deviceName) 的配对请求，等待你确认")
         } else {
             commitPair(deviceID: envelope.deviceID, name: envelope.deviceName,
                        digest: envelope.pairDigest, envelope: envelope, channel: channel)
@@ -405,14 +491,14 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
                     trusted: true))
             }
         }
-        lastMessage = "已与 \(envelope.deviceName) 完成配对"
+        publishOutcome("已与 \(envelope.deviceName) 完成配对", kind: .success)
         appendAudit(envelope, result: lastMessage, confirmed: true)
         postPairNotification(peer: envelope.deviceName, initiator: true)
     }
 
     private func handleSnapshot(_ envelope: SyncEnvelope, channel: SyncChannel) {
         guard isTrusted(envelope) else {
-            lastMessage = "拒绝未配对设备的同步数据"
+            publishOutcome("拒绝未配对设备的同步数据", kind: .failure)
             appendAudit(envelope, result: lastMessage, confirmed: false)
             return
         }
@@ -425,7 +511,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
                 detail: "收到 \(filtered.count) 条记录，是否合并到本地？冲突记录会保留两份。",
                 preview: "", payload: filtered, digest: envelope.pairDigest)
             onPendingRequest?(pending!)
-            lastMessage = "收到 \(envelope.deviceName) 的同步数据，等待你确认"
+            publishOutcome("收到 \(envelope.deviceName) 的同步数据，等待你确认")
         } else {
             _ = applyRecords(filtered, peerName: envelope.deviceName, channel: channel, confirmed: false)
         }
@@ -433,7 +519,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
 
     private func handleTransfer(_ envelope: SyncEnvelope, channel: SyncChannel) {
         guard isTrusted(envelope) else {
-            lastMessage = "拒绝未配对设备的传送内容"
+            publishOutcome("拒绝未配对设备的传送内容", kind: .failure)
             appendAudit(envelope, result: lastMessage, confirmed: false)
             return
         }
@@ -443,7 +529,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             detail: envelope.note ?? "隔空传送",
             preview: String(preview), payload: envelope.records, digest: envelope.pairDigest)
         onPendingRequest?(pending!)
-        lastMessage = "收到 \(envelope.deviceName) 的内容，等待你确认接收"
+        publishOutcome("收到 \(envelope.deviceName) 的内容，等待你确认接收")
     }
 
     /// UI 对用户确认 / 拒绝的回应。
@@ -460,7 +546,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
                                         deviceName: identity.deviceName, pairDigest: identity.digest,
                                         channel: channel)
             sendToDevice(envelope, deviceID: request.deviceID)
-            lastMessage = "已拒绝 \(request.deviceName) 的请求"
+            publishOutcome("已拒绝 \(request.deviceName) 的请求")
             onChange?()
             return
         }
@@ -471,14 +557,14 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
                        digest: request.digest, envelope: nil, channel: channel)
         case "sync":
             _ = applyRecords(request.payload, peerName: request.deviceName, channel: channel, confirmed: true)
-            lastMessage = "已合并 \(request.payload.count) 条记录"
+            publishOutcome("已合并 \(request.payload.count) 条记录", kind: .success)
         case "transfer":
             store.ingest(request.payload)
             let envelope = SyncEnvelope(kind: .transferAccept, deviceID: identity.deviceID,
                                         deviceName: identity.deviceName, pairDigest: identity.digest,
                                         channel: channel)
             sendToDevice(envelope, deviceID: request.deviceID)
-            lastMessage = "已接收 \(request.deviceName) 的内容"
+            publishOutcome("已接收 \(request.deviceName) 的内容", kind: .success)
             // 实际写入剪贴板由设置窗口执行（DurnSync 不依赖 AppKit）。
             NotificationCenter.default.post(
                 name: LocalSyncCoordinator.didAcceptTransferNotification,
@@ -508,7 +594,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
                                  deviceName: identity.deviceName, pairDigest: identity.digest,
                                  channel: channel)
         sendToDevice(reply, deviceID: deviceID)
-        lastMessage = "已与 \(name) 完成配对"
+        publishOutcome("已与 \(name) 完成配对", kind: .success)
         store.appendAudit(SyncAuditEntry(
             timestamp: Date().timeIntervalSince1970, kind: .pairAccept, channel: channel,
             peerName: name, scopeNames: [], recordCount: 0, confirmed: true,
@@ -529,7 +615,8 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         let result = store.apply(remote: records, peerName: peerName,
                                  channel: channel, confirmed: confirmed)
         store.updateState { $0.lastSyncAt = Date().timeIntervalSince1970 }
-        lastMessage = "应用 \(result.appliedRemote) 条，冲突 \(result.conflicts.count) 条，两份均已保留"
+        publishOutcome("应用 \(result.appliedRemote) 条，冲突 \(result.conflicts.count) 条，两份均已保留",
+             kind: result.conflicts.isEmpty ? .success : .warning)
         return result
     }
 

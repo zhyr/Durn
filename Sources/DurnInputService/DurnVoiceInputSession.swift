@@ -88,6 +88,11 @@ public final class DurnVoiceInputSession {
     public func requestAuthorization() {
         DurnRecorderEnvironment.requestAuthorization { [weak self] _ in
             self?.refreshResolution()
+            guard let self else { return }
+            DurnNoticeCenter.shared.show(DurnNotice(kind: .inferred(from: self.statusLine),
+                                                    title: "语音识别授权已更新",
+                                                    detail: self.statusLine,
+                                                    source: "voice-input"))
         }
     }
 
@@ -136,6 +141,10 @@ public final class DurnVoiceInputSession {
                     self?.errorMessage = message
                     self?.asrStatus = "error"
                     self?.notify()
+                    DurnNoticeCenter.shared.show(DurnNotice(kind: .error,
+                                                            title: "语音识别出错",
+                                                            detail: message,
+                                                            source: "voice-input"))
                 },
                 onLevel: { [weak self] value in
                     self?.level = value
@@ -149,6 +158,10 @@ public final class DurnVoiceInputSession {
             errorMessage = error.localizedDescription
             asrStatus = "error"
             backend = nil
+            DurnNoticeCenter.shared.show(DurnNotice(kind: .error,
+                                                    title: "语音输入启动失败",
+                                                    detail: error.localizedDescription,
+                                                    source: "voice-input"))
         }
         notify()
     }
@@ -261,21 +274,36 @@ public final class DurnVoiceInputSession {
         committedChars = 0
         flushReason = "cleared"
         notify()
+        DurnNoticeCenter.shared.show(DurnNotice(kind: .info, title: "已清空语音输入文本",
+                                                source: "voice-input"))
     }
 
     @discardableResult
     public func copyTranscript() -> Bool {
         let text = transcript.currentText
-        guard !text.isEmpty else { return false }
+        guard !text.isEmpty else {
+            DurnNoticeCenter.shared.show(DurnNotice(kind: .warning, title: "没有可复制的语音文本",
+                                                    source: "voice-input"))
+            return false
+        }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        return pasteboard.setString(text, forType: .string)
+        let copied = pasteboard.setString(text, forType: .string)
+        DurnNoticeCenter.shared.show(DurnNotice(kind: copied ? .success : .error,
+                                                title: copied ? "已复制语音文本" : "复制语音文本失败",
+                                                detail: "\(text.count) 个字符",
+                                                source: "voice-input"))
+        return copied
     }
 
     @discardableResult
     public func sendTranscript() -> Bool {
         let text = transcript.currentText
-        guard !text.isEmpty else { return false }
+        guard !text.isEmpty else {
+            DurnNoticeCenter.shared.show(DurnNotice(kind: .warning, title: "没有可发送的语音文本",
+                                                    source: "voice-input"))
+            return false
+        }
         // 复用 K-028 已验证的上屏链路：DurnInputController.insertText 到当前输入框。
         NotificationCenter.default.post(
             name: DurnRecorderActions.sendTextNotification,
@@ -283,6 +311,9 @@ public final class DurnVoiceInputSession {
             userInfo: [DurnRecorderActions.textKey: text]
         )
         DurnEventLog.record("voice input transcript sent")
+        DurnNoticeCenter.shared.show(DurnNotice(kind: .success, title: "已把语音文本发送到当前输入框",
+                                                detail: "\(text.count) 个字符",
+                                                source: "voice-input"))
         return true
     }
 

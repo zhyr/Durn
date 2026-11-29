@@ -158,5 +158,59 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
         // P0 回归：hidesOnDeactivate=true 会让输入法进程的候选窗永不映射。
         try expect(DurnPanelDiagnostics.windowConfigurationIsSafe,
                    "候选面板不得设置 hidesOnDeactivate")
+    },
+
+    // 连接断开必须是「边沿」：首次观察、主动停止、关闭同步、主动关闭通道都不能误报。
+    TestCase(name: "sync_health_flags_disconnect_only_on_real_edge") {
+        let running = SyncHealthSnapshot(enabled: true, lanRequested: true,
+                                         bluetoothRequested: true, lanRunning: true,
+                                         bluetoothRunning: true, stoppedByUser: false)
+        var stopped = running
+        stopped.lanRunning = false
+        stopped.bluetoothRunning = false
+
+        try expect(SyncHealth.disconnectedChannels(previous: nil, current: stopped).isEmpty,
+                   "首次观察不是断开")
+        try expect(SyncHealth.disconnectedChannels(previous: running, current: running).isEmpty,
+                   "通道仍在运行不能算断开")
+        try expectEqual(SyncHealth.disconnectedChannels(previous: running, current: stopped),
+                        ["局域网", "蓝牙"], "运行中的通道同时停止必须全部报出")
+
+        var userStopped = stopped
+        userStopped.stoppedByUser = true
+        try expect(SyncHealth.disconnectedChannels(previous: running, current: userStopped).isEmpty,
+                   "用户主动停止同步不应弹断开提示")
+
+        var disabled = stopped
+        disabled.enabled = false
+        try expect(SyncHealth.disconnectedChannels(previous: running, current: disabled).isEmpty,
+                   "关闭同步总开关不应弹断开提示")
+
+        var lanDisabled = stopped
+        lanDisabled.lanRequested = false
+        try expectEqual(SyncHealth.disconnectedChannels(previous: running, current: lanDisabled),
+                        ["蓝牙"], "主动关闭局域网后只应报蓝牙断开")
+    },
+
+    // 同步结果映射：失败必须 error，纯状态信息不能变成一次性通知。
+    TestCase(name: "sync_notice_policy_maps_failure_to_error") {
+        try expect(DurnSyncNoticePolicy.outcomeNotice(
+            SyncOutcome(kind: .info, message: "收到配对请求")) == nil,
+                   "纯状态信息不应走一次性提示")
+
+        let failure = DurnSyncNoticePolicy.outcomeNotice(
+            SyncOutcome(kind: .failure, message: "设备不在线"))
+        try expectEqual(failure?.kind, .error)
+        try expectEqual(failure?.title, "同步失败")
+        try expectEqual(failure?.detail, "设备不在线")
+
+        try expectEqual(DurnSyncNoticePolicy.outcomeNotice(
+            SyncOutcome(kind: .success, message: "已合并 3 条记录"))?.kind, .success)
+
+        let disconnected = DurnSyncNoticePolicy.disconnectedNotice(["局域网"])
+        try expectEqual(disconnected?.kind, .warning)
+        try expectEqual(disconnected?.title, "同步连接已断开")
+        try expect(DurnSyncNoticePolicy.disconnectedNotice([]) == nil,
+                   "没有断开通道时不得产生提示")
     }
 ])

@@ -29,16 +29,21 @@ public final class DurnInputController: IMKInputController {
     private var nativeEngine: DurnNativeEngine?
     private var runtime: DurnRuntime?
     private var glossary: EnglishGlossary
+    /// 自定义词表（路径 + mtime + size）令牌：未变化时设置热重载不重复解析 / 合并。
+    private var glossaryToken: String = ""
     private let panel = CandidatePanel()
     private let dispatcher = ActionDispatcher()
     private var lastCaretRect: NSRect?
     private var observers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
+    /// 前台 App 切换观察者注册在 NSWorkspace 通知中心，必须按同一个中心注销。
+    private var workspaceObservers: [NSObjectProtocol] = []
+    /// 当前输入上下文是否处于激活态。异步回填（AI 第三列）只能在这里为 true 时重画面板。
+    private var isInputContextActive = false
     private var lastFlags: NSEvent.ModifierFlags = []
     private var lastModeSwitchAt: TimeInterval = 0
     /// Shift+字母 / Shift+Command 等组合不算「单击 Shift」，松手时不得切标点宽度。
     private var shiftChordUsed = false
-    private let inputHintPanel = DurnInputHintPanel()
     /// K-037：Caps Lock 是电平开关，单独记状态才能同时识别开→关与关→开两个边沿，
     /// 并避免系统重复投递同一状态的 flagsChanged 造成误切。
     private var lastCapsLockState: DurnCapsLockFlagState = .idle
@@ -65,6 +70,7 @@ public final class DurnInputController: IMKInputController {
         self.settings = loaded
         self.runtime = runtime
         self.glossary = glossary
+        self.glossaryToken = DurnInputController.glossaryChangeToken(store: store, settings: loaded)
         self.session = built.session
         self.nativeEngine = built.native
         self.settingsToken = settingsStore.changeToken()
@@ -79,6 +85,7 @@ public final class DurnInputController: IMKInputController {
         nativeEngine?.deactivate()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
+        for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
     }
 
     // MARK: - 组装
@@ -199,10 +206,8 @@ public final class DurnInputController: IMKInputController {
         // 单独记录，关闭会话时必须在同一个中心里注销。
         distributedObservers.append(observers.removeLast())
         observers.append(center.addObserver(forName: DurnMenuActions.toggleModeNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self = self else { return }
-            self.session.setMode(self.session.configuration.mode == .chinese ? .english : .chinese)
-            self.hidePanelUnlessVoice()
-            DurnEventLog.record("session mode switched")
+            guard let self = self, self.isInputContextActive else { return }
+            self.switchToFreshMode(client: self.client(), source: "menu")
         })
         observers.append(center.addObserver(forName: DurnMenuActions.reloadDataNotification, object: nil, queue: .main) { [weak self] _ in
             self?.reloadRuntime()
@@ -237,6 +242,49 @@ public final class DurnInputController: IMKInputController {
             guard let self = self, self.voiceSession.isActive else { return }
             self.panel.refreshVoiceInput(self.voiceSession)
         })
+        // 宿主失焦兜底：IMK 的 deactivateServer 在 Electron / 部分 Web 宿主里并不可靠，
+        // 只靠它收起面板会留下永远置顶的孤儿 composer。前台 App 一旦不是当前输入宿主，
+        // 就直接硬收起——这正是用户要求的「激活位置不是输入容器时自动收起」。
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self = self,
+                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  let hostBundle = self.client()?.bundleIdentifier() else { return }
+            if app.bundleIdentifier != hostBundle {
+                // 只在真有面板可见时留一条日志，避免每次切 App 都写盘。
+                if self.panel.isVisible {
+                    DurnEventLog.record("host app changed; composer dismissed")
+                }
+                self.dismissComposer()
+            }
+        })
+        // 系统级输入源切换信号：部分宿主（Electron / WebView）不会准时回调
+        // deactivateServer。用户一旦切到别的输入法，composer 必须立即收起，
+        // 否则就会以 .popUpMenu 层级一直悬在屏幕上——用户看到的「输入法卡死」。
+        distributedObservers.append(DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self = self,
+                  let current = DurnInputController.currentInputSourceID(),
+                  current != Bundle.main.bundleIdentifier else { return }
+            if self.panel.isVisible {
+                DurnEventLog.record("input source switched; composer dismissed")
+            }
+            self.isInputContextActive = false
+            self.session.reset()
+            self.dismissComposer()
+        })
+    }
+
+    /// 当前系统输入源 ID。传统单模式输入法的输入源 ID 等于 bundle ID。
+    private static func currentInputSourceID() -> String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else {
+            return nil
+        }
+        return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
     }
 
     // MARK: - composer 语音输入模式（K-030）
@@ -245,8 +293,21 @@ public final class DurnInputController: IMKInputController {
 
     /// 语音模式下不隐藏 composer：它承载实时转译与本次会话结果，
     /// 不是「组合串为空就该消失」的普通候选窗。
+    /// 但 AI 异步回填必须一起取消：否则结果回来会把已经隐藏的面板重新 show 出来。
     private func hidePanelUnlessVoice() {
+        cancelAIOptimization()
+        lastShownOutput = nil
         guard !voiceSession.isActive else { return }
+        panel.hidePanel()
+    }
+
+    /// 硬收起：输入上下文失活 / 切换输入法 / 宿主 App 切走时唯一收口。
+    /// 候选窗、语音 composer、AI 请求与「最近一次输出」全部作废，
+    /// 保证任何异步路径都不能再把面板重新显示出来（旧实现的面板复活 bug）。
+    private func dismissComposer(exitVoice: Bool = true) {
+        cancelAIOptimization()
+        lastShownOutput = nil
+        if exitVoice, voiceSession.isActive { exitVoiceMode() }
         panel.hidePanel()
     }
 
@@ -270,7 +331,15 @@ public final class DurnInputController: IMKInputController {
     }
 
     private func reloadSettings() {
-        settingsToken = settingsStore.changeToken()
+        // 一次 save 会同时投递进程内通知与跨进程通知；同一控制器会在同一轮收到两次。
+        // 旧实现每次都重读磁盘并重建词表，实机日志出现过单秒 115 条
+        // 「settings reloaded in session」的重复风暴。令牌没变就直接忽略。
+        let token = settingsStore.changeToken()
+        guard token != settingsToken else { return }
+        settingsToken = token
+        // 非激活的输入会话不必立刻重读 / 重建：它下一次 activateServer 会重新读盘并应用。
+        // 旧实现让几十个闲置控制器同时重载，单次保存出现上百条日志与无谓的词表重建。
+        guard isInputContextActive else { return }
         applySettings(settingsStore.load(), hidePanel: true)
     }
 
@@ -280,7 +349,11 @@ public final class DurnInputController: IMKInputController {
         // 用户在偏好设置里主动改了锚点，就放弃自定义拖拽位置，回到新的默认锚点。
         if loaded.panelAnchor != settings.panelAnchor { DurnPanelPosition.shared.reset() }
         let previousEngine = settings.chineseEngine
+        // 只有用户**显式改了**「默认输入模式 / 输出脚本」时才允许覆盖运行时中英状态；
+        // 普通设置热重载（改字号、改每页数）绝不能把用户刚切的英文态打回中文。
+        let previousRequestedMode = SessionConfiguration.applying(settings).mode
         settings = loaded
+        let requestedMode = SessionConfiguration.applying(settings).mode
         if previousEngine != loaded.chineseEngine {
             rebuildSession()
         } else {
@@ -288,10 +361,30 @@ public final class DurnInputController: IMKInputController {
             configuration.enabledProviderIDs = pluginRegistry.enabledProviderIDs(from: settings)
             configuration.textAssistEnabled = pluginRegistry.isEnabled("programmingAssist")
             session.apply(configuration)
+            if requestedMode != previousRequestedMode {
+                _ = session.switchToFreshMode(requestedMode,
+                                              chineseOutputScript: settings.outputScript)
+            }
         }
-        glossary = DurnInputController.makeGlossary(store: settingsStore, settings: settings)
+        let glossaryTokenNow = DurnInputController.glossaryChangeToken(
+            store: settingsStore, settings: settings)
+        if glossaryTokenNow != glossaryToken {
+            glossary = DurnInputController.makeGlossary(store: settingsStore, settings: settings)
+            glossaryToken = glossaryTokenNow
+        }
         if hidePanel { hidePanelUnlessVoice() }
         DurnEventLog.record("settings reloaded in session")
+    }
+
+    /// 自定义词表文件的变更令牌（路径 + mtime + size）。
+    /// 词表最大 10MB，普通设置热重载（字号 / 每页数）没必要重读合并；
+    /// 只有用户真的改了词表或切换路径时才重建。
+    private static func glossaryChangeToken(store: DurnSettingsStore, settings: DurnSettings) -> String {
+        let url = store.customGlossaryURL(settings)
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        return "\(url.path)|\(modified)|\(size)"
     }
 
     /// 通知不可靠时的兜底：每次按键只做一次 stat，令牌变化才真正读盘 + 重载。
@@ -304,10 +397,15 @@ public final class DurnInputController: IMKInputController {
     }
 
     private func rebuildSession() {
+        // 重建只是刷新引擎与词库，用户当前的中英状态属于运行时状态，必须延续。
+        let runtimeMode = session.configuration.mode
         nativeEngine?.deactivate()
         let built = DurnInputController.makeSession(settings: settings, runtime: runtime, plugins: pluginRegistry)
         session = built.session
         nativeEngine = built.native
+        if runtimeMode != session.configuration.mode {
+            _ = session.switchToFreshMode(runtimeMode, chineseOutputScript: settings.outputScript)
+        }
         hidePanelUnlessVoice()
     }
 
@@ -326,7 +424,9 @@ public final class DurnInputController: IMKInputController {
         settings = settingsStore.load()
         settingsToken = settingsStore.changeToken()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-        let menu = DurnMenuActions.makeMenu(settings: settings, version: version)
+        // target 必须是控制器本身：系统输入法菜单跨进程只把点击投递给
+        // IMKInputController，target 指向别的单例时二级子菜单会静默失效。
+        let menu = DurnMenuActions.makeMenu(settings: settings, version: version, target: self)
         return menu
     }
 
@@ -366,10 +466,19 @@ public final class DurnInputController: IMKInputController {
     // MARK: - Lifecycle
 
     public override func activateServer(_ sender: Any!) {
-        // 外部用 settings.json、defaults 或设置窗口改过偏好时，重新激活即生效。
-        settingsToken = settingsStore.changeToken()
-        applySettings(settingsStore.load(), hidePanel: false)
+        // 输入源切换（Option+空格 / 菜单）会高频 activate/deactivate。
+        // 旧实现每次激活都重读 settings.json、重算 configuration、stat 词表，
+        // 造成切换顿挫；令牌没变时只重置输入状态，不再做无谓重建。
+        isInputContextActive = true
+        let token = settingsStore.changeToken()
+        if token != settingsToken {
+            settingsToken = token
+            applySettings(settingsStore.load(), hidePanel: false)
+        }
+        // 切入的下一个输入状态必须从空开始，绝不带着上一个上下文的组合串。
         session.reset()
+        resetAIState()
+        lastCaretRect = nil
         // Durn 激活时 Caps Lock 可能已经是亮的；把它作为电平基线记下来，
         // 否则系统紧接着投递的一次 flagsChanged 会被误判成「刚按下」而切错模式。
         let currentFlags = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -384,6 +493,9 @@ public final class DurnInputController: IMKInputController {
     }
 
     public override func deactivateServer(_ sender: Any!) {
+        // 先标记失活，再清宿主 marked text：AI 回填等异步路径随后会看到 false，
+        // 不会在 deactivate 之后再 showPanel。
+        isInputContextActive = false
         if let textClient = sender as? IMKTextInput, !session.composition.isEmpty {
             textClient.setMarkedText(
                 "",
@@ -392,16 +504,33 @@ public final class DurnInputController: IMKInputController {
             )
         }
         session.reset()
-        hidePanelUnlessVoice()
+        // 切走时释放这一轮输入占用的异步 AI 请求、缓存与提示窗，
+        // 避免下一个输入状态继承旧候选、旧任务或残留 toast。
+        resetAIState()
+        lastCaretRect = nil
+        DurnNoticeCenter.shared.hide()
+        dismissComposer()
         super.deactivateServer(sender)
     }
 
+    /// 清空所有与本轮组合串绑定的异步资源；纯内存操作，不触碰词库与磁盘。
+    private func resetAIState() {
+        aiTask?.cancel()
+        aiTask = nil
+        aiRequestKey = nil
+        aiOptimizationState = .idle
+        lastShownOutput = nil
+    }
+
     public override func inputControllerWillClose() {
-        hidePanelUnlessVoice()
+        isInputContextActive = false
+        dismissComposer()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
+        for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         observers.removeAll()
         distributedObservers.removeAll()
+        workspaceObservers.removeAll()
         super.inputControllerWillClose()
     }
 
@@ -410,10 +539,23 @@ public final class DurnInputController: IMKInputController {
         // 强制上屏，用户尚未选词就被插入文本。正确做法是不主动插入任何内容：
         // marked text 的归宿由宿主应用决定，这里只重置会话并隐藏面板。
         session.reset()
-        hidePanelUnlessVoice()
+        // 只重置组合，不退出语音会话：commitComposition 也会在用户点击宿主输入框
+        // 其它位置时触发，此时语音 composer 仍属于同一个输入上下文。
+        dismissComposer(exitVoice: false)
     }
 
     // MARK: - Key handling
+
+    /// IMK 只会把 `recognizedEvents` 声明过的事件类型转发给 `handle(_:client:)`。
+    /// 父类默认只声明 NSKeyDownMask —— 这正是「Caps Lock 切中英完全不工作」的根因：
+    /// flagsChanged 从未到达控制器，handleFlagsChanged 里的策略再正确也不可能触发。
+    /// 这里显式补上 flagsChanged，并保留 keyDown；不声明 keyUp / 鼠标事件。
+    /// 判定与诊断共用这一个常量，避免「诊断测的是策略、生产根本没收到事件」的假绿。
+    public static let recognizedEventMask: NSEvent.EventTypeMask = [.keyDown, .flagsChanged]
+
+    public override func recognizedEvents(_ sender: Any!) -> Int {
+        Int(DurnInputController.recognizedEventMask.rawValue)
+    }
 
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event = event else { return false }
@@ -423,8 +565,9 @@ public final class DurnInputController: IMKInputController {
         if IsSecureEventInputEnabled() {
             if !session.composition.isEmpty { session.reset() }
             shiftChordUsed = false
-            panel.hidePanel()
-            inputHintPanel.hide()
+            // 与失活同一条硬收起路径：安全输入期间任何异步 AI 回填都不能把面板画回来。
+            dismissComposer()
+            DurnNoticeCenter.shared.hide()
             return false
         }
         if event.type == .flagsChanged { return handleFlagsChanged(event, client: sender) }
@@ -505,7 +648,16 @@ public final class DurnInputController: IMKInputController {
             defer { shiftChordUsed = false }
             guard !shiftChordUsed else { return false }
             let fullWidth = session.togglePunctuationWidth()
-            inputHintPanel.show(fullWidth ? "全角符号" : "半角符号")
+            // 全/半角与中英切换共用同一个全局提示窗：位置贴 composer，
+            // 不再由每个控制器各持一个面板。
+            DurnNoticeCenter.shared.show(
+                DurnNotice(kind: .info,
+                           title: fullWidth ? "全角符号" : "半角符号",
+                           detail: fullWidth ? "中文标点与数字使用全角" : "标点与数字使用半角",
+                           source: "punctuation",
+                           duration: DurnInputHintPanel.visibleDuration),
+                anchor: settings.panelAnchor,
+                bottomInset: CGFloat(settings.panelBottomInset))
             DurnEventLog.record("shift punctuation width -> \(fullWidth ? "full" : "half")")
             return true
         }
@@ -521,10 +673,13 @@ public final class DurnInputController: IMKInputController {
 
     /// 中英互切的唯一执行入口：会话状态、输出脚本硬约束、宿主 marked text、
     /// 候选窗与语音 composer 一起收口，杜绝「切了模式但拼音还留在输入框」。
-    private func switchToFreshMode(client sender: Any?) {
+    /// `source` 只用于事件日志区分触发通道（caps lock / menu），不改变任何行为。
+    private func switchToFreshMode(client sender: Any?, source: String = "caps lock") {
         let target = DurnCapsLockPolicy.targetMode(current: session.configuration.mode)
         let output = session.switchToFreshMode(target,
                                                chineseOutputScript: settings.outputScript)
+        // 切模式等同于开启一轮全新输入：上一轮的 AI 请求与缓存不得回填到新一轮。
+        resetAIState()
         // 语音 composer 也是「任意输入状态」之一：切模式必须退回键盘输入。
         if voiceSession.isActive { exitVoiceMode() }
         if let textClient = sender as? IMKTextInput {
@@ -533,7 +688,21 @@ public final class DurnInputController: IMKInputController {
             apply(output, to: textClient)
         }
         panel.hidePanel()
-        DurnEventLog.record("caps lock mode switch -> \(target.rawValue)")
+        // 中英切换是高频状态变更，必须给出和 composer 同源的即时反馈；
+        // 英文态不再展示中文简繁，中文态恢复用户真实的简繁偏好。
+        let chineseScript = settings.outputScript == .english
+            ? DurnOutputScript.simplified : settings.outputScript
+        let notice = target == .english
+            ? DurnNotice(kind: .info, title: "英文输入",
+                         detail: "字母与数字直接上屏 · Caps Lock 切回中文",
+                         source: "input-mode")
+            : DurnNotice(kind: .info, title: "中文输入",
+                         detail: "\(chineseScript.displayName) · Caps Lock 切回英文",
+                         source: "input-mode")
+        DurnNoticeCenter.shared.show(notice,
+                                     anchor: settings.panelAnchor,
+                                     bottomInset: CGFloat(settings.panelBottomInset))
+        DurnEventLog.record("\(source) mode switch -> \(target.rawValue)")
     }
 
     /// 「候选窗正在选词」的唯一判定真源：候选池非空且面板真的可见。
@@ -586,7 +755,10 @@ public final class DurnInputController: IMKInputController {
         // composer 选词态：`-` ≡ ↑、`=` ≡ ↓（用户 2026-11-26 要求）。
         // 判定只看真实的会话与面板状态：候选池为空 / 面板已隐藏时仍是普通输入，
         // 所以 `my-file.md` 里的连字符照旧按标点分段提交，不会被吞掉。
-        let selectionActive = candidateSelectionActive(
+        // composer 里的字面符号串（邮箱 / 路径 / 代码）优先保留符号：
+        // 此时 - / = 不能再被当成 ↑ / ↓，否则 my-file、a=b 这类串永远打不全。
+        let literalRunActive = InputSession.containsLiteralSymbol(snapshot.composition)
+        let selectionActive = !literalRunActive && candidateSelectionActive(
             candidateCount: snapshot.candidateCount, panelVisible: snapshot.panelVisible)
         let directional = selectionActive
             ? KeyEventMapper.directionalKey(for: snapshot.keyCode,
@@ -767,7 +939,10 @@ public final class DurnInputController: IMKInputController {
             guard !Task.isCancelled, self.aiRequestKey == key else { return }
             self.aiOptimizationState = state
             if case .ready = state { self.aiCache[key] = state }
-            guard let latest = self.lastShownOutput else { return }
+            // 旧实现只检查 lastShownOutput，导致「切换输入法 → 面板已收起 → AI 结果回来
+            // 又把面板 show 回来」的孤儿窗口。上下文已失活或面板已不可见时绝不重画。
+            guard self.isInputContextActive, self.panel.isVisible,
+                  let latest = self.lastShownOutput else { return }
             self.showPanel(for: latest)
         }
     }

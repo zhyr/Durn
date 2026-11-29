@@ -22,9 +22,9 @@ public enum DurnPluginPermission: String, Codable, CaseIterable, Equatable {
         case .microphone: return "麦克风"
         case .screenCapture: return "屏幕录制"
         case .localNetwork: return "本地网络"
-        case .bluetooth: return "蓝牙 / 点对点"
-        case .remoteModel: return "远程模型"
-        case .agentExecution: return "Agent 执行"
+        case .bluetooth: return "蓝牙"
+        case .remoteModel: return "联网模型"
+        case .agentExecution: return "自动执行"
         }
     }
 }
@@ -38,7 +38,7 @@ public enum DurnPluginAvailability: String, Codable, CaseIterable, Equatable {
     public var displayName: String {
         switch self {
         case .available: return "已可用"
-        case .requiresSetup: return "需授权 / 配置"
+        case .requiresSetup: return "需授权"
         case .planned: return "规划中"
         }
     }
@@ -89,110 +89,110 @@ public enum DurnBuiltInPlugins {
     public static let all: [DurnPluginDescriptor] = [
         DurnPluginDescriptor(
             id: DurnWubiProviderIDs.pluginID, name: "五笔单键简码",
-            summary: "五笔 86 / 98 一级简码：输入单个字母给出对应常用字，空格或数字确认上屏；两版冲突时以 98 为准",
+            summary: "输入单个字母，给出对应的常用字，按空格或数字上屏。",
             phase: "本轮交付", permission: .none, availability: .available,
             providerIDs: [DurnWubiProviderIDs.singleKey], defaultEnabled: true,
             entryHint: "输入单个字母即出现简码候选，如 g → 一；不新增五笔输入模式，拼音召回不受影响"),
         DurnPluginDescriptor(
             id: "phraseLibrary", name: "常用语 / 短语与句子",
-            summary: "快捷码召回词、短语和完整句子，数据存本地 SQLite",
+            summary: "输入快捷码，展开你保存的常用短语和完整句子。",
             phase: "V1.0", permission: .none, availability: .available,
             providerIDs: ["phrase.personal"], defaultEnabled: true,
             entryHint: "输入快捷码 → 竖向候选；数据管理页可增删改"),
         DurnPluginDescriptor(
             id: "promptLibrary", name: "AI 提示词",
-            summary: "触发词 / 关键词 / 模糊匹配召回个人 Prompt，上屏与执行严格区分",
+            summary: "输入触发词，召回你保存的 AI 提示词，预览后再上屏。",
             phase: "V1.0", permission: .none, availability: .available,
             providerIDs: ["prompt.library"], defaultEnabled: true,
             entryHint: "输入 fy / code 等触发词；详情区预览后显式上屏"),
         DurnPluginDescriptor(
             id: "vocabularyLearning", name: "学单词模式 / 边写边译",
-            summary: "输入中文得到竖向候选，选中后右侧显示英文释义、例句与扩展词句",
+            summary: "输入中文时，在右侧显示英文释义、例句和扩展词句。",
             phase: "V1.0 本地词表", permission: .none, availability: .available,
             defaultEnabled: true,
             entryHint: "候选与扩展页开启「学单词模式」；词表为内置 + 自定义 JSON"),
         DurnPluginDescriptor(
             id: "programmingAssist", name: "编程优化",
-            summary: "中英文输入状态下补全 CLI / Git / 运维指令、网址与邮箱；数据参考 base 与 Agus 的内置清单及行业实践，选中即整条上屏，输入过的邮箱域名自动计入个性化特征",
+            summary: "输入命令、网址或邮箱的前几个字符，直接补全整条内容。",
             phase: "本轮交付", permission: .none, availability: .available,
             providerIDs: DurnTextAssistProviderIDs.all,
             defaultEnabled: false,
             entryHint: "偏好设置 → 插件 → 编程优化；启用后输入 git / gst / rye@ / www. 即出现候选，选中一次上屏完整文本。菜单「编程优化…」可查看数据集、试输入与已学特征"),
         DurnPluginDescriptor(
             id: "dataImport", name: "词库导入与重新部署",
-            summary: "JSON / CSV 导入、事务式部署、索引构建与回滚",
+            summary: "导入自己的词库并立即生效，出错可以回滚。",
             phase: "V1.0", permission: .none, availability: .available,
             defaultEnabled: true,
             entryHint: "偏好设置 → 数据管理 → 导入并部署 / 回滚上一版本"),
         DurnPluginDescriptor(
             id: "sync", name: "本地跨设备同步",
-            summary: "同一局域网 Bonjour + TCP、蓝牙点对点；设备串码识别，不经过云端",
+            summary: "在同一局域网内的设备之间同步数据，接收前需要双方确认。",
             phase: "本轮交付", permission: .localNetwork, availability: .requiresSetup,
             defaultEnabled: false,
             entryHint: "偏好设置 → 设备与同步；需双方确认串码后才会传输"),
         DurnPluginDescriptor(
             id: "clipboard", name: "剪贴板同步与召回",
-            summary: "复用 Perch 剪贴板历史；采集需用户显式授权，发送走本地通道且需接收端确认",
+            summary: "保存剪贴板历史，可以再次上屏或发送到已配对的设备。",
             phase: "本轮交付", permission: .clipboardRead, availability: .requiresSetup,
             defaultEnabled: false,
             entryHint: "菜单 → 剪贴板历史…；窗口内可复制 / 上屏 / 发送到已配对设备，开关真实控制 SyncState.enabled"),
         DurnPluginDescriptor(
             id: "airTransfer", name: "隔空传送",
-            summary: "列出真实发现的协作设备与可用功能；6 位连接码 5 分钟内有效，配对需接收端人工确认",
+            summary: "在本机网络内把文字发送到已配对的设备。",
             phase: "本轮交付", permission: .localNetwork, availability: .requiresSetup,
             defaultEnabled: false,
             entryHint: "菜单 → 隔空传送…；界面 1 看设备与功能，界面 2 生成/输入连接码；开关真实控制 SyncState.enabled"),
         DurnPluginDescriptor(
             id: "voiceInput", name: "语音输入",
-            summary: "composer 内整体切换语音输入；macOS 系统 ASR 优先，本机离线模型可插拔兜底，需麦克风/语音识别授权",
+            summary: "把说的话实时转成文字，编辑后上屏。",
             phase: "本轮交付", permission: .microphone, availability: .requiresSetup,
             defaultEnabled: false,
             entryHint: "菜单 → 语音输入；左栏实时转译、右栏本次会话累积结果，支持编辑/复制/发送/清空"),
         DurnPluginDescriptor(
             id: "aiRecorder", name: "AI 录音笔",
-            summary: "本机录音与中文转写笔记；需麦克风与语音识别授权，AI 总结未接入模型",
+            summary: "录制会议或语音，并在本机转写成中文笔记。",
             phase: "本轮交付", permission: .microphone, availability: .requiresSetup,
             defaultEnabled: false,
             entryHint: "菜单 → 录音笔…；界面 1 真实检测权限 / 设备 / 本机转写模型，音频与文本只存本机"),
         DurnPluginDescriptor(
             id: "aiAssistant", name: "AI 助手与文本改写",
-            summary: "远程模型请求需展示实际发送内容并获得用户授权",
+            summary: "把选中的文字交给 AI 改写或总结，发送前会先展示内容。",
             phase: "Phase 3", permission: .remoteModel, availability: .planned,
             defaultEnabled: false,
             entryHint: "不默认发送任何输入内容到远程模型"),
         DurnPluginDescriptor(
             id: "promptExecution", name: "Prompt 执行 / Agent 调用",
-            summary: "Agent 执行必须展示任务与参数并获得明确确认",
+            summary: "按提示词执行任务，执行前需要你确认。",
             phase: "Phase 5", permission: .agentExecution, availability: .planned,
             defaultEnabled: false,
             entryHint: "上屏 Prompt 不等于执行 Prompt"),
         DurnPluginDescriptor(
             id: "semanticRecall", name: "本地向量语义召回",
-            summary: "语义召回可关闭、不得阻塞基础输入，当前版本只保留接口",
+            summary: "按语义查找你保存过的内容，不影响正常输入。",
             phase: "Phase 2", permission: .none, availability: .planned,
             defaultEnabled: false,
             entryHint: "数据源页的开关仅记录偏好，不会发起模型请求"),
         DurnPluginDescriptor(
             id: "pluginEcosystem", name: "第三方插件与 Agent Connector",
-            summary: "自定义 Candidate Provider / Action Handler / 独立权限定义",
+            summary: "安装第三方插件来扩展输入能力。",
             phase: "Phase 5", permission: .agentExecution, availability: .planned,
             defaultEnabled: false,
             entryHint: "当前版本只提供统一插件注册表，未开放第三方加载"),
         DurnPluginDescriptor(
             id: "translation", name: "边写边译",
-            summary: "在线翻译服务尚未接入；本地中英对照由「学单词模式」承担",
+            summary: "输入时实时翻译中英文。",
             phase: "Phase 2", permission: .remoteModel, availability: .planned,
             defaultEnabled: false,
             entryHint: "远程翻译需 L5 授权并展示发送内容"),
         DurnPluginDescriptor(
             id: "screenshot", name: "截图与标注",
-            summary: "CGDisplayCreateImage 真抓屏、透明 overlay 区域选区、七种标注烧进像素；PNG 只存本机",
+            summary: "截图并标注，图片只保存在本机。",
             phase: "Phase 3", permission: .screenCapture, availability: .requiresSetup,
             defaultEnabled: false,
             entryHint: "菜单 → 截图 / 翻译 / 录屏…；权限归 Durn 输入进程，不另起 helper、不上传内容"),
         DurnPluginDescriptor(
             id: "screenRecording", name: "录屏",
-            summary: "系统 /usr/sbin/screencapture -v 真录制，停止后校验 MOV 真实字节数；文件只存本机",
+            summary: "录制屏幕并保存到本机，可选录入麦克风。",
             phase: "Phase 3", permission: .screenCapture, availability: .requiresSetup,
             defaultEnabled: false,
             entryHint: "菜单 → 截图 / 翻译 / 录屏… → 开始 / 停止录屏；可选麦克风"),

@@ -331,6 +331,15 @@ public final class DurnClipboardHistoryWindowController: NSObject, NSSearchField
     @objc private func toggleCapture(_ sender: NSButton) {
         center.setCaptureEnabled(!center.captureEnabled)
         render()
+        notifyLastAction()
+    }
+
+    /// 剪贴板窗口的显式操作结果统一进入全局提示中心。
+    private func notifyLastAction() {
+        let message = center.lastActionMessage
+        guard !message.isEmpty else { return }
+        DurnNoticeCenter.shared.show(DurnNotice(kind: .inferred(from: message),
+                                                title: message, source: "clipboard"))
     }
 
     @objc private func clearAll(_ sender: NSButton) {
@@ -345,6 +354,7 @@ public final class DurnClipboardHistoryWindowController: NSObject, NSSearchField
             guard response == .alertFirstButtonReturn else { return }
             _ = self?.center.clearAll()
             self?.render()
+            self?.notifyLastAction()
         }
     }
 
@@ -422,16 +432,19 @@ public final class DurnClipboardHistoryWindowController: NSObject, NSSearchField
     @objc private func copyRow(_ sender: NSButton) {
         _ = center.copy(rowAt: sender.tag)
         render()
+        notifyLastAction()
     }
 
     @objc private func commitRow(_ sender: NSButton) {
         _ = center.commitToInput(rowAt: sender.tag)
         render()
+        notifyLastAction()
     }
 
     @objc private func sendRow(_ sender: NSButton) {
         _ = center.sendToPeers(rowAt: sender.tag)
         render()
+        notifyLastAction()
     }
 
     // MARK: - 诊断接口（全部驱动与按钮相同的 center 真源）

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import InputMethodKit
 import DurnProtocol
 
 // K-041：菜单重组 + 功能可达性的真运行时诊断。
@@ -38,6 +39,16 @@ public struct DurnWindowActionReport: Codable, Equatable {
     public var presentable: Bool
 }
 
+/// 菜单点击后偏好设置窗口真正切换到的 tab。
+/// 只看 `executed=true` 无法发现「动作跑了但 tab 没切」的回归，必须读真实选中项。
+public struct DurnSettingsTabReport: Codable, Equatable {
+    public var id: String
+    public var expectedTab: String
+    public var actualTab: String
+    public var windowVisible: Bool
+    public var passed: Bool
+}
+
 public struct DurnMenuActionDiagnosticsReport: Codable, Equatable {
     public var topLevelTitles: [String]
     public var pluginChildren: [String]
@@ -45,6 +56,7 @@ public struct DurnMenuActionDiagnosticsReport: Codable, Equatable {
     public var flatDuplicates: [String]
     public var shortcutReports: [DurnMenuShortcutReport]
     public var windowReports: [DurnWindowActionReport]
+    public var settingsTabReports: [DurnSettingsTabReport]
     public var sideEffectActionsVerified: [String]
     public var notExecuted: [String]
     public var notExecutedReason: String
@@ -55,7 +67,8 @@ public struct DurnMenuActionDiagnosticsReport: Codable, Equatable {
     public static var empty: DurnMenuActionDiagnosticsReport {
         DurnMenuActionDiagnosticsReport(
             topLevelTitles: [], pluginChildren: [], dataChildren: [], flatDuplicates: [],
-            shortcutReports: [], windowReports: [], sideEffectActionsVerified: [],
+            shortcutReports: [], windowReports: [], settingsTabReports: [],
+            sideEffectActionsVerified: [],
             notExecuted: [], notExecutedReason: "", screenshotBytes: 0,
             screenshotSource: "none", healthy: false)
     }
@@ -159,6 +172,31 @@ public enum DurnMenuActionDiagnostics {
         }
         notExecuted.append("恢复默认设置…")
 
+        // 逐项确认菜单动作真的把偏好设置切到对应 tab。
+        // 只看动作返回值会在「窗口可见但 tab 没变」时误报通过。
+        var tabReports: [DurnSettingsTabReport] = []
+        func verifyTab(_ title: String, _ selector: Selector,
+                       expected: DurnSettingsTab, represented: String? = nil) {
+            let probe = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+            probe.representedObject = represented
+            let sent = DurnIMKMenuCommandRouter.handle(
+                selector, info: [kIMKCommandMenuItemName: probe])
+            let window = DurnSettingsWindowController.shared.window
+            let actual = DurnSettingsWindowController.shared.selectedTabForDiagnostics
+            tabReports.append(DurnSettingsTabReport(
+                id: title,
+                expectedTab: expected.title,
+                actualTab: actual?.title ?? "nil",
+                windowVisible: window?.isVisible == true,
+                passed: sent && actual == expected && window?.isVisible == true))
+        }
+        verifyTab("偏好设置…", #selector(DurnMenuActions.openSettings), expected: .general)
+        verifyTab("管理用户自定义词典…", #selector(DurnMenuActions.openDictionary), expected: .data)
+        verifyTab("管理全部插件…", #selector(DurnMenuActions.openPlugins), expected: .plugins)
+        verifyTab("配置 AI 助手提示词…", #selector(DurnMenuActions.configureAIPrompt),
+                  expected: .candidates, represented: "prompt:assistant")
+        let tabsOK = tabReports.count == 4 && tabReports.allSatisfy(\.passed)
+
         let expectedPlugin = DurnFunctionShortcutCatalog.all
             .filter { $0.group == .plugins }.map(\.title)
         let expectedData = DurnFunctionShortcutCatalog.all
@@ -199,13 +237,14 @@ public enum DurnMenuActionDiagnostics {
             flatDuplicates: flatDuplicates,
             shortcutReports: shortcutReports,
             windowReports: windowReports,
+            settingsTabReports: tabReports,
             sideEffectActionsVerified: sideEffects,
             notExecuted: notExecuted,
             notExecutedReason: "外部打开类（Finder / 编辑器）只验证 target/action 与真实目标路径，不在诊断中弹窗；恢复默认设置是破坏性动作，只验证菜单接线，绝不真执行。",
             screenshotBytes: screenshotBytes,
             screenshotSource: screenshotSource,
             healthy: flatDuplicates.isEmpty && groupsOK && shortcutsOK
-                && windowsOK && sideEffectsOK)
+                && windowsOK && sideEffectsOK && tabsOK)
     }
 
     /// 每个窗口类动作对应的真实窗口；通知 / 外部打开类返回 nil。

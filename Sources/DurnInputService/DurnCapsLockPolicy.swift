@@ -14,7 +14,9 @@ import DurnSession
 //   ② 只认「从无到有」上升沿，Caps Lock 是电平开关，按第二下（关）不触发；
 //   ③ 切换只改 session，不 apply，宿主输入框里的 marked text（拼音）残留；
 //   ④ 只 setMode，不同步 outputScript，英文硬约束没接上；
-//   ⑤ TICapsLockLanguageSwitchCapable=true 时系统可能直接切走输入源。
+//   ⑤ TICapsLockLanguageSwitchCapable=true 时系统可能直接切走输入源；
+//   ⑥ 控制器没有把 flagsChanged 写进 recognizedEvents，IMK 按 keyDown-only 分发，
+//      Caps Lock 事件从未到达 handleFlagsChanged（2026-11-29 实机日志 0 条切换记录）。
 
 /// 与 AppKit 解耦的修饰键电平快照。`decide` 只看这份数据，
 /// 因此 flagsChanged 的完整路由可以在单测和诊断里逐帧重放。

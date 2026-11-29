@@ -52,6 +52,12 @@ public final class DurnAirTransferWindowController: NSObject {
     /// 否则诊断只能看到其中一页的按钮，会误判「动作缺失」。
     private var actionTitles: Set<String> = []
 
+    /// 隔空传送的所有结果同时进入全局提示中心，窗口未打开时也不会静默。
+    private func notify(_ kind: DurnNotice.Kind, _ title: String, _ detail: String? = nil) {
+        DurnNoticeCenter.shared.show(DurnNotice(kind: kind, title: title,
+                                                detail: detail, source: "sync-transfer"))
+    }
+
     private override init() {
         // 与「设备与同步」设置页共用一份 coordinator，避免两个窗口各起一个
         // LANTransport 争抢同一个 Bonjour 服务 / TCP 端口。
@@ -93,6 +99,7 @@ public final class DurnAirTransferWindowController: NSObject {
             }
             self.statusLabel.stringValue = text
             if self.codePageVisible { self.connectResultLabel.stringValue = text }
+            self.notify(.success, initiator ? "设备配对成功" : "新设备已连接", text)
             DurnEventLog.record("air transfer paired peer=\(peer) initiator=\(initiator)")
         }
         if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
@@ -580,6 +587,7 @@ public final class DurnAirTransferWindowController: NSObject {
     @objc private func regenerateCode(_ sender: NSButton) {
         currentCode = coordinator.issueAirTransferCode()
         connectResultLabel.stringValue = "已生成新连接码，旧码立即失效"
+        notify(.info, "已生成新连接码", "旧连接码立即失效")
         DurnEventLog.record("air transfer regenerate code")
         showCodePage()
     }
@@ -587,6 +595,7 @@ public final class DurnAirTransferWindowController: NSObject {
     @objc private func copyCode(_ sender: NSButton) {
         guard let code = codeStore.active()?.code else {
             connectResultLabel.stringValue = "当前没有有效连接码，不能复制"
+            notify(.warning, "没有可复制的连接码", "请先生成本机连接码")
             return
         }
         NSPasteboard.general.clearContents()
@@ -594,12 +603,16 @@ public final class DurnAirTransferWindowController: NSObject {
         connectResultLabel.stringValue = worked
             ? "已复制 6 位连接码到剪贴板"
             : "复制失败：系统剪贴板不可用"
+        notify(worked ? .success : .error,
+               worked ? "连接码已复制" : "连接码复制失败",
+               worked ? "6 位连接码 5 分钟内有效" : "系统剪贴板不可用")
         DurnEventLog.record("air transfer copy code")
     }
 
     @objc private func invalidateCode(_ sender: NSButton) {
         coordinator.invalidateAirTransferCode()
         connectResultLabel.stringValue = "连接码已作废，对方无法再用它连接本机"
+        notify(.info, "连接码已作废", "对方无法再用它连接本机")
         DurnEventLog.record("air transfer invalidate code")
         updateCodeViews()
     }
@@ -615,14 +628,19 @@ public final class DurnAirTransferWindowController: NSObject {
         switch result {
         case .sent(let name):
             connectResultLabel.stringValue = "已向 \(name) 发送配对请求，等待对方在本机确认"
+            notify(.success, "配对请求已发送", "已向 \(name) 发送，等待对方确认")
         case .invalidCode:
             connectResultLabel.stringValue = "连接码格式不正确：必须是 6 位数字"
+            notify(.error, "连接码格式不正确", "必须是 6 位数字")
         case .noPeers:
             connectResultLabel.stringValue = "未发现可连接设备：需两台机器同时启用局域网 / 蓝牙发现"
+            notify(.warning, "未发现可连接设备", "两台机器需同时启用局域网或蓝牙发现")
         case .needsPeerSelection:
             connectResultLabel.stringValue = "发现多台设备，请在下拉框中明确选择目标"
+            notify(.warning, "请选择目标设备", "发现多台设备，请在下拉框中明确选择")
         case .peerOffline:
             connectResultLabel.stringValue = "所选设备已不在线，请刷新后重试"
+            notify(.error, "所选设备已不在线", "请刷新设备列表后重试")
         }
         DurnEventLog.record("air transfer connect result = \(result)")
     }
@@ -631,11 +649,25 @@ public final class DurnAirTransferWindowController: NSObject {
         guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
             refresh()
             statusLabel.stringValue = "剪贴板没有文本内容，未发送"
+            notify(.warning, "隔空传送未发送", "剪贴板没有文本内容")
             return
         }
         coordinator.sendText(text, note: "隔空传送")
+        notifySyncOutcome("隔空传送")
         DurnEventLog.record("air transfer send clipboard")
         refresh()
+    }
+
+    private func notifySyncOutcome(_ title: String) {
+        let outcome = coordinator.lastOutcome
+        let kind: DurnNotice.Kind
+        switch outcome.kind {
+        case .info: kind = .info
+        case .success: kind = .success
+        case .warning: kind = .warning
+        case .failure: kind = .error
+        }
+        notify(kind, title, outcome.message)
     }
 
     @objc private func sendToDevice(_ sender: NSButton) {
@@ -644,16 +676,19 @@ public final class DurnAirTransferWindowController: NSObject {
         guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
             refresh()
             statusLabel.stringValue = "剪贴板没有文本内容，未发送"
+            notify(.warning, "隔空传送未发送", "剪贴板没有文本内容")
             return
         }
         let target = paired[sender.tag]
         coordinator.sendText(text, to: target.deviceID, note: "隔空传送给 \(target.name)")
+        notifySyncOutcome("隔空传送给 \(target.name)")
         DurnEventLog.record("air transfer send to paired device")
         refresh()
     }
 
     @objc private func syncData(_ sender: NSButton) {
         coordinator.syncNow()
+        notifySyncOutcome("同步")
         DurnEventLog.record("air transfer sync now")
         refresh()
     }

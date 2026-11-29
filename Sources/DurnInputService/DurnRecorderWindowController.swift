@@ -478,6 +478,9 @@ public final class DurnRecorderWindowController: NSObject {
             guard let self = self else { return }
             self.capability = caps
             self.refreshCapability()
+            self.notifyRecorder("录音权限已更新",
+                                kind: caps.canRecord ? .success : .warning,
+                                detail: caps.canRecord ? nil : caps.blockingReason)
         }
     }
 
@@ -485,6 +488,7 @@ public final class DurnRecorderWindowController: NSObject {
         refreshCapability()
         guard capability.canRecord else {
             prepareStatus.stringValue = "暂不能录音：\(capability.blockingReason)"
+            notifyRecorder("暂不能录音", kind: .warning, detail: capability.blockingReason)
             return
         }
         let id = UUID().uuidString
@@ -517,6 +521,7 @@ public final class DurnRecorderWindowController: NSObject {
         }
         session.onError = { [weak self] message in
             self?.stageStatus.stringValue = message
+            self?.notifyRecorder("录音出错", kind: .error, detail: message)
         }
 
         do {
@@ -529,6 +534,7 @@ public final class DurnRecorderWindowController: NSObject {
         } catch {
             stageStatus.stringValue = "录音启动失败：\(error.localizedDescription)"
             prepareStatus.stringValue = "录音启动失败：\(error.localizedDescription)"
+            notifyRecorder("录音启动失败", kind: .error, detail: error.localizedDescription)
             showPrepare()
         }
     }
@@ -555,6 +561,8 @@ public final class DurnRecorderWindowController: NSObject {
         stageStatus.stringValue = result.asrStatus == "onDevice"
             ? "录音完成 · 本机转写结果可编辑"
             : "录音完成 · 本机转写未就绪，文本可手动编辑"
+        notifyRecorder("录音完成", kind: .success,
+                       detail: result.asrStatus == "onDevice" ? "本机转写结果可编辑" : "转写未就绪，文本可手动编辑")
         reloadNotes()
     }
 
@@ -572,17 +580,20 @@ public final class DurnRecorderWindowController: NSObject {
         let text = transcriptView.string
         guard !text.isEmpty else {
             stageStatus.stringValue = "没有可复制的文本"
+            notifyRecorder("没有可复制的文本", kind: .warning)
             return
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         stageStatus.stringValue = "已复制 \(text.count) 个字符到剪贴板"
+        notifyRecorder("已复制 \(text.count) 个字符到剪贴板", kind: .success)
     }
 
     @objc private func sendTapped() {
         let text = transcriptView.string
         guard !text.isEmpty else {
             stageStatus.stringValue = "没有可发送的文本"
+            notifyRecorder("没有可发送的文本", kind: .warning)
             return
         }
         persistTranscriptIfNeeded()
@@ -593,12 +604,19 @@ public final class DurnRecorderWindowController: NSObject {
             userInfo: [DurnRecorderActions.textKey: text]
         )
         stageStatus.stringValue = "已发送到当前输入框，\(text.count) 个字符"
+        notifyRecorder("已发送到当前输入框", kind: .success, detail: "\(text.count) 个字符")
+    }
+
+    private func notifyRecorder(_ title: String, kind: DurnNotice.Kind, detail: String? = nil) {
+        DurnNoticeCenter.shared.show(DurnNotice(kind: kind, title: title,
+                                                detail: detail, source: "recorder"))
     }
 
     @objc private func clearTapped() {
         if !clearArmed {
             guard !transcriptView.string.isEmpty else {
                 stageStatus.stringValue = "文本已经是空的"
+                notifyRecorder("文本已经是空的", kind: .info)
                 return
             }
             clearArmed = true
@@ -615,6 +633,7 @@ public final class DurnRecorderWindowController: NSObject {
             reloadNotes()
         }
         stageStatus.stringValue = "已清空当前笔记文本"
+        notifyRecorder("已清空当前笔记文本", kind: .success)
     }
 
     /// 编辑 / 发送前把当前文本落盘，保证「编辑修改」是持久的真动作。

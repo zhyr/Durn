@@ -1,13 +1,12 @@
 import Foundation
 import DurnProtocol
 
-// MARK: - 鼠须管 / Rime 模糊音策略
+// MARK: - 模糊音规则
 
-/// 一组可开关的模糊音规则。设计对齐 Rime `speller/algebra` 的
-/// 派生思路（模糊声母 / 韵母替换），但实现是 Durn 自有的音节级变换：
-/// 先按 `PinyinSyllables.segmentation` 切成合法音节，再逐音节替换，
-/// 最后整串重新做音节切分校验。这样不会像全局字符串替换那样
-/// 把 `zhang` 里的 `ang` 和别的音节粘成一个非法拼写。
+/// 一组可开关的模糊音规则：把容易混淆的声母 / 韵母视为等价拼写。
+/// 实现是音节级变换：先按 `PinyinSyllables.segmentation` 切成合法音节，
+/// 再逐音节替换，最后整串重新做音节切分校验。这样不会像全局字符串替换
+/// 那样把 `zhang` 里的 `ang` 和别的音节粘成一个非法拼写。
 ///
 /// 与「拼音习惯纠错」的关系：
 /// - `PinyinHabitCorrector` 里原有的规则是 Durn 自有的键盘/拼写错误习惯；
@@ -36,61 +35,61 @@ public enum FuzzyPinyinRules {
     public static let groups: [FuzzyPinyinGroup] = [
         FuzzyPinyinGroup(
             id: "retroflex", name: "平翘舌 zh/z · ch/c · sh/s",
-            note: "南方口音与漏打 h：zhang↔zang、cheng↔ceng、shi↔si",
+            note: "zh 与 z、ch 与 c、sh 与 s 互认，例如 zhang 也能打出 zang。",
             defaultEnabled: true,
             legacyRuleIDs: ["retroflex-flat", "retroflex-insert"]
         ),
         FuzzyPinyinGroup(
             id: "nasal", name: "前后鼻音 in/ing · en/eng · an/ang",
-            note: "zheng↔zhen、jin↔jing、ian↔iang、uan↔uang",
+            note: "in 与 ing、en 与 eng、an 与 ang 互认，例如 zheng 也能打出 zhen。",
             defaultEnabled: true,
             legacyRuleIDs: ["nasal-flat", "nasal-add"]
         ),
         FuzzyPinyinGroup(
             id: "umlaut", name: "ü/v/u 输入习惯",
-            note: "词库用 v 表示 ü：celue→celve→策略，lü/nü 与 lu/nu 互认",
+            note: "用 v 输入 ü，例如 celue 也能打出策略；lü 与 lu 互认。",
             defaultEnabled: true,
             legacyRuleIDs: ["u-to-v", "v-to-u"]
         ),
         FuzzyPinyinGroup(
             id: "vowel", name: "韵母混淆 iu/ui · ie/ei · ou/uo",
-            note: "汉语母语者高频拼写错误，非任意字母替换",
+            note: "iu 与 ui、ie 与 ei、ou 与 uo 互认，例如 dou 也能打出 duo。",
             defaultEnabled: true,
             legacyRuleIDs: ["vowel-confusion"]
         ),
         FuzzyPinyinGroup(
             id: "initial-nl", name: "声母 n/l 模糊",
-            note: "nan↔lan、ni↔li；部分方言区 n、l 不分",
+            note: "n 与 l 互认，例如 lan 也能打出 nan。",
             defaultEnabled: true,
             legacyRuleIDs: []
         ),
         FuzzyPinyinGroup(
             id: "initial-rl", name: "声母 r/l 模糊",
-            note: "re↔le、ran↔lan；借鉴 Rime 常见模糊音配置",
+            note: "r 与 l 互认，例如 le 也能打出 re。",
             defaultEnabled: false,
             legacyRuleIDs: []
         ),
         FuzzyPinyinGroup(
             id: "initial-fh", name: "声母 f/h、hu/fu 模糊",
-            note: "fang↔hang、fu↔hu；借鉴 Rime 常见模糊音配置",
+            note: "f 与 h 互认，例如 hang 也能打出 fang。",
             defaultEnabled: false,
             legacyRuleIDs: []
         ),
         FuzzyPinyinGroup(
             id: "final-o", name: "韵母 o/uo/ou 模糊",
-            note: "bo↔buo、duo↔dou；部分方言区混淆",
+            note: "o、uo、ou 互认，例如 dou 也能打出 duo。",
             defaultEnabled: false,
             legacyRuleIDs: []
         ),
         FuzzyPinyinGroup(
             id: "adjacent-key", name: "QWERTY 相邻键误触",
-            note: "按物理键位替换，低置信度，只在音节仍合法时保留",
+            note: "按相邻键打错时，仍尝试给出原本想输入的候选。",
             defaultEnabled: true,
             legacyRuleIDs: ["adjacent-key"]
         ),
         FuzzyPinyinGroup(
             id: "typo", name: "漏字 / 换位 / 多打元音",
-            note: "最低置信度兜底，避免把英文缩写误判为拼音",
+            note: "漏字母、字母顺序颠倒或多打元音时，仍尝试给出候选。",
             defaultEnabled: true,
             legacyRuleIDs: ["missing-letter", "transposition", "extra-vowel"]
         )

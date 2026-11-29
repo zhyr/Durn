@@ -216,5 +216,19 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
                    "clipboard authorization is app-managed")
         try expect(DurnPluginAuthorizationCenter.state(for: .agentExecution) == nil,
                    "planned agent capability must not claim an authorization state")
+    },
+
+    // 「应用设置」只发一条提示：输出字形变化必须合并进去，不能再发第二条把它覆盖掉。
+    TestCase(name: "apply_notice_merges_output_script_change") {
+        let changed = DurnSettingsWindowController.applyNoticeDetail(
+            pageSize: 7, script: .traditional, previousScript: .simplified)
+        try expect(changed.contains("每页 7 条"), "必须保留每页候选数")
+        try expect(changed.contains("候选与上屏已切换为繁体中文"), "字形变化必须合并进同一条提示")
+        try expect(!changed.contains("简体中文 · "), "不得拼出两条提示的痕迹")
+
+        let unchanged = DurnSettingsWindowController.applyNoticeDetail(
+            pageSize: 5, script: .simplified, previousScript: .simplified)
+        try expectEqual(unchanged, "每页 5 条 · 简体中文",
+                        "字形没变时不应声称发生了切换")
     }
 ])

@@ -497,9 +497,12 @@ public final class DurnSnippetLibraryWindowController: NSObject, NSSearchFieldDe
             currentPage = "list"
             window?.contentView = listPage
             reloadRows()
+            notifyStatus()
         } catch {
             lastError = "保存失败：\(error)"
             editorHintLabel.stringValue = lastError
+            render()
+            notifyStatus()
         }
     }
 
@@ -517,6 +520,7 @@ public final class DurnSnippetLibraryWindowController: NSObject, NSSearchFieldDe
             lastError = "删除失败：\(error)"
         }
         reloadRows()
+        notifyStatus()
     }
 
     @objc private func restoreBuiltins(_ sender: Any?) {
@@ -530,6 +534,7 @@ public final class DurnSnippetLibraryWindowController: NSObject, NSSearchFieldDe
             lastError = "恢复内置失败：\(error)"
         }
         reloadRows()
+        notifyStatus()
     }
 
     @objc private func refreshList(_ sender: Any?) {
@@ -547,6 +552,7 @@ public final class DurnSnippetLibraryWindowController: NSObject, NSSearchFieldDe
         guard rows.indices.contains(selectedRowIndex) else {
             lastError = "列表为空，先新增一条再上屏"
             render()
+            notifyStatus()
             return
         }
         let selected = rows[selectedRowIndex]
@@ -557,10 +563,19 @@ public final class DurnSnippetLibraryWindowController: NSObject, NSSearchFieldDe
         statusText = "已把「\(selected.title)」的正文全文发送到当前输入框"
         lastError = ""
         render()
+        notifyStatus()
     }
 
     private func notifyRuntimeReload() {
         NotificationCenter.default.post(name: DurnMenuActions.reloadDataNotification, object: nil)
+    }
+
+    /// 指令库的显式编辑 / 上屏结果进入全局提示；列表刷新本身不弹提示。
+    private func notifyStatus() {
+        let message = lastError.isEmpty ? statusText : lastError
+        guard !message.isEmpty else { return }
+        DurnNoticeCenter.shared.show(DurnNotice(kind: .inferred(from: message),
+                                                title: message, source: "snippets"))
     }
 
     public func controlTextDidChange(_ notification: Notification) {

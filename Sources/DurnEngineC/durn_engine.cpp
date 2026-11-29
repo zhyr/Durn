@@ -857,6 +857,35 @@ int durn_engine_entry_count(durn_engine_t *engine) {
     return engine == nullptr ? 0 : static_cast<int>(engine->entries.size());
 }
 
+void durn_engine_entry_counts(durn_engine_t *engine,
+                              int64_t *total, int64_t *chinese, int64_t *english,
+                              int64_t *phrase, int64_t *sentence, int64_t *user) {
+    int64_t t = 0, zh = 0, en = 0, ph = 0, st = 0, us = 0;
+    if (engine != nullptr) {
+        for (const auto &entry : engine->entries) {
+            if (entry.userSupplied) { us++; continue; }
+            t++;
+            bool ascii = !entry.word.empty();
+            bool hanzi = false;
+            for (unsigned char ch : entry.word) {
+                if (ch >= 0x80) { ascii = false; }
+                if (ch >= 0xE0) { hanzi = true; }
+            }
+            // 四类互斥：英文 > 整句（诗词/名言）> 短语 > 中文词。
+            if (ascii) en++;
+            else if (entry.type == DURN_TYPE_SENTENCE) st++;
+            else if (entry.type == DURN_TYPE_PHRASE) ph++;
+            else if (hanzi) zh++;
+        }
+    }
+    if (total) *total = t;
+    if (chinese) *chinese = zh;
+    if (english) *english = en;
+    if (phrase) *phrase = ph;
+    if (sentence) *sentence = st;
+    if (user) *user = us;
+}
+
 const char *durn_engine_status(durn_engine_t *engine) {
     if (engine == nullptr) return "engine not created";
     return engine->status.c_str();

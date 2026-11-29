@@ -169,6 +169,13 @@ public final class DurnQuickTranslateWindowController: NSObject {
         render()
     }
 
+    private func setStatus(_ text: String) {
+        statusLabel.stringValue = text
+        // 翻译 / 复制 / 上屏等动作结果进入全局提示，窗口不在前台也能看到。
+        DurnNoticeCenter.shared.show(DurnNotice(kind: .inferred(from: text),
+                                                title: text, source: "quick-translate"))
+    }
+
     @discardableResult
     private func addLabel(_ text: String, size: CGFloat, bold: Bool = false,
                           secondary: Bool = false,
@@ -348,23 +355,27 @@ public final class DurnQuickTranslateWindowController: NSObject {
         let text = translatedView.string
         guard !text.isEmpty else {
             statusLabel.stringValue = "没有译文可复制：请等翻译完成，或先在译文区输入内容"
+            DurnNoticeCenter.shared.show(DurnNotice(kind: .warning, title: "没有译文可复制",
+                                                    detail: "请等翻译完成，或先在译文区输入", source: "quick-translate"))
             return
         }
         NSPasteboard.general.clearContents()
         let ok = NSPasteboard.general.setString(text, forType: .string)
-        statusLabel.stringValue = ok ? "已复制编辑后的译文到剪贴板" : "复制失败：剪贴板不可用"
+        setStatus(ok ? "已复制编辑后的译文到剪贴板" : "复制失败：剪贴板不可用")
     }
 
     @objc private func sendTranslation(_ sender: Any?) {
         let text = translatedView.string
         guard !text.isEmpty else {
             statusLabel.stringValue = "没有译文可上屏：请等翻译完成，或先在译文区输入内容"
+            DurnNoticeCenter.shared.show(DurnNotice(kind: .warning, title: "没有译文可上屏",
+                                                    detail: "请等翻译完成，或先在译文区输入", source: "quick-translate"))
             return
         }
         NotificationCenter.default.post(
             name: DurnRecorderActions.sendTextNotification, object: nil,
             userInfo: [DurnRecorderActions.textKey: text])
-        statusLabel.stringValue = "已把编辑后的译文发送到当前输入框"
+        setStatus("已把编辑后的译文发送到当前输入框")
     }
 
     @objc private func clear(_ sender: Any?) {
@@ -376,21 +387,21 @@ public final class DurnQuickTranslateWindowController: NSObject {
 
     @objc private func requestAccessibility(_ sender: Any?) {
         let granted = center.requestAccessibility()
-        statusLabel.stringValue = granted
+        setStatus(granted
             ? "辅助功能已授权：现在可以直接选中文字后按 Ctrl+A"
-            : "辅助功能尚未授权：请在系统设置里勾选启椟 Durn；未授权时可用「复制后按 Ctrl+A」"
+            : "辅助功能尚未授权：请在系统设置里勾选启椟 Durn；未授权时可用「复制后按 Ctrl+A」")
     }
 
     @objc private func openTranslationSettings(_ sender: Any?) {
         center.openSystemTranslationSettings()
-        statusLabel.stringValue = "已打开系统翻译设置：下载对应语言包后 Ctrl+A 可直接得到系统译文"
+        setStatus("已打开系统翻译设置：下载对应语言包后 Ctrl+A 可直接得到系统译文")
     }
 
     @objc private func reregister(_ sender: Any?) {
         let report = center.registerGlobalHotKeys()
-        statusLabel.stringValue = report.registrationFailures.isEmpty
+        setStatus(report.registrationFailures.isEmpty
             ? "全局热键已重新注册：\(report.registeredActions.joined(separator: "、"))，回调需实机物理按键验收"
-            : "注册失败：\(report.registrationFailures.joined(separator: "；"))"
+            : "注册失败：\(report.registrationFailures.joined(separator: "；"))")
         render()
     }
 

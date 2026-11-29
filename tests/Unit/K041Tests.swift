@@ -1,7 +1,15 @@
 import AppKit
 import Foundation
+import DurnEngines
 import DurnInputService
 import DurnProtocol
+import DurnSession
+
+private func k041Type(_ session: InputSession, _ text: String) {
+    for character in text {
+        _ = session.handle(KeyInput(key: String(character)))
+    }
+}
 
 // K-041 回归：菜单两级结构、功能直达快捷键、以及 accessory 进程窗口呈现。
 // 真执行菜单 action / 真窗口截图由 --diagnose-menu-actions 门禁覆盖，这里只做
@@ -96,7 +104,131 @@ let k041Suite = TestSuite(name: "K041", cases: [
                    "功能快捷键不该命中 K-039 四个动作热键")
     },
 
-    TestCase(name: "settings_windows_and_shift_hint_use_screen_center") {
+    TestCase(name: "global_notice_model_has_kind_duration_and_honest_inference") {
+        try expectEqual(DurnNotice.Kind.info.defaultDuration, 1.8)
+        try expectEqual(DurnNotice.Kind.success.defaultDuration, 2.2)
+        try expectEqual(DurnNotice.Kind.warning.defaultDuration, 3.4)
+        try expectEqual(DurnNotice.Kind.error.defaultDuration, 4.6)
+        // 不确定的文案一律 info；失败/错误不能被推断成成功。
+        try expectEqual(DurnNotice.Kind.inferred(from: "保存失败：配置文件不可写"), .error)
+        try expectEqual(DurnNotice.Kind.inferred(from: "请先在附近设备列表中选择一台设备"), .warning)
+        try expectEqual(DurnNotice.Kind.inferred(from: "已复制 12 个字符到剪贴板"), .success)
+        try expectEqual(DurnNotice.Kind.inferred(from: "正在连接本机模型"), .info)
+        let notice = DurnNotice(kind: .error, title: "AI 连接失败",
+                                detail: "  HTTP 0 · 无法连接  ", source: "ai-config")
+        try expectEqual(notice.duration, DurnNotice.Kind.error.defaultDuration)
+        try expectEqual(notice.detail, "HTTP 0 · 无法连接", "详情必须去掉首尾空白")
+        let blank = DurnNotice(kind: .info, title: "中文输入", detail: "   ", source: "input-mode")
+        try expectEqual(blank.detail, nil, "空白详情必须归一为 nil，避免空行")
+    },
+
+    TestCase(name: "global_notice_panel_renders_detail_and_uses_composer_anchor") {
+        DurnPanelPosition.shared.reset()
+        let notice = DurnNotice(kind: .error, title: "AI 连接失败",
+                                detail: "HTTP 0 · 无法连接服务", source: "ai-config",
+                                duration: 0.4)
+        let panel = DurnInputHintPanel()
+        panel.show(notice)
+        try expect(panel.isVisible, "统一提示必须真实显示")
+        try expectEqual(panel.lastNotice, notice)
+        try expect(panel.ignoresMouseEvents, "提示窗不得挡住 composer 的点击")
+        try expect(!panel.canBecomeKey, "提示窗不能抢焦点")
+        if let screen = NSScreen.main?.visibleFrame {
+            // 没有可见 composer 时仍回到 composer 默认锚点，而不是屏幕正中。
+            try expectEqual(panel.frame.origin.x, screen.midX - panel.frame.size.width / 2)
+            try expectEqual(panel.frame.origin.y,
+                            screen.minY + DurnInputHintPanel.defaultBottomInset)
+        }
+        let spoken = panel.accessibilityLabel() ?? ""
+        try expect(spoken.contains("AI 连接失败") && spoken.contains("无法连接服务"),
+                   "辅助功能标签必须包含标题与详情，读屏用户才能拿到完整信息")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        try expect(!panel.isVisible, "错误提示也必须在自定义时长后自动隐藏")
+        try expectEqual(panel.lastNotice, notice, "隐藏后仍保留最近一次提示供诊断核对")
+
+        // 同一面板替换而非堆叠：连续两条提示只有最后一条可见。
+        let center = DurnNoticeCenter.shared
+        let first = DurnNotice(kind: .info, title: "中文输入", source: "input-mode")
+        let second = DurnNotice(kind: .success, title: "AI 配置已保存", source: "ai-config")
+        center.show(first, anchor: .bottomCenter, bottomInset: 123)
+        center.show(second, anchor: .bottomCenter, bottomInset: 123)
+        try expectEqual(center.lastNotice, second)
+        try expect(center.isShowing, "共享提示中心必须真实显示最近一条")
+        center.hide()
+        try expect(!center.isShowing, "hide 必须真正收起共享提示窗")
+    },
+
+    TestCase(name: "composer_literal_symbol_run_commits_whole_string_on_return") {
+        let session = InputSession()
+        k041Type(session, "shuruaf")
+        let at = session.handle(KeyInput(key: "@"))
+        try expect(at.handled, "技术符号必须由会话接住并留在 composer")
+        try expectEqual(session.rawComposition, "shuruaf@")
+        try expectEqual(at.composition, "shuruaf@", "composer 必须显示包含符号的整串")
+        try expectEqual(at.candidates.count, 1, "字面符号串只保留原样上屏位")
+        try expectEqual(at.candidates.first?.content.primary, "shuruaf@")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "shuruaf@",
+                        "回车必须整串原样上屏")
+        try expectEqual(session.composition, "")
+    },
+
+    TestCase(name: "composer_literal_run_keeps_following_symbols_and_digits") {
+        let session = InputSession()
+        k041Type(session, "rye")
+        _ = session.handle(KeyInput(key: "@"))
+        k041Type(session, "qq")
+        _ = session.handle(KeyInput(key: "."))
+        k041Type(session, "com")
+        _ = session.handle(KeyInput(key: ":"))
+        k041Type(session, "8080")
+        try expectEqual(session.rawComposition, "rye@qq.com:8080")
+        try expectEqual(session.composition, "rye@qq.com:8080")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText,
+                        "rye@qq.com:8080")
+    },
+
+    TestCase(name: "composer_literal_run_beats_first_candidate_return_policy") {
+        let session = InputSession(configuration: SessionConfiguration(returnPolicy: .firstCandidate))
+        k041Type(session, "abc")
+        _ = session.handle(KeyInput(key: "#"))
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "abc#",
+                        "即使设置成首选上屏，符号串回车也必须整串原样上屏")
+    },
+
+    TestCase(name: "technical_symbol_starts_composer_only_in_chinese_mode") {
+        let chinese = InputSession()
+        let start = chinese.handle(KeyInput(key: "@"))
+        try expect(start.handled, "中文态空组合输入 @ 应进入 composer，而不是直接全角上屏")
+        try expectEqual(chinese.rawComposition, "@")
+        try expectEqual(start.candidates.first?.content.primary, "@")
+        try expectEqual(chinese.handle(KeyInput(key: "return")).committedText, "@")
+
+        let english = InputSession(configuration: SessionConfiguration(mode: .english))
+        let passthrough = english.handle(KeyInput(key: "@"))
+        try expect(!passthrough.handled, "英文模式空组合的 @ 仍交还宿主，不强制走 composer")
+        try expectEqual(english.composition, "")
+    },
+
+    TestCase(name: "composer_literal_run_does_not_change_chinese_punctuation") {
+        let session = InputSession()
+        k041Type(session, "nihao")
+        try expectEqual(session.handle(KeyInput(key: ",")).committedText, "你好，",
+                        "普通中文句读仍应按原语义分段提交")
+    },
+
+    TestCase(name: "zhehang_reaches_zhe_character_with_generous_page") {
+        var configuration = SessionConfiguration()
+        configuration.pageSize = 80
+        configuration.maxCandidates = 80
+        let session = InputSession(configuration: configuration,
+                                   chineseEngine: DurnNativeEngine())
+        k041Type(session, "zhehang")
+        let titles = session.candidates.map { $0.content.primary }
+        try expect(titles.contains { $0.contains("折") },
+                   "zhehang 的候选必须能翻到「折」字；实际候选：\(titles)")
+    },
+
+    TestCase(name: "settings_windows_center_and_shift_hint_uses_composer_anchor") {
         let visible = NSRect(x: 0, y: 25, width: 1440, height: 855)
         let origin = DurnWindowPresentation.centeredOrigin(
             for: NSSize(width: 720, height: 560), in: visible)
@@ -105,12 +237,14 @@ let k041Suite = TestSuite(name: "K041", cases: [
         try expectEqual(DurnInputHintPanel.visibleDuration, 3,
                         "Shift 全/半角提示必须 3 秒后自动消失")
         let hint = DurnInputHintPanel()
+        DurnPanelPosition.shared.reset()
         hint.show("全角符号")
         try expect(hint.isVisible, "提示面板必须真实显示")
         if let screen = NSScreen.main?.visibleFrame {
-            let expected = DurnWindowPresentation.centeredOrigin(for: hint.frame.size, in: screen)
-            try expectEqual(hint.frame.origin.x, expected.x)
-            try expectEqual(hint.frame.origin.y, expected.y)
+            // 与 composer 初始位置一致：横向居中 + 底部保留默认 123px，而不是屏幕正中央。
+            try expectEqual(hint.frame.origin.x, screen.midX - hint.frame.size.width / 2)
+            try expectEqual(hint.frame.origin.y,
+                            screen.minY + DurnInputHintPanel.defaultBottomInset)
         }
         RunLoop.current.run(until: Date().addingTimeInterval(DurnInputHintPanel.visibleDuration + 0.15))
         try expect(!hint.isVisible, "提示必须在 3 秒后自动隐藏，而不是常驻")

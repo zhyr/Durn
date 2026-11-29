@@ -22,6 +22,9 @@ public struct DurnCapsLockDiagnosticsReport: Codable, Equatable {
     public var shiftReleaseDoesNotSwitch: Bool
     public var shiftDisabledByDefault: Bool
     public var controlBlocksShiftShortcut: Bool
+    /// IMK 事件订阅是否真的包含 flagsChanged。父类默认只声明 keyDown，
+    /// 没有这一项，Caps Lock 根本到不了 handleFlagsChanged（本次实机故障的根因）。
+    public var flagsChangedEventsRecognized: Bool
 
     public var compositionBefore: String
     public var candidatesBefore: Int
@@ -212,6 +215,9 @@ public enum DurnCapsLockDiagnostics {
         }
 
         let capability = capabilityChecks()
+        // 订阅掩码直接读生产控制器使用的常量，保证诊断与真实事件路由同源。
+        let recognized = DurnInputController.recognizedEventMask.contains(.flagsChanged)
+            && DurnInputController.recognizedEventMask.contains(.keyDown)
 
         var report = DurnCapsLockDiagnosticsReport(
             healthy: false, lastError: "", flagSequence: replay.report,
@@ -223,6 +229,7 @@ public enum DurnCapsLockDiagnostics {
             shiftReleaseDoesNotSwitch: v["shiftReleaseDoesNotSwitch"] ?? false,
             shiftDisabledByDefault: v["shiftDisabledByDefault"] ?? false,
             controlBlocksShiftShortcut: v["controlBlocksShiftShortcut"] ?? false,
+            flagsChangedEventsRecognized: recognized,
             compositionBefore: compositionBefore,
             candidatesBefore: candidatesBefore,
             compositionAfter: output.composition,
@@ -260,6 +267,7 @@ public enum DurnCapsLockDiagnostics {
             && output.focus == .list
             && output.relatedCandidates.isEmpty
         report.healthy = v.values.allSatisfy { $0 }
+            && recognized
             && !compositionBefore.isEmpty
             && cleanSession
             && output.mode == .english

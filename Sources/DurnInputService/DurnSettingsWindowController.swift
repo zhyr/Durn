@@ -60,6 +60,8 @@ private func walkViews(_ view: NSView, _ apply: (NSView) -> Void) {
 private final class SettingsPage: DSView {
     private var cursorY: CGFloat = 0
     private let pageWidth: CGFloat
+    /// 统一左边界：标题、控件、说明全部从这里开始，避免标题左对齐而内容缩进 / 居中的混排。
+    private let leftInset = DS.Space.xl
 
     init(width: CGFloat) {
         self.pageWidth = width
@@ -70,58 +72,123 @@ private final class SettingsPage: DSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var isFlipped: Bool { true }
     var contentHeight: CGFloat { cursorY + DS.Space.lg }
+    private var contentWidth: CGFloat { pageWidth - leftInset * 2 }
+
+    /// 按可用宽度计算文本真实高度：说明文字完整折行，不会被截断或压住下一行。
+    /// 用 NSTextField 自身的 cell 尺寸而不是字符串包围盒，避免行距差异吞掉最后一行。
+    private static func textHeight(_ text: String, width: CGFloat, font: NSFont) -> CGFloat {
+        let probe = NSTextField(labelWithString: text)
+        probe.font = font
+        probe.lineBreakMode = .byWordWrapping
+        probe.usesSingleLineMode = false
+        probe.maximumNumberOfLines = 0
+        let bounds = NSRect(x: 0, y: 0, width: max(40, width), height: 1000)
+        let size = probe.cell?.cellSize(forBounds: bounds) ?? .zero
+        return max(15, ceil(size.height))
+    }
+
+    private func multilineLabel(_ text: String, font: NSFont, tag: Int,
+                                width: CGFloat, height: CGFloat) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = font
+        label.tag = tag
+        label.alignment = .left
+        label.lineBreakMode = .byWordWrapping
+        label.usesSingleLineMode = false
+        label.maximumNumberOfLines = 0
+        label.frame = NSRect(x: leftInset, y: cursorY, width: width, height: height)
+        label.setAccessibilityLabel(text)
+        addSubview(label)
+        return label
+    }
 
     func section(_ title: String) {
+        // 与上一组设置留出呼吸空间，避免说明文字紧贴下一个分组标题。
+        if cursorY > DS.Space.lg { cursorY += DS.Space.md }
         let label = NSTextField(labelWithString: title)
         label.font = DS.Font.scaled(12, weight: .bold)
         label.tag = 1
-        label.frame = NSRect(x: DS.Space.xl, y: cursorY, width: pageWidth - 40, height: 18)
+        label.alignment = .left
+        label.frame = NSRect(x: leftInset, y: cursorY, width: contentWidth, height: 18)
         label.setAccessibilityLabel(title)
         addSubview(label)
         cursorY += 26
     }
 
+    /// 单个设置项：标题在上、控件在下、说明再下一行，三者共用同一条左边界。
     func row(_ title: String, _ control: NSView, note: String? = nil) {
-        let height: CGFloat = note == nil ? 30 : 48
+        var y = cursorY
         if !title.isEmpty {
             let label = NSTextField(labelWithString: title)
-            label.font = DS.Font.scaled(12)
+            label.font = DS.Font.scaled(12, weight: .medium)
             label.tag = 2
-            label.alignment = .right
-            label.frame = NSRect(x: DS.Space.lg, y: cursorY + 4, width: 178, height: 18)
+            label.alignment = .left
+            label.frame = NSRect(x: leftInset, y: y, width: contentWidth, height: 18)
+            label.setAccessibilityLabel(title)
             addSubview(label)
-        }
-        control.frame = NSRect(x: 204, y: cursorY, width: 360, height: DS.Space.controlHeight)
-        if !title.isEmpty {
+            y += 21
             control.setAccessibilityLabel(title)
             control.setAccessibilityHelp(title)
         }
+        control.frame = NSRect(x: leftInset, y: y, width: min(contentWidth, 420),
+                               height: DS.Space.controlHeight)
         addSubview(control)
+        y += DS.Space.controlHeight + 3
         if let note = note {
-            let hint = NSTextField(labelWithString: note)
-            hint.font = DS.Font.scaled(11)
-            hint.tag = 3
-            hint.lineBreakMode = .byTruncatingTail
-            hint.frame = NSRect(x: 204, y: cursorY + 26, width: 480, height: 15)
-            hint.setAccessibilityLabel(note)
-            addSubview(hint)
+            let font = DS.Font.scaled(11)
+            let height = Self.textHeight(note, width: contentWidth, font: font)
+            cursorY = y
+            _ = multilineLabel(note, font: font, tag: 3, width: contentWidth, height: height)
+            y += height
         }
-        cursorY += height + DS.Space.xs
+        cursorY = y + DS.Space.sm
     }
 
-    func paragraph(_ text: String, height: CGFloat = 40) {
-        let label = NSTextField(labelWithString: text)
-        label.font = DS.Font.scaled(11)
-        label.tag = 4
-        label.lineBreakMode = .byWordWrapping
-        label.frame = NSRect(x: DS.Space.xl, y: cursorY, width: pageWidth - 40, height: height)
-        label.setAccessibilityLabel(text)
-        addSubview(label)
+    /// 引擎状态行：左侧显示核心算法版本，右侧显示词库分类计数。
+    /// 两列都从各自的左边界开始，并允许按窗口宽度折行，窄窗口不会隐藏内容。
+    func statsRow(left: String, right: String) {
+        let gap: CGFloat = 16
+        let leftWidth: CGFloat = 190
+        let rightX = leftInset + leftWidth + gap
+        let rightWidth = max(120, pageWidth - leftInset - rightX)
+        let leftFont = DS.Font.scaled(11, weight: .medium)
+        let rightFont = DS.Font.scaled(11)
+        let height = max(Self.textHeight(left, width: leftWidth, font: leftFont),
+                         Self.textHeight(right, width: rightWidth, font: rightFont))
+        let leftLabel = NSTextField(labelWithString: left)
+        leftLabel.font = leftFont
+        leftLabel.tag = 2
+        leftLabel.alignment = .left
+        leftLabel.lineBreakMode = .byWordWrapping
+        leftLabel.usesSingleLineMode = false
+        leftLabel.maximumNumberOfLines = 0
+        leftLabel.frame = NSRect(x: leftInset, y: cursorY, width: leftWidth, height: height)
+        leftLabel.setAccessibilityLabel(left)
+        addSubview(leftLabel)
+
+        let rightLabel = NSTextField(labelWithString: right)
+        rightLabel.font = rightFont
+        rightLabel.tag = 3
+        rightLabel.alignment = .left
+        rightLabel.lineBreakMode = .byWordWrapping
+        rightLabel.usesSingleLineMode = false
+        rightLabel.maximumNumberOfLines = 0
+        rightLabel.frame = NSRect(x: rightX, y: cursorY, width: rightWidth, height: height)
+        rightLabel.setAccessibilityLabel(right)
+        addSubview(rightLabel)
         cursorY += height + DS.Space.sm
     }
 
+    func paragraph(_ text: String, height: CGFloat = 0) {
+        let font = DS.Font.scaled(11)
+        let measured = Self.textHeight(text, width: contentWidth, font: font)
+        _ = multilineLabel(text, font: font, tag: 4, width: contentWidth,
+                           height: max(height, measured))
+        cursorY += max(height, measured) + DS.Space.sm
+    }
+
     func attach(_ view: NSView, height: CGFloat) {
-        view.frame = NSRect(x: DS.Space.xl, y: cursorY, width: pageWidth - 40, height: height)
+        view.frame = NSRect(x: leftInset, y: cursorY, width: contentWidth, height: height)
         addSubview(view)
         cursorY += height + DS.Space.sm
     }
@@ -173,6 +240,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     private var syncPeers: [SyncPeer] = []
     private var syncAuditRows: [String] = []
     private var syncScopeButtons: [SyncScope: NSButton] = [:]
+    /// 上一次观察到的同步通道健康快照：只在「运行 → 停止」的边沿提示一次。
+    private var lastSyncHealth: SyncHealthSnapshot?
+    /// 上一次已消费的结果版本号，避免同一失败随界面刷新反复弹提示。
+    private var lastSyncOutcomeRevision = -1
     // 插件页按行重建后保留复选框引用：授权成功后立即把对应开关置为已启用。
     private var pluginCheckboxes: [String: NSButton] = [:]
 
@@ -293,6 +364,12 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
     }
 
+    /// 诊断接口：菜单点击后窗口真正停在哪个 tab，而不是只看动作是否被调用。
+    public var selectedTabForDiagnostics: DurnSettingsTab? {
+        guard let item = tabView.selectedTabViewItem else { return nil }
+        return DurnSettingsTab(rawValue: tabView.indexOfTabViewItem(item))
+    }
+
     /// K-040 诊断接口：把「窗口里用户真正看得到的保存路径」与两个 popup 的真实选项
     /// 暴露给 `--diagnose-settings`。只验证常量、不验证界面，挡不住文案写错路径的回归。
     public func stateForDiagnostics() -> DurnSettingsWindowDiagnostics {
@@ -359,7 +436,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         var authorizeButtons = 0
         if let plugins = pages[.plugins] {
             scan(plugins) { view in
-                if let button = view as? NSButton, button.title == "点击激活授权" {
+                if let button = view as? NSButton,
+                   button.action == #selector(pluginAuthorizeClicked(_:)) {
                     authorizeButtons += 1
                 }
             }
@@ -442,6 +520,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         syncStatusLabel = nil
         syncPeersTable = nil
         syncAuditTable = nil
+        lastSyncHealth = nil
+        lastSyncOutcomeRevision = coordinator?.outcomeRevision ?? -1
         updateStatusLabel = nil
         updateOpenButton = nil
         pendingUpdateURL = nil
@@ -622,8 +702,27 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         // 中文引擎调度由 Durn 内部决定：原生内核优先，不可用时自动回落到极简全拼兜底。
         // 不再向用户暴露引擎选择，避免「Rime / 原生」这类与输入体验无关的选项。
         page.section("中文输入引擎")
-        let probe = DurnNativeEngine()
-        page.paragraph(probe.isAvailable ? "词库：\(probe.entryCount) 条" : "原生词库不可用，已使用内置全拼。", height: 20)
+        // 复用进程内共享内核，避免设置页再加载一次 97 万条词库造成卡顿。
+        let probe = DurnNativeEngine.shared
+        let stats = probe.entryStats
+        var customCount = 0
+        if let runtime = runtime, let rows = try? runtime.dictionaryRepository.all() {
+            customCount = rows.count
+        }
+        func grouped(_ value: Int) -> String {
+            NumberFormatter.localizedString(from: NSNumber(value: value), number: .decimal)
+        }
+        if probe.isAvailable {
+            let breakdown = "词库 \(grouped(stats.total)) 条\n"
+                + "中文 \(grouped(stats.chinese)) · 英文 \(grouped(stats.english)) · "
+                + "诗词 \(grouped(stats.sentence)) · 短语 \(grouped(stats.phrase))\n"
+                + "个性化 \(grouped(PersonalFrequency.userEntryCount)) · 自定义 \(grouped(customCount))"
+            page.statsRow(left: "核心引擎算法 \(DurnNativeEngine.algorithmDisplayVersion)",
+                          right: breakdown)
+        } else {
+            page.statsRow(left: "核心引擎算法 兜底全拼",
+                          right: "原生词库不可用，已使用内置全拼")
+        }
 
         page.section("外观")
         popup(page, "主题", options: DurnAppearanceMode.allCases.map { ($0.displayName, $0.rawValue) },
@@ -632,10 +731,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
         page.section("候选窗口")
         popup(page, "每页候选数", options: (1...10).map { ("\($0) 个", "\($0)") },
-              get: { String($0.pageSize) }, set: { $0.pageSize = Int($1) ?? 5 },
-              note: "每页显示的候选条数。")
+              get: { String($0.pageSize) }, set: { $0.pageSize = Int($1) ?? 5 })
         slider(page, "候选池上限", min: 9, max: 100, get: { $0.maxCandidates },
-               set: { $0.maxCandidates = $1 }, suffix: " 项", note: "参与分页的候选总数。")
+               set: { $0.maxCandidates = $1 }, suffix: " 项")
         checkbox(page, "启用候选分页", get: { $0.pagingEnabled },
                  set: { $0.pagingEnabled = $1 }, note: "开启后可用 PageUp / PageDown 翻页。")
         slider(page, "候选字号", min: 11, max: 24, get: { Int($0.candidateFontSize) },
@@ -646,13 +744,12 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
               get: { $0.panelAnchor.rawValue },
               set: { $0.panelAnchor = DurnPanelAnchor(rawValue: $1) ?? .bottomCenter })
         slider(page, "底部保留边距", min: 0, max: 320, get: { Int($0.panelBottomInset) },
-               set: { $0.panelBottomInset = Double($1) }, suffix: " px",
-               note: "候选窗距屏幕底部的距离。")
+               set: { $0.panelBottomInset = Double($1) }, suffix: " px")
 
         page.section("输入习惯")
         popup(page, "中英切换快捷键", options: DurnModeSwitchShortcut.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.modeSwitchShortcut.rawValue }, set: { $0.modeSwitchShortcut = DurnModeSwitchShortcut(rawValue: $1) ?? .optionSpace },
-              note: "Caps Lock 始终切中英文；单击 Shift 默认切全/半角，选择「单击 Shift」后优先切中英文。")
+              note: "Caps Lock 始终切换中英文。")
         popup(page, "默认输入模式", options: DurnDefaultMode.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.defaultMode.rawValue }, set: { $0.defaultMode = DurnDefaultMode(rawValue: $1) ?? .chinese })
         checkbox(page, "拼音习惯纠错", get: { $0.pinyinCorrectionEnabled },
@@ -707,51 +804,44 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     private func buildCandidates(_ page: SettingsPage) {
         // 放在本页最上方：用户打开「候选与扩展」即可看到 AI 服务地址、模型与密钥状态。
-        page.section("AI 推理服务")
+        page.section("AI 服务")
         let ai = DurnAIConfigStore.load()
         let aiStatus = NSTextField(labelWithString: ai.safeSummary)
         aiStatus.font = DS.Font.scaled(11)
         aiStatus.tag = 3
         aiStatus.lineBreakMode = .byTruncatingTail
-        page.row("当前服务", aiStatus, note: "服务地址、模型与 API Key 保存在本机 0600 配置文件。")
+        page.row("当前服务", aiStatus, note: "配置保存在本机，不上传。")
         page.attach(actionRow([
             ("AI API 配置…", #selector(openAIConfigClicked)),
             ("打开配置文件…", #selector(openAIConfigFileClicked))
         ]), height: 28)
 
         page.section("候选内容")
-        checkbox(page, "显示候选类型标签", get: { $0.showTypeBadge }, set: { $0.showTypeBadge = $1 })
-        checkbox(page, "选中候选后向右展开详情", get: { $0.horizontalDetail }, set: { $0.horizontalDetail = $1 },
-                 note: "在候选列表右侧显示详情。")
+        // 候选行不再显示类型/英文括注标签；保留此项会让用户误以为还能恢复，直接移除入口。
+        checkbox(page, "选中候选后向右展开详情", get: { $0.horizontalDetail }, set: { $0.horizontalDetail = $1 })
         checkbox(page, "精确快捷码自动展开", get: { $0.autoExpandOnExact }, set: { $0.autoExpandOnExact = $1 })
 
         page.section("英文扩展")
-        checkbox(page, "选中候选右侧显示英文扩展", get: { $0.showEnglishGloss }, set: { $0.showEnglishGloss = $1 },
-                 note: "在候选右侧显示英文释义。")
+        checkbox(page, "选中候选右侧显示英文扩展", get: { $0.showEnglishGloss }, set: { $0.showEnglishGloss = $1 })
         popup(page, "英文展示样式", options: DurnGlossStyle.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.glossStyle.rawValue }, set: { $0.glossStyle = DurnGlossStyle(rawValue: $1) ?? .parentheses })
         checkbox(page, "详情区显示释义、例句与扩展词句", get: { $0.showEnglishInDetail }, set: { $0.showEnglishInDetail = $1 })
         checkbox(page, "学单词模式", get: { $0.learningMode }, set: { $0.learningMode = $1 },
                  note: "优先显示英文翻译与例句。")
         textField(page, "自定义词表 JSON", placeholder: "留空则使用默认词表",
-                  get: { $0.customGlossaryPath }, set: { $0.customGlossaryPath = $1 },
-                  note: "JSON 格式，留空使用默认词表。")
+                  get: { $0.customGlossaryPath }, set: { $0.customGlossaryPath = $1 })
 
         page.section("AI 优化")
         checkbox(page, "默认显示第三列 AI 优化", get: { $0.showAIOptimizationColumn },
-                 set: { $0.showAIOptimizationColumn = $1 },
-                 note: "在候选右侧显示第三列。")
+                 set: { $0.showAIOptimizationColumn = $1 })
         checkbox(page, "在第三列显示 AI 助手", get: { $0.showAIAssistant },
-                 set: { $0.showAIAssistant = $1 },
-                 note: "在第三列显示 AI 助手。")
+                 set: { $0.showAIAssistant = $1 })
         aiAssistantPromptField = textField(page, "AI 助手提示词",
                   placeholder: "使用 {text} 表示当前候选文本",
-                  get: { $0.aiAssistantPrompt }, set: { $0.aiAssistantPrompt = $1 },
-                  note: "本地保存，不联网。")
+                  get: { $0.aiAssistantPrompt }, set: { $0.aiAssistantPrompt = $1 })
         translatePromptField = textField(page, "边写边译 Prompt",
                   placeholder: "使用 {text} 表示当前候选文本",
-                  get: { $0.translatePrompt }, set: { $0.translatePrompt = $1 },
-                  note: "本地保存，不联网。")
+                  get: { $0.translatePrompt }, set: { $0.translatePrompt = $1 })
     }
 
     private func buildCommit(_ page: SettingsPage) {
@@ -764,7 +854,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
               get: { $0.digitPolicy.rawValue }, set: { $0.digitPolicy = DurnDigitPolicy(rawValue: $1) ?? .commit },
               note: "数字键只选择时，需再按空格或回车。")
         checkbox(page, "精确快捷码唯一命中时直接上屏", get: { $0.autoCommitExactShortcut },
-                 set: { $0.autoCommitExactShortcut = $1 }, note: "唯一精确匹配时直接上屏。")
+                 set: { $0.autoCommitExactShortcut = $1 })
     }
 
     private func buildSources(_ page: SettingsPage) {
@@ -776,8 +866,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                      note: entry.note)
         }
         page.section("匹配策略")
-        checkbox(page, "允许模糊匹配候选", get: { $0.fuzzyMatchEnabled }, set: { $0.fuzzyMatchEnabled = $1 },
-                 note: "允许模糊匹配候选。")
+        checkbox(page, "允许模糊匹配候选", get: { $0.fuzzyMatchEnabled }, set: { $0.fuzzyMatchEnabled = $1 })
     }
 
     private func buildData(_ page: SettingsPage) {
@@ -853,11 +942,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
     }
 
-    /// 插件页布局重排：固定四行栅格（名称 / 状态 / 摘要 / 入口），
-    /// 所有行左边界、右侧按钮列和文本列完全对齐，不再出现「入口」单独缩进到最左。
+    /// 插件页布局重排：每行只保留名称、状态和一句功能说明，所有行左边界与按钮列对齐。
     private func buildPlugins(_ page: SettingsPage) {
         page.section("全部插件")
-        page.paragraph("开关立即生效。需要权限的插件先点「点击激活授权」完成系统授权，再打开开关。", height: 32)
+        page.paragraph("打开开关即可启用；需要权限的插件先授权。")
 
         let ordered = pluginRegistry.descriptors.enumerated()
             .sorted { lhs, rhs in
@@ -868,21 +956,21 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             .map(\.element)
 
         let width: CGFloat = 680
-        let rowHeight: CGFloat = 82
+        let rowHeight: CGFloat = 64
         let container = DurnPluginListContainer(
             frame: NSRect(x: 0, y: 0, width: width, height: CGFloat(ordered.count) * rowHeight))
         pluginCheckboxes.removeAll()
         for (index, descriptor) in ordered.enumerated() {
             let row = makePluginRow(descriptor, width: width)
             row.frame = NSRect(x: 0, y: CGFloat(index) * rowHeight,
-                               width: width, height: rowHeight - DS.Space.sm)
+                               width: width, height: rowHeight - DS.Space.xs)
             container.addSubview(row)
         }
         page.attach(container, height: CGFloat(ordered.count) * rowHeight)
     }
 
     private func makePluginRow(_ descriptor: DurnPluginDescriptor, width: CGFloat) -> NSView {
-        let row = DurnPluginRowView(frame: NSRect(x: 0, y: 0, width: width, height: 76))
+        let row = DurnPluginRowView(frame: NSRect(x: 0, y: 0, width: width, height: 60))
         let enabled = pluginRegistry.isEnabled(descriptor.id, settings: settings)
         let toggleControlled = descriptor.availability != .planned
             && !Self.pluginsWithoutToggle.contains(descriptor.id)
@@ -897,10 +985,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         row.addSubview(checkbox)
         if toggleControlled { pluginCheckboxes[descriptor.id] = checkbox }
 
-        // 右侧操作列：配置入口 + 需要系统权限时的「点击激活授权」。
+        // 右侧操作列：授权 + 需要时的真实配置入口。
         var buttons: [NSButton] = []
         if DurnPluginAuthorizationCenter.canAuthorize(descriptor) {
-            let authorize = NSButton(title: "点击激活授权", target: self,
+            let authorize = NSButton(title: "授权…", target: self,
                                      action: #selector(pluginAuthorizeClicked(_:)))
             authorize.identifier = NSUserInterfaceItemIdentifier(descriptor.id)
             buttons.append(authorize)
@@ -913,9 +1001,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
         var right = width
         for button in buttons.reversed() {
-            let buttonWidth: CGFloat = button.title.count > 4 ? 112 : 68
-            right -= buttonWidth
-            button.frame = NSRect(x: right, y: 0, width: buttonWidth, height: 24)
+            right -= 68
+            button.frame = NSRect(x: right, y: 18, width: 68, height: 24)
             button.bezelStyle = .rounded
             button.font = DS.Font.scaled(11)
             button.setAccessibilityLabel(button.title)
@@ -931,9 +1018,22 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         title.frame = NSRect(x: 26, y: 0, width: textWidth, height: 19)
         row.addSubview(title)
 
-        var badges = [descriptor.availability.displayName]
-        if descriptor.permission != .none { badges.append(descriptor.permission.displayName) }
-        if let label = DurnPluginAuthorizationCenter.state(for: descriptor.permission)?.displayName {
+        // 状态只显示用户当前需要知道的：能否使用、是否已启用、缺少哪种权限。
+        var badges: [String] = []
+        switch descriptor.availability {
+        case .planned:
+            badges.append("规划中")
+        case .requiresSetup:
+            badges.append(enabled ? "已启用" : "需授权")
+        case .available:
+            badges.append(toggleControlled ? (enabled ? "已启用" : "未启用") : "已可用")
+        }
+        if descriptor.availability != .planned, descriptor.permission != .none {
+            badges.append(descriptor.permission.displayName)
+        }
+        if let state = DurnPluginAuthorizationCenter.state(for: descriptor.permission),
+           state == .authorized || state == .notDetermined || state == .denied,
+           let label = state.displayName {
             badges.append(label)
         }
         let badge = NSTextField(labelWithString: badges.joined(separator: " · "))
@@ -947,15 +1047,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         summary.font = DS.Font.scaled(11)
         summary.tag = 4
         summary.lineBreakMode = .byTruncatingTail
-        summary.frame = NSRect(x: 26, y: 40, width: width - 26, height: 15)
+        summary.frame = NSRect(x: 26, y: 39, width: textWidth, height: 15)
         row.addSubview(summary)
-
-        let entry = NSTextField(labelWithString: "入口：\(descriptor.entryHint)")
-        entry.font = DS.Font.scaled(11)
-        entry.tag = 3
-        entry.lineBreakMode = .byTruncatingTail
-        entry.frame = NSRect(x: 26, y: 55, width: width - 26, height: 15)
-        row.addSubview(entry)
         return row
     }
 
@@ -975,6 +1068,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         pluginRegistry.setEnabled(id, sender.state == .on)
         settings = store.load()
         statusLabel.stringValue = "插件开关已保存 · 立即生效"
+        notify(.success, "插件开关已保存", "已即时生效")
     }
 
     /// 每个插件的「配置…」都指向它自己的真实窗口或真实设置页，不做空动作。
@@ -1002,7 +1096,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         default:
             return
         }
-        statusLabel.stringValue = "已打开插件的真实配置入口"
+        statusLabel.stringValue = "已打开插件配置"
+        notify(.info, "已打开插件配置", DurnBuiltInPlugins.descriptor(id: id)?.name ?? "插件")
     }
 
     private func selectSettingsTab(_ tab: DurnSettingsTab) {
@@ -1033,6 +1128,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                         self.pluginCheckboxes[id]?.state = .on
                     }
                     self.statusLabel.stringValue = "\(descriptor.name)：\(message)"
+                    let authorized = state == .authorized || state == .managed
+                    self.notify(authorized ? .success : .warning,
+                                "\(descriptor.name)授权\(authorized ? "成功" : "未完成")",
+                                message)
                 }
             }
         case .localNetwork, .bluetooth:
@@ -1048,17 +1147,22 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             refreshSyncViews()
             let status = syncCoordinator().status()
             statusLabel.stringValue = "\(descriptor.name)：本地网络通道已启动 · 发现 \(status.discoveredCount) 台设备"
+            notify(.success, "\(descriptor.name)已启用",
+                   "本地网络通道已启动 · 发现 \(status.discoveredCount) 台设备")
         case .clipboardRead:
             pluginRegistry.setEnabled(id, true)
             settings = store.load()
             pluginCheckboxes[id]?.state = .on
             DurnClipboardHistoryWindowController.shared.show()
             statusLabel.stringValue = "\(descriptor.name)：已开启剪贴板读取，只采集文本"
+            notify(.success, "\(descriptor.name)已开启", "只采集文本，不读取图片与文件")
         case .remoteModel:
             DurnAIConfigWindowController.shared.show()
             statusLabel.stringValue = "\(descriptor.name)：请在 AI API 配置里保存服务地址与 API Key"
+            notify(.warning, "\(descriptor.name)尚待配置", "请在 AI API 配置里保存服务地址与 API Key")
         case .none, .agentExecution:
             statusLabel.stringValue = "\(descriptor.name)：当前版本无需额外授权"
+            notify(.info, "\(descriptor.name)无需授权", "当前版本可直接使用")
         }
     }
 
@@ -1068,7 +1172,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         let coordinator = syncCoordinator()
         let state = coordinator.syncStore.state()
 
-        page.paragraph("只在本机网络内直连，不经过云端；接收端确认后才写入。", height: 20)
+        page.paragraph("只在本机网络内传输，不经过云端。")
 
         page.section("本机设备")
         let code = NSTextField(labelWithString: coordinator.deviceCode)
@@ -1089,10 +1193,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                    note: "局域网直连，明文传输，仅在可信网络使用。")
         syncToggle(page, "蓝牙 / 点对点", get: { $0.bluetoothEnabled }, set: { $0.bluetoothEnabled = $1 },
                    note: "加密传输。")
-        syncToggle(page, "接收端必须确认", get: { $0.requireReceiveConfirmation }, set: { $0.requireReceiveConfirmation = $1 },
-                   note: "接收数据前需要本机确认。")
-        syncToggle(page, "自动同步已配对设备", get: { $0.autoSync }, set: { $0.autoSync = $1 },
-                   note: "自动同步下方勾选的范围。")
+        syncToggle(page, "接收端必须确认", get: { $0.requireReceiveConfirmation }, set: { $0.requireReceiveConfirmation = $1 })
+        syncToggle(page, "自动同步已配对设备", get: { $0.autoSync }, set: { $0.autoSync = $1 })
 
         page.section("同步范围")
         for scope in SyncScope.allCases {
@@ -1209,6 +1311,30 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         syncStatusLabel?.stringValue = "\(coordinator.lastMessage) · 发现 \(status.discoveredCount) 台 · 配对 \(status.pairedCount) 台 · 本地 \(status.localRecordCount) 条 · 上次 \(status.lastSyncDescription)"
         syncPeersTable?.reloadData()
         syncAuditTable?.reloadData()
+        notifySyncEdges(coordinator, status: status)
+    }
+
+    /// 同步提示只走两个边沿：通道意外断开、结果版本变化且结果为失败/警告/成功。
+    /// 持续状态与周期刷新保持内联，不重复弹窗。
+    private func notifySyncEdges(_ coordinator: LocalSyncCoordinator, status: SyncStatus) {
+        let state = coordinator.syncStore.state()
+        let current = SyncHealthSnapshot(
+            enabled: state.enabled,
+            lanRequested: state.lanEnabled,
+            bluetoothRequested: state.bluetoothEnabled,
+            lanRunning: status.lanRunning,
+            bluetoothRunning: status.bluetoothRunning,
+            stoppedByUser: coordinator.stoppedByUser)
+        let channels = SyncHealth.disconnectedChannels(previous: lastSyncHealth, current: current)
+        lastSyncHealth = current
+        if let notice = DurnSyncNoticePolicy.disconnectedNotice(channels) {
+            DurnNoticeCenter.shared.show(notice)
+        }
+        guard coordinator.outcomeRevision != lastSyncOutcomeRevision else { return }
+        lastSyncOutcomeRevision = coordinator.outcomeRevision
+        if let notice = DurnSyncNoticePolicy.outcomeNotice(coordinator.lastOutcome) {
+            DurnNoticeCenter.shared.show(notice)
+        }
     }
 
     private func syncCell(_ text: String) -> NSTextField {
@@ -1265,14 +1391,21 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         syncCoordinator().updateState { value in
             for writer in writers { writer(&value) }
         }
-        statusLabel.stringValue = "同步设置已保存"
         refreshSyncViews()
+        // 通道启动失败时已由边沿检测弹出 error，不能再补一条“已保存”把它覆盖。
+        if syncCoordinator().lastOutcome.kind != .failure {
+            statusLabel.stringValue = "同步设置已保存"
+            notify(.success, "同步设置已保存", "新的范围与通道已生效")
+        }
     }
 
     @objc private func copyDeviceCode() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(syncCoordinator().deviceCode, forType: .string)
-        statusLabel.stringValue = "设备串码已复制"
+        let worked = NSPasteboard.general.setString(syncCoordinator().deviceCode, forType: .string)
+        statusLabel.stringValue = worked ? "设备串码已复制" : "复制失败：系统剪贴板不可用"
+        notify(worked ? .success : .error,
+               worked ? "设备串码已复制" : "设备串码复制失败",
+               worked ? "在另一台设备输入这串码即可配对" : "系统剪贴板不可用")
     }
 
     @objc private func resetCode() {
@@ -1289,6 +1422,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             self.syncCoordinator().start()
             self.refreshSyncViews()
             self.statusLabel.stringValue = "设备串码已重置，请重新配对"
+            self.notify(.warning, "设备串码已重置", "旧串码立即失效，需要重新配对")
         }
     }
 
@@ -1301,6 +1435,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         guard let table = syncPeersTable,
               syncPeers.indices.contains(table.selectedRow) else {
             statusLabel.stringValue = "请先在附近设备列表中选择一台设备"
+            notify(.warning, "设备配对未开始", "请先在附近设备列表中选择一台设备")
             return
         }
         let peer = syncPeers[table.selectedRow]
@@ -1319,9 +1454,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             let code = field.stringValue
             guard DeviceCode.isValid(code) else {
                 self.statusLabel.stringValue = "串码格式不正确，请输入 DURN-XXXX-XXXX"
+                self.notify(.error, "设备配对未发送", "串码格式不正确，应为 DURN-XXXX-XXXX")
                 return
             }
-            self.syncCoordinator().pair(peerKey: peer.key, code: code)
+            let coordinator = self.syncCoordinator()
+            coordinator.pair(peerKey: peer.key, code: code)
             self.refreshSyncViews()
         }
     }
@@ -1335,6 +1472,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     @objc private func sendClipboard() {
         guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
             statusLabel.stringValue = "剪贴板里没有文本内容"
+            notify(.warning, "剪贴板同步未发送", "剪贴板里没有文本内容")
             return
         }
         syncCoordinator().sendText(text, note: "剪贴板同步")
@@ -1355,7 +1493,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self = self,
                   !field.stringValue.isEmpty else { return }
-            self.syncCoordinator().sendText(field.stringValue, note: "隔空传送")
+            let coordinator = self.syncCoordinator()
+            coordinator.sendText(field.stringValue, note: "隔空传送")
             self.refreshSyncViews()
         }
     }
@@ -1391,7 +1530,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             : request.detail
         confirm(message: title, info: info, confirmTitle: "确认接收",
                 onCancel: { [weak self] in
-                    self?.syncCoordinator().confirmPending(accept: false)
+                    guard let self = self else { return }
+                    self.syncCoordinator().confirmPending(accept: false)
                 }) { [weak self] in
             guard let self = self else { return }
             if request.kind == "transfer", let text = request.payload.first?.content, !text.isEmpty {
@@ -1421,7 +1561,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.section("软件更新")
         let check = NSButton(title: "检查更新…", target: self, action: #selector(checkForUpdatesClicked(_:)))
         check.bezelStyle = .rounded
-        check.setAccessibilityHelp("向配置的更新源发一个 HTTPS GET，比较版本号")
+        check.setAccessibilityHelp("检查是否有新版本")
         let openUpdate = NSButton(title: "打开更新页面…", target: self, action: #selector(openUpdatePageClicked(_:)))
         openUpdate.bezelStyle = .rounded
         openUpdate.isEnabled = false
@@ -1451,13 +1591,13 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.row("", copy)
 
         page.section("安装位置")
-        page.paragraph("安装目录：/Library/Input Methods/Durn.app", height: 20)
+        page.paragraph("安装目录：/Library/Input Methods/Durn.app")
         page.section("品牌图标")
-        page.paragraph("浅色模式用黑色图标，深色模式用白色图标。", height: 20)
+        page.paragraph("浅色用黑色图标，深色用白色图标。")
         page.section("数据与偏好")
-        page.paragraph("偏好：\(DurnSettingsStore.settingsFileDisplayPath)\n数据库：~/Library/Application Support/Durn/database/durn.sqlite\n自定义中英词表：~/Library/Application Support/Durn/glossary.json", height: 56)
+        page.paragraph("偏好：\(DurnSettingsStore.settingsFileDisplayPath)\n数据：~/Library/Application Support/Durn/")
         page.section("快捷键")
-        page.paragraph("Caps Lock 中英切换 · 单击 Shift 全/半角 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消", height: 34)
+        page.paragraph("Caps Lock 中英切换 · 单击 Shift 全/半角 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消")
         let open = NSButton(title: "打开数据目录…", target: DurnMenuActions.shared, action: #selector(DurnMenuActions.openDataFolder))
         open.bezelStyle = .rounded
         page.row("", open)
@@ -1472,6 +1612,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
               let scheme = url.scheme?.lowercased(),
               ["https", "http", "mailto"].contains(scheme) else {
             statusLabel.stringValue = "链接未配置或格式无效：\(raw)"
+            notify(.warning, "链接未配置或格式无效", raw)
             return
         }
         NSWorkspace.shared.open(url)
@@ -1487,6 +1628,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         statusLabel.stringValue = "诊断信息已复制到剪贴板，不含输入内容与词库"
+        notify(.success, "诊断信息已复制", "不包含输入内容与词库")
     }
 
     @objc private func checkForUpdatesClicked(_ sender: Any?) { performUpdateCheck(automatic: false) }
@@ -1544,9 +1686,31 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     private func setUpdateStatus(_ message: String) {
         updateStatusLabel?.stringValue = message
         statusLabel.stringValue = message
+        notify(.inferred(from: message), message, source: "update")
     }
 
     // MARK: - 保存与确认
+
+    /// 设置窗口的用户操作结果统一进入全局提示中心；窗口内联状态仍保留，
+    /// 二者同源。`source` 让同类提示互相覆盖，不会堆叠成一列。
+    private func notify(_ kind: DurnNotice.Kind,
+                        _ title: String,
+                        _ detail: String? = nil,
+                        source: String = "settings") {
+        DurnNoticeCenter.shared.show(DurnNotice(kind: kind, title: title,
+                                                detail: detail, source: source))
+    }
+
+    /// 简繁 / 英文输出切换的统一提示文案，菜单与设置窗口共用同一口径。
+    private func notifyOutputScript(_ script: DurnOutputScript) {
+        let detail: String
+        switch script {
+        case .simplified: detail = "候选与上屏已切换为简体字形"
+        case .traditional: detail = "候选与上屏已切换为繁体字形"
+        case .english: detail = "候选与上屏只保留英文字母与数字"
+        }
+        notify(.info, script.displayName, detail, source: "output-script")
+    }
 
     // MARK: - 应用设置 / AI 配置入口
 
@@ -1554,31 +1718,54 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     /// 再把磁盘真源重新广播一次，正在运行的 IMK 会话当场按新配置重建。
     @objc private func applyClicked() {
         window?.makeFirstResponder(nil)
+        let previousScript = store.load().outputScript
         settings = store.load()
         let saved = store.save(settings)
         let readBack = store.load()
         let path = DurnSettingsStore.settingsFileDisplayPath
         guard saved, readBack == settings else {
             statusLabel.stringValue = "应用失败：回读值与当前配置不一致，请检查 \(path) 的写入权限"
+            notify(.error, "设置应用失败", "回读值与当前配置不一致，请检查 \(path) 的写入权限")
             return
         }
         statusLabel.stringValue = "已应用并立即生效 · 每页 \(readBack.pageSize) 条 · \(readBack.outputScript.displayName) · \(path)"
+        // 输出字形变化合并进同一条提示，避免第二条覆盖第一条。
+        notify(.success, "设置已应用并立即生效",
+               Self.applyNoticeDetail(pageSize: readBack.pageSize,
+                                      script: readBack.outputScript,
+                                      previousScript: previousScript))
+    }
+
+    /// 「应用设置」的唯一提示文案：把每页候选数与输出字形变化合并在一条里。
+    public static func applyNoticeDetail(pageSize: Int,
+                                         script: DurnOutputScript,
+                                         previousScript: DurnOutputScript) -> String {
+        var detail = "每页 \(pageSize) 条"
+        if script != previousScript {
+            detail += " · 候选与上屏已切换为\(script.displayName)"
+        } else {
+            detail += " · \(script.displayName)"
+        }
+        return detail
     }
 
     /// AI API Key 配置与推理服务联通的唯一窗口入口，与输入法菜单指向同一个窗口。
     @objc private func openAIConfigClicked() {
         DurnAIConfigWindowController.shared.show()
         statusLabel.stringValue = "已打开 AI API 配置，保存后立即用于本机推理"
+        notify(.info, "已打开 AI API 配置", "保存后立即用于本机推理")
     }
 
     @objc private func openAIConfigFileClicked() {
         let path = DurnAIConfigStore.path()
         guard FileManager.default.fileExists(atPath: path) else {
             statusLabel.stringValue = "AI 配置文件尚不存在，请先在 AI API 配置里保存"
+            notify(.warning, "AI 配置文件尚不存在", "请先在 AI API 配置里保存")
             return
         }
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
         statusLabel.stringValue = "已用系统默认应用打开本机 AI 配置文件"
+        notify(.warning, "AI 配置文件已打开", "文件含 API Key，请勿分享或上传")
     }
 
     /// 偏好合并真源：从磁盘读最新值，只应用「本次真正被改动的控件」的写入器。
@@ -1597,6 +1784,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         // K-026：此前这里从「打开窗口时的旧快照」出发、再跑遍所有页面的全部 writers，
         // 菜单里刚把「每页候选数」改成 7，只要在窗口里动任意一个开关就会被写回 5。
         // 现在只写被改动的字段，其余字段一律保留磁盘上的最新值。
+        let previousScript = store.load().outputScript
         settings = Self.mergedSettings(from: store, sender: sender, writers: writers)
         let saved = store.save(settings)
         // K-040：不能只说「已保存」。真回读一次，把实际落盘的值与真实路径一起显示，
@@ -1606,8 +1794,14 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         if saved && readBack == settings {
             statusLabel.stringValue = "已保存并回读一致 · 每页 \(readBack.pageSize) 条 · "
                 + "\(readBack.outputScript.displayName) · \(path)"
+            // 简繁 / 英文输出是全局输入行为，改完必须让用户看到它已生效；
+            // 普通开关不逐条弹提示，避免每点一个复选框就打断一次。
+            if readBack.outputScript != previousScript {
+                notifyOutputScript(readBack.outputScript)
+            }
         } else {
             statusLabel.stringValue = "写入异常：回读值与刚才选择不一致，请检查 \(path) 的写入权限"
+            notify(.error, "设置写入异常", "回读值与刚才选择不一致，请检查 \(path) 的写入权限")
         }
     }
 
@@ -1650,6 +1844,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             self?.store.reset()
             self?.reload()
             self?.statusLabel.stringValue = "已恢复默认设置"
+            self?.notify(.success, "已恢复默认设置", "词库、短语与 Prompt 数据未受影响")
         }
     }
 
@@ -1678,6 +1873,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             tableRows = []
             rowIDs = []
             statusLabel.stringValue = "读取数据失败：\(error)"
+            notify(.error, "读取数据失败", String(describing: error))
         }
     }
 
@@ -1757,9 +1953,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                 self.loadDataRows()
                 self.tableView.reloadData()
                 self.statusLabel.stringValue = "已添加：\(values[0])"
+                self.notify(.success, "已添加", values[0])
                 NotificationCenter.default.post(name: DurnMenuActions.reloadDataNotification, object: nil)
             } catch {
                 self.statusLabel.stringValue = "添加失败：\(error)"
+                self.notify(.error, "添加失败", String(describing: error))
             }
         }
     }
@@ -1786,9 +1984,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                 self.loadDataRows()
                 self.tableView.reloadData()
                 self.statusLabel.stringValue = "已删除：\(name)"
+                self.notify(.success, "已删除", name)
                 NotificationCenter.default.post(name: DurnMenuActions.reloadDataNotification, object: nil)
             } catch {
                 self.statusLabel.stringValue = "删除失败：\(error)"
+                self.notify(.error, "删除失败", String(describing: error))
             }
         }
     }
@@ -1811,9 +2011,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             loadDataRows()
             tableView.reloadData()
             statusLabel.stringValue = "已部署版本 \(record.id)"
+            notify(.success, "数据版本已部署", record.id)
             NotificationCenter.default.post(name: DurnMenuActions.reloadDataNotification, object: nil)
         } catch {
             statusLabel.stringValue = "导入失败，当前数据未受影响：\(error)"
+            notify(.error, "数据导入失败", "当前数据未受影响 · \(error)")
         }
     }
 
@@ -1851,10 +2053,39 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                 self.loadDataRows()
                 self.tableView.reloadData()
                 self.statusLabel.stringValue = "已回滚到 \(record.id)"
+                self.notify(.success, "数据版本已回滚", record.id)
                 NotificationCenter.default.post(name: DurnMenuActions.reloadDataNotification, object: nil)
             } catch {
                 self.statusLabel.stringValue = "回滚失败：\(error)"
+                self.notify(.error, "数据版本回滚失败", String(describing: error))
             }
         }
+    }
+}
+
+/// 同步提示的级别与文案映射。纯函数，供单测直接验证：
+/// 失败必须是 error，状态类信息不当作一次性通知。
+public enum DurnSyncNoticePolicy {
+    public static func outcomeNotice(_ outcome: SyncOutcome) -> DurnNotice? {
+        switch outcome.kind {
+        case .info:
+            return nil
+        case .success:
+            return DurnNotice(kind: .success, title: "同步完成",
+                              detail: outcome.message, source: "sync")
+        case .warning:
+            return DurnNotice(kind: .warning, title: "同步提示",
+                              detail: outcome.message, source: "sync")
+        case .failure:
+            return DurnNotice(kind: .error, title: "同步失败",
+                              detail: outcome.message, source: "sync")
+        }
+    }
+
+    public static func disconnectedNotice(_ channels: [String]) -> DurnNotice? {
+        guard !channels.isEmpty else { return nil }
+        return DurnNotice(kind: .warning, title: "同步连接已断开",
+                          detail: "\(channels.joined(separator: "、"))通道已停止，请检查网络后重试。",
+                          source: "sync")
     }
 }

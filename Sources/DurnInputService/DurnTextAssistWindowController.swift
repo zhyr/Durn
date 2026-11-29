@@ -374,7 +374,12 @@ public final class DurnTextAssistWindowController: NSObject, NSTextFieldDelegate
         candidateTable?.reloadData()
     }
 
-    private func setStatus(_ text: String) { statusLabel?.stringValue = text }
+    private func setStatus(_ text: String) {
+        statusLabel?.stringValue = text
+        // 文本辅助是 AI 与用户交互的入口之一，结果统一进入全局提示中心。
+        DurnNoticeCenter.shared.show(DurnNotice(kind: .inferred(from: text),
+                                                title: text, source: "text-assist"))
+    }
 
     // MARK: - NSTextFieldDelegate
 

@@ -87,6 +87,12 @@ public enum DurnHotKeyDispatcher {
         }
         let outcome = DurnCaptureHotKeyActions.perform(id)
         DurnEventLog.record("hotkey \(DurnHotKeyCatalog.binding(id).label) \(id.rawValue) ok=\(outcome.ok)")
+        if !outcome.note.isEmpty {
+            DurnNoticeCenter.shared.show(
+                DurnNotice(kind: outcome.ok ? .success : .error,
+                           title: outcome.note,
+                           source: "hotkey-capture"))
+        }
         return outcome.consumed
     }
 }

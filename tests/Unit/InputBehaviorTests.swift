@@ -130,6 +130,23 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(url.handle(KeyInput(key: ".")).committedText, "www.")
     },
 
+    TestCase(name: "version_numbers_always_use_half_width_dots") {
+        let session = InputSession()
+        var committed = ""
+        for character in "0.1.4" {
+            let output = session.handle(KeyInput(key: String(character)))
+            if output.handled {
+                committed += output.committedText ?? ""
+            } else {
+                // handled=false 的半角标点由宿主原样插入。
+                committed += String(character)
+            }
+        }
+        committed += session.handle(KeyInput(key: "return")).committedText ?? ""
+        try expectEqual(committed, "0.1.4", "版本号各段必须连续上屏，点号不能变成中文句号")
+        try expectEqual(session.composition, "", "回车后完成整段版本号上屏")
+    },
+
     TestCase(name: "shift_punctuation_override_covers_chinese_english_and_traditional") {
         let chinese = InputSession()
         try expectEqual(chinese.togglePunctuationWidth(), false, "中文默认全角，第一次 Shift 切半角")

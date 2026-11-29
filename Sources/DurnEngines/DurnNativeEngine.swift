@@ -188,6 +188,40 @@ public final class DurnNativeEngine: InputEngine {
         return Int(durn_engine_entry_count(engine))
     }
 
+    public struct EntryStats: Equatable {
+        public var total: Int
+        public var chinese: Int
+        public var english: Int
+        public var phrase: Int
+        public var sentence: Int
+        public var user: Int
+    }
+
+    /// 词库真实分类计数；一次 O(N) 扫描，设置页打开时调用一次。
+    public var entryStats: EntryStats {
+        guard let engine = handle else {
+            return EntryStats(total: 0, chinese: 0, english: 0, phrase: 0,
+                              sentence: 0, user: 0)
+        }
+        var total: Int64 = 0, chinese: Int64 = 0, english: Int64 = 0
+        var phrase: Int64 = 0, sentence: Int64 = 0, user: Int64 = 0
+        durn_engine_entry_counts(engine, &total, &chinese, &english,
+                                 &phrase, &sentence, &user)
+        return EntryStats(total: Int(total), chinese: Int(chinese),
+                          english: Int(english), phrase: Int(phrase),
+                          sentence: Int(sentence), user: Int(user))
+    }
+
+    /// 核心算法版本：C++ 内核自报主版本 + 发布版本尾号。
+    /// 每次发版尾号自动 +1（与 VERSION 同步），算法更新时随之单调前进。
+    public static var algorithmDisplayVersion: String {
+        let raw = String(cString: durn_engine_version())
+        let core = raw.split(separator: "/").dropFirst().first?
+            .split(separator: " ").first.map(String.init) ?? "1.0"
+        let tail = DurnBuildInfo.current.version.split(separator: ".").last.map(String.init) ?? "0"
+        return "v\(core).\(tail)"
+    }
+
     public func split(_ input: String) -> [String] {
         var buffer = [CChar](repeating: 0, count: 1024)
         let count = buffer.withUnsafeMutableBufferPointer { pointer -> Int32 in

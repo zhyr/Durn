@@ -169,8 +169,11 @@ let textAssistSuite = TestSuite(name: "TextAssist", cases: [
         _ = type(on, ["r", "y", "e", "@", "g", "m", "a", "i", "l", ".", "c"])
         try expect(on.composition.hasPrefix("rye@gmail."), "@ 与域名点必须留在组合串：\(on.composition)")
         let off = makeSession(false)
-        _ = type(off, ["r", "y", "e", "@"])
-        try expect(off.composition.isEmpty, "插件关闭时 @ 仍走原标点分段提交")
+        _ = type(off, ["r", "y", "e", "@", "g", "m", "a", "i", "l", ".", "c", "o", "m"])
+        try expectEqual(off.composition, "rye@gmail.com",
+                        "插件关闭时技术符号也应留在 composer，不再分段提交")
+        try expectEqual(off.handle(KeyInput(key: "return")).committedText, "rye@gmail.com",
+                        "回车把整串原样上屏")
     },
 
     TestCase(name: "session_command_space_is_literal_only_when_enabled") {

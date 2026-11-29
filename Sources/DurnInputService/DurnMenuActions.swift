@@ -301,6 +301,16 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         // 输出模式与默认输入模式同步，避免「选了简体却还是英文输入」这类错配。
         settings.defaultMode = script == .english ? .english : .chinese
         commit(settings, event: "output script = \(raw)", sender: sender)
+        // 简繁/英文输出是全局状态，菜单里切换后立刻在 composer 位置给出结果，
+        // 不再只靠菜单勾选状态让用户猜有没有生效。
+        let detail: String
+        switch script {
+        case .simplified: detail = "候选与上屏已切换为简体字形"
+        case .traditional: detail = "候选与上屏已切换为繁体字形"
+        case .english: detail = "候选与上屏只保留英文字母与数字"
+        }
+        DurnNoticeCenter.shared.show(DurnNotice(kind: .info, title: script.displayName,
+                                                detail: detail, source: "output-script"))
     }
 
     /// 「使用英文标点符号」= 半角；「使用全角输入」= 中文全角。两者互斥，
@@ -398,6 +408,9 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         let enabled = !plugins.isEnabled(id)
         plugins.setEnabled(id, enabled)
         DurnEventLog.record("plugin \(id) = \(enabled)")
+        DurnNoticeCenter.shared.show(DurnNotice(kind: .success,
+                                                title: "\(descriptor.name)\(enabled ? "已开启" : "已关闭")",
+                                                source: "plugin"))
         refresh(from: sender)
     }
 
@@ -443,13 +456,19 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 每个配置项在整棵菜单树里只有一处；勾选态由 `state(for:)` 从同一份偏好推导。
     /// `settings` 是构造时的快照（IMK 控制器传入 store.load()，测试可显式构造），
     /// 真正的实时同步由 `menuNeedsUpdate` 负责。
-    public static func makeMenu(settings: DurnSettings, version: String? = nil) -> NSMenu {
+    /// `target` 只允许生产菜单传入 IMK 控制器实例。
+    /// 系统输入法菜单在跨进程投递时只认识控制器这个端点：target 指向进程内
+    /// 动作单例时，首层还能兜底，二级子菜单项会被静默丢弃（实机点击无日志）。
+    public static func makeMenu(settings: DurnSettings, version: String? = nil,
+                                target: AnyObject? = nil) -> NSMenu {
         let info = DurnBuildInfo.current
         let versionText = version ?? info.version
         let menu = NSMenu(title: "启椟 Durn")
         // 关闭自动启用：否则 AppKit 会按「有 target/action」把纯展示项重新点亮。
         menu.autoenablesItems = false
         let actions = DurnMenuActions.shared
+        // 点击投递目标：生产菜单是 IMK 控制器，测试/诊断默认进程内动作单例。
+        let itemTarget = target ?? actions
 
         func item(
             _ title: String,
@@ -465,7 +484,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             // 标准 target/action 通道可直接到达真源；即使系统改走 IMK
             // doCommandBySelector，控制器仍会经 DurnIMKMenuCommandRouter 兜底。
             // 之前把 target 置 nil 后，实机点击完全没有任何事件日志。
-            entry.target = actions
+            entry.target = itemTarget
             entry.representedObject = object ?? shortcut.map { "shortcut:\($0.rawValue)" }
             entry.state = .off
             entry.isEnabled = enabled && action != nil

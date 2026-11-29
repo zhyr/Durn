@@ -233,13 +233,15 @@ public final class InputSession {
     private var lastEditAt: TimeInterval?
     /// 本轮组合串内的按键时间戳，用于计算连续输入的 offset。
     private var keyTimestamps: [TimeInterval] = []
-    /// 上一段上屏是否以 ASCII 分隔符收尾，用于网址 / 文件名继续使用半角标点。
-    private var lastCommitEndedWithASCIISeparator = false
+    /// 上一段是否以 ASCII 数字或分隔符收尾，用于版本号 / 网址 / 文件名继续半角。
+    private var lastCommitNeedsHalfWidthPunctuation = false
     /// 本轮组合周期内「连续上屏」已累计的汉字数：把一次连续上屏限制在一个自然
     /// 句段内（目标 16 汉字收尾，硬上限 24 汉字），避免无限串联。
     private var partialCommitHanzi = 0
     private var currentCorrectionHint: String?
     private var currentBondedWord: String?
+    /// 用户的中文简 / 繁偏好；英文运行时把 outputScript 置为 .english 后仍据此恢复。
+    private var preferredChineseOutputScript: DurnOutputScript = .simplified
 
     public var pageCount: Int {
         let size = max(1, configuration.pageSize)
@@ -267,6 +269,9 @@ public final class InputSession {
         self.selectionPolicy = selectionPolicy
         self.continuousInput = continuousInput
         self.configuration.mode = configuration.mode
+        if configuration.outputScript != .english {
+            self.preferredChineseOutputScript = configuration.outputScript
+        }
     }
 
     public func setSelectionPolicy(_ policy: SelectionRankingPolicy) {
@@ -299,9 +304,19 @@ public final class InputSession {
     }
 
     public func apply(_ configuration: SessionConfiguration) {
+        if configuration.outputScript != .english {
+            preferredChineseOutputScript = configuration.outputScript
+        }
         let keepSessionID = self.configuration.sessionID
         var next = configuration
         next.sessionID = keepSessionID
+        // 中英模式是**运行时状态**：用户用 Caps Lock 切到英文后，设置热重载、
+        // 切换输入框、宿主重新激活都会重新 apply 一次配置；若直接采用
+        // `defaultMode`，英文态会被无声打回中文——用户看到的就是「切不了英文」。
+        // 用户显式修改「默认输入模式」时由控制器调用 switchToFreshMode 覆盖这里。
+        next.mode = self.configuration.mode
+        // 英文模式必须继续绑死只输出 ASCII 的硬约束，不能被设置里的简/繁脚本覆盖。
+        if next.mode == .english { next.outputScript = .english }
         // 切换输出脚本时，当前已渲染的候选也必须立即归一，不能等下一轮输入才生效。
         if next.outputScript != self.configuration.outputScript {
             allCandidates = ScriptNormalizer.normalize(allCandidates, script: next.outputScript)
@@ -312,11 +327,8 @@ public final class InputSession {
 
     public func setMode(_ mode: InputMode) {
         guard configuration.mode != mode else { return }
-        currentEngine.reset()
-        continuousInput.markBoundary()
-        resetComposition()
-        configuration.mode = mode
-        state = .idle
+        // Option+Space 与 Caps Lock 共用同一条全新会话链路：清组合、清候选并同步输出脚本。
+        _ = switchToFreshMode(mode, chineseOutputScript: preferredChineseOutputScript)
     }
 
     /// 单击 Shift 在三种输入状态下切换全角 / 半角标点，返回切换后的状态。
@@ -337,6 +349,9 @@ public final class InputSession {
     /// 中文态恢复用户原本的简 / 繁偏好，不擅自覆盖。
     public func switchToFreshMode(_ target: InputMode,
                                   chineseOutputScript: DurnOutputScript) -> SessionOutput {
+        if chineseOutputScript != .english {
+            preferredChineseOutputScript = chineseOutputScript
+        }
         reset()
         configuration.mode = target
         configuration.outputScript = target == .english ? .english : chineseOutputScript
@@ -517,11 +532,28 @@ public final class InputSession {
                key.isDigit {
                 return appendCharacter(key.key)
             }
+            // 字面符号串：符号之后的数字、标点都属于这串本身（user@163.com:8080、
+            // a/b_c-d），不能再被当成选词数字键或分段标点。
+            if Self.containsLiteralSymbol(composition),
+               key.isPunctuation || key.isDigit {
+                return appendCharacter(key.key)
+            }
+            // 技术符号（@ # + / …）：组合串里已有内容时直接追加，开启字面符号串；
+            // 空组合时仅中文态允许以此开头，英文态仍把 @ 交还宿主输入框。
+            if key.isPunctuation, Self.isLiteralSymbolStart(key.key),
+               !composition.isEmpty || configuration.mode == .chinese {
+                return appendCharacter(key.key)
+            }
             if key.isPunctuation {
                 return handlePunctuation(key.key)
             }
             if key.isDigit, !candidates.isEmpty {
                 return selectCandidate(number: Int(key.key) ?? 0)
+            }
+            if key.isDigit, composition.isEmpty {
+                // 裸数字立即可见上屏，同时记录数字上下文；随后的 . 必须半角（0.1.4）。
+                // 不能交还宿主后再遗忘上下文，否则中文态会把小数点切成「。」。
+                return finishCommit(key.key, recordWord: nil, boundary: true)
             }
             if key.isCharacter {
                 return appendCharacter(key.key)
@@ -653,6 +685,22 @@ public final class InputSession {
     }
 
     /// - typed: 用户真实敲出的字符（可带大小写）；nil 时按输入模式推导。
+    /// 可开启「字面符号串」的符号：邮箱、路径、代码里的高频字符。
+    /// 故意不含 , . ? ! : ; 等中文句读，也不含 - / =（选词态是 ↑ / ↓）；
+    /// 一旦组合串里出现其中任意一个，后续所有单字符标点都保留在组合串里，
+    /// 由回车整串原样上屏，不再触发「候选 + 标点」的分段提交。
+    public static let literalSymbols: Set<Character> = [
+        "@", "#", "$", "%", "^", "&", "*", "+", "/", "\\", "|", "~", "_"
+    ]
+
+    public static func containsLiteralSymbol(_ text: String) -> Bool {
+        text.contains { literalSymbols.contains($0) }
+    }
+
+    private static func isLiteralSymbolStart(_ symbol: String) -> Bool {
+        symbol.count == 1 && literalSymbols.contains(Character(symbol))
+    }
+
     private func appendCharacter(_ character: String, typed: String? = nil) -> SessionOutput {
         if composition.count >= max(16, configuration.maxCompositionLength) {
             return .ignored
@@ -691,7 +739,7 @@ public final class InputSession {
                 return output(handled: true, committedText: mapped)
             }
             // 默认仍是中文全角、英文半角；网址 / 文件名后继续半角。
-            guard configuration.mode == .chinese, !lastCommitEndedWithASCIISeparator else {
+            guard configuration.mode == .chinese, !lastCommitNeedsHalfWidthPunctuation else {
                 return .ignored
             }
             switch configuration.punctuationPolicy {
@@ -710,7 +758,7 @@ public final class InputSession {
         let followsChinese = punctuationWidthOverride == nil
             && configuration.punctuationPolicy == .followInputState
             && validChinese
-            && !lastCommitEndedWithASCIISeparator
+            && !lastCommitNeedsHalfWidthPunctuation
         let original = ScriptNormalizer.normalizedText(rawComposition, script: configuration.outputScript)
         let rawPrefix = (userExplicitlySelected ? selectedCandidate?.content.primary : nil) ?? original
         let prefix: String
@@ -778,6 +826,11 @@ public final class InputSession {
 
     private func handleReturn() -> SessionOutput {
         guard !composition.isEmpty else { return .ignored }
+        // composer 里已经是字面符号串时，回车必须整串原样上屏，
+        // 不跟随 returnPolicy 变成「选第一个候选」。
+        if InputSession.containsLiteralSymbol(composition) {
+            return commitRaw(rawComposition)
+        }
         switch configuration.returnPolicy {
         case .rawComposition:
             return commitRaw(rawComposition)
@@ -960,9 +1013,9 @@ public final class InputSession {
     ) -> SessionOutput {
         // 输出脚本是硬约束：即使是从 Provider / 原始串 / 详情动作来的文本也统一归一。
         let committed = ScriptNormalizer.normalizedText(text, script: configuration.outputScript)
-        // 记录上一段是否以 ASCII 分隔符收尾：网址 / 文件名后续分段保持半角标点。
-        lastCommitEndedWithASCIISeparator = committed.last.map {
-            $0.isASCII && ".,/:;-_".contains($0)
+        // ASCII 数字或分隔符后保持半角：版本号、网址、文件名都不能出现中文句号。
+        lastCommitNeedsHalfWidthPunctuation = committed.last.map {
+            $0.isASCII && ($0.isNumber || ".,/:;-_".contains($0))
         } ?? false
         let now = Date()
         let edited = compositionEdited
@@ -1317,6 +1370,18 @@ public final class InputSession {
         currentRequestID = request.requestID
         latestQuery = (request.requestID, composition)
         state = .matching
+        // 字面符号串不再召回拼音 / 英文候选，只保留唯一的「原样上屏」位：
+        // 否则引擎对含符号的串通常零候选，面板会整块隐藏，composer 也就消失了。
+        if configuration.mode == .chinese,
+           InputSession.containsLiteralSymbol(composition) {
+            allCandidates = [MixedInputDetector.candidate(
+                raw: rawComposition, query: composition,
+                sessionID: configuration.sessionID)]
+            currentCorrectionHint = nil
+            applyPage()
+            state = .presenting
+            return nil
+        }
         pageIndex = 0
         currentCorrectionHint = nil
 
@@ -1378,6 +1443,38 @@ public final class InputSession {
                     }
                 }
                 length -= 1
+            }
+        }
+
+        // 首音节单字池：回退链每层只取排名前 3，`折` / `哲` / `遮` 这类
+        // 排第 4 及以后的同音字会被永久隐藏（zhehang 翻两页也找不到「折」）。
+        // 这里按真实音节切分取首音节，请求足量候选后补齐全部单字，作为通用兜底；
+        // 有界（最多 12 个）且放在候选池末尾，不影响第一页的正常组词排序。
+        if configuration.mode == .chinese, configuration.outputScript != .english,
+           let firstSyllable = PinyinSyllables.segmentation(composition)?.first,
+           firstSyllable.count < composition.count {
+            let syllableRequest = MatchRequest(
+                sessionID: configuration.sessionID, input: firstSyllable,
+                mode: configuration.mode)
+            var syllableHits = currentEngine.candidates(for: syllableRequest, limit: 64)
+            syllableHits.append(contentsOf: candidateManager.query(
+                syllableRequest, limit: 64,
+                allowedProviders: configuration.enabledProviderIDs
+            ).candidates)
+            var seen = Set(results.map { "\($0.type.rawValue)|\($0.content.primary)" })
+            var added = 0
+            for candidate in RankingEngine().rank(syllableHits) {
+                guard candidate.content.primary.count == 1,
+                      InputSession.prefixCoverage(of: candidate, input: composition)
+                        == firstSyllable.count else { continue }
+                let key = "\(candidate.type.rawValue)|\(candidate.content.primary)"
+                guard seen.insert(key).inserted else { continue }
+                var tagged = candidate
+                tagged.metadata.tags = Array(Set(tagged.metadata.tags
+                    + ["first-syllable-pool"])).sorted()
+                results.append(tagged)
+                added += 1
+                if added >= 12 { break }
             }
         }
 

@@ -89,6 +89,13 @@ for w in windows:
     need(w.get("hidesOnDeactivate") is False,
          "「%s」窗口仍未关闭 hidesOnDeactivate，实机点开会被 WindowServer 隐藏" % w.get("title"))
 
+tabs = d.get("settingsTabReports") or []
+need(len(tabs) == 4, "偏好设置 tab 切换证据缺失：期望 4 项，实际 %d 项" % len(tabs))
+for t in tabs:
+    need(t.get("passed") is True,
+         "点「%s」后窗口没有真的切到「%s」（实际：%s，窗口可见=%s）"
+         % (t.get("id"), t.get("expectedTab"), t.get("actualTab"), t.get("windowVisible")))
+
 side = d.get("sideEffectActionsVerified") or []
 need("重新载入用户数据:reloadDataNotification" in side, "重新载入用户数据通知没有真实发出")
 need("语音输入:voiceToggleNotification" in side, "语音输入切换通知没有真实发出")
@@ -104,7 +111,8 @@ need(d.get("screenshotSource") in ("window-server", "view-cache"),
      "窗口截图来源不真实：%s" % d.get("screenshotSource"))
 need(os.path.exists(shot) and os.path.getsize(shot) > 0, "截图文件没有真落盘")
 
+tab_summary = "、".join("%s→%s" % (t["id"], t["actualTab"]) for t in tabs)
 print("PASS: 两个主菜单收齐全部功能 / 17 条直达快捷键 / 每个 action 真执行 / "
-      "%d 个窗口在输入法进程里真实可见（截图 %dB；外部打开与破坏性动作已如实标注未执行）"
-      % (len(windows), d["screenshotBytes"]))
+      "%d 个窗口真实可见 / 偏好设置真实切 tab（%s，截图 %dB；外部打开与破坏性动作已如实标注未执行）"
+      % (len(windows), tab_summary, d["screenshotBytes"]))
 PY

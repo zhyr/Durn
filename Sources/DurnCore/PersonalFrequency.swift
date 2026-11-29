@@ -83,6 +83,12 @@ public enum PersonalFrequency {
         }
     }
 
+    /// 只统计本机用户表，不含随包默认词表；设置页「个性化」用它。
+    public static var userEntryCount: Int {
+        guard let text = try? String(contentsOf: userFileURL, encoding: .utf8) else { return 0 }
+        return parse(text).count
+    }
+
     /// 菜单「打开个性化调频词表」：首次使用时放一份带说明的模板，不覆盖已有内容。
     @discardableResult
     public static func ensureUserTemplate() -> URL {

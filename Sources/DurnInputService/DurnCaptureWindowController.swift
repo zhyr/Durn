@@ -607,11 +607,13 @@ public final class DurnCaptureWindowController: NSObject {
     @objc private func requestPermission(_ sender: Any?) {
         _ = center.requestPermission()
         render()
+        notifyCaptureResult()
     }
 
     @objc private func captureFullscreen(_ sender: Any?) {
         _ = center.capture()
         render()
+        notifyCaptureResult()
     }
 
     @objc private func captureRegion(_ sender: Any?) {
@@ -619,11 +621,12 @@ public final class DurnCaptureWindowController: NSObject {
             guard let self else { return }
             if let rect { _ = self.center.captureRegion(appKitRect: rect) }
             self.render()
+            self.notifyCaptureResult()
         }
     }
 
     @objc private func revealFolder(_ sender: Any?) { center.revealScreenshots(); render() }
-    @objc private func clearAll(_ sender: Any?) { center.clearAll(); render() }
+    @objc private func clearAll(_ sender: Any?) { center.clearAll(); render(); notifyCaptureResult() }
 
     // MARK: - K-039 保存文件结果到本地（系统面板 + 真复制 + 真校验）
 
@@ -631,6 +634,7 @@ public final class DurnCaptureWindowController: NSObject {
         guard center.lastSavedURL != nil else {
             center.noteEmptyResult("当前截图")
             render()
+            notifyCaptureResult()
             return
         }
         let panel = NSSavePanel()
@@ -642,12 +646,14 @@ public final class DurnCaptureWindowController: NSObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         _ = center.saveCurrentImage(to: url)
         render()
+        notifyCaptureResult()
     }
 
     @objc private func saveRecordingAs(_ sender: Any?) {
         guard center.lastRecordingURL != nil else {
             center.noteEmptyResult("最近一次录屏")
             render()
+            notifyCaptureResult()
             return
         }
         let panel = NSSavePanel()
@@ -659,6 +665,7 @@ public final class DurnCaptureWindowController: NSObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         _ = center.saveLastRecording(to: url)
         render()
+        notifyCaptureResult()
     }
 
     @objc private func revealLastFile(_ sender: Any?) {
@@ -677,6 +684,7 @@ public final class DurnCaptureWindowController: NSObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         _ = center.setSaveRoot(url.path)
         render()
+        notifyCaptureResult()
     }
 
     @objc private func toggleMicrophone(_ sender: NSButton) {
@@ -687,11 +695,13 @@ public final class DurnCaptureWindowController: NSObject {
     @objc private func startRecording(_ sender: Any?) {
         _ = center.startRecording()
         render()
+        notifyCaptureResult()
     }
 
     @objc private func stopRecording(_ sender: Any?) {
         _ = center.stopRecording()
         render()
+        notifyCaptureResult()
     }
 
     @objc private func selectTool(_ sender: NSButton) {
@@ -703,13 +713,24 @@ public final class DurnCaptureWindowController: NSObject {
         render()
     }
 
-    @objc private func clearAnnotations(_ sender: Any?) { center.clearAnnotations(); render() }
-    @objc private func saveAnnotated(_ sender: Any?) { _ = center.renderAndSave(); render() }
-    @objc private func copyImage(_ sender: Any?) { _ = center.copyImageToPasteboard(); render() }
+    @objc private func clearAnnotations(_ sender: Any?) { center.clearAnnotations(); render(); notifyCaptureResult() }
+    @objc private func saveAnnotated(_ sender: Any?) { _ = center.renderAndSave(); render(); notifyCaptureResult() }
+    @objc private func copyImage(_ sender: Any?) { _ = center.copyImageToPasteboard(); render(); notifyCaptureResult() }
 
     @objc private func runOCR(_ sender: Any?) {
         _ = center.runOCR()
         render()
+        notifyCaptureResult()
+    }
+
+    /// 截图 / OCR / 翻译 / 上屏的显式结果进入全局提示；纯渲染刷新不弹提示。
+    private func notifyCaptureResult() {
+        let message = center.lastError.isEmpty
+            ? center.statusText
+            : "\(center.statusText) · \(center.lastError)"
+        guard !message.isEmpty else { return }
+        DurnNoticeCenter.shared.show(DurnNotice(kind: .inferred(from: message),
+                                                title: message, source: "capture"))
     }
 
     @objc private func runTranslations(_ sender: Any?) {
@@ -718,6 +739,7 @@ public final class DurnCaptureWindowController: NSObject {
             guard let self else { return }
             _ = await self.center.runTranslations(text: text)
             self.render()
+            self.notifyCaptureResult()
         }
     }
 
@@ -725,10 +747,12 @@ public final class DurnCaptureWindowController: NSObject {
         guard !ocrTextView.string.isEmpty else {
             center.noteEmptyResult("OCR 原文")
             render()
+            notifyCaptureResult()
             return
         }
         _ = center.copyToPasteboard(ocrTextView.string)
         render()
+        notifyCaptureResult()
     }
 
     @objc private func copyResult(_ sender: NSButton) {
@@ -737,10 +761,12 @@ public final class DurnCaptureWindowController: NSObject {
         guard outcome.isSuccess else {
             center.noteEmptyResult(outcome.channel)
             render()
+            notifyCaptureResult()
             return
         }
         _ = center.copyToPasteboard(outcome.translated)
         render()
+        notifyCaptureResult()
     }
 
     @objc private func sendResult(_ sender: NSButton) {
@@ -749,20 +775,24 @@ public final class DurnCaptureWindowController: NSObject {
         guard outcome.isSuccess else {
             center.noteEmptyResult(outcome.channel)
             render()
+            notifyCaptureResult()
             return
         }
         center.sendToInput(outcome.translated)
         render()
+        notifyCaptureResult()
     }
 
     @objc private func sendOCR(_ sender: Any?) {
         guard !ocrTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             center.noteEmptyResult("OCR 原文")
             render()
+            notifyCaptureResult()
             return
         }
         center.sendToInput(ocrTextView.string)
         render()
+        notifyCaptureResult()
     }
 
     @objc private func clearTranslation(_ sender: Any?) {

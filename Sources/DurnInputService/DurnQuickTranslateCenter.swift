@@ -254,6 +254,15 @@ public final class DurnQuickTranslateCenter {
                                         object: nil)
         NotificationCenter.default.post(name: DurnQuickTranslateActions.showNotification,
                                         object: nil)
+        // 翻译是显式触发的动作，结果必须进入全局提示：
+        // 热键触发时窗口可能还没打开，不能只更新窗口内联状态。
+        let detail = translated.isEmpty
+            ? String(original.prefix(60))
+            : String(translated.prefix(80))
+        DurnNoticeCenter.shared.show(DurnNotice(kind: .inferred(from: status),
+                                                title: status,
+                                                detail: detail.isEmpty ? nil : detail,
+                                                source: "quick-translate"))
     }
 
     /// IMK 入口启动 / 设置变更后调用：按当前设置重新注册 Carbon 全局热键。

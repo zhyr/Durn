@@ -1,4 +1,6 @@
 import Foundation
+import ObjectiveC
+import InputMethodKit
 import DurnCore
 import DurnEngines
 import DurnInputService
@@ -253,6 +255,37 @@ let capsLockSuite = TestSuite(name: "CapsLock", cases: [
                                              modifiers: [.control, .capsLock, .shift])
         try expectEqual(DurnHotKeyCatalog.resolve(withShift), nil,
                         "Shift 仍必须被严格排除")
+    },
+
+    TestCase(name: "imk_recognized_events_include_flags_changed") {
+        // 实机故障根因回归：IMK 只转发 recognizedEvents 声明过的事件；
+        // 默认只有 keyDown 时 Caps Lock 的 flagsChanged 根本到不了 handleFlagsChanged。
+        let mask = DurnInputController.recognizedEventMask
+        try expect(mask.contains(.flagsChanged),
+                   "必须订阅 flagsChanged，否则 Caps Lock 中英切换永远不触发")
+        try expect(mask.contains(.keyDown), "普通按键必须继续走 IMK 处理")
+        // recognizedEvents 是 NSObject 分类上的方法，Swift 里写 override 可能只声明新方法。
+        // 必须在 ObjC 派发层确认 IMP 真的被替换，否则运行时仍按 keyDown-only 分发。
+        let selector = NSSelectorFromString("recognizedEvents:")
+        let base = class_getMethodImplementation(IMKInputController.self, selector)
+        let actual = class_getMethodImplementation(DurnInputController.self, selector)
+        try expect(actual != base, "recognizedEvents 的 Swift 实现必须真正挂到 ObjC 派发表")
+    },
+
+    TestCase(name: "settings_apply_does_not_reset_runtime_english_mode") {
+        let engine = CapsLockFixedEngine()
+        let session = InputSession(chineseEngine: engine, englishEngine: engine)
+        _ = session.switchToFreshMode(.english, chineseOutputScript: .simplified)
+        // 模拟设置热重载 / 切换输入框后的重新 apply：默认偏好仍是中文。
+        session.apply(SessionConfiguration.applying(DurnSettings.default))
+        try expectEqual(session.configuration.mode, .english,
+                        "热重载不能把用户刚切出的英文态打回中文")
+        try expectEqual(session.configuration.outputScript, .english,
+                        "英文态必须继续带只输出 ASCII 的硬约束")
+        for character in "hel" { _ = session.handle(KeyInput(key: String(character))) }
+        let texts = session.candidates.map(\.content.primary)
+        try expect(!texts.isEmpty && texts.allSatisfy { ScriptNormalizer.isASCII($0) },
+                   "热重载后英文态不能漏出汉字候选")
     },
 
     TestCase(name: "caps_lock_shortcut_option_removed_from_settings") {

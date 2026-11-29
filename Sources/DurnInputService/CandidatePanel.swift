@@ -1,6 +1,7 @@
 import AppKit
 import DurnCore
 import DurnProtocol
+import DurnSession
 
 /// 候选面板外观：全部来自用户设置，UI 层不自己保存默认值。
 /// 颜色不在这里定义：视图在渲染和主题变更时统一读取 DS.current。
@@ -110,18 +111,14 @@ final class CandidateRowView: DSView {
 
     private let indexLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(labelWithString: "")
-    private let briefLabel = NSTextField(labelWithString: "")
-    private let typeLabel = NSTextField(labelWithString: "")
     private let selectionBar = DSView()
     private let selected: Bool
     private let candidateText: String
-    private let briefText: String
     private var downLocation: NSPoint?
 
-    init(index: Int, candidate: Candidate, selected: Bool, brief: String?, appearance: CandidatePanelAppearance, width: CGFloat) {
+    init(index: Int, candidate: Candidate, selected: Bool, appearance: CandidatePanelAppearance, width: CGFloat) {
         self.selected = selected
         self.candidateText = candidate.content.primary
-        self.briefText = brief ?? ""
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: DS.Space.rowHeight))
         layer?.cornerRadius = DS.Radius.small
 
@@ -139,49 +136,28 @@ final class CandidateRowView: DSView {
         indexLabel.alignment = .center
         indexLabel.frame = NSRect(x: 8, y: 6, width: 20, height: 17)
 
-        let typeWidth: CGFloat = appearance.showTypeBadge ? 46 : 0
-        var briefWidth: CGFloat = 0
-        if !briefText.isEmpty {
-            briefWidth = min(140, ceil((briefText as NSString).size(withAttributes: [.font: DS.Font.scaled(11)]).width) + 8)
-            briefLabel.stringValue = briefText
-            briefLabel.font = DS.Font.scaled(11, weight: .medium)
-            briefLabel.lineBreakMode = .byTruncatingTail
-            briefLabel.alignment = .right
-        }
-
         titleLabel.stringValue = candidateText
         titleLabel.font = DS.Font.scaled(appearance.fontSize, weight: selected ? .medium : .regular)
         titleLabel.lineBreakMode = .byTruncatingTail
 
-        typeLabel.stringValue = candidate.type.displayName
-        typeLabel.font = DS.Font.scaled(11)
-        typeLabel.alignment = .right
-
         let titleX: CGFloat = 32
-        let titleWidth = max(40, width - titleX - briefWidth - typeWidth - 8)
-        titleLabel.frame = NSRect(x: titleX, y: 4, width: titleWidth, height: 22)
-        briefLabel.frame = NSRect(x: titleX + titleWidth + 2, y: 6, width: briefWidth, height: 17)
-        typeLabel.frame = NSRect(x: width - typeWidth - 4, y: 6, width: typeWidth, height: 17)
+        titleLabel.frame = NSRect(x: titleX, y: 4, width: max(40, width - titleX - 8), height: 22)
 
         addSubview(indexLabel)
         addSubview(titleLabel)
-        if briefWidth > 0 { addSubview(briefLabel) }
-        if typeWidth > 0 { addSubview(typeLabel) }
 
         themeStyle = { [weak self] theme in
             guard let self = self else { return }
             self.layer?.backgroundColor = (selected ? theme.brandSubtle : NSColor.clear).cgColor
             self.indexLabel.textColor = selected ? theme.brand : theme.textTertiary
             self.titleLabel.textColor = theme.text
-            self.briefLabel.textColor = selected ? theme.tealText : theme.textTertiary
-            self.typeLabel.textColor = theme.textTertiary
         }
         applyTheme()
 
         // 非激活面板的首次点击必须立即生效，否则用户第一次点击只会被窗口系统吞掉。
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("第 \(index + 1) 个候选，\(candidateText)\(briefText.isEmpty ? "" : "，\(briefText)")\(selected ? "，已选中" : "")")
+        setAccessibilityLabel("第 \(index + 1) 个候选，\(candidateText)\(selected ? "，已选中" : "")")
         setAccessibilityHelp("单击选中并展开右侧详情，双击直接上屏")
     }
 
@@ -222,17 +198,26 @@ final class RelatedCandidateRowView: DSView {
 
     private let numberLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(labelWithString: "")
-    private let typeLabel = NSTextField(labelWithString: "")
     private let selectionBar = DSView()
     private let selected: Bool
     private var downLocation: NSPoint?
 
-    init(index: Int, candidate: Candidate, selected: Bool, width: CGFloat) {
+    /// 相关候选按详情区宽度折行，长英文/中文标题不再被省略号截断。
+    static func height(for candidate: Candidate, width: CGFloat) -> CGFloat {
+        let textWidth = max(40, width - 30)
+        let rect = (candidate.content.primary as NSString).boundingRect(
+            with: NSSize(width: textWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: DS.Font.scaled(13)])
+        return max(24, ceil(rect.height) + 6)
+    }
+
+    init(index: Int, candidate: Candidate, selected: Bool, width: CGFloat, height: CGFloat) {
         self.selected = selected
-        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 24))
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
         layer?.cornerRadius = DS.Radius.small
 
-        selectionBar.frame = NSRect(x: 0, y: 3, width: 3, height: 18)
+        selectionBar.frame = NSRect(x: 0, y: 3, width: 3, height: max(18, height - 6))
         let bar = selectionBar
         bar.themeStyle = { [weak bar] theme in
             bar?.layer?.backgroundColor = (selected ? theme.brand : NSColor.clear).cgColor
@@ -244,28 +229,24 @@ final class RelatedCandidateRowView: DSView {
         numberLabel.stringValue = "\(index + 1)"
         numberLabel.font = DS.Font.digits(10, weight: selected ? .semibold : .regular)
         numberLabel.alignment = .center
-        numberLabel.frame = NSRect(x: 5, y: 4, width: 16, height: 16)
+        numberLabel.frame = NSRect(x: 5, y: (height - 16) / 2, width: 16, height: 16)
 
         titleLabel.stringValue = candidate.content.primary
         titleLabel.font = DS.Font.scaled(13, weight: selected ? .medium : .regular)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.frame = NSRect(x: 24, y: 2, width: max(40, width - 78), height: 20)
-
-        typeLabel.stringValue = candidate.type.displayName
-        typeLabel.font = DS.Font.scaled(10)
-        typeLabel.alignment = .right
-        typeLabel.frame = NSRect(x: width - 52, y: 4, width: 48, height: 15)
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.usesSingleLineMode = false
+        titleLabel.maximumNumberOfLines = 0
+        titleLabel.cell?.wraps = true
+        titleLabel.frame = NSRect(x: 24, y: 3, width: max(40, width - 30), height: height - 6)
 
         addSubview(numberLabel)
         addSubview(titleLabel)
-        addSubview(typeLabel)
 
         themeStyle = { [weak self] theme in
             guard let self = self else { return }
             self.layer?.backgroundColor = (selected ? theme.brandSubtle : NSColor.clear).cgColor
             self.numberLabel.textColor = selected ? theme.brand : theme.textTertiary
             self.titleLabel.textColor = theme.text
-            self.typeLabel.textColor = theme.textTertiary
         }
         applyTheme()
         setAccessibilityElement(true)
@@ -318,6 +299,64 @@ final class CandidateDetailView: DSView {
     private var fullTextView: NSTextView?
     private(set) var renderedFullText: String?
 
+    /// 详情区按实际换行高度自适应：面板高度必须容纳全部正文，
+    /// 不能让「本应显示的内容」因为固定 280pt 高度被静默丢弃。
+    static func estimatedHeight(detail: CandidateDetail,
+                                gloss: EnglishGloss?,
+                                appearance: CandidatePanelAppearance,
+                                width: CGFloat,
+                                relatedCandidates: [Candidate]) -> CGFloat {
+        let textWidth = width - DS.Space.md * 2
+        func textHeight(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular) -> CGFloat {
+            let font = DS.Font.scaled(size, weight: weight)
+            let measured = ceil((text as NSString).boundingRect(
+                with: NSSize(width: textWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font]).height)
+            return max(size + 5, measured)
+        }
+
+        var used: CGFloat = 10
+        used += textHeight(detail.candidate.content.primary, size: 16, weight: .semibold) + DS.Space.xxs
+        if detail.candidate.needsFullTextDetail {
+            used += 15 + 140 + DS.Space.sm
+        }
+        let related = Array(relatedCandidates.prefix(3))
+        if !related.isEmpty {
+            used += 20
+            let rowWidth = width - DS.Space.md * 2
+            for candidate in related {
+                used += RelatedCandidateRowView.height(for: candidate, width: rowWidth) + 2
+            }
+            used += 4
+        }
+        if appearance.showEnglishInDetail, let gloss = gloss {
+            used += textHeight("英：" + gloss.primary, size: 14, weight: .semibold) + DS.Space.xxs
+            if let pos = gloss.partOfSpeech {
+                used += textHeight(pos + (gloss.meaning.map { " · " + $0 } ?? ""), size: 11) + DS.Space.xxs
+            } else if let meaning = gloss.meaning {
+                used += textHeight(meaning, size: 11) + DS.Space.xxs
+            }
+            for example in gloss.examples.prefix(2) {
+                used += textHeight("例：" + example, size: 11) + DS.Space.xxs
+            }
+            if !gloss.extensions.isEmpty {
+                used += textHeight("扩展：" + gloss.extensions.prefix(3).joined(separator: " / "),
+                                   size: 11) + DS.Space.xxs
+            }
+        } else if appearance.showEnglishInDetail {
+            used += (11 + 5 + DS.Space.xxs) * 3
+            if let reading = detail.candidate.content.secondary, !reading.isEmpty {
+                used += 11 + 5 + DS.Space.xxs
+            }
+        } else {
+            used += 11 + 5 + DS.Space.xxs
+        }
+        let actionCount = detail.availableActions.filter { $0.kind != .commitText }.prefix(3).count
+        used += actionCount == 0 ? 8 : 46
+        return max(260, ceil(used))
+    }
+
     init(
         detail: CandidateDetail,
         gloss: EnglishGloss?,
@@ -346,13 +385,24 @@ final class CandidateDetailView: DSView {
         let bottomReserve: CGFloat = actions.isEmpty ? 8 : 46
 
         func addLabel(_ text: String, size: CGFloat = 11, weight: NSFont.Weight = .regular, semantic: Int = 0) {
+            guard !text.isEmpty else { return }
+            let font = DS.Font.scaled(size, weight: weight)
+            let textWidth = width - DS.Space.md * 2
+            // 详情区按窗口宽度折行：长英文标题 / 例句 / 扩展不再被省略号隐藏。
+            let measured = ceil((text as NSString).boundingRect(
+                with: NSSize(width: textWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font]).height)
+            let lineHeight = max(size + 5, measured)
             // 底部留白给分隔线与动作按钮，内容再多也不覆盖可点击区域。
-            guard !text.isEmpty, y - (size + 5) > bottomReserve else { return }
-            let lineHeight: CGFloat = size + 5
+            guard y - lineHeight > bottomReserve else { return }
             let label = NSTextField(labelWithString: text)
-            label.font = DS.Font.scaled(size, weight: weight)
-            label.lineBreakMode = .byTruncatingTail
-            label.frame = NSRect(x: DS.Space.md, y: y - lineHeight, width: width - DS.Space.md * 2, height: lineHeight)
+            label.font = font
+            label.lineBreakMode = .byWordWrapping
+            label.usesSingleLineMode = false
+            label.maximumNumberOfLines = 0
+            label.cell?.wraps = true
+            label.frame = NSRect(x: DS.Space.md, y: y - lineHeight, width: textWidth, height: lineHeight)
             label.setAccessibilityLabel(text)
             addSubview(label)
             // semantic: 0 主文本 / 1 次要 / 2 辅助 / 3 品牌 / 4 蒂芙尼 / 5 警告
@@ -409,18 +459,20 @@ final class CandidateDetailView: DSView {
             y -= 20
             let rowWidth = width - DS.Space.md * 2
             for (index, related) in relatedRows.enumerated() {
-                guard y - 24 > bottomReserve else { break }
+                let rowHeight = RelatedCandidateRowView.height(for: related, width: rowWidth)
+                guard y - rowHeight > bottomReserve else { break }
                 let row = RelatedCandidateRowView(
                     index: index,
                     candidate: related,
                     selected: focus == .detail && index == relatedSelectedIndex,
-                    width: rowWidth
+                    width: rowWidth,
+                    height: rowHeight
                 )
-                row.frame = NSRect(x: DS.Space.md, y: y - 24, width: rowWidth, height: 24)
+                row.frame = NSRect(x: DS.Space.md, y: y - rowHeight, width: rowWidth, height: rowHeight)
                 row.onSelect = { onRelatedSelect?(index) }
                 row.onCommit = { onRelatedCommit?(index) }
                 addSubview(row)
-                y -= 26
+                y -= rowHeight + 2
             }
             y -= 4
         }
@@ -742,6 +794,28 @@ final class CandidatePanel: NSPanel {
     private var voiceModeActive = false
     private var voiceView: DurnVoiceInputPanelView?
 
+    /// 全局单实例：同一时刻只允许一个输入上下文的面板可见。
+    /// 每个 IMKInputController 各持有一个 NSPanel；旧实现里只要有一个控制器
+    /// 没收到 deactivateServer（Electron / 切换输入法时常见），它的 .popUpMenu
+    /// 面板就会永久置顶，表现为「composer 卡死占屏」。弱引用表不会延长生命周期。
+    private static let visiblePanels = NSHashTable<CandidatePanel>.weakObjects()
+
+    /// 全局提示定位用：当前真实可见的候选 / composer 面板中最上方那个的屏幕坐标。
+    /// 提示窗据此贴在 composer 上方，而不是固定弹在屏幕中央或盖住候选词。
+    static var visibleComposerFrame: NSRect? {
+        visiblePanels.allObjects
+            .filter { $0.isVisible }
+            .map(\.frame)
+            .max { $0.maxY < $1.maxY }
+    }
+
+    private func claimExclusiveVisibility() {
+        Self.visiblePanels.add(self)
+        for other in Self.visiblePanels.allObjects where other !== self {
+            if other.isVisible { other.hidePanel() }
+        }
+    }
+
     init() {
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 220, height: 40),
@@ -912,6 +986,8 @@ final class CandidatePanel: NSPanel {
             hidePanel()
             return
         }
+        // 先让其它上下文的旧面板退出，再渲染当前面板：任何时刻屏幕上最多一个 composer。
+        claimExclusiveVisibility()
         for view in container.subviews where view !== footerLabel
             && view !== previousPageButton && view !== nextPageButton
             && view !== preeditView {
@@ -922,13 +998,9 @@ final class CandidatePanel: NSPanel {
         pageIndex = appearance.pageIndex
         pageCount = appearance.pageCount
 
-        // 产品要求「选中某个候选后，右侧出现括在括号里的英文扩展」：
-        // 只为选中项生成 brief，避免整列被英文挤窄、也避免未选中项抢视觉焦点。
-        let briefs: [String?] = candidates.indices.map { index in
-            guard index == selectedIndex, appearance.showEnglishGloss else { return nil }
-            return glossary?.brief(for: candidates[index].content.primary, style: appearance.glossStyle)
-        }
-        let listWidth = measuredListWidth(candidates, briefs: briefs, appearance: appearance)
+        // 产品要求：候选行只保留序号与正文，不再显示英文括注与类型标签，
+        // 避免长英文候选被两列标签挤成省略号。
+        let listWidth = measuredListWidth(candidates, appearance: appearance)
         let wantsDetail = appearance.showDetail && detail != nil
         let wantsAI = appearance.showAIOptimizationColumn
         let detailW = wantsDetail ? CandidatePanel.detailWidth : 0
@@ -936,10 +1008,18 @@ final class CandidatePanel: NSPanel {
         let gaps = CGFloat((wantsDetail ? 1 : 0) + (wantsAI ? 1 : 0)) * DS.Space.sm
         let rowsHeight = CGFloat(candidates.count) * DS.Space.rowHeight
         // 顶部组合串条占 preeditHeight；候选行整体下移，不与输入串重叠。
-        // 相关候选占 3 行 + 标题，详情文字与动作按钮需要更高的右侧区域；
+        // 相关候选 / 英文释义按实际折行高度参与计算，详情区不再用固定 280pt 截断内容；
         // 第三列状态 + 两行 Prompt 预览至少 220pt，由 bodyHeight 统一三列高度。
+        let detailGloss = wantsDetail && appearance.showEnglishInDetail
+            ? glossary?.gloss(for: detail?.candidate.content.primary ?? "")
+            : nil
+        let detailNeeded = wantsDetail
+            ? CandidateDetailView.estimatedHeight(
+                detail: detail!, gloss: detailGloss, appearance: appearance,
+                width: detailW, relatedCandidates: relatedCandidates)
+            : 0
         let bodyHeight = max(max(CandidatePanel.preeditHeight + rowsHeight,
-                                wantsDetail ? 280 : 0),
+                                wantsDetail ? max(280, detailNeeded) : 0),
                             wantsAI ? CandidatePanel.aiColumnMinHeight : 0)
         let detailHeight = bodyHeight
 
@@ -971,7 +1051,6 @@ final class CandidatePanel: NSPanel {
                 index: index,
                 candidate: candidate,
                 selected: index == selectedIndex,
-                brief: briefs[index],
                 appearance: appearance,
                 width: listWidth
             )
@@ -1047,6 +1126,10 @@ final class CandidatePanel: NSPanel {
         hints.insert(DurnPanelPosition.shared.hasCustomPosition
                       ? "已跟随拖拽位置 · 拖组合条可再移动"
                       : "拖组合条移动", at: 0)
+        // 字面符号串优先提示：此时回车不会选第一个候选，而是整串原样上屏。
+        if InputSession.containsLiteralSymbol(composition) {
+            hints.insert("符号保留在组合串 · 回车整串原样上屏", at: 0)
+        }
         // 拼音习惯修正提示放在最前：footer 是右对齐 + 尾部截断，放末尾会被截掉。
         if let correctionHint = correctionHint, !correctionHint.isEmpty {
             hints.insert(correctionHint, at: 0)
@@ -1168,6 +1251,7 @@ final class CandidatePanel: NSPanel {
         placeAtDefaultOrDraggedPosition(
             contentSize: NSSize(width: contentWidth, height: contentHeight),
             appearance: appearance)
+        claimExclusiveVisibility()
         orderFrontRegardless()
         view.update(session)
     }
@@ -1206,6 +1290,10 @@ final class CandidatePanel: NSPanel {
             NSPasteboard.general.clearContents()
             _ = NSPasteboard.general.setString(command, forType: .string)
             DurnEventLog.record("local asr install command copied")
+            DurnNoticeCenter.shared.show(DurnNotice(kind: .info,
+                                                    title: "安装命令已复制",
+                                                    detail: "在终端执行即可安装本地兜底模型",
+                                                    source: "voice-input"))
         }
     }
 
@@ -1242,18 +1330,15 @@ final class CandidatePanel: NSPanel {
         }
     }
 
-    private func measuredListWidth(_ candidates: [Candidate], briefs: [String?], appearance: CandidatePanelAppearance) -> CGFloat {
+    private func measuredListWidth(_ candidates: [Candidate], appearance: CandidatePanelAppearance) -> CGFloat {
         var widest: CGFloat = 0
         let titleFont = DS.Font.scaled(appearance.fontSize)
-        let briefFont = DS.Font.scaled(11)
-        for (index, candidate) in candidates.enumerated() {
-            var size = (candidate.content.primary as NSString).size(withAttributes: [.font: titleFont]).width
-            if let brief = briefs[index] {
-                size += (brief as NSString).size(withAttributes: [.font: briefFont]).width + 8
-            }
+        for candidate in candidates {
+            let size = (candidate.content.primary as NSString).size(withAttributes: [.font: titleFont]).width
             widest = max(widest, size)
         }
-        let extra: CGFloat = 36 + (appearance.showTypeBadge ? 50 : 8) + 12
+        // 序号列 + 行内左右留白；类型/英文标签已移除，不再为其预留宽度。
+        let extra: CGFloat = 44
         return min(max(widest + extra, 180), appearance.listWidth)
     }
 }
