@@ -20,7 +20,7 @@ let k042Suite = TestSuite(name: "K042", cases: [
         try expectEqual(item?.title, "偏好设置…", "应按 action 精确反查，不能按标题猜")
         // 实机点击走标准 target/action：target 必须指向进程内动作单例。
         // 之前 target 留空、只靠 doCommand 的版本实测没有任何事件日志。
-        try expect((item?.target as? DurnMenuActions) === DurnMenuActions.shared,
+        try expect((item?.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared,
                    "菜单项 target 必须指向动作单例，实机点击才能到达真源")
         try expect(item?.isEnabled == true, "偏好设置项必须是可点的")
     },
@@ -47,8 +47,14 @@ let k042Suite = TestSuite(name: "K042", cases: [
         defer { DurnMenuActions.setStoreForTesting(DurnSettingsStore()) }
 
         let menu = DurnMenuActions.makeMenu(settings: store.load())
-        let mixed = menu.items.first { $0.title == "输入习惯" }?.submenu?
-            .items.first { $0.title == "中英混输自动识别" }
+        func find(_ title: String, in items: [NSMenuItem]) -> NSMenuItem? {
+            for item in items {
+                if item.title == title { return item }
+                if let sub = item.submenu, let found = find(title, in: sub.items) { return found }
+            }
+            return nil
+        }
+        let mixed = find("中英混输自动识别", in: menu.items)
         try expect(mixed != nil, "菜单树里找不到「中英混输自动识别」")
         guard let mixed else { return }
         // 命令字典必须带 NSMenuItem：动作靠 representedObject 取 payload。

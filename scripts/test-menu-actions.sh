@@ -64,7 +64,7 @@ expected_data = [
     "查看日志…", "恢复默认设置…",
 ]
 for title in expected_plugin:
-    need(title in plugin, "插件管理… 子菜单缺少「%s」" % title)
+    need(title in plugin, "插件管理 子菜单缺少「%s」" % title)
 for title in expected_data:
     need(title in data, "数据与个性化 子菜单缺少「%s」" % title)
 
@@ -90,7 +90,7 @@ for w in windows:
          "「%s」窗口仍未关闭 hidesOnDeactivate，实机点开会被 WindowServer 隐藏" % w.get("title"))
 
 tabs = d.get("settingsTabReports") or []
-need(len(tabs) == 4, "偏好设置 tab 切换证据缺失：期望 4 项，实际 %d 项" % len(tabs))
+need(len(tabs) == 7, "偏好设置 tab 切换证据缺失：期望 7 项，实际 %d 项" % len(tabs))
 for t in tabs:
     need(t.get("passed") is True,
          "点「%s」后窗口没有真的切到「%s」（实际：%s，窗口可见=%s）"

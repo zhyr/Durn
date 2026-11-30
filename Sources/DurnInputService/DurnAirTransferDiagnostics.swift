@@ -169,7 +169,7 @@ public enum DurnAirTransferDiagnostics {
         }
         guard count("隔空传送…", in: menu.items) == 1 else { return false }
         // 插件子菜单里不能再出现一个同名开关（K-026 去重口径）。
-        guard let plugins = menu.items.first(where: { $0.title == "插件管理…" })?.submenu else {
+        guard let plugins = menu.items.first(where: { $0.title == "插件管理" })?.submenu else {
             return false
         }
         return !plugins.items.contains { $0.title == "隔空传送" }

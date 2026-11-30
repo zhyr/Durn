@@ -265,7 +265,7 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
                     + (item.submenu.map { occurrences(title, in: $0.items) } ?? 0)
             }
         }
-        // K-041 后功能入口收进「插件管理…」子菜单，查找必须同样递归，
+        // K-041 后功能入口收进「插件管理」子菜单，查找必须同样递归，
         // 否则唯一性计数通过、取入口却只在顶层找，会报假阴性。
         func find(_ title: String, in items: [NSMenuItem]) -> NSMenuItem? {
             for item in items {
@@ -281,12 +281,12 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
             return
         }
         try expect(entry.action != nil, "入口必须绑定真实动作")
-        try expect((entry.target as? DurnMenuActions) === DurnMenuActions.shared,
+        try expect((entry.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared,
                    "入口 target 必须指向动作单例，实机点击才能到达真源")
         try expect(entry.isEnabled, "入口不能是禁用占位")
-        let plugins = menu.items.first(where: { $0.title == "插件管理…" })?.submenu
+        let plugins = menu.items.first(where: { $0.title == "更多功能" })?.submenu
         try expect(plugins?.items.contains { $0.title == "隔空传送" } == false,
-                   "插件子菜单不能再出现一个同名开关")
+                   "更多功能里不能再出现一个同名开关")
     },
 
     TestCase(name: "device_feature_rows_only_list_real_capabilities") {

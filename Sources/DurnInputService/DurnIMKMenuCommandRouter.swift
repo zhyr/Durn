@@ -11,12 +11,15 @@ import DurnProtocol
 ///     转成 selector + 命令字典，真正的 NSMenuItem 在 `kIMKCommandMenuItemName`。
 /// 父类默认实现只检查 controller **自己**是否响应 selector，并把
 /// **infoDictionary** 当参数传进去。Durn 的动作真源是 `DurnMenuActions.shared`，
-/// 因此不 override 就会静默失效：实机点「偏好设置…」没有任何事件日志，
-/// 而所有诊断都直接 `NSApp.sendAction`，恰好绕过这条真实路径，所以一直「全绿」。
+/// 因此不 override 就会静默失效。
 ///
 /// 命令字典里的 `kIMKCommandMenuItemName` 必须作为 sender 传回去：
-/// `setCandidateCount(_:)` / `setOutputScript(_:)` 等动作靠 representedObject
+/// `setCandidateCount(_:)` / `toggleFuzzyRule(_:)` 等动作靠 representedObject
 /// 取 payload，传 nil 或传字典都会让它们解析失败。
+///
+/// P1-2：系统偶尔不带 NSMenuItem。旧兜底按 selector 取**第一个**匹配项；
+/// 10 个模糊音共用 `toggleFuzzyRule:`，于是点「声母 n/l」会错改「平翘舌」。
+/// 现在只在 selector 在整棵菜单树里唯一时才允许反查，歧义时记日志并拒绝执行。
 public enum DurnIMKMenuCommandRouter {
     /// 返回是否由本路由器消费。false 时必须交回 `super.doCommand(by:command:)`。
     @discardableResult
@@ -26,22 +29,35 @@ public enum DurnIMKMenuCommandRouter {
         guard target.responds(to: selector) else { return false }
         let item = (info?[kIMKCommandMenuItemName] as? NSMenuItem)
             ?? Self.menuItem(for: selector)
+        guard let item else {
+            DurnEventLog.record("imk menu action without payload \(selector)")
+            return false
+        }
         let sent = NSApplication.shared.sendAction(selector, to: target, from: item)
-        // 成功由动作自己记事件（如 open settings）；这里只记失败，避免
-        // 每次点菜单都额外写一行，放大日志并发量。
-        if !sent { DurnEventLog.record("imk menu action failed \(selector)") }
+        // 每次真实点击都留一行证据：用户报「点了没反应」时，先看这条是否出现，
+        // 就能区分「系统没投递」和「动作跑了但窗口没出来」。
+        DurnEventLog.record(sent
+            ? "menu action: \(NSStringFromSelector(selector))"
+            : "menu action failed: \(NSStringFromSelector(selector))")
         return sent
     }
 
-    /// 系统未带 NSMenuItem 时的兜底：从真实菜单树按 action 精确反查，
-    /// 保证 payload 可用。绝不按标题文本猜测语义。
+    /// 系统未带 NSMenuItem 时的兜底：从真实菜单树按 action 精确反查。
+    /// 只有 selector 唯一才安全；多个模糊音 / 插件开关共用 selector 时
+    /// 绝不猜第一项，避免静默改错配置。
     public static func menuItem(for selector: Selector,
                                 in menu: NSMenu? = nil) -> NSMenuItem? {
-        let root = menu ?? DurnMenuActions.makeMenu(settings: DurnSettings())
-        for item in root.items {
-            if item.action == selector { return item }
-            if let sub = item.submenu, let hit = menuItem(for: selector, in: sub) { return hit }
+        let root = menu ?? DurnMenuActions.makeLookupMenu()
+        var matches: [NSMenuItem] = []
+        collectItems(with: selector, in: root, into: &matches)
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    private static func collectItems(with selector: Selector, in menu: NSMenu,
+                                     into result: inout [NSMenuItem]) {
+        for item in menu.items {
+            if item.action == selector { result.append(item) }
+            if let sub = item.submenu { collectItems(with: selector, in: sub, into: &result) }
         }
-        return nil
     }
 }

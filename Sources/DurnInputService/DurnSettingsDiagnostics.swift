@@ -157,7 +157,7 @@ public enum DurnSettingsDiagnostics {
         // doCommand 通道仍保留为兜底。target 为 nil 的版本实测无任何事件。
         let imkMenuActionBound = preferencesItem?.action == preferencesSelector
             && preferencesItem?.isEnabled == true
-            && (preferencesItem?.target as? DurnMenuActions) === DurnMenuActions.shared
+            && (preferencesItem?.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared
         var commandInfo: [AnyHashable: Any] = [:]
         if let preferencesItem { commandInfo[kIMKCommandMenuItemName] = preferencesItem }
         let logURL = DurnDataPaths.logFile

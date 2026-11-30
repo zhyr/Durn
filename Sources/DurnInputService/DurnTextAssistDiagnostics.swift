@@ -219,7 +219,7 @@ public enum DurnTextAssistDiagnostics {
 
         // 菜单唯一入口 + 真 action。
         let menu = DurnMenuActions.makeMenu(settings: DurnSettings())
-        // K-041 把「编程优化…」收进「插件管理…」子菜单，必须递归查找；
+        // K-041 把「编程优化…」收进「插件管理」子菜单，必须递归查找；
         // 只数顶层会让唯一性检查恒为 0，产生假阴性。
         var entries: [NSMenuItem] = []
         func collect(_ target: NSMenu) {
@@ -231,7 +231,7 @@ public enum DurnTextAssistDiagnostics {
         collect(menu)
         report.menuCount = entries.count
         report.menuActionIsReal = entries.first?.action == #selector(DurnMenuActions.openTextAssist)
-            && (entries.first?.target as? DurnMenuActions) === DurnMenuActions.shared
+            && (entries.first?.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared
         checks["menuSingleRealEntry"] = report.menuCount == 1 && report.menuActionIsReal
 
         // 真窗口：试输入走生产 Provider，截图用于人工审查。

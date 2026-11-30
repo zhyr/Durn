@@ -28,6 +28,10 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     static let showAboutNotification = Notification.Name("com.durn.menu.showAbout")
 
     private var store = DurnSettingsStore()
+    /// P1-2：系统命令字典里的 NSMenuItem 可能不挂在已呈现的菜单树上，
+    /// 此时 `sender.menu` 为 nil，勾选刷新会静默失效。保留最后一次构造的
+    /// 菜单作为刷新兜底，保证动作写盘后整棵树都从同一份偏好重算。
+    private weak var lastPresentedMenu: NSMenu?
     /// 同步 / 剪贴板 / 隔空传送三个开关必须读写真实的 SyncState，而不是只写偏好标志位。
     private lazy var plugins: DurnPluginRegistry = {
         let registry = DurnPluginRegistry()
@@ -122,7 +126,8 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
     /// 动作写盘后立刻刷新：不依赖「下一次弹出菜单」，用户当场就能看到勾选变化。
     private func refresh(from sender: NSMenuItem?) {
-        guard let menu = sender?.menu else { return }
+        let menu = sender?.menu ?? lastPresentedMenu
+        guard let menu else { return }
         applyState(rootMenu(of: menu), store.load())
     }
 
@@ -139,6 +144,25 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         MenuPayload.value(sender.representedObject, kind: kind)
     }
 
+    /// P1-3：同一点击可能同时走 AppKit target/action 与 IMK doCommand 两条路。
+    /// 开关类动作若执行两次会互相抵消，用户看到「点了没反应」。
+    /// 这里按动作 + payload 做 50ms 幂等窗口，只抑制同一次投递的重复，
+    /// 不影响用户真实的连续点击（间隔远大于 50ms）。
+    private static var lastActionTimes: [String: TimeInterval] = [:]
+    private func shouldSuppressDuplicate(_ key: String, sender: NSMenuItem?) -> Bool {
+        // 必须带上菜单项对象身份：同一次点击的两条投递路径拿到的是同一个
+        // NSMenuItem；不同菜单实例/不同测试轮次的同类点击则不能互相抑制。
+        let identity = sender.map { String(ObjectIdentifier($0).hashValue) } ?? "none"
+        let fullKey = "\(key)|\(identity)"
+        let now = Date().timeIntervalSinceReferenceDate
+        if let last = Self.lastActionTimes[fullKey], now - last < 0.05 {
+            DurnEventLog.record("duplicate menu action suppressed \(key)")
+            return true
+        }
+        Self.lastActionTimes[fullKey] = now
+        return false
+    }
+
     // MARK: - 主要入口
 
     @objc func openSettings() {
@@ -149,6 +173,23 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     @objc func openPlugins() {
         DurnEventLog.record("open plugins")
         DurnSettingsWindowController.shared.show(tab: .plugins)
+    }
+
+    /// P0-1：父菜单本身只负责展开，不能冒充可点入口。
+    /// 每个分组都在自己的子菜单首项放一个真实设置入口，点开就是对应配置界面。
+    @objc func openInputHabitSettings() {
+        DurnEventLog.record("open input habit settings")
+        DurnSettingsWindowController.shared.show(tab: .general)
+    }
+
+    @objc func openAIOptimizationSettings() {
+        DurnEventLog.record("open AI optimization settings")
+        DurnSettingsWindowController.shared.show(tab: .candidates)
+    }
+
+    @objc func openDataPersonalizationSettings() {
+        DurnEventLog.record("open data personalization settings")
+        DurnSettingsWindowController.shared.show(tab: .data)
     }
 
     @objc func openSync() {
@@ -278,6 +319,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             DurnEventLog.record("candidate page size action without payload")
             return
         }
+        if shouldSuppressDuplicate("pageSize:\(number)", sender: sender) { return }
         var settings = store.load()
         settings.pageSize = number
         // 候选池必须至少铺得满一页，否则「设置 7 个」在候选池只有 5 条时仍看不出变化。
@@ -288,6 +330,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     @objc func setAppearance(_ sender: NSMenuItem) {
         guard let raw = payload(sender, kind: "appearance"),
               let mode = DurnAppearanceMode(rawValue: raw) else { return }
+        if shouldSuppressDuplicate("appearance:\(raw)", sender: sender) { return }
         var settings = store.load()
         settings.appearanceMode = mode
         commit(settings, event: "appearance = \(raw)", sender: sender)
@@ -296,6 +339,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     @objc func setOutputScript(_ sender: NSMenuItem) {
         guard let raw = payload(sender, kind: "script"),
               let script = DurnOutputScript(rawValue: raw) else { return }
+        if shouldSuppressDuplicate("script:\(raw)", sender: sender) { return }
         var settings = store.load()
         settings.outputScript = script
         // 输出模式与默认输入模式同步，避免「选了简体却还是英文输入」这类错配。
@@ -317,6 +361,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 直接改写会话正在读取的 punctuationPolicy，不另建一套状态。
     @objc func setPunctuationStyle(_ sender: NSMenuItem) {
         guard let raw = payload(sender, kind: "punct") else { return }
+        if shouldSuppressDuplicate("punct:\(raw)", sender: sender) { return }
         var settings = store.load()
         switch raw {
         case "full": settings.punctuationPolicy = .fullWidth
@@ -329,6 +374,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     }
 
     @objc func toggleAIColumn(_ sender: NSMenuItem) {
+        if shouldSuppressDuplicate("toggle:aiColumn", sender: sender) { return }
         var settings = store.load()
         settings.showAIOptimizationColumn.toggle()
         if !settings.showAIOptimizationColumn { settings.showAIAssistant = false }
@@ -336,6 +382,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     }
 
     @objc func toggleAIAssistant(_ sender: NSMenuItem) {
+        if shouldSuppressDuplicate("toggle:aiAssistant", sender: sender) { return }
         var settings = store.load()
         settings.showAIAssistant.toggle()
         if settings.showAIAssistant { settings.showAIOptimizationColumn = true }
@@ -344,12 +391,14 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
     /// 输入习惯学习开关。两个开关都只影响本机会话召回，不触发任何网络请求。
     @objc func togglePinyinCorrection(_ sender: NSMenuItem) {
+        if shouldSuppressDuplicate("toggle:pinyinCorrection", sender: sender) { return }
         var settings = store.load()
         settings.pinyinCorrectionEnabled.toggle()
         commit(settings, event: "pinyin correction = \(settings.pinyinCorrectionEnabled)", sender: sender)
     }
 
     @objc func toggleContinuousBonding(_ sender: NSMenuItem) {
+        if shouldSuppressDuplicate("toggle:continuousBonding", sender: sender) { return }
         var settings = store.load()
         settings.continuousBondingEnabled.toggle()
         commit(settings, event: "continuous bonding = \(settings.continuousBondingEnabled)", sender: sender)
@@ -358,6 +407,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 模糊音逐组开关：写回同一份 settings，会话重建后由 FuzzyPinyinRules 读取。
     @objc func toggleFuzzyRule(_ sender: NSMenuItem) {
         guard let id = payload(sender, kind: "fuzzy") else { return }
+        if shouldSuppressDuplicate("fuzzy:\(id)", sender: sender) { return }
         var settings = store.load()
         var enabled = FuzzyPinyinRules.resolved(settings.enabledFuzzyPinyinRules)
         if enabled.contains(id) { enabled.remove(id) } else { enabled.insert(id) }
@@ -366,12 +416,14 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     }
 
     @objc func toggleShiftUppercase(_ sender: NSMenuItem) {
+        if shouldSuppressDuplicate("toggle:shiftUppercase", sender: sender) { return }
         var settings = store.load()
         settings.shiftInsertsUppercase.toggle()
         commit(settings, event: "shift uppercase = \(settings.shiftInsertsUppercase)", sender: sender)
     }
 
     @objc func toggleMixedInput(_ sender: NSMenuItem) {
+        if shouldSuppressDuplicate("toggle:mixedInput", sender: sender) { return }
         var settings = store.load()
         settings.mixedInputEnabled.toggle()
         commit(settings, event: "mixed input = \(settings.mixedInputEnabled)", sender: sender)
@@ -405,6 +457,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         guard let id = payload(sender, kind: "plugin"),
               let descriptor = DurnBuiltInPlugins.descriptor(id: id),
               descriptor.availability != .planned else { return }
+        if shouldSuppressDuplicate("plugin:\(id)", sender: sender) { return }
         let enabled = !plugins.isEnabled(id)
         plugins.setEnabled(id, enabled)
         DurnEventLog.record("plugin \(id) = \(enabled)")
@@ -456,19 +509,20 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 每个配置项在整棵菜单树里只有一处；勾选态由 `state(for:)` 从同一份偏好推导。
     /// `settings` 是构造时的快照（IMK 控制器传入 store.load()，测试可显式构造），
     /// 真正的实时同步由 `menuNeedsUpdate` 负责。
-    /// `target` 只允许生产菜单传入 IMK 控制器实例。
-    /// 系统输入法菜单在跨进程投递时只认识控制器这个端点：target 指向进程内
-    /// 动作单例时，首层还能兜底，二级子菜单项会被静默丢弃（实机点击无日志）。
+    /// P0-2：`target` 默认值与生产菜单必须完全一致，统一为 `DurnMenuCommandEndpoint.shared`。
+    /// 旧实现让生产传控制器、测试/诊断用默认动作单例，门禁验证的不是实机菜单树；
+    /// 控制器则通过 override `doCommand` 进同一个路由器，因此这里不再需要特例。
     public static func makeMenu(settings: DurnSettings, version: String? = nil,
-                                target: AnyObject? = nil) -> NSMenu {
+                                target: AnyObject? = nil,
+                                recordForRefresh: Bool = true) -> NSMenu {
         let info = DurnBuildInfo.current
         let versionText = version ?? info.version
         let menu = NSMenu(title: "启椟 Durn")
         // 关闭自动启用：否则 AppKit 会按「有 target/action」把纯展示项重新点亮。
         menu.autoenablesItems = false
         let actions = DurnMenuActions.shared
-        // 点击投递目标：生产菜单是 IMK 控制器，测试/诊断默认进程内动作单例。
-        let itemTarget = target ?? actions
+        // 点击投递目标：生产与诊断共用同一个命令端点，避免两套 target 造成假绿。
+        let itemTarget = target ?? DurnMenuCommandEndpoint.shared
 
         func item(
             _ title: String,
@@ -480,10 +534,9 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             shortcut: DurnFunctionShortcutID? = nil
         ) -> NSMenuItem {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
-            // 输入法菜单由系统转发点击。target 指向进程内动作单例，
-            // 标准 target/action 通道可直接到达真源；即使系统改走 IMK
-            // doCommandBySelector，控制器仍会经 DurnIMKMenuCommandRouter 兜底。
-            // 之前把 target 置 nil 后，实机点击完全没有任何事件日志。
+            // 输入法菜单由系统转发点击。统一 target 为命令端点：
+            // AppKit 通道经 responds/forwarding 到达动作真源，IMK 通道经
+            // DurnIMKMenuCommandRouter 到达同一真源，两条路共用幂等保护。
             entry.target = itemTarget
             entry.representedObject = object ?? shortcut.map { "shortcut:\($0.rawValue)" }
             entry.state = .off
@@ -523,48 +576,20 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         menu.addItem(item("偏好设置…", #selector(DurnMenuActions.openSettings), ","))
         menu.addItem(.separator())
 
-        // ③ 中/英文切换、每页候选数、外观只在偏好设置里配置，菜单不再重复暴露。
-        let fuzzyItems: [NSMenuItem] = FuzzyPinyinRules.groups.map { group in
-            item(group.name, #selector(DurnMenuActions.toggleFuzzyRule(_:)),
-                 object: payload("fuzzy", group.id), tip: group.note)
-        }
-        menu.addItem(parent("输入习惯", [
-            item("拼音习惯纠错", #selector(DurnMenuActions.togglePinyinCorrection(_:)),
-                 object: payload("toggle", "pinyinCorrection"),
-                 tip: "按汉语音节与常见拼写错误修正读音；只在没有高置信度词条时触发"),
-            parent("模糊音规则", fuzzyItems,
-                   tip: "逐组启停平翘舌、前后鼻音、n/l、f/h、ü/v 等模糊音"),
-            item("中英混输自动识别", #selector(DurnMenuActions.toggleMixedInput(_:)),
-                 object: payload("toggle", "mixedInput"),
-                 tip: "upan → U盘；输入 prompt / report.md 时给原样英文候选"),
-            item("Shift+字母直接输入大写字母", #selector(DurnMenuActions.toggleShiftUppercase(_:)),
-                 object: payload("toggle", "shiftUppercase"),
-                 tip: "组合为空直接上屏大写；组合非空且有相关候选时 Shift+D 进右侧焦点，其余按混输继续输入"),
-            item("连续输入自动组词", #selector(DurnMenuActions.toggleContinuousBonding(_:)),
-                 object: payload("toggle", "continuousBonding"),
-                 tip: "连续单字上屏自动粘成新词，二次确认后写入本机个人词库"),
-            .separator(),
-            item("查看学习习惯模型…", #selector(DurnMenuActions.openBehaviorModel),
-                 tip: "打开本机 continuous-input.json，可直接调整阈值参数")
-        ], tip: "全部在本机计算与保存，不联网、不上传输入内容"))
-
-        menu.addItem(parent("AI 优化", [
-            item("默认显示第三列", #selector(DurnMenuActions.toggleAIColumn(_:)),
-                 object: payload("toggle", "aiColumn")),
-            item("显示 AI 助手", #selector(DurnMenuActions.toggleAIAssistant(_:)),
-                 object: payload("toggle", "aiAssistant")),
-            .separator(),
-            item("配置 AI 助手的提示词…", #selector(DurnMenuActions.configureAIPrompt(_:)),
-                 object: payload("prompt", "assistant")),
-            item("配置边写边译 Prompt…", #selector(DurnMenuActions.configureAIPrompt(_:)),
-                 object: payload("prompt", "translate"))
-        ], tip: "第三列只显示本地配置与状态，未接入模型，不发起网络请求"))
+        // ③ 四个高频入口直接跳偏好设置对应页。
+        // 带 submenu 的父项点击只会展开子菜单、不会执行 action，用户点这些名字
+        // 时看不到任何页面；因此这里必须是真动作项。开关与工具统一收进「更多功能」。
+        menu.addItem(item("输入习惯…", #selector(DurnMenuActions.openInputHabitSettings),
+                          tip: "打开偏好设置 → 常规：输入习惯与模糊音规则"))
+        menu.addItem(item("AI 优化…", #selector(DurnMenuActions.openAIOptimizationSettings),
+                          tip: "打开偏好设置 → 候选与扩展：第三列与 AI 助手"))
+        menu.addItem(item("插件管理…", #selector(DurnMenuActions.openPlugins),
+                          tip: "打开偏好设置 → 插件：启停、授权与配置"))
+        menu.addItem(item("数据与个性化…", #selector(DurnMenuActions.openDataPersonalizationSettings),
+                          tip: "打开偏好设置 → 数据管理：词库、短语、个性化与日志"))
 
         menu.addItem(.separator())
 
-        // ④ K-041：插件与数据功能全部收到两个主菜单的下一级，顶层不再平铺。
-        //    每一项都带真实 action；右侧 Ctrl+Option+字母 由 DurnFunctionShortcutCatalog
-        //    投影，IMK 通道走同一个 selector，菜单点击与快捷键永远等价。
         func shortcutItem(_ id: DurnFunctionShortcutID, object: String? = nil) -> NSMenuItem {
             item(id.title, id.selector, id.character, object: object,
                  tip: "\(id.menuLabel) 直达 · \(id.note)", shortcut: id)
@@ -581,9 +606,6 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         // 插件开关：只列真实可启停的插件；已有一级窗口入口的能力不重复放假开关。
         pluginChildren += DurnBuiltInPlugins.all.compactMap { descriptor in
             guard descriptor.availability != .planned,
-                  // 录音笔 / 语音输入 / 隔空传送 / 截图 / 录屏各有一级真实入口。
-                  // 这些能力由系统授权与窗口动作直接驱动，插件开关不控制它们，
-                  // 因此绝不列成一个「点了没效果」的假开关（K-026 / K-034 口径）。
                   descriptor.id != "aiRecorder", descriptor.id != "voiceInput",
                   descriptor.id != "airTransfer", descriptor.id != "screenshot",
                   descriptor.id != "screenRecording" else { return nil }
@@ -593,8 +615,6 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         }
         pluginChildren.append(.separator())
         pluginChildren.append(shortcutItem(.managePlugins))
-        menu.addItem(parent("插件管理…", pluginChildren,
-                            tip: "所有插件功能的唯一一级入口；子项右侧快捷键仅在当前输入法是 Durn 时生效，菜单点击是等价入口"))
 
         var dataChildren: [NSMenuItem] = DurnFunctionShortcutCatalog.all
             .filter { $0.group == .data }
@@ -602,8 +622,50 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         dataChildren.append(.separator())
         dataChildren.append(item("恢复默认设置…", #selector(DurnMenuActions.resetSettings),
                                  tip: "破坏性操作：只保留菜单点击入口，不绑定直达快捷键，避免误触清空本机偏好"))
-        menu.addItem(parent("数据与个性化", dataChildren,
-                            tip: "提示词 / 词典 / 短语 / 调频 / 数据重载 / 目录 / 日志 / 恢复默认的唯一一级入口"))
+
+        // ④ 开关与工具收进单一「更多功能」容器，避免顶层过长；
+        //    这里不嵌套二级子菜单，所有叶子都在同一层，点击语义一致。
+        var moreItems: [NSMenuItem] = [
+            disabled("输入习惯"),
+            item("拼音习惯纠错", #selector(DurnMenuActions.togglePinyinCorrection(_:)),
+                 object: payload("toggle", "pinyinCorrection"),
+                 tip: "按汉语音节与常见拼写错误修正读音；只在没有高置信度词条时触发"),
+            item("中英混输自动识别", #selector(DurnMenuActions.toggleMixedInput(_:)),
+                 object: payload("toggle", "mixedInput"),
+                 tip: "upan → U盘；输入 prompt / report.md 时给原样英文候选"),
+            item("Shift+字母直接输入大写字母", #selector(DurnMenuActions.toggleShiftUppercase(_:)),
+                 object: payload("toggle", "shiftUppercase"),
+                 tip: "组合为空直接上屏大写；组合非空且有相关候选时 Shift+D 进右侧焦点"),
+            item("连续输入自动组词", #selector(DurnMenuActions.toggleContinuousBonding(_:)),
+                 object: payload("toggle", "continuousBonding"),
+                 tip: "连续单字上屏自动粘成新词，二次确认后写入本机个人词库"),
+            item("查看学习习惯模型…", #selector(DurnMenuActions.openBehaviorModel),
+                 tip: "打开本机 continuous-input.json，可直接调整阈值参数"),
+            .separator(),
+            disabled("模糊音规则")
+        ]
+        moreItems += FuzzyPinyinRules.groups.map { group in
+            item(group.name, #selector(DurnMenuActions.toggleFuzzyRule(_:)),
+                 object: payload("fuzzy", group.id), tip: group.note)
+        }
+        moreItems.append(.separator())
+        moreItems.append(disabled("AI 优化"))
+        moreItems.append(item("默认显示第三列", #selector(DurnMenuActions.toggleAIColumn(_:)),
+                              object: payload("toggle", "aiColumn")))
+        moreItems.append(item("显示 AI 助手", #selector(DurnMenuActions.toggleAIAssistant(_:)),
+                              object: payload("toggle", "aiAssistant")))
+        moreItems.append(item("配置 AI 助手的提示词…", #selector(DurnMenuActions.configureAIPrompt(_:)),
+                              object: payload("prompt", "assistant")))
+        moreItems.append(item("配置边写边译 Prompt…", #selector(DurnMenuActions.configureAIPrompt(_:)),
+                              object: payload("prompt", "translate")))
+        moreItems.append(.separator())
+        moreItems.append(disabled("插件"))
+        moreItems += pluginChildren
+        moreItems.append(.separator())
+        moreItems.append(disabled("数据与个性化"))
+        moreItems += dataChildren
+        menu.addItem(parent("更多功能", moreItems,
+                            tip: "输入习惯、模糊音、AI、插件与数据功能的快捷开关和入口"))
         menu.addItem(.separator())
 
         // ⑤ 关于与更新：唯一一份。系统输入法菜单自带的「显示表情与符号 / 显示虚拟键盘 /
@@ -635,8 +697,14 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
         // 勾选态 / 插件态统一由同一份偏好推导；delegate 负责每次弹出时刷新。
         actions.applyState(menu, settings)
+        if recordForRefresh { actions.lastPresentedMenu = menu }
         menu.delegate = actions
         return menu
+    }
+
+    /// 仅用于按 selector 反查 payload 的临时菜单：不能覆盖「已呈现菜单」的刷新目标。
+    static func makeLookupMenu() -> NSMenu {
+        makeMenu(settings: DurnSettingsStore().load(), recordForRefresh: false)
     }
 }
 

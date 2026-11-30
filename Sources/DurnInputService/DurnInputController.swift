@@ -338,11 +338,12 @@ public final class DurnInputController: IMKInputController {
         // 旧实现每次都重读磁盘并重建词表，实机日志出现过单秒 115 条
         // 「settings reloaded in session」的重复风暴。令牌没变就直接忽略。
         let token = settingsStore.changeToken()
-        guard token != settingsToken else { return }
+        // P1-1：非激活的输入会话不能「吃掉」令牌。旧实现先写 settingsToken 再判激活，
+        // 在 Finder 等无输入上下文场景改设置后，activateServer 看到 token 相同直接跳过，
+        // 用户看到的就是「勾选变了但候选没变」。保留旧令牌，等激活时真正 apply。
+        guard DurnSettingsTokenPolicy.shouldConsume(
+            token: token, current: settingsToken, isInputContextActive: isInputContextActive) else { return }
         settingsToken = token
-        // 非激活的输入会话不必立刻重读 / 重建：它下一次 activateServer 会重新读盘并应用。
-        // 旧实现让几十个闲置控制器同时重载，单次保存出现上百条日志与无谓的词表重建。
-        guard isInputContextActive else { return }
         applySettings(settingsStore.load(), hidePanel: true)
     }
 
@@ -393,7 +394,9 @@ public final class DurnInputController: IMKInputController {
     /// 通知不可靠时的兜底：每次按键只做一次 stat，令牌变化才真正读盘 + 重载。
     private func syncSettingsIfNeeded() {
         let token = settingsStore.changeToken()
-        guard token != settingsToken else { return }
+        // P1-1：与 reloadSettings 同一口径——非激活期不消费令牌。
+        guard DurnSettingsTokenPolicy.shouldConsume(
+            token: token, current: settingsToken, isInputContextActive: isInputContextActive) else { return }
         settingsToken = token
         // 组合中不清空输入，只重算配置；下一次按键会按新的 pageSize 重新渲染。
         applySettings(settingsStore.load(), hidePanel: session.composition.isEmpty)
@@ -424,12 +427,13 @@ public final class DurnInputController: IMKInputController {
     public override func menu() -> NSMenu! {
         // 每次弹出都从磁盘真源重读：不能用 init 时的旧快照，否则
         // 「菜单里选了 7 个」之后勾选还停在 5。
+        // P1-1：这里只刷新菜单展示用的 settings，绝不顺手消费 changeToken；
+        // 菜单弹出不是设置生效，token 必须留给 activateServer / syncSettingsIfNeeded。
         settings = settingsStore.load()
-        settingsToken = settingsStore.changeToken()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-        // target 必须是控制器本身：系统输入法菜单跨进程只把点击投递给
-        // IMKInputController，target 指向别的单例时二级子菜单会静默失效。
-        let menu = DurnMenuActions.makeMenu(settings: settings, version: version, target: self)
+        // P0-2：不再给生产菜单传特殊 target。所有菜单共用 DurnMenuCommandEndpoint，
+        // 控制器只负责把系统的 doCommand 转给同一个路由器，避免两套 target 假绿。
+        let menu = DurnMenuActions.makeMenu(settings: settings, version: version)
         return menu
     }
 

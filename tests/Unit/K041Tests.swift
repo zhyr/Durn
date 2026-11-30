@@ -31,27 +31,28 @@ private func k041AllItems(_ menu: NSMenu) -> [NSMenuItem] {
 let k041Suite = TestSuite(name: "K041", cases: [
     TestCase(name: "all_features_move_under_two_parent_menus") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        let plugin = k041Submenu("插件管理…", in: menu)
-        let data = k041Submenu("数据与个性化", in: menu)
-        try expect(plugin != nil, "插件管理… 必须是父菜单")
-        try expect(data != nil, "数据与个性化 必须是父菜单")
-        let pluginTitles = (plugin?.items ?? []).map(\.title)
-        let dataTitles = (data?.items ?? []).map(\.title)
-        for id in DurnFunctionShortcutCatalog.all where id.group == .plugins {
-            try expect(pluginTitles.contains(id.title), "插件子菜单缺少 \(id.title)")
+        // 四个高频入口是顶层真动作项：点一下就必须打开对应页面。
+        for title in ["输入习惯…", "AI 优化…", "插件管理…", "数据与个性化…"] {
+            guard let item = menu.items.first(where: { $0.title == title }) else {
+                try expect(false, "顶层缺少 \(title)")
+                continue
+            }
+            try expect(item.submenu == nil, "\(title) 不能是只展开的子菜单")
+            try expect(item.action != nil, "\(title) 必须绑定动作")
         }
-        for id in DurnFunctionShortcutCatalog.all where id.group == .data {
-            try expect(dataTitles.contains(id.title), "数据子菜单缺少 \(id.title)")
-        }
-        try expect(dataTitles.contains("恢复默认设置…"), "恢复默认设置… 必须留在数据子菜单")
-        // 顶层不再平铺这些功能；每个入口整棵树里只出现一次。
+        // 开关与工具收进单一「更多功能」，不再嵌套二级子菜单。
+        let more = k041Submenu("更多功能", in: menu)
+        try expect(more != nil, "更多功能 必须是开关与工具的容器")
+        let moreTitles = (more?.items ?? []).map(\.title)
         for id in DurnFunctionShortcutCatalog.all {
+            try expect(moreTitles.contains(id.title), "更多功能缺少 \(id.title)")
             try expect(!menu.items.contains { $0.title == id.title },
                        "\(id.title) 不能再平铺在顶层")
             var seen = 0
             for item in k041AllItems(menu) where item.title == id.title { seen += 1 }
             try expectEqual(seen, 1, "\(id.title) 在菜单树里只能出现一次")
         }
+        try expect(moreTitles.contains("恢复默认设置…"), "恢复默认设置… 必须留在更多功能")
     },
 
     TestCase(name: "every_function_shortcut_resolves_and_matches_its_menu_item") {

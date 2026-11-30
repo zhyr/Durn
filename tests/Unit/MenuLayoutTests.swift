@@ -63,8 +63,8 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
                    "截图入口必须指向真实窗口控制器")
         try expectEqual(capture?.isEnabled, true)
         // 已有真实一级入口的能力，不能再在插件清单里放一个「点了没效果」的开关。
-        if let pluginMenu = submenu("插件管理…", in: menu) {
-            try expect(!pluginMenu.items.contains { $0.title == "截图与标注" || $0.title == "录屏" },
+        if let moreMenu = submenu("更多功能", in: menu) {
+            try expect(!moreMenu.items.contains { $0.title == "截图与标注" || $0.title == "录屏" },
                        "screenshot / recording must not be fake plugin toggles")
         }
         // K-035：快速翻译只有一个一级入口，且必须指向真实窗口动作。
@@ -84,9 +84,16 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
     TestCase(name: "annotated_menu_groups_and_submenus") {
         let version = DurnBuildInfo.current.version
         let menu = DurnMenuActions.makeMenu(settings: .default, version: version)
-        for title in ["输入习惯", "AI 优化", "插件管理…", "数据与个性化", "关于与更新"] {
-            try expect(submenu(title, in: menu) != nil, "missing group: \(title)")
+        for title in ["输入习惯…", "AI 优化…", "插件管理…", "数据与个性化…"] {
+            guard let item = entry(title, in: menu) else {
+                try expect(false, "missing direct entry: \(title)")
+                continue
+            }
+            try expect(item.action != nil, "\(title) 必须是可执行动作，不能是纯容器")
+            try expect(item.submenu == nil, "\(title) 不能是只展开的子菜单")
         }
+        try expect(submenu("关于与更新", in: menu) != nil, "关于与更新分组缺失")
+        try expect(submenu("更多功能", in: menu) != nil, "更多功能容器缺失")
         for title in ["中 / 英文切换", "每页候选数", "外观"] {
             try expect(submenu(title, in: menu) == nil,
                        "「\(title)」已移到偏好设置，菜单不应再有子菜单")
@@ -120,13 +127,14 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
             try expect(occurrences(title, in: menu) == 0, "\(title) must not be faked by Durn")
         }
         // 规划中能力不进可操作菜单。
-        let pluginMenu = submenu("插件管理…", in: menu)
+        let pluginMenu = submenu("更多功能", in: menu)
         try expect(pluginMenu != nil, "plugin submenu must exist")
         if let pluginMenu = pluginMenu {
             try expect(!pluginMenu.items.contains { $0.title.contains("规划中") },
                        "planned capabilities must not be presented as menu entries")
-            for item in pluginMenu.items where !item.isSeparatorItem && item.submenu == nil {
-                try expect(item.isEnabled, "every listed plugin must be actionable")
+            for item in pluginMenu.items where !item.isSeparatorItem
+                && item.submenu == nil && item.isEnabled {
+                try expect(item.action != nil, "every listed plugin must be actionable")
             }
             try expect(contains("管理全部插件…", in: pluginMenu), "plugin manager entry")
         }
@@ -141,18 +149,10 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
             showAIAssistant: true
         )
         let menu = DurnMenuActions.makeMenu(settings: settings, version: "0.2.0")
-        if let aiMenu = submenu("AI 优化", in: menu) {
-            try expectEqual(entry("默认显示第三列", in: aiMenu)?.state, .on, "AI column enabled")
-            try expectEqual(entry("显示 AI 助手", in: aiMenu)?.state, .on, "AI assistant enabled")
-        } else {
-            try expect(false, "AI column submenu missing")
-        }
-        if let habitMenu = submenu("输入习惯", in: menu) {
-            try expectEqual(entry("Shift+字母直接输入大写字母", in: habitMenu)?.state, .on,
-                            "toggle state must come from settings")
-        } else {
-            try expect(false, "habit submenu missing")
-        }
+        try expectEqual(entry("默认显示第三列", in: menu)?.state, .on, "AI column enabled")
+        try expectEqual(entry("显示 AI 助手", in: menu)?.state, .on, "AI assistant enabled")
+        try expectEqual(entry("Shift+字母直接输入大写字母", in: menu)?.state, .on,
+                        "toggle state must come from settings")
     },
 
     TestCase(name: "legacy_settings_decode_keeps_ai_column_off") {

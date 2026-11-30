@@ -34,6 +34,7 @@ let suites: [TestSuite] = [
     k040Suite,
     k041Suite,
     k042Suite,
+    menuClickRegressionSuite,
     // 放在最后：契约测试会给 DurnMenuActions.shared 注入隔离的存储域。
     menuContractSuite
 ]

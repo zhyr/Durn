@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import InputMethodKit
 
 // K-041：功能直达快捷键的唯一真源。
 //
@@ -221,10 +222,13 @@ public enum DurnFunctionShortcutDispatcher {
 }
 
 /// 诊断用：真执行菜单树里的 NSMenuItem，而不是只检查 responds(to:)。
+/// P0-2：统一走 IMK 命令路由器，禁止用 sendAction 绕过生产投递路径；
+/// 否则「target/action 全绿、系统点击静默失效」会再次发生。
 public enum DurnMenuActionRunner {
     @discardableResult
     public static func run(_ item: NSMenuItem) -> Bool {
-        guard item.isEnabled, let action = item.action, let target = item.target else { return false }
-        return NSApplication.shared.sendAction(action, to: target, from: item)
+        guard item.isEnabled, let action = item.action else { return false }
+        return DurnIMKMenuCommandRouter.handle(
+            action, info: [kIMKCommandMenuItemName: item])
     }
 }

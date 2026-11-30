@@ -56,18 +56,21 @@ let k040Suite = TestSuite(name: "K040", cases: [
         DurnMenuActions.setStoreForTesting(isolated)
         defer { DurnMenuActions.setStoreForTesting(DurnSettingsStore()) }
         let menu = DurnMenuActions.makeMenu(settings: isolated.load())
-        let assistantItem = menu.items
-            .first { $0.title == "AI 优化" }?.submenu?.items
-            .first { $0.title == "显示 AI 助手" }
-        let mixedItem = menu.items
-            .first { $0.title == "输入习惯" }?.submenu?.items
-            .first { $0.title == "中英混输自动识别" }
+        func find(_ title: String, in items: [NSMenuItem]) -> NSMenuItem? {
+            for item in items {
+                if item.title == title { return item }
+                if let sub = item.submenu, let found = find(title, in: sub.items) { return found }
+            }
+            return nil
+        }
+        let assistantItem = find("显示 AI 助手", in: menu.items)
+        let mixedItem = find("中英混输自动识别", in: menu.items)
         guard let assistantItem, let mixedItem else {
             throw AssertionFailure(message: "真实菜单树里缺少两个配置入口",
                                    file: #filePath, line: #line)
         }
-        // 走真实 IMK 投递路径：菜单项不带 target，点击转成 selector +
-        // 命令字典交给控制器，再由路由器取回 NSMenuItem 送到动作真源。
+        // 走真实 IMK 投递路径：菜单项 target 统一为命令端点，点击转成
+        // selector + 命令字典交给路由器，再由路由器取回 NSMenuItem 送到动作真源。
         // action 是 @objc internal，测试模块不能直接静态调用。
         func click(_ item: NSMenuItem) throws {
             guard let action = item.action,

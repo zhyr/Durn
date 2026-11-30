@@ -345,6 +345,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     }
 
     public func show(tab: DurnSettingsTab = .general) {
+        // 菜单点击 / 快捷键 / 诊断最终都落在这里：真实日志能直接看到目标页。
+        DurnEventLog.record("open settings tab=\(tab.title)")
         AppearanceManager.shared.refresh()
         reload()
         tabView.selectTabViewItem(at: tab.rawValue)

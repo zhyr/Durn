@@ -166,7 +166,7 @@ let voiceInputSuite = TestSuite(name: "VoiceInput", cases: [
         guard let entry = item else { return }
         try expect(entry.action != nil && entry.isEnabled,
                    "语音输入必须有真实 action")
-        try expect((entry.target as? DurnMenuActions) === DurnMenuActions.shared,
+        try expect((entry.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared,
                    "语音输入 target 必须指向动作单例，实机点击才能到达真源")
         try expectEqual(entry.representedObject as? String, "voiceMode:toggle")
     },

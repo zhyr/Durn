@@ -37,7 +37,11 @@ private func contractSubmenu(_ title: String, in menu: NSMenu) -> NSMenu? {
 }
 
 private func contractEntry(_ title: String, in menu: NSMenu) -> NSMenuItem? {
-    menu.items.first { $0.title == title }
+    for item in menu.items {
+        if item.title == title { return item }
+        if let sub = item.submenu, let found = contractEntry(title, in: sub) { return found }
+    }
+    return nil
 }
 
 private func leaves(_ menu: NSMenu) -> [NSMenuItem] {
@@ -59,7 +63,7 @@ private func allTitles(_ menu: NSMenu) -> [String] {
 
 private func click(_ item: NSMenuItem) {
     guard let action = item.action else { return }
-    // 生产菜单项不带 target；点击由 IMK 转成 selector + 命令字典交给控制器。
+    // 统一走 IMK 命令路由；生产菜单项 target 为同一命令端点。
     _ = DurnIMKMenuCommandRouter.handle(action, info: [kIMKCommandMenuItemName: item])
 }
 
@@ -98,9 +102,8 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
         for item in leaves(menu) {
             if item.isEnabled {
                 try expect(item.action != nil, "enabled item 「\(item.title)」 has no action")
-                // 实机点击走标准 target/action；target 为空不会触发 doCommand，
-                // 用户看到的就是「菜单点了没反应」。
-                try expect((item.target as? DurnMenuActions) === DurnMenuActions.shared,
+                // 生产与诊断统一使用命令端点作为 target，避免两套 target 假绿。
+                try expect((item.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared,
                            "「\(item.title)」 target 必须指向动作单例")
             } else {
                 try expect(item.action == nil,
@@ -143,8 +146,7 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
         defer { iso.cleanup() }
         DurnMenuActions.setStoreForTesting(iso.store)
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        let aiMenu = contractSubmenu("AI 优化", in: menu)
-        let assistant = contractEntry("显示 AI 助手", in: aiMenu ?? NSMenu())
+        let assistant = contractEntry("显示 AI 助手", in: menu)
         try expectEqual(assistant?.state, .off)
 
         // 模拟另一个进程（--settings / defaults / 手工编辑 settings.json）改偏好。
@@ -163,9 +165,8 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
         DurnMenuActions.setStoreForTesting(iso.store)
         let menu = DurnMenuActions.makeMenu(settings: iso.store.load(), version: "0.1.0")
 
-        let aiMenu = contractSubmenu("AI 优化", in: menu)
-        if let assistant = contractEntry("显示 AI 助手", in: aiMenu ?? NSMenu()),
-           let column = contractEntry("默认显示第三列", in: aiMenu ?? NSMenu()) {
+        if let assistant = contractEntry("显示 AI 助手", in: menu),
+           let column = contractEntry("默认显示第三列", in: menu) {
             click(assistant)
             let saved = iso.store.load()
             try expectEqual(saved.showAIAssistant, true)
@@ -173,17 +174,16 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
             try expectEqual(assistant.state, .on)
             try expectEqual(column.state, .on, "coupled toggle must refresh too")
         } else {
-            try expect(false, "AI submenu missing")
+            try expect(false, "AI entries missing")
         }
 
-        let habitMenu = contractSubmenu("输入习惯", in: menu)
-        if let mixed = contractEntry("中英混输自动识别", in: habitMenu ?? NSMenu()) {
+        if let mixed = contractEntry("中英混输自动识别", in: menu) {
             let before = iso.store.load().mixedInputEnabled
             click(mixed)
             try expectEqual(iso.store.load().mixedInputEnabled, !before)
             try expectEqual(mixed.state, before ? .off : .on)
         } else {
-            try expect(false, "habit submenu missing")
+            try expect(false, "input habit entries missing")
         }
     },
 

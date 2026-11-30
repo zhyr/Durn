@@ -239,7 +239,7 @@ public enum DurnSnippetDiagnostics {
                 if item.title == "提示词 / 常用语…" {
                     menuCount += 1
                     menuActionIsReal = item.action == #selector(DurnMenuActions.openSnippetLibrary)
-                        && (item.target as? DurnMenuActions) === DurnMenuActions.shared
+                        && (item.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared
                 }
                 if let sub = item.submenu { scan(sub) }
             }

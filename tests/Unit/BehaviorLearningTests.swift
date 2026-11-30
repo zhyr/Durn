@@ -362,15 +362,17 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
 
     TestCase(name: "menu_exposes_input_habit_toggles") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        guard let submenu = menu.items.first(where: { $0.title == "输入习惯" })?.submenu else {
-            try expect(false, "输入习惯子菜单缺失")
-            return
+        func find(_ title: String, in items: [NSMenuItem]) -> NSMenuItem? {
+            for item in items {
+                if item.title == title { return item }
+                if let sub = item.submenu, let found = find(title, in: sub.items) { return found }
+            }
+            return nil
         }
-        let titles = submenu.items.map { $0.title }
-        try expect(titles.contains("拼音习惯纠错"), "纠错开关必须在菜单里")
-        try expect(titles.contains("连续输入自动组词"), "粘接开关必须在菜单里")
-        try expect(titles.contains("查看学习习惯模型…"), "本机模型文件入口必须存在")
-        try expectEqual(submenu.items.first { $0.title == "拼音习惯纠错" }?.state, .on)
+        try expect(find("拼音习惯纠错", in: menu.items) != nil, "纠错开关必须在菜单里")
+        try expect(find("连续输入自动组词", in: menu.items) != nil, "粘接开关必须在菜单里")
+        try expect(find("查看学习习惯模型…", in: menu.items) != nil, "本机模型文件入口必须存在")
+        try expectEqual(find("拼音习惯纠错", in: menu.items)?.state, .on)
     },
 
     TestCase(name: "legacy_settings_keep_new_switches_enabled") {

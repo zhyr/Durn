@@ -84,8 +84,8 @@ public enum DurnMenuActionDiagnostics {
     public static func probe(screenshotPath: String? = nil) -> DurnMenuActionDiagnosticsReport {
         let menu = DurnMenuActions.makeMenu(settings: DurnSettingsStore().load())
         let topLevel = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-        let pluginMenu = menu.items.first { $0.title == "插件管理…" }?.submenu
-        let dataMenu = menu.items.first { $0.title == "数据与个性化" }?.submenu
+        let pluginMenu = menu.items.first { $0.title == "更多功能" }?.submenu
+        let dataMenu = menu.items.first { $0.title == "更多功能" }?.submenu
         let pluginChildren = (pluginMenu?.items ?? []).filter { !$0.isSeparatorItem }.map(\.title)
         let dataChildren = (dataMenu?.items ?? []).filter { !$0.isSeparatorItem }.map(\.title)
         let flatDuplicates = DurnFunctionShortcutCatalog.all.map(\.title)
@@ -167,20 +167,33 @@ public enum DurnMenuActionDiagnostics {
         // 破坏性动作：验证它确实是可点的菜单项，但绝不真执行。
         if let reset = dataMenu?.items.first(where: { $0.title == "恢复默认设置…" }),
            reset.isEnabled, reset.action == #selector(DurnMenuActions.resetSettings),
-           (reset.target as? DurnMenuActions) === DurnMenuActions.shared {
+           (reset.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared {
             sideEffects.append("恢复默认设置…:actionVerified")
         }
         notExecuted.append("恢复默认设置…")
 
         // 逐项确认菜单动作真的把偏好设置切到对应 tab。
         // 只看动作返回值会在「窗口可见但 tab 没变」时误报通过。
+        // 直接执行生产菜单树里的真实 item（同一个 makeMenu / 同一个 target），
+        // 不再另造探针菜单，避免「诊断树有效、生产树无效」的假绿。
         var tabReports: [DurnSettingsTabReport] = []
-        func verifyTab(_ title: String, _ selector: Selector,
-                       expected: DurnSettingsTab, represented: String? = nil) {
-            let probe = NSMenuItem(title: title, action: selector, keyEquivalent: "")
-            probe.representedObject = represented
-            let sent = DurnIMKMenuCommandRouter.handle(
-                selector, info: [kIMKCommandMenuItemName: probe])
+        func findItem(_ title: String, in items: [NSMenuItem]) -> NSMenuItem? {
+            for item in items {
+                if item.title == title { return item }
+                if let sub = item.submenu, let found = findItem(title, in: sub.items) {
+                    return found
+                }
+            }
+            return nil
+        }
+        func verifyTab(_ title: String, expected: DurnSettingsTab) {
+            guard let item = findItem(title, in: menu.items), let action = item.action else {
+                tabReports.append(DurnSettingsTabReport(
+                    id: title, expectedTab: expected.title, actualTab: "missing",
+                    windowVisible: false, passed: false))
+                return
+            }
+            let sent = NSApp.sendAction(action, to: item.target, from: item)
             let window = DurnSettingsWindowController.shared.window
             let actual = DurnSettingsWindowController.shared.selectedTabForDiagnostics
             tabReports.append(DurnSettingsTabReport(
@@ -190,12 +203,14 @@ public enum DurnMenuActionDiagnostics {
                 windowVisible: window?.isVisible == true,
                 passed: sent && actual == expected && window?.isVisible == true))
         }
-        verifyTab("偏好设置…", #selector(DurnMenuActions.openSettings), expected: .general)
-        verifyTab("管理用户自定义词典…", #selector(DurnMenuActions.openDictionary), expected: .data)
-        verifyTab("管理全部插件…", #selector(DurnMenuActions.openPlugins), expected: .plugins)
-        verifyTab("配置 AI 助手提示词…", #selector(DurnMenuActions.configureAIPrompt),
-                  expected: .candidates, represented: "prompt:assistant")
-        let tabsOK = tabReports.count == 4 && tabReports.allSatisfy(\.passed)
+        verifyTab("偏好设置…", expected: .general)
+        verifyTab("输入习惯…", expected: .general)
+        verifyTab("AI 优化…", expected: .candidates)
+        verifyTab("插件管理…", expected: .plugins)
+        verifyTab("数据与个性化…", expected: .data)
+        verifyTab("管理用户自定义词典…", expected: .data)
+        verifyTab("配置 AI 助手的提示词…", expected: .candidates)
+        let tabsOK = tabReports.count == 7 && tabReports.allSatisfy(\.passed)
 
         let expectedPlugin = DurnFunctionShortcutCatalog.all
             .filter { $0.group == .plugins }.map(\.title)
