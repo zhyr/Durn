@@ -19,31 +19,42 @@ private func regressionTempStore(_ tag: String) -> (DurnSettingsStore, String) {
 }
 
 let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
-    TestCase(name: "parent_entries_are_direct_actions_not_containers") {
+    TestCase(name: "category_parents_expand_to_real_child_actions") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        let expected: [(String, String)] = [
-            ("输入习惯…", "openInputHabitSettings"),
-            ("AI 优化…", "openAIOptimizationSettings"),
-            ("插件管理…", "openPlugins"),
-            ("数据与个性化…", "openDataPersonalizationSettings")
+        // 一级分类父菜单只负责展开；真正的动作在第一层子项，点击不会退化为空容器。
+        let parents: [(String, String, String)] = [
+            ("AI 优化…", "偏好设置 → 候选与扩展", "openAIOptimizationSettings"),
+            ("插件管理…", "偏好设置 → 插件", "openPlugins"),
+            ("数据与个性化…", "偏好设置 → 数据管理", "openDataPersonalizationSettings")
         ]
-        for (title, selector) in expected {
-            guard let item = menu.items.first(where: { $0.title == title }) else {
-                try expect(false, "\(title) 必须是顶层入口")
+        for (parent, firstChild, selector) in parents {
+            guard let entry = menu.items.first(where: { $0.title == parent }) else {
+                try expect(false, "\(parent) 必须是顶层父菜单")
                 continue
             }
-            try expect(item.submenu == nil, "\(title) 不能是只展开的子菜单")
-            try expect(item.action == NSSelectorFromString(selector),
-                       "\(title) 必须绑定真实动作 \(selector)")
+            try expect(entry.submenu != nil, "\(parent) 必须展开成二级菜单")
+            guard let child = entry.submenu?.items.first(where: { $0.title == firstChild }) else {
+                try expect(false, "\(parent) 缺少偏好设置入口 \(firstChild)")
+                continue
+            }
+            try expect(child.action == NSSelectorFromString(selector),
+                       "\(firstChild) 必须绑定真实动作 \(selector)")
         }
-        try expect(menu.items.contains { $0.title == "更多功能" && $0.submenu != nil },
-                   "开关与工具必须留在「更多功能」容器里")
+        try expect(!menu.items.contains { $0.title == "更多功能" },
+                   "不应再有「更多功能」容器菜单")
+        // 输入习惯仍是一级直达项。
+        guard let habits = menu.items.first(where: { $0.title == "输入习惯…" }) else {
+            try expect(false, "输入习惯… 必须留在第一层")
+            return
+        }
+        try expect(habits.action == NSSelectorFromString("openInputHabitSettings"),
+                   "输入习惯… 必须是一级直达动作")
     },
 
     TestCase(name: "production_and_diagnostics_share_one_command_endpoint") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
         let endpoint = DurnMenuCommandEndpoint.shared
-        for item in menu.items where !item.isSeparatorItem && item.submenu == nil {
+        for item in menu.items where !item.isSeparatorItem && item.submenu == nil && item.isEnabled {
             try expect((item.target as? DurnMenuCommandEndpoint) === endpoint,
                        "「\(item.title)」必须使用生产同一个命令端点")
         }
@@ -77,29 +88,31 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
                    "唯一 selector 仍可按菜单树精确反查")
     },
 
-    TestCase(name: "duplicate_delivery_toggles_once") {
-        let (store, root) = regressionTempStore("dedupe")
-        defer { try? FileManager.default.removeItem(atPath: root) }
-        DurnMenuActions.setStoreForTesting(store)
-        defer { DurnMenuActions.setStoreForTesting(DurnSettingsStore()) }
-
-        let menu = DurnMenuActions.makeMenu(settings: store.load())
-        guard let item = menu.items
-                .first(where: { $0.title == "更多功能" })?.submenu?.items
-                .first(where: { $0.title == "声母 n/l 模糊" }),
-              let action = item.action else {
-            throw AssertionFailure(message: "找不到用于幂等验证的模糊音项",
+    TestCase(name: "menu_delivery_reaches_action_exactly_once") {
+        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
+        func find(_ title: String, in items: [NSMenuItem]) -> NSMenuItem? {
+            for item in items {
+                if item.title == title { return item }
+                if let sub = item.submenu, let found = find(title, in: sub.items) { return found }
+            }
+            return nil
+        }
+        guard let reload = find("重新载入用户数据", in: menu.items),
+              let action = reload.action else {
+            throw AssertionFailure(message: "找不到用于投递验证的「重新载入用户数据」",
                                    file: #filePath, line: #line)
         }
-        let before = FuzzyPinyinRules.resolved(store.load().enabledFuzzyPinyinRules)
-            .contains("initial-nl")
-        for _ in 0..<2 {
-            try expect(DurnIMKMenuCommandRouter.handle(
-                action, info: [kIMKCommandMenuItemName: item]), "菜单动作必须送达")
+        try expect((reload.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared,
+                   "菜单项必须投递到生产同一个命令端点")
+        var fired = 0
+        let token = NotificationCenter.default.addObserver(
+            forName: Notification.Name("com.durn.menu.reloadData"), object: nil, queue: nil) { _ in
+            fired += 1
         }
-        let after = FuzzyPinyinRules.resolved(store.load().enabledFuzzyPinyinRules)
-            .contains("initial-nl")
-        try expectEqual(after, !before,
-                        "同一点击双投递只能翻一次，不能被两条路径互相抵消")
+        defer { NotificationCenter.default.removeObserver(token) }
+        let sent = DurnIMKMenuCommandRouter.handle(
+            action, info: [kIMKCommandMenuItemName: reload])
+        try expect(sent, "菜单动作必须送达")
+        try expectEqual(fired, 1, "一次菜单点击只能触发一次动作，不能被双通道重复投递")
     }
 ])

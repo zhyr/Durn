@@ -216,7 +216,7 @@ let captureSuite = TestSuite(name: "Capture", cases: [
         try expect(center.currentImage == nil && center.ocrText.isEmpty, "清空真生效")
     },
 
-    TestCase(name: "capture_menu_entry_is_single_and_plugins_are_honest") {
+    TestCase(name: "capture_menu_entries_are_independent_and_plugins_are_honest") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
         func count(_ title: String, in target: NSMenu) -> Int {
             var total = 0
@@ -226,7 +226,11 @@ let captureSuite = TestSuite(name: "Capture", cases: [
             }
             return total
         }
-        try expectEqual(count("截图 / 翻译 / 录屏…", in: menu), 1, "唯一一级入口")
+        // 截图、截图翻译、录屏是三种不同操作：各自一个入口，不能合并。
+        try expectEqual(count("截图…", in: menu), 1, "截图必须是独立入口")
+        try expectEqual(count("截图翻译…", in: menu), 1, "截图翻译必须是独立入口")
+        try expectEqual(count("录屏…", in: menu), 1, "录屏必须是独立入口")
+        try expectEqual(count("截图 / 翻译 / 录屏…", in: menu), 0, "旧合并入口必须消失")
         for id in ["screenshot", "screenRecording"] {
             let descriptor = DurnBuiltInPlugins.descriptor(id: id)
             try expectEqual(descriptor?.availability, .requiresSetup)

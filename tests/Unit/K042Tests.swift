@@ -54,16 +54,20 @@ let k042Suite = TestSuite(name: "K042", cases: [
             }
             return nil
         }
-        let mixed = find("中英混输自动识别", in: menu.items)
-        try expect(mixed != nil, "菜单树里找不到「中英混输自动识别」")
-        guard let mixed else { return }
+        let voice = find("语音输入", in: menu.items)
+        try expect(voice != nil, "菜单树里找不到「语音输入」")
+        guard let voice, let action = voice.action else { return }
         // 命令字典必须带 NSMenuItem：动作靠 representedObject 取 payload。
-        let before = store.load().mixedInputEnabled
+        var fired = 0
+        let token = NotificationCenter.default.addObserver(
+            forName: DurnVoiceInputActions.toggleNotification, object: nil, queue: nil) { _ in
+            fired += 1
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
         let sent = DurnIMKMenuCommandRouter.handle(
-            NSSelectorFromString("toggleMixedInput:"),
-            info: [kIMKCommandMenuItemName: mixed])
+            action, info: [kIMKCommandMenuItemName: voice])
         try expect(sent, "IMK 命令没有送达动作")
-        try expectEqual(store.load().mixedInputEnabled, !before,
-                        "菜单命令没有把开关写进隔离偏好")
+        try expectEqual(fired, 1, "语音输入的 payload 必须随菜单项送达")
     }
 ])
+

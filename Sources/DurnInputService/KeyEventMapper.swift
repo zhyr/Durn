@@ -43,6 +43,16 @@ public struct DurnKeyEventSnapshot {
     }
 }
 
+/// 输入法自身的复合快捷键。必须与普通标点 / 选词语义分开：
+/// 这些键带 Control+Shift，按物理键（charactersIgnoringModifiers）识别，
+/// 不受输入法全/半角或键盘布局把 `,` `-` 变成 `<` `_` 的影响。
+public enum DurnInputChord: String, Equatable {
+    /// Shift+Ctrl+.：切换全角 / 半角标点（唯一入口，不再有「单击 Shift」）。
+    case togglePunctuationWidth
+    /// Shift+Ctrl+-：从本机词库中删除当前选中的候选，同一编码后续不再召回。
+    case deleteSelectedCandidate
+}
+
 /// NSEvent → KeyInput 的唯一映射点。
 /// 控制器只负责把 NSEvent 的 keyCode / characters / modifierFlags 传进来，
 /// 映射规则本身可以在单元测试里直接覆盖。
@@ -66,6 +76,27 @@ public enum KeyEventMapper {
         116: "pageup",
         121: "pagedown"
     ]
+
+    /// 物理键码：句号 / 连字符。
+    /// 注意：不能用 charactersIgnoringModifiers 识别——NSEvent 的该字段
+    /// **不忽略 Shift**（Shift+- 得到 "_"、Shift+. 得到 ">"），用它匹配会导致
+    /// 复合键永远命中不了（正是「Shift+Ctrl+- 删除候选没生效」的根因）。
+    public static let periodKeyCode: UInt16 = 47
+    public static let hyphenKeyCode: UInt16 = 27
+
+    /// 识别输入法复合键。修饰键必须**恰好**是 Shift+Control（Caps Lock 电平忽略），
+    /// 以免与 Ctrl+Cmd+-、Option+Shift+. 等系统 / 宿主快捷键争抢。
+    /// 只按物理键码判定，保证任何键盘布局与 Shift 映射下都稳定。
+    public static func chord(keyCode: UInt16,
+                             modifiers: KeyEventModifiers) -> DurnInputChord? {
+        let functional = modifiers.intersection([.shift, .control, .option, .command])
+        guard functional == [.shift, .control] else { return nil }
+        switch keyCode {
+        case periodKeyCode: return .togglePunctuationWidth
+        case hyphenKeyCode: return .deleteSelectedCandidate
+        default: return nil
+        }
+    }
 
     /// composer 正在选词时 `-` / `=` 的方向键等价映射（用户 2026-11-26 要求）。
     /// 只认「无修饰键 + 真实字符就是 - 或 =」：Shift+- 是 `_`、Option+- 是 `–`，都不是方向键。

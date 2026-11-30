@@ -94,7 +94,7 @@ check '"llmConfigSaved"[[:space:]]*:[[:space:]]*true' "LLM 配置没有真写盘
 check '"llmConfigLoaded"[[:space:]]*:[[:space:]]*true' "LLM 配置没有真读回"
 check '"llmFileMode"[[:space:]]*:[[:space:]]*"600"' "LLM 配置文件不是 0600"
 check '"llmKeyNotInReport"[[:space:]]*:[[:space:]]*true' "API Key 泄漏进诊断报告"
-check '"menuCount"[[:space:]]*:[[:space:]]*1' "截图 / 翻译 / 录屏菜单入口重复或缺失"
+check '"menuCount"[[:space:]]*:[[:space:]]*3' "截图 / 截图翻译 / 录屏三个独立菜单入口缺失"
 check '"menuActionIsReal"[[:space:]]*:[[:space:]]*true' "菜单入口没有指向真实窗口动作"
 check '"commitNotificationText"[[:space:]]*:[[:space:]]*"截图翻译诊断' "上屏通知没有发出真实文本"
 

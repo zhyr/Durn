@@ -179,6 +179,18 @@ build_executable() {
   done
   link_args+=("${NATIVE_LINK_ARGS[@]}")
 
+  # 内嵌进程身份：本地网络权限弹窗按「责任进程」的 bundle 名显示应用名。
+  # 系统输入法守护进程 / 诊断 CLI 未从 .app 启动时，没有内嵌 plist 就会显示
+  # "<unknown>"；这里把同一份身份写进 __TEXT,__info_plist，任何启动方式都能识别。
+  local embedded_plist="$ROOT_DIR/packaging/embedded-Info.plist"
+  [[ -f "$embedded_plist" ]] || { echo "missing embedded plist: $embedded_plist" >&2; exit 1; }
+  local identity_args=(
+    -Xlinker -sectcreate
+    -Xlinker __TEXT
+    -Xlinker __info_plist
+    -Xlinker "$embedded_plist"
+  )
+
   local slices=()
   local arch
   for arch in $DURN_ARCHS; do
@@ -188,7 +200,7 @@ build_executable() {
     log "executable $output [$arch]"
     swiftc "${src}"/*.swift \
       "${SWIFT_FLAGS[@]}" "${SWIFT_OPT_FLAGS[@]+"${SWIFT_OPT_FLAGS[@]}"}" \
-      -L "$LIB_DIR" "${link_args[@]}" "${extra[@]+"${extra[@]}"}" \
+      -L "$LIB_DIR" "${link_args[@]}" "${identity_args[@]}" "${extra[@]+"${extra[@]}"}" \
       -o "$slice"
     slices+=("$slice")
   done

@@ -106,22 +106,17 @@ let capsLockSuite = TestSuite(name: "CapsLock", cases: [
                         "一次物理按键只能切一次，不能 caps + shift 切两回")
     },
 
-    TestCase(name: "shift_release_toggles_punctuation_and_explicit_mode_shortcut_wins") {
+    TestCase(name: "shift_release_no_longer_toggles_punctuation") {
+        // 用户反馈：松开 Shift 切全/半角太容易误触，已改为 Shift+Ctrl+. 复合键。
+        // flagsChanged 策略必须不再产生任何标点切换动作。
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false, true),
                                                   current: capsState(false),
-                                                  shiftShortcutEnabled: false,
-                                                  shiftPunctuationEnabled: true), .shiftPunctuation,
-                        "默认在 Shift 松开时切全/半角")
+                                                  shiftShortcutEnabled: false), .none,
+                        "松开 Shift 不能再切全/半角")
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false),
                                                   current: capsState(false, true),
-                                                  shiftShortcutEnabled: false,
-                                                  shiftPunctuationEnabled: true), .none,
-                        "按下时不切，才能识别 Shift+字母组合")
-        try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false, true),
-                                                  current: capsState(false),
-                                                  shiftShortcutEnabled: true,
-                                                  shiftPunctuationEnabled: false), .none,
-                        "用户显式配置 Shift 切中英时，不重复切标点")
+                                                  shiftShortcutEnabled: false), .none,
+                        "按下 Shift 同样不能切全/半角")
     },
 
     TestCase(name: "target_mode_toggles_both_ways") {

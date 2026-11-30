@@ -16,8 +16,22 @@ public struct DurnAirTransferDiagnosticsReport: Codable, Equatable {
     public var devicesScreenshotUsable: Bool
     /// 诊断绝不主动读 SSID（会触发定位授权弹窗）；nil 在 JSON 里会被省略，故显式布尔化。
     public var ssidNotRead: Bool
+    /// 本机型号识别证据：hw.model、市场名与年份；空值或与 sysctl 不一致都算未通过。
+    public var localDeviceName: String
+    public var localDeviceModelIdentifier: String
+    public var localDeviceModelName: String
+    public var localDeviceModelYear: Int?
+    public var localModelRecognized: Bool
+    /// 进程自报的应用名 / bundle id（本地网络权限弹窗显示的就是它）。
+    public var processBundleName: String
+    public var processBundleIdentifier: String
+    /// 是否带本地网络用途说明；缺失时系统弹窗只能显示 <unknown>。
+    public var localNetworkUsageDeclared: Bool
+    public var processIdentityResolved: Bool
     public var pairedDeviceNames: [String]
+    public var pairedDeviceModels: [String]
     public var discoveredDeviceNames: [String]
+    public var discoveredDeviceModels: [String]
     public var featureRows: [String]
     public var connectionCode: String
     public var codeIsSixDigits: Bool
@@ -104,12 +118,34 @@ public enum DurnAirTransferDiagnostics {
 
         let menuHasSingleEntry = menuEntryIsUnique()
         let rowsHonest = state.featureRows.count == state.pairedDeviceNames.count
+            && state.pairedDeviceModels.count == state.pairedDeviceNames.count
+            && state.discoveredDeviceModels.count == state.discoveredDeviceNames.count
             && !state.pairedDeviceNames.contains(where: fabricatedNames.contains)
             && !state.discoveredDeviceNames.contains(where: fabricatedNames.contains)
+
+        // 型号识别必须来自真实 sysctl：诊断不传 DURN_HW_MODEL 时，
+        // 窗口展示的 identifier 必须与当前机器一致，市场名不能为空。
+        let liveIdentifier = DeviceModel.currentIdentifier()
+        let localModelRecognized = !state.localDeviceModelIdentifier.isEmpty
+            && state.localDeviceModelIdentifier == liveIdentifier
+            && !state.localDeviceModelName.isEmpty
+            && DeviceModel.resolve(identifier: state.localDeviceModelIdentifier)
+                .displayName == state.localDeviceModelName
 
         let requiredActions = ["生成本机连接码…", "发送剪贴板文本", "刷新", "设置…",
                                "复制", "重新生成", "作废", "连接", "关闭"]
         let actionsPresent = requiredActions.allSatisfy { state.actionTitles.contains($0) }
+
+        // 本地网络权限弹窗里的应用名来自进程 bundle 身份。系统输入法进程 / 诊断 CLI
+        // 不一定从 .app 启动，必须靠二进制内嵌 __info_plist 才能显示「启椟 Durn」，
+        // 否则用户看到的是 "<unknown>"。
+        let processName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? ""
+        let processBundleID = Bundle.main.bundleIdentifier ?? ""
+        let localNetworkText = Bundle.main.object(forInfoDictionaryKey: "NSLocalNetworkUsageDescription") as? String ?? ""
+        let identityResolved = !processName.isEmpty && processName != "<unknown>"
+            && processName != "durn-imk"
+            && !processBundleID.isEmpty && !localNetworkText.isEmpty
 
         let healthy = capture.windowMapped && capture.isUsable
             && devicesCapture.isUsable && devicesState.page == "devices"
@@ -121,6 +157,8 @@ public enum DurnAirTransferDiagnostics {
             && copyWorked && invalidateWorked
             && consumeOnceWorked && expiredRejected && invalidInputRejected
             && menuHasSingleEntry && rowsHonest && actionsPresent
+            && localModelRecognized
+            && identityResolved
             && !state.environment.note.isEmpty
             && state.environment.wifiSSID == nil
 
@@ -133,8 +171,19 @@ public enum DurnAirTransferDiagnostics {
             devicesScreenshotSource: devicesCapture.source,
             devicesScreenshotUsable: devicesCapture.isUsable,
             ssidNotRead: state.environment.wifiSSID == nil,
+            localDeviceName: state.localDeviceName,
+            localDeviceModelIdentifier: state.localDeviceModelIdentifier,
+            localDeviceModelName: state.localDeviceModelName,
+            localDeviceModelYear: state.localDeviceModelYear,
+            localModelRecognized: localModelRecognized,
+            processBundleName: processName,
+            processBundleIdentifier: processBundleID,
+            localNetworkUsageDeclared: !localNetworkText.isEmpty,
+            processIdentityResolved: identityResolved,
             pairedDeviceNames: state.pairedDeviceNames,
+            pairedDeviceModels: state.pairedDeviceModels,
             discoveredDeviceNames: state.discoveredDeviceNames,
+            discoveredDeviceModels: state.discoveredDeviceModels,
             featureRows: state.featureRows,
             connectionCode: state.connectionCode,
             codeIsSixDigits: state.codeIsSixDigits,
@@ -167,11 +216,8 @@ public enum DurnAirTransferDiagnostics {
                     + (item.submenu.map { count(title, in: $0.items) } ?? 0)
             }
         }
-        guard count("隔空传送…", in: menu.items) == 1 else { return false }
-        // 插件子菜单里不能再出现一个同名开关（K-026 去重口径）。
-        guard let plugins = menu.items.first(where: { $0.title == "插件管理" })?.submenu else {
-            return false
-        }
-        return !plugins.items.contains { $0.title == "隔空传送" }
+        // 隔空传送收在「数据与个性化」下一级：全树只应有一个直达项，且不能再有旧的假开关。
+        return count("隔空传送…", in: menu.items) == 1
+            && count("隔空传送", in: menu.items) == 0
     }
 }

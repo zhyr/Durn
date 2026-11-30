@@ -34,125 +34,78 @@ private func occurrences(_ title: String, in menu: NSMenu) -> Int {
 }
 
 let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
-    TestCase(name: "version_info_lives_in_about_not_the_menu_header") {
+    TestCase(name: "menu_has_five_category_entries_and_no_duplicates") {
         let version = "0.1.0"
         let menu = DurnMenuActions.makeMenu(settings: .default, version: version)
-        try expect(!menu.items.contains { $0.title.hasPrefix("启椟 Durn \(version)") },
-                   "菜单顶部不再显示版本行")
-        guard let about = submenu("关于与更新", in: menu) else {
-            try expect(false, "关于与更新分组缺失")
-            return
+        // 一级：偏好设置 / 输入习惯 + 三个分类父菜单 + 关于；功能项收在二级。
+        let top = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        try expectEqual(top, ["偏好设置…", "输入习惯…", "AI 优化…", "插件管理…",
+                              "数据与个性化…", "关于启椟 Durn"],
+                        "一级菜单结构必须与用户确认的分类一致")
+        for title in ["AI 优化…", "插件管理…", "数据与个性化…", "关于启椟 Durn"] {
+            guard let item = menu.items.first(where: { $0.title == title }) else {
+                try expect(false, "顶层缺少父菜单：\(title)")
+                continue
+            }
+            try expect(item.submenu != nil, "\(title) 必须是子菜单容器")
         }
-        try expect(about.items.contains { $0.title.contains(version) },
-                   "版本信息必须放在「关于与更新」里")
+        let about = submenu("关于启椟 Durn", in: menu)
+        try expect((about?.items ?? []).contains { $0.title.contains(version) && !$0.isEnabled },
+                   "版本信息作为只读行放在关于子菜单里")
         try expectEqual(occurrences("偏好设置…", in: menu), 1, "only one preferences entry")
+        // 配置类开关不再出现在菜单，统一在偏好设置里改。
+        for title in ["显示 AI 助手", "默认显示第三列", "拼音习惯纠错", "模糊音设置…"] {
+            try expectEqual(occurrences(title, in: menu), 0,
+                            "「\(title)」只能在偏好设置里配置")
+        }
         for title in ["中 / 英文切换", "每页候选数", "外观"] {
             try expectEqual(occurrences(title, in: menu), 0,
                             "「\(title)」只能在偏好设置里配置")
         }
-        try expectEqual(occurrences("显示 AI 助手", in: menu), 1, "only one AI assistant toggle")
-        try expectEqual(occurrences("配置 AI 助手的提示词…", in: menu), 1)
-        try expectEqual(occurrences("配置边写边译 Prompt…", in: menu), 1)
-        try expectEqual(occurrences("打开个性化调频词表…", in: menu), 1)
-        // K-033：提示词 / 常用语只能有一个一级入口，不能与旧短语入口重复。
-        try expectEqual(occurrences("提示词 / 常用语…", in: menu), 1)
-        // K-034：截图 / 翻译 / 录屏只有一个一级入口，且指向真实窗口动作。
-        try expectEqual(occurrences("截图 / 翻译 / 录屏…", in: menu), 1)
-        let capture = entry("截图 / 翻译 / 录屏…", in: menu)
-        try expect(capture?.action == #selector(DurnMenuActions.openCapture),
-                   "截图入口必须指向真实窗口控制器")
-        try expectEqual(capture?.isEnabled, true)
-        // 已有真实一级入口的能力，不能再在插件清单里放一个「点了没效果」的开关。
-        if let moreMenu = submenu("更多功能", in: menu) {
-            try expect(!moreMenu.items.contains { $0.title == "截图与标注" || $0.title == "录屏" },
-                       "screenshot / recording must not be fake plugin toggles")
-        }
-        // K-035：快速翻译只有一个一级入口，且必须指向真实窗口动作。
-        try expectEqual(occurrences("快速翻译…", in: menu), 1)
-        let quick = entry("快速翻译…", in: menu)
-        try expect(quick?.action == #selector(DurnMenuActions.openQuickTranslate),
-                   "快速翻译入口必须指向真实窗口控制器")
-        try expectEqual(quick?.isEnabled, true)
-        // K-036：AI API 配置只有一个一级入口，且必须指向真实窗口动作。
-        try expectEqual(occurrences("AI API 配置…", in: menu), 1)
-        let ai = entry("AI API 配置…", in: menu)
-        try expect(ai?.action == #selector(DurnMenuActions.openAIConfig),
-                   "AI API 配置入口必须指向真实窗口控制器")
-        try expectEqual(ai?.isEnabled, true)
     },
 
-    TestCase(name: "annotated_menu_groups_and_submenus") {
-        let version = DurnBuildInfo.current.version
-        let menu = DurnMenuActions.makeMenu(settings: .default, version: version)
-        for title in ["输入习惯…", "AI 优化…", "插件管理…", "数据与个性化…"] {
+    TestCase(name: "independent_windows_are_direct_top_level_entries") {
+        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
+        let windows: [(String, Selector)] = [
+            ("截图…", #selector(DurnMenuActions.openScreenshot)),
+            ("截图翻译…", #selector(DurnMenuActions.openScreenTranslate)),
+            ("录屏…", #selector(DurnMenuActions.openScreenRecording)),
+            ("快速翻译…", #selector(DurnMenuActions.openQuickTranslate)),
+            ("AI API 配置…", #selector(DurnMenuActions.openAIConfig)),
+            ("剪贴板历史…", #selector(DurnMenuActions.openClipboardHistory)),
+            ("隔空传送…", NSSelectorFromString("openAirTransfer"))
+        ]
+        for (title, selector) in windows {
             guard let item = entry(title, in: menu) else {
-                try expect(false, "missing direct entry: \(title)")
+                try expect(false, "缺少独立窗口入口：\(title)")
                 continue
             }
-            try expect(item.action != nil, "\(title) 必须是可执行动作，不能是纯容器")
-            try expect(item.submenu == nil, "\(title) 不能是只展开的子菜单")
+            try expect(item.action == selector, "\(title) 必须指向真实窗口动作")
+            try expect(item.isEnabled, "\(title) 必须可点")
         }
-        try expect(submenu("关于与更新", in: menu) != nil, "关于与更新分组缺失")
-        try expect(submenu("更多功能", in: menu) != nil, "更多功能容器缺失")
-        for title in ["中 / 英文切换", "每页候选数", "外观"] {
-            try expect(submenu(title, in: menu) == nil,
-                       "「\(title)」已移到偏好设置，菜单不应再有子菜单")
+        // 已有独立窗口的能力，不能再在菜单里放同名假开关。
+        for title in ["截图与标注", "录屏", "隔空传送"] {
+            try expectEqual(occurrences(title, in: menu), 0, "\(title) 不应再有假开关")
         }
-
-        // 数据组：每个入口都指向不同的真实动作。
-        for title in ["管理用户自定义词典…", "编辑自定义短语…", "重新载入用户数据",
-                      "打开数据目录…", "打开个性化调频词表…", "查看日志…", "恢复默认设置…"] {
-            try expect(contains(title, in: menu), "data group missing \(title)")
-        }
-
-        let aboutMenu = submenu("关于与更新", in: menu)
-        if let aboutMenu = aboutMenu {
-            try expect(aboutMenu.items.first?.title.contains(version) == true,
-                       "about submenu must show version")
-            for title in ["检查更新…", "访问社区", "帮助与支持", "帮助与反馈", "关于启椟 Durn…"] {
-                try expect(contains(title, in: aboutMenu), "about submenu missing \(title)")
-            }
-            try expect(aboutMenu.items.contains { $0.title.hasPrefix("更新至最新版本") },
-                       "update hint item must exist")
-        } else {
-            try expect(false, "about submenu missing")
+        for title in ["显示表情与符号", "显示虚拟键盘…", "打开键盘偏好设置…"] {
+            try expectEqual(occurrences(title, in: menu), 0, "\(title) 必须由 macOS 提供")
         }
     },
 
-    TestCase(name: "no_fake_or_system_duplicate_menu_items") {
+    TestCase(name: "data_and_plugin_entries_are_direct") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        // 系统输入法菜单自带这些项，Durn 不再重复实现；「AI 优化设置…」此前
-        // 指向 .general 而非 .candidates，是典型的「有动作但效果不对」。
-        for title in ["显示表情与符号", "显示虚拟键盘…", "打开键盘偏好设置…", "AI 优化设置…"] {
-            try expect(occurrences(title, in: menu) == 0, "\(title) must not be faked by Durn")
+        for title in ["编辑自定义短语…", "打开数据目录…", "打开个性化调频词表…",
+                      "查看日志…", "恢复默认设置…", "提示词 / 常用语…",
+                      "语音输入", "录音笔笔记…"] {
+            try expect(contains(title, in: menu), "缺少直达入口：\(title)")
         }
-        // 规划中能力不进可操作菜单。
-        let pluginMenu = submenu("更多功能", in: menu)
-        try expect(pluginMenu != nil, "plugin submenu must exist")
-        if let pluginMenu = pluginMenu {
-            try expect(!pluginMenu.items.contains { $0.title.contains("规划中") },
-                       "planned capabilities must not be presented as menu entries")
-            for item in pluginMenu.items where !item.isSeparatorItem
-                && item.submenu == nil && item.isEnabled {
-                try expect(item.action != nil, "every listed plugin must be actionable")
-            }
-            try expect(contains("管理全部插件…", in: pluginMenu), "plugin manager entry")
+        for title in ["检查更新…", "访问社区", "帮助与反馈", "关于启椟 Durn…"] {
+            try expect(contains(title, in: menu), "关于与更新缺少平铺入口：\(title)")
         }
-    },
-
-    TestCase(name: "menu_reflects_current_settings") {
-        let settings = DurnSettings(
-            pageSize: 7,
-            outputScript: .traditional,
-            punctuationPolicy: .fullWidth,
-            showAIOptimizationColumn: true,
-            showAIAssistant: true
-        )
-        let menu = DurnMenuActions.makeMenu(settings: settings, version: "0.2.0")
-        try expectEqual(entry("默认显示第三列", in: menu)?.state, .on, "AI column enabled")
-        try expectEqual(entry("显示 AI 助手", in: menu)?.state, .on, "AI assistant enabled")
-        try expectEqual(entry("Shift+字母直接输入大写字母", in: menu)?.state, .on,
-                        "toggle state must come from settings")
+        // 管理词典 / 管理插件走偏好设置对应 tab，不在菜单里重复一次。
+        for title in ["管理用户自定义词典…", "管理全部插件…"] {
+            try expectEqual(occurrences(title, in: menu), 0, "\(title) 应只在偏好设置里")
+        }
     },
 
     TestCase(name: "legacy_settings_decode_keeps_ai_column_off") {

@@ -244,7 +244,7 @@ public final class DurnInputHintPanel: NSPanel {
     public override var canBecomeKey: Bool { false }
     public override var canBecomeMain: Bool { false }
 
-    /// 兼容旧调用：Shift 全/半角等纯文本状态提示按 info 级别展示 3 秒。
+    /// 兼容旧调用：全/半角切换等纯文本状态提示按 info 级别展示 3 秒。
     public func show(_ text: String,
                      anchor: DurnPanelAnchor = .bottomCenter,
                      bottomInset: CGFloat = DurnInputHintPanel.defaultBottomInset) {

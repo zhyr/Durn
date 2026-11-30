@@ -12,6 +12,14 @@ import UniformTypeIdentifiers
 /// 只有真正需要「左上原点」的图像画布 DurnAnnotationCanvas 才 isFlipped = true。
 private final class CapturePageView: NSView {}
 
+/// 三个独立操作对应的直达页：截图 / 截图翻译 / 录屏。
+/// 菜单与快捷键各自绑定一个 section，不再合并成单一入口。
+public enum DurnCaptureSection: String {
+    case screenshot
+    case translate
+    case recording
+}
+
 public struct DurnCaptureWindowState: Codable, Equatable {
     public var page: String
     public var windowTitle: String
@@ -523,6 +531,21 @@ public final class DurnCaptureWindowController: NSObject {
         center.refreshCapability()
         render()
         if let win = window { DurnWindowPresentation.present(win) }
+    }
+
+    /// 从菜单 / 快捷键直达某一操作页。截图与录屏同属 capture 页（录屏区在该页下半部），
+    /// 截图翻译打开 translate 页；打开后仍由用户点真实动作按钮，绝不静默截屏。
+    public func show(section: DurnCaptureSection) {
+        buildIfNeeded()
+        center.refreshCapability()
+        switch section {
+        case .screenshot, .recording:
+            switchPage("capture", view: capturePage)
+        case .translate:
+            switchPage("translate", view: translatePage)
+        }
+        if let win = window { DurnWindowPresentation.present(win) }
+        DurnEventLog.record("capture window section = \(section.rawValue)")
     }
 
     public func showForDiagnostics() {

@@ -39,6 +39,8 @@ public struct SessionOutput: Equatable {
     public var correctionHint: String?
     /// 本轮因连续单字上屏而自动粘接成的新词（供日志 / 调试，不含输入内容）。
     public var bondedWord: String?
+    /// Shift+Ctrl+- 删除候选后回传被删的词，供控制器提示；普通输入为 nil。
+    public var bannedCandidate: String?
 
     public init(
         handled: Bool,
@@ -57,7 +59,8 @@ public struct SessionOutput: Equatable {
         relatedCandidates: [Candidate] = [],
         relatedSelectedIndex: Int = 0,
         correctionHint: String? = nil,
-        bondedWord: String? = nil
+        bondedWord: String? = nil,
+        bannedCandidate: String? = nil
     ) {
         self.handled = handled
         self.state = state
@@ -76,6 +79,7 @@ public struct SessionOutput: Equatable {
         self.relatedSelectedIndex = relatedSelectedIndex
         self.correctionHint = correctionHint
         self.bondedWord = bondedWord
+        self.bannedCandidate = bannedCandidate
     }
 
     public static let ignored = SessionOutput(handled: false, state: .idle)
@@ -254,6 +258,9 @@ public final class InputSession {
     private let chineseEngine: InputEngine
     private let englishEngine: InputEngine
     private let candidateManager: CandidateManager
+    /// 本机禁用候选表：Shift+Ctrl+- 删除后写入，之后同一编码不再召回该词。
+    private let candidateBans: CandidateBanStore
+    private var lastBannedCandidate: String?
     private var committedCandidateIDs = Set<String>()
     private var latestQuery: (requestID: String, input: String)?
 
@@ -263,7 +270,8 @@ public final class InputSession {
         englishEngine: InputEngine = EnglishEngine(),
         candidateManager: CandidateManager = CandidateManager(),
         selectionPolicy: SelectionRankingPolicy = SelectionRankingPolicy(),
-        continuousInput: ContinuousInputModel = ContinuousInputModel()
+        continuousInput: ContinuousInputModel = ContinuousInputModel(),
+        candidateBans: CandidateBanStore = .shared
     ) {
         self.configuration = configuration
         self.chineseEngine = chineseEngine
@@ -271,6 +279,7 @@ public final class InputSession {
         self.candidateManager = candidateManager
         self.selectionPolicy = selectionPolicy
         self.continuousInput = continuousInput
+        self.candidateBans = candidateBans
         self.configuration.mode = configuration.mode
         if configuration.outputScript != .english {
             self.preferredChineseOutputScript = configuration.outputScript
@@ -383,6 +392,30 @@ public final class InputSession {
             reorderRendered(keeping: candidate.candidateID)
         }
         refreshRelated()
+        return output(handled: true)
+    }
+
+    /// Shift+Ctrl+-：删除当前选中的候选，并写入本机禁用表。
+    /// 只改本机用户表，不动内置词库；同一编码后续不再召回该词。
+    @discardableResult
+    public func deleteSelectedCandidate() -> SessionOutput {
+        guard focus == .list,
+              !composition.isEmpty,
+              candidates.indices.contains(selectedIndex),
+              state == .presenting || state == .expanded else { return .ignored }
+        let word = candidates[selectedIndex].content.primary
+        guard candidateBans.add(code: composition, word: word) else { return .ignored }
+        lastBannedCandidate = word
+        allCandidates.removeAll { $0.content.primary == word }
+        relatedCandidates.removeAll { $0.content.primary == word }
+        applyPage(resetSelection: false)
+        if candidates.isEmpty {
+            state = .composing
+            focus = .list
+        } else {
+            selectedIndex = min(selectedIndex, candidates.count - 1)
+            state = .presenting
+        }
         return output(handled: true)
     }
 
@@ -1523,6 +1556,14 @@ public final class InputSession {
             results.removeAll { $0.match.strategy == .fuzzy }
         }
 
+        // 用户主动删除的候选：按「编码 + 词」精确过滤。
+        // 必须放在去重与排序之前，否则被删的词仍会从合并池里冒回来。
+        if !candidateBans.isEmpty {
+            results.removeAll {
+                candidateBans.contains(code: composition, word: $0.content.primary)
+            }
+        }
+
         // 同一候选只保留最高排序位置；五笔简码与拼音同字时保留带 wubi 标记的那条，
         // 否则「五笔简码」会被拼音候选去重掉，用户永远看不到它。
         var indexByKey: [String: Int] = [:]
@@ -1617,7 +1658,7 @@ public final class InputSession {
     }
 
     private func output(handled: Bool, committedText: String? = nil) -> SessionOutput {
-        SessionOutput(
+        let result = SessionOutput(
             handled: handled,
             state: state,
             mode: configuration.mode,
@@ -1634,8 +1675,11 @@ public final class InputSession {
             relatedCandidates: relatedCandidates,
             relatedSelectedIndex: relatedSelectedIndex,
             correctionHint: currentCorrectionHint,
-            bondedWord: currentBondedWord
+            bondedWord: currentBondedWord,
+            bannedCandidate: lastBannedCandidate
         )
+        lastBannedCandidate = nil
+        return result
     }
 
     /// 引擎候选没有登记在 CandidateManager 中，展开时回退为候选自身携带的详情。

@@ -141,50 +141,46 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
         }
     },
 
-    TestCase(name: "external_settings_change_refreshes_menu_on_open") {
+    TestCase(name: "menu_refresh_keeps_sectioned_tree_and_delegate") {
         let iso = IsolatedSettings()
         defer { iso.cleanup() }
         DurnMenuActions.setStoreForTesting(iso.store)
-        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        let assistant = contractEntry("显示 AI 助手", in: menu)
-        try expectEqual(assistant?.state, .off)
-
-        // 模拟另一个进程（--settings / defaults / 手工编辑 settings.json）改偏好。
+        defer { DurnMenuActions.setStoreForTesting(DurnSettingsStore()) }
+        let menu = DurnMenuActions.makeMenu(settings: iso.store.load(), version: "0.1.0")
+        try expect(menu.delegate === DurnMenuActions.shared,
+                   "menuNeedsUpdate 必须挂在真实动作单例上")
+        // 外部改偏好后重新弹出菜单：分类父菜单必须保持，不能退回平铺。
         var external = iso.secondInstance().load()
-        external.showAIAssistant = true
+        external.pageSize = 8
         iso.secondInstance().save(external)
-        try expectEqual(assistant?.state, .off, "stale checkmark before the menu opens")
         DurnMenuActions.shared.menuNeedsUpdate(menu)
-        try expectEqual(assistant?.state, .on,
-                        "menuNeedsUpdate must re-read persisted settings")
+        for parent in ["AI 优化…", "插件管理…", "数据与个性化…", "关于启椟 Durn"] {
+            try expect(contractSubmenu(parent, in: menu) != nil,
+                       "刷新后「\(parent)」子菜单不能丢")
+        }
+        try expect(contractEntry("偏好设置…", in: menu) != nil, "刷新后入口不能丢")
     },
 
-    TestCase(name: "toggle_actions_write_real_settings_and_refresh_state") {
+    TestCase(name: "configuration_toggles_are_only_in_preferences") {
         let iso = IsolatedSettings()
         defer { iso.cleanup() }
         DurnMenuActions.setStoreForTesting(iso.store)
+        defer { DurnMenuActions.setStoreForTesting(DurnSettingsStore()) }
         let menu = DurnMenuActions.makeMenu(settings: iso.store.load(), version: "0.1.0")
 
-        if let assistant = contractEntry("显示 AI 助手", in: menu),
-           let column = contractEntry("默认显示第三列", in: menu) {
-            click(assistant)
-            let saved = iso.store.load()
-            try expectEqual(saved.showAIAssistant, true)
-            try expectEqual(saved.showAIOptimizationColumn, true, "assistant implies third column")
-            try expectEqual(assistant.state, .on)
-            try expectEqual(column.state, .on, "coupled toggle must refresh too")
-        } else {
-            try expect(false, "AI entries missing")
+        // 配置开关不再进菜单：点菜单项只做导航或打开独立窗口。
+        for title in ["显示 AI 助手", "默认显示第三列", "中英混输自动识别",
+                      "拼音习惯纠错", "Shift+字母直接输入大写字母", "连续输入自动组词"] {
+            try expect(contractEntry(title, in: menu) == nil, "「\(title)」只能在偏好设置里")
         }
-
-        if let mixed = contractEntry("中英混输自动识别", in: menu) {
-            let before = iso.store.load().mixedInputEnabled
-            click(mixed)
-            try expectEqual(iso.store.load().mixedInputEnabled, !before)
-            try expectEqual(mixed.state, before ? .off : .on)
-        } else {
-            try expect(false, "input habit entries missing")
+        // 输入习惯的配置入口必须直达偏好设置，而不是再放一堆开关。
+        guard let habits = contractEntry("输入习惯…", in: menu) else {
+            try expect(false, "缺少输入习惯配置入口")
+            return
         }
+        try expect(habits.action == NSSelectorFromString("openInputHabitSettings"),
+                   "输入习惯… 必须打开偏好设置对应页")
+        try expect(habits.submenu == nil, "配置入口不能退化成子菜单容器")
     },
 
     TestCase(name: "change_token_tracks_out_of_band_edits") {

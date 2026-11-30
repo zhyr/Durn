@@ -268,20 +268,28 @@ public enum DurnCaptureDiagnostics {
         center.sendToInput("截图翻译诊断 · 上屏文本")
         let commitText = observer.text
 
-        // ⑪ 菜单唯一入口 + 真实 action。
+        // ⑪ 三个独立入口 + 各自真实 action（截图 / 截图翻译 / 录屏不再合并）。
         var menuCount = 0
-        var menuActionIsReal = false
+        var menuActionIsReal = true
+        let expectedEntries: [(String, Selector)] = [
+            ("截图…", #selector(DurnMenuActions.openScreenshot)),
+            ("截图翻译…", #selector(DurnMenuActions.openScreenTranslate)),
+            ("录屏…", #selector(DurnMenuActions.openScreenRecording))
+        ]
         func scan(_ menu: NSMenu) {
             for item in menu.items {
-                if item.title == "截图 / 翻译 / 录屏…" {
+                if let expected = expectedEntries.first(where: { $0.0 == item.title }) {
                     menuCount += 1
-                    menuActionIsReal = item.action == #selector(DurnMenuActions.openCapture)
+                    menuActionIsReal = menuActionIsReal
+                        && item.action == expected.1
                         && (item.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared
                 }
                 if let sub = item.submenu { scan(sub) }
             }
         }
         scan(DurnMenuActions.makeMenu(settings: .default, version: "0.1.0"))
+        // 三个条目必须都找到；任何一条缺失都视为失败。
+        if menuCount != expectedEntries.count { menuActionIsReal = false }
 
         let requiredButtons = ["全屏截图", "区域截图…", "申请权限…", "刷新检测",
                                "打开保存目录", "开始录屏", "停止录屏", "保存标注 PNG",
@@ -379,7 +387,7 @@ public enum DurnCaptureDiagnostics {
             && report.appleHonest && report.llmHonest && report.foundationHonest
             && configSaved && configLoaded && mode == "600" && report.llmKeyNotInReport
             && !report.llmSummary.contains(diagSecret)
-            && menuCount == 1 && menuActionIsReal
+            && menuCount == 3 && menuActionIsReal
             && commitText == "截图翻译诊断 · 上屏文本"
         report.healthy = healthy
         return report

@@ -48,6 +48,9 @@ public struct DurnSettingsWindowDiagnostics: Codable, Equatable {
     /// 「应用设置」是否真的绑定了写盘动作；文本框是否在结束编辑时提交。
     public var applyButtonWired: Bool
     public var textFieldsCommitOnEndEditing: Bool
+    /// 插件行常显的授权状态文案（如「麦克风：已授权」「本地网络：按需授权」）。
+    /// 让门禁能证明「不点授权按钮也能看到是否已授权」。
+    public var pluginAuthorizationBadges: [String]
 }
 
 private func walkViews(_ view: NSView, _ apply: (NSView) -> Void) {
@@ -237,6 +240,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     private var syncStatusLabel: NSTextField?
     private var syncPeersTable: NSTableView?
     private var syncAuditTable: NSTableView?
+    private var fileReceiveDirLabel: NSTextField?
     private var syncPeers: [SyncPeer] = []
     private var syncAuditRows: [String] = []
     private var syncScopeButtons: [SyncScope: NSButton] = [:]
@@ -268,6 +272,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             DispatchQueue.main.async { self?.presentSyncRequest(request) }
         }
         coordinator = instance
+        // 剪贴板历史中心共用同一协调器：负责接收文本写剪贴板/入库、
+        // 以及自动同步开启时监听本机剪贴板变化并广播给对端。
+        DurnClipboardHistoryCenter.shared.attachSync(instance)
         return instance
     }
 
@@ -436,11 +443,16 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             }
         }
         var authorizeButtons = 0
+        var pluginBadges: [String] = []
         if let plugins = pages[.plugins] {
             scan(plugins) { view in
                 if let button = view as? NSButton,
                    button.action == #selector(pluginAuthorizeClicked(_:)) {
                     authorizeButtons += 1
+                }
+                if let label = view as? NSTextField, label.tag == 3,
+                   label.stringValue.contains("：") {
+                    pluginBadges.append(label.stringValue)
                 }
             }
         }
@@ -471,7 +483,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             pluginAuthorizationButtons: authorizeButtons,
             aiConfigEntryPresent: aiEntry,
             applyButtonWired: applyWired,
-            textFieldsCommitOnEndEditing: textFieldsCommit)
+            textFieldsCommitOnEndEditing: textFieldsCommit,
+            pluginAuthorizationBadges: pluginBadges)
     }
 
     /// 菜单「管理用户自定义词典… / 编辑自定义短语…」：打开数据管理页并切到对应数据集。
@@ -933,7 +946,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     /// 这些能力由各自的真实窗口 / 系统授权直接驱动，插件开关并不控制它们。
     /// 继续显示可勾选开关会变成「点了没效果」的假开关，因此只保留入口与授权。
     private static let pluginsWithoutToggle: Set<String> = [
-        "voiceInput", "aiRecorder", "screenshot", "screenRecording"
+        "aiRecorder", "screenshot", "screenRecording"
     ]
 
     private static func pluginOrder(_ availability: DurnPluginAvailability) -> Int {
@@ -990,9 +1003,21 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         // 右侧操作列：授权 + 需要时的真实配置入口。
         var buttons: [NSButton] = []
         if DurnPluginAuthorizationCenter.canAuthorize(descriptor) {
-            let authorize = NSButton(title: "授权…", target: self,
+            // 按钮标题与列表徽标同源：已授权也仍然提供入口（可重新检查 / 重新授权），
+            // 但用户不点按钮就能从徽标直接看到当前是否已授权。
+            let permissionState = DurnPluginAuthorizationCenter.state(for: descriptor.permission)
+            let title: String
+            switch permissionState ?? .notRequired {
+            case .authorized: title = "已授权"
+            case .denied: title = "去授权…"
+            case .notDetermined: title = "授权…"
+            case .managed: title = "去设置…"
+            case .notRequired: title = "授权…"
+            }
+            let authorize = NSButton(title: title, target: self,
                                      action: #selector(pluginAuthorizeClicked(_:)))
             authorize.identifier = NSUserInterfaceItemIdentifier(descriptor.id)
+            authorize.toolTip = "点击重新检查或发起系统授权"
             buttons.append(authorize)
         }
         if pluginEntryAvailable(descriptor.id) {
@@ -1020,23 +1045,23 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         title.frame = NSRect(x: 26, y: 0, width: textWidth, height: 19)
         row.addSubview(title)
 
-        // 状态只显示用户当前需要知道的：能否使用、是否已启用、缺少哪种权限。
+        // 状态必须常显，且授权状态与「是否启用」分开写：
+        // 不能只写「需授权」——用户已经授权后仍然看到这三个字，等于没有状态。
         var badges: [String] = []
         switch descriptor.availability {
         case .planned:
             badges.append("规划中")
         case .requiresSetup:
-            badges.append(enabled ? "已启用" : "需授权")
+            badges.append(enabled ? "已启用" : "未启用")
         case .available:
             badges.append(toggleControlled ? (enabled ? "已启用" : "未启用") : "已可用")
         }
-        if descriptor.availability != .planned, descriptor.permission != .none {
-            badges.append(descriptor.permission.displayName)
-        }
         if let state = DurnPluginAuthorizationCenter.state(for: descriptor.permission),
-           state == .authorized || state == .notDetermined || state == .denied,
            let label = state.displayName {
-            badges.append(label)
+            // 即使状态是 .managed（按需授权），也要明确写出，不能只显示权限名。
+            badges.append("\(descriptor.permission.displayName)：\(label)")
+        } else if descriptor.permission != .none {
+            badges.append(descriptor.permission.displayName)
         }
         let badge = NSTextField(labelWithString: badges.joined(separator: " · "))
         badge.font = DS.Font.scaled(11)
@@ -1239,6 +1264,28 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             ("停止同步", #selector(stopSync))
         ]), height: 28)
 
+        page.section("隔空传送")
+        syncToggle(page, "剪贴板历史自动同步",
+                   get: { $0.clipboardHistoryAutoSync },
+                   set: { $0.clipboardHistoryAutoSync = $1 },
+                   note: "本机复制的文本自动发给在线的已配对设备；对方也开启时接收免确认")
+        let dirRow = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 24))
+        let dirLabel = NSTextField(labelWithString: coordinator.resolvedFileReceiveDirectory())
+        dirLabel.font = DS.Font.scaled(11)
+        dirLabel.textColor = DS.current.textSecondary
+        dirLabel.lineBreakMode = .byTruncatingTail
+        dirLabel.frame = NSRect(x: 0, y: 2, width: 320, height: 20)
+        dirLabel.setAccessibilityLabel("接收文件保存目录")
+        let chooseDir = NSButton(title: "选择…", target: self, action: #selector(chooseFileReceiveDirectory(_:)))
+        chooseDir.bezelStyle = .rounded
+        chooseDir.font = DS.Font.scaled(11)
+        chooseDir.frame = NSRect(x: 326, y: 0, width: 70, height: 24)
+        chooseDir.setAccessibilityLabel("选择接收文件保存目录")
+        dirRow.addSubview(dirLabel)
+        dirRow.addSubview(chooseDir)
+        fileReceiveDirLabel = dirLabel
+        page.row("接收文件保存到", dirRow, note: "未选择时保存到系统下载目录")
+
         page.section("已配对设备")
         let paired = coordinator.syncStore.state().pairedDevices
         let pairedText = paired.isEmpty ? "暂无已配对设备" : paired.map { "\($0.name) · \($0.trusted ? "已信任" : "待确认")" }.joined(separator: "  /  ")
@@ -1393,6 +1440,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         syncCoordinator().updateState { value in
             for writer in writers { writer(&value) }
         }
+        // 剪贴板自动同步开关变化：让中心据此启动/停止剪贴板监听。
+        DurnClipboardHistoryCenter.shared.reconcileAutoSync()
         refreshSyncViews()
         // 通道启动失败时已由边沿检测弹出 error，不能再补一条“已保存”把它覆盖。
         if syncCoordinator().lastOutcome.kind != .failure {
@@ -1511,6 +1560,25 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         refreshSyncViews()
     }
 
+    @objc private func chooseFileReceiveDirectory(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "选择接收文件的保存目录"
+        panel.prompt = "选择"
+        guard let window = window else { return }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let self = self, let url = panel.url else { return }
+            let coordinator = self.syncCoordinator()
+            coordinator.updateState { $0.fileReceiveDirectory = url.path }
+            self.fileReceiveDirLabel?.stringValue = coordinator.resolvedFileReceiveDirectory()
+            self.refreshSyncViews()
+            self.notify(.success, "接收目录已设置", url.path)
+        }
+    }
+
     private func presentSyncRequest(_ request: SyncPendingRequest) {
         // 协调器可能在网络线程回调；UI 一律回主线程。
         guard Thread.isMainThread else {
@@ -1525,21 +1593,28 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         switch request.kind {
         case "pair": title = "信任设备「\(request.deviceName)」？"
         case "sync": title = "接收来自「\(request.deviceName)」的同步数据？"
+        case "transfer":
+            title = request.isFile
+                ? "接收来自「\(request.deviceName)」的文件？"
+                : "接收来自「\(request.deviceName)」的内容？"
         default: title = "接收来自「\(request.deviceName)」的内容？"
         }
-        let info = request.kind == "transfer" && !request.preview.isEmpty
-            ? "\(request.detail)\n\n内容预览：\(request.preview)"
-            : request.detail
-        confirm(message: title, info: info, confirmTitle: "确认接收",
+        let info: String
+        if request.kind == "transfer" && request.isFile {
+            info = request.detail
+        } else if request.kind == "transfer" && !request.preview.isEmpty {
+            info = "\(request.detail)\n\n内容预览：\(request.preview)"
+        } else {
+            info = request.detail
+        }
+        confirm(message: title, info: info, confirmTitle: request.isFile ? "保存文件" : "确认接收",
                 onCancel: { [weak self] in
                     guard let self = self else { return }
                     self.syncCoordinator().confirmPending(accept: false)
                 }) { [weak self] in
             guard let self = self else { return }
-            if request.kind == "transfer", let text = request.payload.first?.content, !text.isEmpty {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            }
+            // 文本写剪贴板 + 入库、文件落盘，统一由剪贴板中心观察
+            // didAcceptTransferNotification 执行，这里只触发确认，避免两份实现。
             self.syncCoordinator().confirmPending(accept: true)
             if request.kind == "sync" {
                 self.runtime = try? DurnRuntime()
@@ -1599,7 +1674,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.section("数据与偏好")
         page.paragraph("偏好：\(DurnSettingsStore.settingsFileDisplayPath)\n数据：~/Library/Application Support/Durn/")
         page.section("快捷键")
-        page.paragraph("Caps Lock 中英切换 · 单击 Shift 全/半角 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消")
+        page.paragraph("Caps Lock 中英切换 · Shift+Ctrl+. 全/半角 · Shift+Ctrl+- 删除选中候选 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消")
         let open = NSButton(title: "打开数据目录…", target: DurnMenuActions.shared, action: #selector(DurnMenuActions.openDataFolder))
         open.bezelStyle = .rounded
         page.row("", open)
@@ -1892,9 +1967,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             let peer = syncPeers[row]
             let text: String
             switch index {
-            case 0: text = peer.name
+            case 0: text = peer.displayName
             case 1: text = peer.channel == .lan ? "局域网" : "蓝牙 / 点对点"
-            default: text = syncCoordinator().isPaired(peer.deviceID) ? "已配对" : "未配对"
+            default: text = syncCoordinator().pairStatus(for: peer).displayName
             }
             return syncCell(text)
         }

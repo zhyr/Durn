@@ -42,7 +42,8 @@ public final class BluetoothTransport: NSObject, MCSessionDelegate,
         guard advertiser == nil else { return }
         let ad = MCNearbyServiceAdvertiser(
             peer: localPeerID,
-            discoveryInfo: ["id": identity.deviceID, "n": identity.deviceName],
+            discoveryInfo: ["id": identity.deviceID, "n": identity.deviceName,
+                            "m": identity.hardwareModel, "d": identity.digest],
             serviceType: serviceType
         )
         ad.delegate = self
@@ -69,13 +70,32 @@ public final class BluetoothTransport: NSObject, MCSessionDelegate,
     }
 
     /// endpoint 为对端 MCPeerID.displayName。
-    public func send(_ envelope: SyncEnvelope, to endpoint: String) {
-        guard let data = try? JSONEncoder().encode(envelope) else { return }
+    /// 返回 false 表示**这次没有真正写出去**（会话未连接 / 编码失败），
+    /// 调用方必须据此走失败分支或改走局域网，不能把丢弃当成送达。
+    @discardableResult
+    public func send(_ envelope: SyncEnvelope, to endpoint: String) -> Bool {
+        guard let data = try? JSONEncoder().encode(envelope) else { return false }
         lock.lock()
         let target = peerByName[endpoint]
         lock.unlock()
-        guard let peer = target, session.connectedPeers.contains(peer) else { return }
-        try? session.send(data, toPeers: [peer], with: .reliable)
+        guard let peer = target, session.connectedPeers.contains(peer) else { return false }
+        do {
+            try session.send(data, toPeers: [peer], with: .reliable)
+            return true
+        } catch {
+            appendStatus("发送失败：\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// 该设备是否已建立可写的多点连接（蓝牙通道只有连上才可用）。
+    public func isConnected(deviceID: String) -> Bool {
+        lock.lock()
+        let peerIDs = peersByKey.values
+            .filter { $0.deviceID == deviceID }
+            .compactMap { peerByName[$0.endpoint] }
+        lock.unlock()
+        return peerIDs.contains { session.connectedPeers.contains($0) }
     }
 
     // MARK: - Browser / Advertiser
@@ -85,8 +105,11 @@ public final class BluetoothTransport: NSObject, MCSessionDelegate,
         guard peerID.displayName != localPeerID.displayName else { return }
         let deviceID = info?["id"] ?? peerID.displayName
         let name = info?["n"] ?? peerID.displayName
+        let model = (info?["m"]).flatMap { $0.isEmpty ? nil : DeviceModel.resolve(identifier: $0) }
+        let digest = info?["d"]
         let peer = SyncPeer(key: "bt|\(deviceID)", deviceID: deviceID, name: name,
-                            channel: .bluetooth, endpoint: peerID.displayName)
+                            channel: .bluetooth, endpoint: peerID.displayName, model: model,
+                            pairDigest: (digest?.isEmpty ?? true) ? nil : digest)
         lock.lock()
         peerByName[peerID.displayName] = peerID
         peersByKey[peer.key] = peer

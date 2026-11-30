@@ -25,6 +25,25 @@ private func isolatedCoordinator(_ root: URL, codes: DurnAirTransferCodeStore? =
         airTransferCodes: codes ?? isolatedCodeStore(root))
 }
 
+/// 测试需要本机私钥来派生与生产一致的共享密钥，因此同时返回身份。
+private func makePair(_ root: URL, codes: DurnAirTransferCodeStore? = nil)
+    -> (coordinator: LocalSyncCoordinator, identity: DeviceIdentity) {
+    let identityStore = DeviceIdentityStore(url: root.appendingPathComponent("identity.json"))
+    let coordinator = LocalSyncCoordinator(
+        identityStore: identityStore,
+        store: SyncStore(root: root),
+        airTransferCodes: codes ?? isolatedCodeStore(root))
+    return (coordinator, identityStore.load())
+}
+
+/// 与生产派生逻辑完全一致的每对设备共享密钥。
+private func pairKey(local: DeviceIdentity, peer: DeviceIdentity) -> String {
+    PairSecurity.sharedKey(privateKeyBase64: local.securityPrivateKey!,
+                           peerPublicKeyBase64: peer.securityPublicKey!,
+                           localDeviceID: local.deviceID,
+                           peerDeviceID: peer.deviceID)!
+}
+
 let directionalKeySuite = TestSuite(name: "DirectionalKeys", cases: [
     TestCase(name: "minus_equals_equal_up_down_only_in_candidate_selection") {
         try expectEqual(KeyEventMapper.directionalKey(for: 27, characters: "-"), "up",
@@ -171,7 +190,7 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
         let envelope = SyncEnvelope(
             kind: .pairRequest, deviceID: "remote-device", deviceName: "另一台 Mac",
             pairDigest: "remote-digest", channel: .lan,
-            note: code.digest)
+            note: code.digest, senderPublicKey: DeviceIdentity().securityPublicKey)
         try expect(envelope.isValid, "测试报文必须通过完整性校验")
         coordinator.lanTransport(lan, didReceive: envelope, fromDeviceID: "remote-device", endpoint: nil)
         try expectEqual(coordinator.pending, nil,
@@ -184,11 +203,13 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
                    "接收端也必须显示连接成功，不能只有发起方有提示")
 
         let second = codes.issue(deviceID: coordinator.deviceID, deviceName: coordinator.deviceName)
+        // 已配对设备的重复请求走幂等确认；错误连接码必须用一台**未配对**设备验证，
+        // 否则会被幂等分支接住，测不到串码校验。
         let bad = SyncEnvelope(
-            kind: .pairRequest, deviceID: "remote-device", deviceName: "另一台 Mac",
-            pairDigest: "remote-digest", channel: .lan,
-            note: DeviceCode.digest("000000"))
-        coordinator.lanTransport(lan, didReceive: bad, fromDeviceID: "remote-device", endpoint: nil)
+            kind: .pairRequest, deviceID: "stranger-device", deviceName: "陌生设备",
+            pairDigest: "stranger-digest", channel: .lan,
+            note: DeviceCode.digest("000000"), senderPublicKey: DeviceIdentity().securityPublicKey)
+        coordinator.lanTransport(lan, didReceive: bad, fromDeviceID: "stranger-device", endpoint: nil)
         try expectEqual(coordinator.pending, nil, "错误连接码必须被拒绝")
         try expectEqual(codes.active()?.code, second.code, "错误尝试不能作废正确码")
         try expect(coordinator.lastMessage.contains("拒绝"), "拒绝原因必须写进真实状态")
@@ -211,14 +232,25 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
         let code = codes.issue(deviceID: coordinator.deviceID, deviceName: coordinator.deviceName)
         let request = SyncEnvelope(
             kind: .pairRequest, deviceID: "remote-a", deviceName: "A 机",
-            pairDigest: "a-digest", channel: .lan, note: code.digest)
+            pairDigest: "a-digest", channel: .lan, note: code.digest,
+            senderPublicKey: DeviceIdentity().securityPublicKey)
         coordinator.lanTransport(lan, didReceive: request, fromDeviceID: "remote-a", endpoint: nil)
+        // 配对应答只接受本机主动请求过的设备：先注入真实 peer 并发起一次配对。
+        let remoteB = DeviceIdentity()
+        coordinator.injectPeerForDiagnostics(SyncPeer(
+            key: "lan|\(remoteB.deviceID)", deviceID: remoteB.deviceID, name: "B 机",
+            channel: .lan, endpoint: "127.0.0.1:9"))
+        coordinator.pair(peerKey: "lan|\(remoteB.deviceID)", code: "123456")
         let accept = SyncEnvelope(
-            kind: .pairAccept, deviceID: "remote-b", deviceName: "B 机",
-            pairDigest: "b-digest", channel: .lan)
-        coordinator.lanTransport(lan, didReceive: accept, fromDeviceID: "remote-b", endpoint: nil)
+            kind: .pairAccept, deviceID: remoteB.deviceID, deviceName: "B 机",
+            pairDigest: remoteB.digest, channel: .lan,
+            senderPublicKey: remoteB.securityPublicKey)
+        coordinator.lanTransport(lan, didReceive: accept, fromDeviceID: remoteB.deviceID, endpoint: nil)
         try expectEqual(peers, ["A 机", "B 机"], "两侧都必须提示完成配对")
         try expectEqual(initiators, [false, true], "接收方与发起方分别标记")
+        try expect(coordinator.syncStore.state().pairedDevices.contains {
+            $0.deviceID == remoteB.deviceID && !($0.securityKey ?? "").isEmpty
+        }, "配对应答必须落盘每对设备的安全密钥")
     },
 
     TestCase(name: "persistent_pair_code_still_works_after_adding_ephemeral_code") {
@@ -231,7 +263,8 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
         let envelope = SyncEnvelope(
             kind: .pairRequest, deviceID: "remote-device", deviceName: "另一台 Mac",
             pairDigest: "remote-digest", channel: .lan,
-            note: DeviceCode.digest(identityStore.load().pairCode))
+            note: DeviceCode.digest(identityStore.load().pairCode),
+            senderPublicKey: DeviceIdentity().securityPublicKey)
         coordinator.lanTransport(lan, didReceive: envelope, fromDeviceID: "remote-device", endpoint: nil)
         try expectEqual(coordinator.pending?.kind, "pair",
                         "旧的 DURN-XXXX-XXXX 持久串码协议必须保持兼容")
@@ -265,7 +298,7 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
                     + (item.submenu.map { occurrences(title, in: $0.items) } ?? 0)
             }
         }
-        // K-041 后功能入口收进「插件管理」子菜单，查找必须同样递归，
+        // 功能入口收进「数据与个性化」子菜单，查找必须同样递归，
         // 否则唯一性计数通过、取入口却只在顶层找，会报假阴性。
         func find(_ title: String, in items: [NSMenuItem]) -> NSMenuItem? {
             for item in items {
@@ -284,9 +317,18 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
         try expect((entry.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared,
                    "入口 target 必须指向动作单例，实机点击才能到达真源")
         try expect(entry.isEnabled, "入口不能是禁用占位")
-        let plugins = menu.items.first(where: { $0.title == "更多功能" })?.submenu
-        try expect(plugins?.items.contains { $0.title == "隔空传送" } == false,
-                   "更多功能里不能再出现一个同名开关")
+        // 隔空传送属于「数据与个性化」分类，必须在它的二级菜单里。
+        guard let data = menu.items.first(where: { $0.title == "数据与个性化…" })?.submenu else {
+            try expect(false, "缺少数据与个性化父菜单")
+            return
+        }
+        try expect(data.items.contains { $0.title == "隔空传送…" },
+                   "隔空传送必须收在数据与个性化下一级")
+        try expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+                       .contains("隔空传送…") == false,
+                   "隔空传送不能残留在第一层")
+        try expectEqual(occurrences("隔空传送", in: menu.items), 0,
+                        "不能再出现不带省略号的同名假开关")
     },
 
     TestCase(name: "device_feature_rows_only_list_real_capabilities") {
@@ -297,5 +339,274 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
         try expect(offline.contains("离线 · 需等待设备上线"), "离线设备不能显示可传送")
         let unpaired = DurnAirTransferDeviceCapabilities.features(paired: false, online: true, channel: .lan)
         try expect(unpaired.contains("输入连接码配对"), "未配对设备只能列出配对立项")
+    },
+
+    TestCase(name: "hardware_model_year_matches_2021_and_2022_macs") {
+        // Mac 2021（M1 Pro / Max，16 / 14 英寸）
+        for identifier in ["MacBookPro18,1", "MacBookPro18,2"] {
+            let model = DeviceModel.resolve(identifier: identifier)
+            try expectEqual(model.year, 2021, "\(identifier) 必须识别为 2021 款")
+            try expect(model.displayName.contains("16-inch") && model.displayName.contains("2021"),
+                       "\(identifier) 展示名应含尺寸与年份：\(model.displayName)")
+        }
+        for identifier in ["MacBookPro18,3", "MacBookPro18,4"] {
+            let model = DeviceModel.resolve(identifier: identifier)
+            try expectEqual(model.year, 2021, "\(identifier) 必须识别为 2021 款")
+            try expect(model.displayName.contains("14-inch") && model.displayName.contains("2021"),
+                       "\(identifier) 展示名应含尺寸与年份：\(model.displayName)")
+        }
+        // Mac 2022（M2 Air / M2 13 英寸 Pro / Mac Studio）
+        let air = DeviceModel.resolve(identifier: "Mac14,2")
+        try expectEqual(air.year, 2022, "Mac14,2 必须是 2022 款 MacBook Air")
+        try expect(air.displayName.contains("MacBook Air") && air.displayName.contains("2022"),
+                   "Mac14,2 展示名错误：\(air.displayName)")
+        let pro13 = DeviceModel.resolve(identifier: "Mac14,7")
+        try expectEqual(pro13.year, 2022, "Mac14,7 必须是 2022 款 13 英寸 MacBook Pro")
+        let studio = DeviceModel.resolve(identifier: "Mac13,1")
+        try expectEqual(studio.year, 2022, "Mac13,1 必须是 2022 款 Mac Studio")
+        // 未收录机型如实回退原始标识，不猜年份。
+        let unknown = DeviceModel.resolve(identifier: "Mac99,9")
+        try expectEqual(unknown.marketingName, "Mac99,9")
+        try expect(unknown.year == nil, "未知机型不能编造年份")
+    },
+
+    TestCase(name: "local_identity_carries_real_hw_model_and_migrates_old_json") {
+        let live = DeviceModel.currentIdentifier()
+        try expect(!live.isEmpty, "必须能读到真实 hw.model")
+        let identity = DeviceIdentity()
+        try expectEqual(identity.hardwareModel, live, "新身份必须带上当前真机型号")
+        try expectEqual(identity.model.identifier, live)
+
+        // 旧版 identity.json 没有 hardwareModel：解码时回退到当前型号，不能崩。
+        let legacy = """
+        {"deviceID":"A","pairCode":"DURN-ABCD-EFGH","deviceName":"ZYR’s 2022","createdAt":1}
+        """
+        let decoded = try JSONDecoder().decode(DeviceIdentity.self, from: Data(legacy.utf8))
+        try expectEqual(decoded.deviceName, "ZYR’s 2022", "旧设备名必须保留")
+        try expectEqual(decoded.hardwareModel, live, "缺失型号必须回退真机型号")
+
+        // 应用名可以被用户改成 2022，但型号仍然按 hw.model 正确识别。
+        let model = DeviceModel.resolve(identifier: live)
+        if live == "MacBookPro18,1" {
+            try expectEqual(model.year, 2021, "名字里的 2022 不能覆盖真实 2021 型号")
+        }
+    },
+
+    TestCase(name: "peer_and_paired_device_display_model_to_disambiguate") {
+        let peer = SyncPeer(key: "lan|a", deviceID: "a", name: "ZYR’s 2022",
+                            channel: .lan, endpoint: "1.2.3.4:9",
+                            model: DeviceModel.resolve(identifier: "MacBookPro18,1"))
+        try expect(peer.displayName.contains("MacBook Pro (16-inch, 2021)"),
+                   "同名设备必须带上真实型号：\(peer.displayName)")
+        let legacyPeer = SyncPeer(key: "lan|b", deviceID: "b", name: "Old Mac",
+                                  channel: .lan, endpoint: "1.2.3.5:9")
+        try expectEqual(legacyPeer.displayName, "Old Mac", "旧对端没有型号时不能编造")
+
+        let paired = PairedDevice(deviceID: "a", name: "ZYR’s 2022",
+                                  pairDigest: "d", lastSeen: 0, trusted: true,
+                                  model: "Mac14,2")
+        try expect(paired.displayName.contains("MacBook Air (M2, 2022)"),
+                   "配对列表也必须显示型号：\(paired.displayName)")
+    },
+
+    TestCase(name: "sync_state_migrates_legacy_json_with_defaults") {
+        // 旧版 sync-state.json 没有 clipboardHistoryAutoSync / fileReceiveDirectory：
+        // 缺失时必须回退默认值，绝不能解码崩溃。
+        let legacy = """
+        {"enabled":true,"lanEnabled":true,"bluetoothEnabled":true,"autoSync":false,\
+        "requireReceiveConfirmation":true,"scopes":["dictionary"],"pairedDevices":[]}
+        """
+        let decoded = try JSONDecoder().decode(SyncState.self, from: Data(legacy.utf8))
+        try expectEqual(decoded.enabled, true, "旧字段必须完整保留")
+        try expectEqual(decoded.clipboardHistoryAutoSync, false,
+                        "旧配置必须默认关闭剪贴板自动同步")
+        try expectEqual(decoded.fileReceiveDirectory, nil,
+                        "旧配置必须默认无接收目录（运行时回退下载目录）")
+    },
+
+    TestCase(name: "sync_state_new_fields_round_trip") {
+        var state = SyncState.default
+        state.clipboardHistoryAutoSync = true
+        state.fileReceiveDirectory = "/tmp/durn-recv-diag"
+        let encoded = try JSONEncoder().encode(state)
+        let decoded = try JSONDecoder().decode(SyncState.self, from: encoded)
+        try expectEqual(decoded.clipboardHistoryAutoSync, true, "自动同步开关必须持久化")
+        try expectEqual(decoded.fileReceiveDirectory, "/tmp/durn-recv-diag",
+                        "接收目录必须持久化")
+    },
+
+    TestCase(name: "clipboard_autosync_bypasses_confirmation_when_enabled") {
+        let root = airTempRoot()
+        let (receiver, localIdentity) = makePair(root)
+        let sender = DeviceIdentity()
+        let key = pairKey(local: localIdentity, peer: sender)
+        receiver.syncStore.updateState { state in
+            state.pairedDevices = [PairedDevice(
+                deviceID: sender.deviceID, name: "Sender", pairDigest: sender.digest,
+                lastSeen: Date().timeIntervalSince1970, trusted: true, model: nil,
+                securityKey: key)]
+            state.clipboardHistoryAutoSync = true
+        }
+        var receivedText: String?
+        let token = NotificationCenter.default.addObserver(
+            forName: LocalSyncCoordinator.didAcceptTransferNotification, object: nil, queue: nil
+        ) { note in
+            receivedText = note.userInfo?["text"] as? String
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        let lan = LANTransport(identity: DeviceIdentity())
+        let envelope = PairSecurity.authenticate(SyncEnvelope(
+            kind: .transferRequest, deviceID: sender.deviceID, deviceName: "Sender",
+            pairDigest: sender.digest, channel: .lan, scopes: [.clipboard],
+            records: [SyncRecord(id: "r1", scope: .clipboard,
+                                 content: "hello-auto-sync", deviceID: sender.deviceID)],
+            note: LocalSyncCoordinator.clipboardAutoSyncNote), securityKey: key)
+        receiver.lanTransport(lan, didReceive: envelope,
+                              fromDeviceID: sender.deviceID, endpoint: nil)
+
+        try expectEqual(receiver.pending, nil,
+                        "接收端开启自动同步时，自动同步文本不应停在人工确认")
+        try expectEqual(receivedText, "hello-auto-sync",
+                        "免确认接收必须把文本广播给观察者，由其写剪贴板 + 历史")
+    },
+
+    TestCase(name: "clipboard_autosync_still_requires_confirmation_when_disabled") {
+        let root = airTempRoot()
+        let (receiver, localIdentity) = makePair(root)
+        let sender = DeviceIdentity()
+        let key = pairKey(local: localIdentity, peer: sender)
+        receiver.syncStore.updateState { state in
+            state.pairedDevices = [PairedDevice(
+                deviceID: sender.deviceID, name: "Sender", pairDigest: sender.digest,
+                lastSeen: Date().timeIntervalSince1970, trusted: true, model: nil,
+                securityKey: key)]
+            state.clipboardHistoryAutoSync = false
+        }
+        let lan = LANTransport(identity: DeviceIdentity())
+        let envelope = PairSecurity.authenticate(SyncEnvelope(
+            kind: .transferRequest, deviceID: sender.deviceID, deviceName: "Sender",
+            pairDigest: sender.digest, channel: .lan, scopes: [.clipboard],
+            records: [SyncRecord(id: "r1", scope: .clipboard,
+                                 content: "needs-confirm", deviceID: sender.deviceID)],
+            note: LocalSyncCoordinator.clipboardAutoSyncNote), securityKey: key)
+        receiver.lanTransport(lan, didReceive: envelope,
+                              fromDeviceID: sender.deviceID, endpoint: nil)
+
+        try expectEqual(receiver.pending?.kind, "transfer",
+                        "未开启自动同步时，即使标了自动同步 note 也必须仍经人工确认")
+        try expectEqual(receiver.pending?.payload.first?.content, "needs-confirm")
+    },
+
+    TestCase(name: "unauthenticated_or_tampered_transfer_is_rejected") {
+        let root = airTempRoot()
+        let (receiver, localIdentity) = makePair(root)
+        let sender = DeviceIdentity()
+        let key = pairKey(local: localIdentity, peer: sender)
+        receiver.syncStore.updateState { state in
+            state.pairedDevices = [PairedDevice(
+                deviceID: sender.deviceID, name: "Sender", pairDigest: sender.digest,
+                lastSeen: Date().timeIntervalSince1970, trusted: true, model: nil,
+                securityKey: key)]
+            state.requireReceiveConfirmation = true
+        }
+        let lan = LANTransport(identity: DeviceIdentity())
+        let unsigned = SyncEnvelope(
+            kind: .transferRequest, deviceID: sender.deviceID, deviceName: "Sender",
+            pairDigest: sender.digest, channel: .lan, scopes: [.clipboard],
+            records: [SyncRecord(id: "r1", scope: .clipboard,
+                                 content: "no-hmac", deviceID: sender.deviceID)])
+        receiver.lanTransport(lan, didReceive: unsigned,
+                              fromDeviceID: sender.deviceID, endpoint: nil)
+        try expectEqual(receiver.pending, nil,
+                        "即使 deviceID 与摘要都能对上，没有 HMAC 也必须拒绝")
+        try expect(receiver.lastMessage.contains("拒绝"),
+                   "拒绝原因必须写进真实状态：\(receiver.lastMessage)")
+
+        // 签名后篡改内容：HMAC 必须失效。
+        var signed = PairSecurity.authenticate(SyncEnvelope(
+            kind: .transferRequest, deviceID: sender.deviceID, deviceName: "Sender",
+            pairDigest: sender.digest, channel: .lan, scopes: [.clipboard],
+            records: [SyncRecord(id: "r2", scope: .clipboard,
+                                 content: "original", deviceID: sender.deviceID)]),
+            securityKey: key)
+        signed.records[0].content = "tampered"
+        receiver.lanTransport(lan, didReceive: signed,
+                              fromDeviceID: sender.deviceID, endpoint: nil)
+        try expectEqual(receiver.pending, nil, "内容被篡改的已签名信封必须拒绝")
+    },
+
+    TestCase(name: "pairing_derives_identical_security_key_on_both_sides") {
+        let rootA = airTempRoot()
+        let rootB = airTempRoot()
+        let (a, identityA) = makePair(rootA)
+        let (b, identityB) = makePair(rootB)
+        let lanA = LANTransport(identity: identityA)
+        let lanB = LANTransport(identity: identityB)
+
+        // B 的 6 位连接码：A 输入后发起配对，B 直接授权并发回应答。
+        let code = b.issueAirTransferCode()
+        let request = SyncEnvelope(
+            kind: .pairRequest, deviceID: identityA.deviceID, deviceName: identityA.deviceName,
+            pairDigest: identityA.digest, channel: .lan, note: code.digest,
+            senderPublicKey: identityA.securityPublicKey)
+        b.lanTransport(lanB, didReceive: request, fromDeviceID: identityA.deviceID, endpoint: nil)
+        let accept = SyncEnvelope(
+            kind: .pairAccept, deviceID: identityB.deviceID, deviceName: identityB.deviceName,
+            pairDigest: identityB.digest, channel: .lan,
+            senderPublicKey: identityB.securityPublicKey)
+        // A 必须先主动请求过 B 才会接受应答。
+        a.injectPeerForDiagnostics(SyncPeer(key: "lan|\(identityB.deviceID)",
+                                           deviceID: identityB.deviceID,
+                                           name: identityB.deviceName, channel: .lan,
+                                           endpoint: "127.0.0.1:9"))
+        a.pair(peerKey: "lan|\(identityB.deviceID)", code: "123456")
+        a.lanTransport(lanA, didReceive: accept, fromDeviceID: identityB.deviceID, endpoint: nil)
+
+        let keyA = a.syncStore.state().pairedDevices
+            .first { $0.deviceID == identityB.deviceID }?.securityKey
+        let keyB = b.syncStore.state().pairedDevices
+            .first { $0.deviceID == identityA.deviceID }?.securityKey
+        try expect(keyA != nil && keyB != nil, "两侧都必须落盘安全密钥")
+        try expectEqual(keyA, keyB, "两侧派生的共享密钥必须完全一致")
+        try expectEqual(keyA, pairKey(local: identityA, peer: identityB),
+                        "派生结果必须与生产算法一致")
+    },
+
+    TestCase(name: "duplicate_pair_request_for_paired_device_is_idempotent") {
+        let root = airTempRoot()
+        let (receiver, _) = makePair(root)
+        let pairCode = DeviceIdentityStore(url: root.appendingPathComponent("identity.json"))
+            .load().pairCode
+        let remote = DeviceIdentity()
+        let request = SyncEnvelope(
+            kind: .pairRequest, deviceID: remote.deviceID, deviceName: "Remote",
+            pairDigest: remote.digest, channel: .lan,
+            note: DeviceCode.digest(pairCode), senderPublicKey: remote.securityPublicKey)
+        let lan = LANTransport(identity: DeviceIdentity())
+        receiver.lanTransport(lan, didReceive: request,
+                              fromDeviceID: remote.deviceID, endpoint: nil)
+        try expectEqual(receiver.pending?.kind, "pair", "首次请求仍需人工确认")
+        receiver.confirmPending(accept: true)
+        try expectEqual(receiver.pending, nil)
+
+        // 发送端首包重发：对已配对设备必须幂等确认，不能再次弹确认框，
+        // 否则会打断紧接着的剪贴板 / 文件传送。
+        receiver.lanTransport(lan, didReceive: request,
+                              fromDeviceID: remote.deviceID, endpoint: nil)
+        try expectEqual(receiver.pending, nil, "重复配对请求不能再生成 pending")
+        try expect(receiver.lastMessage.contains("已配对"),
+                   "重复请求应走幂等确认：\(receiver.lastMessage)")
+        try expectEqual(receiver.syncStore.state().pairedDevices.count, 1,
+                        "重复请求不能产生第二条配对记录")
+    },
+
+    TestCase(name: "send_file_to_offline_peer_reports_failure") {
+        let root = airTempRoot()
+        let coordinator = isolatedCoordinator(root)
+        let ok = coordinator.sendFile(Data([1, 2, 3, 4]), name: "tiny.bin", to: "ghost-device")
+        try expect(!ok, "目标不在线或未配对时必须明确失败，不能静默")
+        try expectEqual(coordinator.lastOutcome.kind, .failure,
+                        "失败必须写入真实 outcome，供 UI 边沿检测提示")
     }
 ])

@@ -243,21 +243,26 @@ public final class DurnAirTransferWindowController: NSObject {
         // 环境线索：全部来自真实系统状态 / coordinator 状态。
         let env = DurnAirTransferEnvironmentProbe.snapshot(
             status: coordinator.status(), includeSSID: includeSSID)
-        let envCard = card(page, x: 20, y: y, width: width - 40, height: 122)
+        let envCard = card(page, x: 20, y: y, width: width - 40, height: 142)
         add("协作环境", to: envCard, x: 16, y: 10, width: 240, height: 20, size: 12, bold: true)
         let ssidButton = button("读取 Wi-Fi 名称", #selector(readSSID(_:)))
         add(ssidButton, to: envCard, x: envCard.frame.width - 136, y: 8, width: 120, height: 24)
-        add("局域网发现：\(env.lanRunning ? "运行中" : "未启动") · 蓝牙通道：\(env.bluetoothChannelRunning ? "运行中" : "未启动") · 蓝牙授权：\(env.bluetoothAuthorization)",
+        // 本机识别以 hw.model 为准：设备名可被改成「ZYR’s 2022」，
+        // 但真实型号（例如 2021 款 16 英寸）必须如实显示。
+        let localModel = coordinator.deviceModel
+        add("本机：\(coordinator.deviceName) · \(localModel.displayName) · \(localModel.identifier)",
             to: envCard, x: 16, y: 32, width: envCard.frame.width - 32, height: 20, size: 11)
+        add("局域网发现：\(env.lanRunning ? "运行中" : "未启动") · 蓝牙通道：\(env.bluetoothChannelRunning ? "运行中" : "未启动") · 蓝牙授权：\(env.bluetoothAuthorization)",
+            to: envCard, x: 16, y: 52, width: envCard.frame.width - 32, height: 20, size: 11)
         let ssidText = env.wifiSSID.map { " · SSID：\($0)" } ?? " · SSID：未读取"
         add("Wi-Fi 接口：\(env.wifiInterfaceName)\(ssidText) · 定位授权：\(env.locationAuthorization)",
-            to: envCard, x: 16, y: 52, width: envCard.frame.width - 32, height: 20, size: 11)
+            to: envCard, x: 16, y: 72, width: envCard.frame.width - 32, height: 20, size: 11)
         let boundary = label("已发现 \(env.discoveredCount) 台 / 已配对 \(env.pairedCount) 台 · " + env.note,
                             size: 10, color: DS.current.textTertiary)
         boundary.lineBreakMode = .byWordWrapping
-        boundary.frame = NSRect(x: 16, y: 74, width: envCard.frame.width - 32, height: 40)
+        boundary.frame = NSRect(x: 16, y: 94, width: envCard.frame.width - 32, height: 40)
         envCard.addSubview(boundary)
-        y += 130
+        y += 150
 
         // 同步总开关：默认关闭，必须用户显式点按钮才启动广播 / socket / MCSession。
         let state = coordinator.syncStore.state()
@@ -297,21 +302,25 @@ public final class DurnAirTransferWindowController: NSObject {
                 let online = peers.first { $0.deviceID == device.deviceID }
                 let features = DurnAirTransferDeviceCapabilities.features(
                     paired: true, online: online != nil, channel: online?.channel)
-                add(device.name, to: pairedCard, x: 16, y: rowY, width: 300, height: 20,
+                add(device.displayName, to: pairedCard, x: 16, y: rowY, width: 360, height: 20,
                     size: 13, bold: true)
-                add(online == nil ? "离线 · 等待上线" : "在线 · \(online?.channel.displayName ?? "")",
-                    to: pairedCard, x: 16, y: rowY + 22, width: 300, height: 18, size: 10,
+                add(online == nil ? "离线 · 等待上线 · \(device.modelDisplay ?? "型号未上报")"
+                        : "在线 · \(online?.channel.displayName ?? "") · \(device.modelDisplay ?? online?.model?.displayName ?? "型号未上报")",
+                    to: pairedCard, x: 16, y: rowY + 22, width: 360, height: 18, size: 10,
                     color: DS.current.textTertiary)
                 add(features.joined(separator: " · "), to: pairedCard,
-                    x: 16, y: rowY + 40, width: pairedCard.frame.width - 200,
+                    x: 16, y: rowY + 40, width: pairedCard.frame.width - 240,
                     height: 20, size: 10, color: DS.current.textSecondary)
                 let send = button("传送文本", #selector(sendToDevice(_:)),
                                   tint: DS.current.tealText, tag: index)
-                add(send, to: pairedCard, x: pairedCard.frame.width - 172, y: rowY + 16,
-                    width: 76, height: 28)
+                add(send, to: pairedCard, x: pairedCard.frame.width - 174, y: rowY + 16,
+                    width: 50, height: 28)
+                let file = button("传送文件…", #selector(sendFile(_:)), tag: index)
+                add(file, to: pairedCard, x: pairedCard.frame.width - 119, y: rowY + 16,
+                    width: 60, height: 28)
                 let sync = button("同步数据", #selector(syncData(_:)), tag: index)
-                add(sync, to: pairedCard, x: pairedCard.frame.width - 90, y: rowY + 16,
-                    width: 76, height: 28)
+                add(sync, to: pairedCard, x: pairedCard.frame.width - 54, y: rowY + 16,
+                    width: 50, height: 28)
             }
             if paired.count > shownPaired.count {
                 add("还有 \(paired.count - shownPaired.count) 台，前往「设置 → 设备与同步」查看全部",
@@ -337,7 +346,7 @@ public final class DurnAirTransferWindowController: NSObject {
                 let rowY = CGFloat(6 + index * 56)
                 add(peer.name, to: nearbyCard, x: 16, y: rowY, width: 300, height: 20,
                     size: 13, bold: true)
-                add("\(peer.channel.displayName) · \(coordinator.isPaired(peer.deviceID) ? "已配对" : "未配对")",
+                add("ID \(String(peer.deviceID.prefix(8)).uppercased()) · \(peer.channel.displayName) · \(peer.model?.displayName ?? "型号未上报") · \(coordinator.isPaired(peer.deviceID) ? "已配对" : "未配对")",
                     to: nearbyCard, x: 16, y: rowY + 22, width: nearbyCard.frame.width - 180,
                     height: 18, size: 10, color: DS.current.textTertiary)
                 let connect = button("输入连接码连接", #selector(openCodePage(_:)), tag: index)
@@ -507,7 +516,7 @@ public final class DurnAirTransferWindowController: NSObject {
             peerPopup.itemArray.first?.isEnabled = false
         } else {
             for peer in peers {
-                peerPopup.addItem(withTitle: "\(peer.name) · \(peer.channel == .lan ? "局域网" : "蓝牙")")
+                peerPopup.addItem(withTitle: "\(peer.name) · ID \(String(peer.deviceID.prefix(8)).uppercased()) · \(peer.channel == .lan ? "局域网" : "蓝牙")")
                 peerPopup.itemArray.last?.representedObject = peer.key
             }
         }
@@ -686,6 +695,37 @@ public final class DurnAirTransferWindowController: NSObject {
         refresh()
     }
 
+    @objc private func sendFile(_ sender: NSButton) {
+        let paired = coordinator.syncStore.state().pairedDevices.filter { $0.trusted }
+        guard sender.tag < paired.count else { return }
+        let target = paired[sender.tag]
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.message = "选择要传送给「\(target.name)」的文件"
+        panel.prompt = "传送"
+        guard let hostWindow = window else { return }
+        panel.beginSheetModal(for: hostWindow) { [weak self] response in
+            guard response == .OK, let self = self, let url = panel.url else { return }
+            self.sendFileToDevice(url: url, to: target.deviceID, name: target.name)
+        }
+    }
+
+    private func sendFileToDevice(url: URL, to deviceID: String, name targetName: String) {
+        guard let data = try? Data(contentsOf: url) else {
+            statusLabel.stringValue = "无法读取文件 \(url.lastPathComponent)"
+            notify(.error, "文件未发送", "无法读取 \(url.lastPathComponent)")
+            refresh()
+            return
+        }
+        let ok = coordinator.sendFile(data, name: url.lastPathComponent, to: deviceID)
+        if !ok { statusLabel.stringValue = coordinator.lastMessage }
+        notifySyncOutcome("传送文件给 \(targetName)")
+        DurnEventLog.record("air transfer send file to \(targetName)")
+        refresh()
+    }
+
     @objc private func syncData(_ sender: NSButton) {
         coordinator.syncNow()
         notifySyncOutcome("同步")
@@ -715,6 +755,15 @@ public final class DurnAirTransferWindowController: NSObject {
         return codeStore.active() == nil
     }
 
+    /// 诊断门禁：用真实数据驱动「传送文件」走与按钮完全相同的协调器链路，
+    /// 不经过 NSOpenPanel。返回发送是否成功（目标在线且已配对）。
+    @discardableResult
+    public func sendFileForDiagnostics(data: Data, name: String, to deviceID: String) -> Bool {
+        let ok = coordinator.sendFile(data, name: name, to: deviceID)
+        refresh()
+        return ok
+    }
+
     // MARK: - 诊断用真实状态
 
     public func stateForDiagnostics() -> DurnAirTransferWindowState {
@@ -726,8 +775,14 @@ public final class DurnAirTransferWindowController: NSObject {
         let code = codeStore.active()
         return DurnAirTransferWindowState(
             page: codePageVisible ? "code" : "devices",
+            localDeviceName: coordinator.deviceName,
+            localDeviceModelIdentifier: coordinator.deviceModel.identifier,
+            localDeviceModelName: coordinator.deviceModel.displayName,
+            localDeviceModelYear: coordinator.deviceModel.year,
             pairedDeviceNames: paired.map(\.name),
+            pairedDeviceModels: paired.map { $0.modelDisplay ?? "型号未上报" },
             discoveredDeviceNames: peers.map(\.name),
+            discoveredDeviceModels: peers.map { $0.model?.displayName ?? "型号未上报" },
             featureRows: paired.prefix(3).map { device in
                 DurnAirTransferDeviceCapabilities.features(
                     paired: true,
@@ -749,8 +804,15 @@ public final class DurnAirTransferWindowController: NSObject {
 
 public struct DurnAirTransferWindowState: Codable, Equatable {
     public var page: String
+    /// 本机真实设备名 / 硬件型号（hw.model）与其市场名、年份。
+    public var localDeviceName: String
+    public var localDeviceModelIdentifier: String
+    public var localDeviceModelName: String
+    public var localDeviceModelYear: Int?
     public var pairedDeviceNames: [String]
+    public var pairedDeviceModels: [String]
     public var discoveredDeviceNames: [String]
+    public var discoveredDeviceModels: [String]
     public var featureRows: [String]
     public var connectionCode: String
     public var codeIsSixDigits: Bool
@@ -775,6 +837,7 @@ public enum DurnAirTransferDeviceCapabilities {
         var result = [
             channel == .bluetooth ? "蓝牙 / 点对点" : "局域网 Bonjour + TCP",
             "发送剪贴板文本",
+            "发送文件",
             "同步词库 / 常用语 / 提示词 / 偏好",
         ]
         if channel == nil { result[0] = "通道未知 · 仅本机记录" }

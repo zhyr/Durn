@@ -19,27 +19,61 @@ public enum SyncPaths {
     }
 }
 
-/// 设备串码：每台设备首次启动时本地生成、持久化，用于「同一网络里认出是哪台设备」。
+/// 设备身份：deviceID 是稳定主键，配对时用它 + 每对设备独立的 security key 互相鉴权。
 ///
 /// 安全边界（明确写给用户）：
-/// - 串码是**身份识别码**，不是加密密钥；网络里只传它的 FNV 摘要，明文串码不上线。
-/// - 配对成功还必须经过接收端人工确认，串码正确不等于自动授权。
+/// - `deviceID` 回答「是哪台设备」，`pairCode` 只是给人念的连接凭据；
+/// - 真正的信任凭证是配对时用 Curve25519 交换公钥派生出的每对共享密钥，
+///   之后每个信封都带 HMAC-SHA256 签名，名称 / 串码都无法冒充；
 /// - 蓝牙通道由 MCSession 加密；局域网通道是明文 JSON，仅在可信网络使用。
 public struct DeviceIdentity: Codable, Equatable {
     public var deviceID: String
     public var pairCode: String
     public var deviceName: String
+    /// 真实硬件标识（`hw.model`）。设备名可被用户改成任意文字，
+    /// 型号才是「这台到底是 2021 还是 2022 款」的唯一稳定依据。
+    public var hardwareModel: String
     public var createdAt: Double
+    /// Curve25519 私钥（base64）。旧 identity.json 没有该字段，加载时补生成。
+    public var securityPrivateKey: String?
+    /// 与私钥对应的公钥（base64），配对时随请求 / 应答发送。
+    public var securityPublicKey: String?
 
     public init(deviceID: String = UUID().uuidString,
                 pairCode: String = DeviceCode.generate(),
                 deviceName: String = Host.current().localizedName ?? "Mac",
-                createdAt: Double = Date().timeIntervalSince1970) {
+                hardwareModel: String = DeviceModel.currentIdentifier(),
+                createdAt: Double = Date().timeIntervalSince1970,
+                securityKeyPair: PairSecurity.KeyPair = PairSecurity.generateKeyPair()) {
         self.deviceID = deviceID
         self.pairCode = pairCode
         self.deviceName = deviceName
+        self.hardwareModel = hardwareModel
         self.createdAt = createdAt
+        self.securityPrivateKey = securityKeyPair.privateKeyBase64
+        self.securityPublicKey = securityKeyPair.publicKeyBase64
     }
+
+    /// 旧版本 identity.json 没有 hardwareModel / 安全密钥：解码时回退或补生成，
+    /// 避免升级后所有设备显示成同一个空型号，也避免旧配对失去鉴权能力。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        deviceID = try container.decode(String.self, forKey: .deviceID)
+        pairCode = try container.decode(String.self, forKey: .pairCode)
+        deviceName = try container.decodeIfPresent(String.self, forKey: .deviceName)
+            ?? Host.current().localizedName ?? "Mac"
+        hardwareModel = try container.decodeIfPresent(String.self, forKey: .hardwareModel)
+            ?? DeviceModel.currentIdentifier()
+        createdAt = try container.decodeIfPresent(Double.self, forKey: .createdAt)
+            ?? Date().timeIntervalSince1970
+        let privateKey = try container.decodeIfPresent(String.self, forKey: .securityPrivateKey)
+        securityPrivateKey = privateKey
+        // 公钥必须由私钥推导，不能信任文件里的旧值；私钥缺失时留空，
+        // 由 DeviceIdentityStore 在加载时补生成并落盘。
+        securityPublicKey = privateKey.flatMap(PairSecurity.publicKeyBase64(privateKeyBase64:))
+    }
+
+    public var model: DeviceModel { DeviceModel.resolve(identifier: hardwareModel) }
 
     public var digest: String { DeviceCode.digest(pairCode) }
 }
@@ -94,9 +128,16 @@ public final class DeviceIdentityStore {
     /// 避免「先 load 再 save」之间被另一个线程插入写入。
     private func loadLocked() -> DeviceIdentity {
         SyncPaths.ensureDirectory()
-        if let data = try? Data(contentsOf: url),
-           let identity = try? JSONDecoder().decode(DeviceIdentity.self, from: data),
-           DeviceCode.isValid(identity.pairCode) {
+        if var identity = (try? Data(contentsOf: url)).flatMap({
+            try? JSONDecoder().decode(DeviceIdentity.self, from: $0)
+        }), DeviceCode.isValid(identity.pairCode) {
+            // 旧身份文件没有安全密钥：补生成并立刻落盘，保证之后每次配对都能鉴权。
+            if identity.securityPrivateKey == nil || identity.securityPublicKey == nil {
+                let pair = PairSecurity.generateKeyPair()
+                identity.securityPrivateKey = pair.privateKeyBase64
+                identity.securityPublicKey = pair.publicKeyBase64
+                save(identity)
+            }
             return identity
         }
         let identity = DeviceIdentity()
@@ -120,5 +161,8 @@ public final class DeviceIdentityStore {
     private func save(_ identity: DeviceIdentity) {
         guard let data = try? JSONEncoder().encode(identity) else { return }
         try? data.write(to: url, options: .atomic)
+        // 私钥只允许当前用户读取；身份文件与 AI 密钥同样按 0600 收紧。
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                               ofItemAtPath: url.path)
     }
 }

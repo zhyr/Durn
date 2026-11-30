@@ -49,27 +49,43 @@ def need(condition, message):
         sys.exit(1)
 
 
-need(d.get("healthy") is True, "菜单重组 / 快捷键 / 窗口可见性自检未通过")
-need(d.get("flatDuplicates") == [], "顶层仍在平铺插件 / 数据功能项，没有收到两个主菜单下一级")
+need(d.get("healthy") is True, "菜单分区 / 快捷键 / 窗口可见性自检未通过")
+need(d.get("flatDuplicates") == [], "菜单不应再有重复条目")
 
-plugin = d.get("pluginChildren") or []
+top = d.get("topLevelTitles") or []
+# 一级只保留用户确认的 5 类入口 + 关于；功能项必须收进对应二级菜单。
+expected_top = ["偏好设置…", "输入习惯…", "AI 优化…", "插件管理…",
+                "数据与个性化…", "关于启椟 Durn"]
+need(top == expected_top,
+     "一级菜单必须严格是 %s，实际 %s" % (expected_top, top))
+
+ai = d.get("aiChildren") or []
+plugins = d.get("pluginChildren") or []
 data = d.get("dataChildren") or []
-expected_plugin = [
-    "设备与同步…", "剪贴板历史…", "隔空传送…", "语音输入", "录音笔笔记…",
-    "截图 / 翻译 / 录屏…", "快速翻译…", "AI API 配置…", "编程优化…", "管理全部插件…",
-]
-expected_data = [
-    "提示词 / 常用语…", "管理用户自定义词典…", "编辑自定义短语…",
-    "打开个性化调频词表…", "重新载入用户数据", "打开数据目录…",
-    "查看日志…", "恢复默认设置…",
-]
-for title in expected_plugin:
-    need(title in plugin, "插件管理 子菜单缺少「%s」" % title)
-for title in expected_data:
-    need(title in data, "数据与个性化 子菜单缺少「%s」" % title)
+about = d.get("aboutChildren") or []
+required = {
+    "AI 优化…": (ai, ["AI API 配置…", "编程优化…", "快速翻译…"]),
+    "插件管理…": (plugins, ["语音输入", "录音笔笔记…", "截图…",
+                          "截图翻译…", "录屏…"]),
+    "数据与个性化…": (data, ["设备与同步…", "剪贴板历史…", "隔空传送…",
+                          "提示词 / 常用语…", "编辑自定义短语…", "打开个性化调频词表…",
+                          "重新载入用户数据", "打开数据目录…", "查看日志…",
+                          "查看学习习惯模型…", "恢复默认设置…"]),
+    "关于启椟 Durn": (about, ["检查更新…", "访问社区", "帮助与反馈",
+                            "关于启椟 Durn…"]),
+}
+for parent, (actual, titles) in required.items():
+    for title in titles:
+        need(title in actual, "「%s」下一级缺少「%s」" % (parent, title))
+
+# 除一级入口外，任何功能项都不能再平铺在第一层。
+allowed_top = set(expected_top)
+need(not any(t not in allowed_top for t in top),
+     "仍有功能项残留在第一层（应为二级子菜单）")
 
 reports = d.get("shortcutReports") or []
-need(len(reports) == 17, "功能直达快捷键应有 17 条，实际 %d 条" % len(reports))
+# 19 条功能直达快捷键里，管理词典 / 管理全部插件属于纯配置项，只在偏好设置里。
+need(len(reports) == 17, "功能直达快捷键应有 17 条菜单项，实际 %d 条" % len(reports))
 external = {"打开数据目录…", "查看日志…", "打开个性化调频词表…"}
 for r in reports:
     tag = r.get("label", r.get("id", "?"))
@@ -90,7 +106,7 @@ for w in windows:
          "「%s」窗口仍未关闭 hidesOnDeactivate，实机点开会被 WindowServer 隐藏" % w.get("title"))
 
 tabs = d.get("settingsTabReports") or []
-need(len(tabs) == 7, "偏好设置 tab 切换证据缺失：期望 7 项，实际 %d 项" % len(tabs))
+need(len(tabs) == 5, "偏好设置 tab 切换证据缺失：期望 5 项，实际 %d 项" % len(tabs))
 for t in tabs:
     need(t.get("passed") is True,
          "点「%s」后窗口没有真的切到「%s」（实际：%s，窗口可见=%s）"
@@ -112,7 +128,8 @@ need(d.get("screenshotSource") in ("window-server", "view-cache"),
 need(os.path.exists(shot) and os.path.getsize(shot) > 0, "截图文件没有真落盘")
 
 tab_summary = "、".join("%s→%s" % (t["id"], t["actualTab"]) for t in tabs)
-print("PASS: 两个主菜单收齐全部功能 / 17 条直达快捷键 / 每个 action 真执行 / "
-      "%d 个窗口真实可见 / 偏好设置真实切 tab（%s，截图 %dB；外部打开与破坏性动作已如实标注未执行）"
+print("PASS: 一级 5 类入口 + 关于 / 功能项正确归入二级子菜单 / 17 条直达快捷键 / "
+      "每个 action 真执行 / %d 个窗口真实可见 / 偏好设置真实切 tab（%s，截图 %dB；"
+      "外部打开与破坏性动作已如实标注未执行）"
       % (len(windows), tab_summary, d["screenshotBytes"]))
 PY

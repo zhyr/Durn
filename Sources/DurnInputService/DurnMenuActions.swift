@@ -219,9 +219,27 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 语音输入：把 composer 整体切换成两栏语音界面（K-030）。
     /// 菜单 action 与 IMKInputController 在同一个 IMK 进程（K-026 已确认），
     /// 因此进程内通知即可生效，不需要 DistributedNotificationCenter。
+    ///
+    /// 实机反馈：菜单点击必须总有可见结果。没有活动输入上下文时，
+    /// composer 无法锚定到任何输入框——这里明确提示，绝不静默无反应。
     @objc func toggleVoiceInput() {
         DurnEventLog.record("toggle voice input mode")
+        let registry = DurnPluginRegistry()
+        guard registry.isEnabled("voiceInput") else {
+            DurnNoticeCenter.shared.show(DurnNotice(
+                kind: .warning, title: "语音输入已关闭",
+                detail: "请在 偏好设置 → 插件 中启用「语音输入」",
+                source: "voice-input"))
+            return
+        }
         NotificationCenter.default.post(name: DurnVoiceInputActions.toggleNotification, object: nil)
+        // 通知是同步投递：控制器若真的切进 / 退出语音模式，isActive 已是最新值。
+        let active = DurnVoiceInputSession.shared.isActive
+        DurnNoticeCenter.shared.show(DurnNotice(
+            kind: active ? .success : .warning,
+            title: active ? "语音输入已开启" : "语音输入已关闭",
+            detail: active ? "说话即可实时转写；再点一次菜单返回键盘输入" : "已回到键盘输入",
+            source: "voice-input"))
     }
 
     /// 放弃用户拖拽过的候选窗位置，回到偏好设置里的默认锚点。
@@ -247,11 +265,27 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         DurnSnippetLibraryWindowController.shared.show()
     }
 
-    /// K-034：截图 / 截图翻译 / 录屏的唯一一级入口。
+    /// K-034：截图 / 截图翻译 / 录屏的窗口入口。
+    /// 三者是三种不同操作，菜单与快捷键各自独立，不能合并成一个「截图 / 翻译 / 录屏…」。
     /// 权限挂在 Durn 输入进程内，不另起 helper；所有文件只写本机。
     @objc public func openCapture() {
         DurnEventLog.record("open capture")
         DurnCaptureWindowController.shared.show()
+    }
+
+    @objc public func openScreenshot() {
+        DurnEventLog.record("open screenshot")
+        DurnCaptureWindowController.shared.show(section: .screenshot)
+    }
+
+    @objc public func openScreenTranslate() {
+        DurnEventLog.record("open screen translate")
+        DurnCaptureWindowController.shared.show(section: .translate)
+    }
+
+    @objc public func openScreenRecording() {
+        DurnEventLog.record("open screen recording")
+        DurnCaptureWindowController.shared.show(section: .recording)
     }
 
     /// K-039：四个动作快捷键配置与快速翻译结果的唯一一级入口。
@@ -489,7 +523,6 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     }
 
     @objc func openCommunity() { openURL(DurnBuildInfo.current.communityURL) }
-    @objc func openSupport() { openURL(DurnBuildInfo.current.supportURL) }
     @objc func openFeedback() { openURL(DurnBuildInfo.current.feedbackURL) }
 
     /// 只放行 http(s) 与 mailto，避免配置里的错误值变成任意 scheme 调用。
@@ -570,130 +603,87 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             MenuPayload.make(kind, value)
         }
 
-        // ① 版本信息只放在「关于与更新」和偏好设置的关于页，菜单顶部不再占用一行。
+        // ① 版本信息只放在「关于启椟 Durn」子菜单和偏好设置的关于页，菜单顶部不再占用一行。
 
-        // ② 唯一的偏好设置入口。
+        // ② 唯一的一级入口：偏好设置 + 四个分类父菜单。父菜单只负责分组，
+        //    打开对应偏好设置页的动作放到子菜单第一条，避免「点了只展开」失去入口。
         menu.addItem(item("偏好设置…", #selector(DurnMenuActions.openSettings), ","))
-        menu.addItem(.separator())
-
-        // ③ 四个高频入口直接跳偏好设置对应页。
-        // 带 submenu 的父项点击只会展开子菜单、不会执行 action，用户点这些名字
-        // 时看不到任何页面；因此这里必须是真动作项。开关与工具统一收进「更多功能」。
         menu.addItem(item("输入习惯…", #selector(DurnMenuActions.openInputHabitSettings),
                           tip: "打开偏好设置 → 常规：输入习惯与模糊音规则"))
-        menu.addItem(item("AI 优化…", #selector(DurnMenuActions.openAIOptimizationSettings),
-                          tip: "打开偏好设置 → 候选与扩展：第三列与 AI 助手"))
-        menu.addItem(item("插件管理…", #selector(DurnMenuActions.openPlugins),
-                          tip: "打开偏好设置 → 插件：启停、授权与配置"))
-        menu.addItem(item("数据与个性化…", #selector(DurnMenuActions.openDataPersonalizationSettings),
-                          tip: "打开偏好设置 → 数据管理：词库、短语、个性化与日志"))
-
-        menu.addItem(.separator())
 
         func shortcutItem(_ id: DurnFunctionShortcutID, object: String? = nil) -> NSMenuItem {
             item(id.title, id.selector, id.character, object: object,
                  tip: "\(id.menuLabel) 直达 · \(id.note)", shortcut: id)
         }
 
-        var pluginChildren: [NSMenuItem] = DurnFunctionShortcutCatalog.all
-            .filter { $0.group == .plugins && $0 != .managePlugins }
-            .map { id in
-                id == .voice
-                    ? shortcutItem(id, object: MenuPayload.make("voiceMode", "toggle"))
-                    : shortcutItem(id)
-            }
-        pluginChildren.append(.separator())
-        // 插件开关：只列真实可启停的插件；已有一级窗口入口的能力不重复放假开关。
-        pluginChildren += DurnBuiltInPlugins.all.compactMap { descriptor in
-            guard descriptor.availability != .planned,
-                  descriptor.id != "aiRecorder", descriptor.id != "voiceInput",
-                  descriptor.id != "airTransfer", descriptor.id != "screenshot",
-                  descriptor.id != "screenRecording" else { return nil }
-            return item(descriptor.name, #selector(DurnMenuActions.togglePlugin(_:)),
-                        object: payload("plugin", descriptor.id),
-                        tip: "点击启停该插件；\(descriptor.summary)")
-        }
-        pluginChildren.append(.separator())
-        pluginChildren.append(shortcutItem(.managePlugins))
+        // ③ AI 增强：AI 配置、文本优化与翻译都收在 AI 优化下一级。
+        menu.addItem(parent("AI 优化…", [
+            item("偏好设置 → 候选与扩展", #selector(DurnMenuActions.openAIOptimizationSettings),
+                 tip: "打开偏好设置 → 候选与扩展：第三列与 AI 助手"),
+            .separator(),
+            shortcutItem(.aiConfig),
+            shortcutItem(.textAssist),
+            shortcutItem(.quickTranslate)
+        ], tip: "AI 配置、文本优化与翻译"))
 
-        var dataChildren: [NSMenuItem] = DurnFunctionShortcutCatalog.all
-            .filter { $0.group == .data }
-            .map { shortcutItem($0) }
-        dataChildren.append(.separator())
-        dataChildren.append(item("恢复默认设置…", #selector(DurnMenuActions.resetSettings),
-                                 tip: "破坏性操作：只保留菜单点击入口，不绑定直达快捷键，避免误触清空本机偏好"))
+        // ④ 插件：语音、录音笔、截图、截图翻译、录屏各自独立入口与快捷键。
+        menu.addItem(parent("插件管理…", [
+            item("偏好设置 → 插件", #selector(DurnMenuActions.openPlugins),
+                 tip: "打开偏好设置 → 插件：启停、授权与配置"),
+            .separator(),
+            shortcutItem(.voice, object: MenuPayload.make("voiceMode", "toggle")),
+            shortcutItem(.recorder),
+            shortcutItem(.screenshot),
+            shortcutItem(.screenTranslate),
+            shortcutItem(.screenRecording)
+        ], tip: "语音、录音笔、截图、截图翻译与录屏"))
 
-        // ④ 开关与工具收进单一「更多功能」容器，避免顶层过长；
-        //    这里不嵌套二级子菜单，所有叶子都在同一层，点击语义一致。
-        var moreItems: [NSMenuItem] = [
-            disabled("输入习惯"),
-            item("拼音习惯纠错", #selector(DurnMenuActions.togglePinyinCorrection(_:)),
-                 object: payload("toggle", "pinyinCorrection"),
-                 tip: "按汉语音节与常见拼写错误修正读音；只在没有高置信度词条时触发"),
-            item("中英混输自动识别", #selector(DurnMenuActions.toggleMixedInput(_:)),
-                 object: payload("toggle", "mixedInput"),
-                 tip: "upan → U盘；输入 prompt / report.md 时给原样英文候选"),
-            item("Shift+字母直接输入大写字母", #selector(DurnMenuActions.toggleShiftUppercase(_:)),
-                 object: payload("toggle", "shiftUppercase"),
-                 tip: "组合为空直接上屏大写；组合非空且有相关候选时 Shift+D 进右侧焦点"),
-            item("连续输入自动组词", #selector(DurnMenuActions.toggleContinuousBonding(_:)),
-                 object: payload("toggle", "continuousBonding"),
-                 tip: "连续单字上屏自动粘成新词，二次确认后写入本机个人词库"),
+        // ⑤ 数据与个性化：同步、剪贴板、隔空传送、词库 / 短语 / 日志与重置。
+        menu.addItem(parent("数据与个性化…", [
+            item("偏好设置 → 数据管理", #selector(DurnMenuActions.openDataPersonalizationSettings),
+                 tip: "打开偏好设置 → 数据管理：词库、短语、个性化与日志"),
+            .separator(),
+            shortcutItem(.sync),
+            shortcutItem(.clipboard),
+            shortcutItem(.airTransfer),
+            .separator(),
+            shortcutItem(.snippets),
+            shortcutItem(.phrases),
+            shortcutItem(.frequency),
+            .separator(),
+            shortcutItem(.reloadData),
+            shortcutItem(.dataFolder),
+            shortcutItem(.logs),
             item("查看学习习惯模型…", #selector(DurnMenuActions.openBehaviorModel),
                  tip: "打开本机 continuous-input.json，可直接调整阈值参数"),
-            .separator(),
-            disabled("模糊音规则")
-        ]
-        moreItems += FuzzyPinyinRules.groups.map { group in
-            item(group.name, #selector(DurnMenuActions.toggleFuzzyRule(_:)),
-                 object: payload("fuzzy", group.id), tip: group.note)
-        }
-        moreItems.append(.separator())
-        moreItems.append(disabled("AI 优化"))
-        moreItems.append(item("默认显示第三列", #selector(DurnMenuActions.toggleAIColumn(_:)),
-                              object: payload("toggle", "aiColumn")))
-        moreItems.append(item("显示 AI 助手", #selector(DurnMenuActions.toggleAIAssistant(_:)),
-                              object: payload("toggle", "aiAssistant")))
-        moreItems.append(item("配置 AI 助手的提示词…", #selector(DurnMenuActions.configureAIPrompt(_:)),
-                              object: payload("prompt", "assistant")))
-        moreItems.append(item("配置边写边译 Prompt…", #selector(DurnMenuActions.configureAIPrompt(_:)),
-                              object: payload("prompt", "translate")))
-        moreItems.append(.separator())
-        moreItems.append(disabled("插件"))
-        moreItems += pluginChildren
-        moreItems.append(.separator())
-        moreItems.append(disabled("数据与个性化"))
-        moreItems += dataChildren
-        menu.addItem(parent("更多功能", moreItems,
-                            tip: "输入习惯、模糊音、AI、插件与数据功能的快捷开关和入口"))
+            item("恢复默认设置…", #selector(DurnMenuActions.resetSettings),
+                 tip: "破坏性操作：只保留菜单点击入口，不绑定直达快捷键，避免误触清空本机偏好")
+        ], tip: "同步、剪贴板、隔空传送、词库短语与日志"))
+
         menu.addItem(.separator())
 
-        // ⑤ 关于与更新：唯一一份。系统输入法菜单自带的「显示表情与符号 / 显示虚拟键盘 /
-        //    隐藏输入法名称 / 打开键盘设置」由 macOS 提供，这里不再重复实现。
+        // ⑥ 关于：版本信息只读，更新 / 社区 / 帮助 / 关于全部收在二级菜单。
         let hint = DurnUpdateHintStore.load()
         let hasNewer = hint.flatMap { h -> Bool in
             guard let remote = DurnSemanticVersion(h.version),
                   let local = DurnSemanticVersion(info.version) else { return false }
             return remote > local
         } ?? false
-        let updateItem = item(
-            hasNewer ? "更新至最新版本 \(hint?.version ?? "")" : "更新至最新版本…",
-            #selector(DurnMenuActions.openUpdatePage),
-            tip: hasNewer ? "发现新版本，打开下载或发布说明页面，不会自动下载安装" : "打开发布说明 / 社区页面"
-        )
-        menu.addItem(parent("关于与更新", [
+        menu.addItem(parent("关于启椟 Durn", [
             disabled("启椟 Durn \(versionText) · build \(info.buildNumber)"),
             disabled("渠道 \(info.channel) · \(info.gitCommit)"),
             .separator(),
             item("检查更新…", #selector(DurnMenuActions.checkUpdates)),
-            updateItem,
-            .separator(),
+            item(
+                hasNewer ? "更新至最新版本 \(hint?.version ?? "")" : "更新至最新版本…",
+                #selector(DurnMenuActions.openUpdatePage),
+                tip: hasNewer ? "发现新版本，打开下载或发布说明页面，不会自动下载安装" : "打开发布说明 / 社区页面"
+            ),
             item("访问社区", #selector(DurnMenuActions.openCommunity)),
-            item("帮助与支持", #selector(DurnMenuActions.openSupport)),
             item("帮助与反馈", #selector(DurnMenuActions.openFeedback)),
             .separator(),
             item("关于启椟 Durn…", #selector(DurnMenuActions.showAbout))
-        ], tip: "版本信息、社区链接、更新检测与更新提示"))
+        ], tip: "版本、更新、社区与帮助"))
 
         // 勾选态 / 插件态统一由同一份偏好推导；delegate 负责每次弹出时刷新。
         actions.applyState(menu, settings)

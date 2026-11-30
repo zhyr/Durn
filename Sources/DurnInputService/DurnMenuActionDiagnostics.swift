@@ -6,7 +6,7 @@ import DurnProtocol
 // K-041：菜单重组 + 功能可达性的真运行时诊断。
 //
 // 与「只检查 responds(to:)」的静态契约测试不同，这里会：
-//   ① 构造真实菜单树，验证两个父菜单下一级收齐全部功能、顶层无平铺重复；
+//   ① 构造真实菜单树，验证一级只保留 5 类入口 + 关于、功能项全部收进对应二级菜单；
 //   ② 逐个构造真实按键快照，验证 Ctrl+Option+字母 精确解析、Caps Lock 豁免、
 //      多按修饰键拒绝，并且菜单项的 action / keyEquivalent / modifierMask 同源；
 //   ③ 真执行 NSMenuItem 的 target-action（走生产 show()），检查窗口号、
@@ -51,8 +51,10 @@ public struct DurnSettingsTabReport: Codable, Equatable {
 
 public struct DurnMenuActionDiagnosticsReport: Codable, Equatable {
     public var topLevelTitles: [String]
+    public var aiChildren: [String]
     public var pluginChildren: [String]
     public var dataChildren: [String]
+    public var aboutChildren: [String]
     public var flatDuplicates: [String]
     public var shortcutReports: [DurnMenuShortcutReport]
     public var windowReports: [DurnWindowActionReport]
@@ -66,7 +68,8 @@ public struct DurnMenuActionDiagnosticsReport: Codable, Equatable {
 
     public static var empty: DurnMenuActionDiagnosticsReport {
         DurnMenuActionDiagnosticsReport(
-            topLevelTitles: [], pluginChildren: [], dataChildren: [], flatDuplicates: [],
+            topLevelTitles: [], aiChildren: [], pluginChildren: [], dataChildren: [],
+            aboutChildren: [], flatDuplicates: [],
             shortcutReports: [], windowReports: [], settingsTabReports: [],
             sideEffectActionsVerified: [],
             notExecuted: [], notExecutedReason: "", screenshotBytes: 0,
@@ -83,13 +86,59 @@ public enum DurnMenuActionDiagnostics {
     @MainActor
     public static func probe(screenshotPath: String? = nil) -> DurnMenuActionDiagnosticsReport {
         let menu = DurnMenuActions.makeMenu(settings: DurnSettingsStore().load())
-        let topLevel = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-        let pluginMenu = menu.items.first { $0.title == "更多功能" }?.submenu
-        let dataMenu = menu.items.first { $0.title == "更多功能" }?.submenu
-        let pluginChildren = (pluginMenu?.items ?? []).filter { !$0.isSeparatorItem }.map(\.title)
-        let dataChildren = (dataMenu?.items ?? []).filter { !$0.isSeparatorItem }.map(\.title)
-        let flatDuplicates = DurnFunctionShortcutCatalog.all.map(\.title)
-            .filter { title in menu.items.contains { $0.title == title } }
+        let topItems = menu.items.filter { !$0.isSeparatorItem }
+        let topLevel = topItems.map(\.title)
+
+        func submenu(_ title: String) -> NSMenu? {
+            topItems.first { $0.title == title }?.submenu
+        }
+        func childTitles(_ sub: NSMenu?) -> [String] {
+            (sub?.items ?? []).filter { !$0.isSeparatorItem }.map(\.title)
+        }
+        let aiChildren = childTitles(submenu("AI 优化…"))
+        let pluginChildren = childTitles(submenu("插件管理…"))
+        let dataChildren = childTitles(submenu("数据与个性化…"))
+        let aboutChildren = childTitles(submenu("关于启椟 Durn"))
+
+        /// 整棵菜单树的可执行项（父项只作为分组，不参与动作校验）。
+        func flatten(_ menu: NSMenu) -> [NSMenuItem] {
+            var result: [NSMenuItem] = []
+            for item in menu.items where !item.isSeparatorItem {
+                if let sub = item.submenu {
+                    result.append(contentsOf: flatten(sub))
+                } else {
+                    result.append(item)
+                }
+            }
+            return result
+        }
+        let allChildren = flatten(menu)
+
+        // 一级结构必须严格是：偏好设置 / 输入习惯 / 三个分类父菜单 / 关于。
+        let expectedTop = ["偏好设置…", "输入习惯…",
+                           "AI 优化…", "插件管理…", "数据与个性化…", "关于启椟 Durn"]
+        let topStructureOK = topLevel == expectedTop
+
+        // 每个功能项必须出现在自己对应的二级菜单里，且不能在顶层重复。
+        let sectionTitles: [DurnMenuSection: [String]] = [
+            .ai: aiChildren, .plugins: pluginChildren, .data: dataChildren
+        ]
+        let sectionMembershipOK = DurnFunctionShortcutCatalog.all.allSatisfy { id in
+            let visible = allChildren.contains { $0.title == id.title }
+            guard visible else { return true }
+            return sectionTitles[id.section]?.contains(id.title) == true
+        }
+
+        // 标题在全树只能出现一次（父菜单与叶子各计一次，版本信息行同样唯一）。
+        var titleCounts: [String: Int] = [:]
+        func countTitles(_ menu: NSMenu) {
+            for item in menu.items where !item.isSeparatorItem {
+                titleCounts[item.title, default: 0] += 1
+                if let sub = item.submenu { countTitles(sub) }
+            }
+        }
+        countTitles(menu)
+        let flatDuplicates = titleCounts.filter { $0.value > 1 }.keys.sorted()
 
         var reloadCount = 0
         var voiceCount = 0
@@ -106,13 +155,16 @@ public enum DurnMenuActionDiagnostics {
             NotificationCenter.default.removeObserver(voiceToken)
         }
 
-        let allChildren = (pluginMenu?.items ?? []) + (dataMenu?.items ?? [])
         var shortcutReports: [DurnMenuShortcutReport] = []
         var windowReports: [DurnWindowActionReport] = []
         var sideEffects: [String] = []
         var notExecuted: [String] = []
 
-        for id in DurnFunctionShortcutCatalog.all {
+        // 以菜单里真实出现的标题为准：管理全部插件 / 管理用户自定义词典属于
+        // 纯配置项，只留在偏好设置里，不能因为 selector 相同就被误算进快捷键报告。
+        let visibleTitles = Set(allChildren.map(\.title))
+        for id in DurnFunctionShortcutCatalog.all
+            where visibleTitles.contains(id.title) {
             let snapshot = DurnFunctionShortcutCatalog.snapshot(for: id)
             let resolved = DurnFunctionShortcutCatalog.resolve(snapshot) == id
             var capsSnapshot = snapshot
@@ -165,7 +217,7 @@ public enum DurnMenuActionDiagnostics {
         }
 
         // 破坏性动作：验证它确实是可点的菜单项，但绝不真执行。
-        if let reset = dataMenu?.items.first(where: { $0.title == "恢复默认设置…" }),
+        if let reset = allChildren.first(where: { $0.title == "恢复默认设置…" }),
            reset.isEnabled, reset.action == #selector(DurnMenuActions.resetSettings),
            (reset.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared {
             sideEffects.append("恢复默认设置…:actionVerified")
@@ -205,19 +257,32 @@ public enum DurnMenuActionDiagnostics {
         }
         verifyTab("偏好设置…", expected: .general)
         verifyTab("输入习惯…", expected: .general)
-        verifyTab("AI 优化…", expected: .candidates)
-        verifyTab("插件管理…", expected: .plugins)
-        verifyTab("数据与个性化…", expected: .data)
-        verifyTab("管理用户自定义词典…", expected: .data)
-        verifyTab("配置 AI 助手的提示词…", expected: .candidates)
-        let tabsOK = tabReports.count == 7 && tabReports.allSatisfy(\.passed)
+        verifyTab("偏好设置 → 候选与扩展", expected: .candidates)
+        verifyTab("偏好设置 → 插件", expected: .plugins)
+        verifyTab("偏好设置 → 数据管理", expected: .data)
+        let tabsOK = tabReports.count == 5 && tabReports.allSatisfy(\.passed)
 
-        let expectedPlugin = DurnFunctionShortcutCatalog.all
-            .filter { $0.group == .plugins }.map(\.title)
-        let expectedData = DurnFunctionShortcutCatalog.all
-            .filter { $0.group == .data }.map(\.title) + ["恢复默认设置…"]
-        let groupsOK = expectedPlugin.allSatisfy { pluginChildren.contains($0) }
-            && expectedData.allSatisfy { dataChildren.contains($0) }
+        // 每个二级菜单必须收齐对应功能项；「关于」必须有更新 / 帮助 / 关于入口。
+        let requiredSections: [String: [String]] = [
+            "AI 优化…": ["AI API 配置…", "编程优化…", "快速翻译…"],
+            "插件管理…": ["语音输入", "录音笔笔记…", "截图…", "截图翻译…", "录屏…"],
+            "数据与个性化…": ["设备与同步…", "剪贴板历史…", "隔空传送…",
+                            "提示词 / 常用语…", "编辑自定义短语…", "打开个性化调频词表…",
+                            "重新载入用户数据", "打开数据目录…", "查看日志…",
+                            "查看学习习惯模型…", "恢复默认设置…"],
+            "关于启椟 Durn": ["检查更新…", "访问社区", "帮助与反馈", "关于启椟 Durn…"]
+        ]
+        let sectionChildren: [String: [String]] = [
+            "AI 优化…": aiChildren, "插件管理…": pluginChildren,
+            "数据与个性化…": dataChildren, "关于启椟 Durn": aboutChildren
+        ]
+        let groupsOK = requiredSections.allSatisfy { parent, children in
+            children.allSatisfy { sectionChildren[parent]?.contains($0) == true }
+        }
+
+        // 二级菜单之外的条目不能出现在第一层（区域 1 之外的旧平铺项必须已收走）。
+        let allowedTop = Set(expectedTop)
+        let topLevelLeak = topLevel.contains { !allowedTop.contains($0) }
 
         let externalIDs = Set(externalOpenIDs.map(\.rawValue))
         let shortcutsOK = shortcutReports.allSatisfy {
@@ -247,8 +312,10 @@ public enum DurnMenuActionDiagnostics {
 
         return DurnMenuActionDiagnosticsReport(
             topLevelTitles: topLevel,
+            aiChildren: aiChildren,
             pluginChildren: pluginChildren,
             dataChildren: dataChildren,
+            aboutChildren: aboutChildren,
             flatDuplicates: flatDuplicates,
             shortcutReports: shortcutReports,
             windowReports: windowReports,
@@ -259,7 +326,8 @@ public enum DurnMenuActionDiagnostics {
             screenshotBytes: screenshotBytes,
             screenshotSource: screenshotSource,
             healthy: flatDuplicates.isEmpty && groupsOK && shortcutsOK
-                && windowsOK && sideEffectsOK && tabsOK)
+                && windowsOK && sideEffectsOK && tabsOK
+                && topStructureOK && sectionMembershipOK && !topLevelLeak)
     }
 
     /// 每个窗口类动作对应的真实窗口；通知 / 外部打开类返回 nil。
@@ -268,7 +336,8 @@ public enum DurnMenuActionDiagnostics {
         case .recorder: return DurnRecorderWindowController.shared.windowForDiagnostics
         case .airTransfer: return DurnAirTransferWindowController.shared.windowForDiagnostics
         case .clipboard: return DurnClipboardHistoryWindowController.shared.windowForDiagnostics
-        case .capture: return DurnCaptureWindowController.shared.windowForDiagnostics
+        case .screenshot, .screenTranslate, .screenRecording:
+            return DurnCaptureWindowController.shared.windowForDiagnostics
         case .quickTranslate: return DurnQuickTranslateWindowController.shared.windowForDiagnostics
         case .aiConfig: return DurnAIConfigWindowController.shared.windowForDiagnostics
         case .textAssist: return DurnTextAssistWindowController.shared.windowForDiagnostics

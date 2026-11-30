@@ -48,46 +48,39 @@ let k040Suite = TestSuite(name: "K040", cases: [
         try expectEqual(configured.outputScript, .traditional, "会话必须真的按繁体上屏")
     },
 
-    TestCase(name: "menu_actions_write_the_clicked_values_not_the_window_snapshot") {
-        let root = k040TempRoot()
-        defer { try? FileManager.default.removeItem(atPath: root) }
-        let isolated = DurnSettingsStore(suiteName: "com.durn.k040.menu.\(UUID().uuidString)",
-                                         fileURL: URL(fileURLWithPath: root + "/settings.json"))
-        DurnMenuActions.setStoreForTesting(isolated)
-        defer { DurnMenuActions.setStoreForTesting(DurnSettingsStore()) }
-        let menu = DurnMenuActions.makeMenu(settings: isolated.load())
-        func find(_ title: String, in items: [NSMenuItem]) -> NSMenuItem? {
-            for item in items {
-                if item.title == title { return item }
-                if let sub = item.submenu, let found = find(title, in: sub.items) { return found }
+    TestCase(name: "menu_has_no_configuration_toggles_only_navigation_and_windows") {
+        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
+        func flatten(_ menu: NSMenu) -> [NSMenuItem] {
+            var result: [NSMenuItem] = []
+            for item in menu.items where !item.isSeparatorItem {
+                if let sub = item.submenu { result.append(contentsOf: flatten(sub)) }
+                else { result.append(item) }
             }
-            return nil
+            return result
         }
-        let assistantItem = find("显示 AI 助手", in: menu.items)
-        let mixedItem = find("中英混输自动识别", in: menu.items)
-        guard let assistantItem, let mixedItem else {
-            throw AssertionFailure(message: "真实菜单树里缺少两个配置入口",
-                                   file: #filePath, line: #line)
+        // 配置开关统一在偏好设置里改；菜单里出现 toggle/fuzzy/plugin 载荷
+        // 就说明又退回了「菜单直接改配置」的旧交互。
+        for item in flatten(menu) {
+            guard let raw = item.representedObject as? String else { continue }
+            try expect(!raw.contains("toggle:") && !raw.contains("fuzzy:") && !raw.contains("plugin:"),
+                       "菜单不应再直接写配置：\(item.title)")
         }
-        // 走真实 IMK 投递路径：菜单项 target 统一为命令端点，点击转成
-        // selector + 命令字典交给路由器，再由路由器取回 NSMenuItem 送到动作真源。
-        // action 是 @objc internal，测试模块不能直接静态调用。
-        func click(_ item: NSMenuItem) throws {
-            guard let action = item.action,
-                  DurnIMKMenuCommandRouter.handle(
-                    action, info: [kIMKCommandMenuItemName: item]) else {
-                throw AssertionFailure(message: "菜单项缺少 action 或 IMK 路由失败",
-                                       file: #filePath, line: #line)
+        // 分类父菜单下一级必须保留直达偏好设置的入口。
+        let parents: [(String, String)] = [
+            ("AI 优化…", "偏好设置 → 候选与扩展"),
+            ("插件管理…", "偏好设置 → 插件"),
+            ("数据与个性化…", "偏好设置 → 数据管理")
+        ]
+        for (parent, child) in parents {
+            guard let sub = menu.items.first(where: { $0.title == parent })?.submenu else {
+                try expect(false, "\(parent) 必须是二级菜单")
+                continue
             }
+            try expect(sub.items.contains { $0.title == child && $0.action != nil },
+                       "\(parent) 下必须有直达偏好设置的动作项")
         }
-        try click(assistantItem)
-        try expectEqual(isolated.load().showAIAssistant, true, "点「显示 AI 助手」必须写盘")
-        let mixedBefore = isolated.load().mixedInputEnabled
-        try click(mixedItem)
-        try expectEqual(isolated.load().mixedInputEnabled, !mixedBefore,
-                        "点「中英混输自动识别」必须写盘")
-        try expectEqual(isolated.load().showAIAssistant, true,
-                        "改另一个开关不能把前一次点击写回旧值")
+        try expect(menu.items.contains { $0.title == "输入习惯…" && $0.action != nil },
+                   "输入习惯… 必须是一级直达动作")
     },
 
     TestCase(name: "light_and_dark_brand_icons_are_two_distinct_real_resources") {

@@ -319,6 +319,16 @@ public final class DurnInputController: IMKInputController {
             exitVoiceMode()
             return
         }
+        // 没有活动输入上下文时，语音 composer 没有可锚定的输入框。
+        // 旧实现仍然 enter() 并把面板画在过期位置，用户看到的就是「点了没反应」。
+        guard isInputContextActive, client() != nil else {
+            DurnNoticeCenter.shared.show(DurnNotice(
+                kind: .warning, title: "语音输入未开启",
+                detail: "请先把光标放进任意可输入文本框，再点菜单「语音输入」",
+                source: "voice-input"))
+            DurnEventLog.record("voice input rejected: no active input context")
+            return
+        }
         voiceSession.enter()
         let appearance = CandidatePanelAppearance.applying(
             settings, outputPageIndex: 0, outputPageCount: 1, total: 0)
@@ -620,6 +630,12 @@ public final class DurnInputController: IMKInputController {
             _ = DurnFunctionShortcutDispatcher.perform(shortcut)
             return true
         }
+        // 输入法复合键：Shift+Ctrl+. 切全/半角、Shift+Ctrl+- 删除选中候选。
+        // 必须在「control / command 一律放行」之前判定，否则会漏给宿主。
+        if let chord = KeyEventMapper.chord(keyCode: event.keyCode,
+                                            modifiers: quickSnapshot.modifiers) {
+            return handleChord(chord, client: textClient)
+        }
         guard var input = DurnInputController.keyInput(for: quickSnapshot) else { return false }
         // 语音模式下 Esc 是「返回键盘输入」的稳定入口；面板上的按钮是等价入口。
         if voiceSession.isActive, input.key == "escape" {
@@ -715,30 +731,12 @@ public final class DurnInputController: IMKInputController {
         }
         let reason = DurnCapsLockPolicy.decide(
             previous: lastCapsLockState, current: currentState,
-            shiftShortcutEnabled: settings.modeSwitchShortcut == .shift,
-            shiftPunctuationEnabled: settings.modeSwitchShortcut != .shift)
+            shiftShortcutEnabled: settings.modeSwitchShortcut == .shift)
         lastCapsLockState = currentState
         lastFlags = flags
         guard reason != .none else { return false }
 
-        if reason == .shiftPunctuation {
-            defer { shiftChordUsed = false }
-            guard !shiftChordUsed else { return false }
-            let fullWidth = session.togglePunctuationWidth()
-            // 全/半角与中英切换共用同一个全局提示窗：位置贴 composer，
-            // 不再由每个控制器各持一个面板。
-            DurnNoticeCenter.shared.show(
-                DurnNotice(kind: .info,
-                           title: fullWidth ? "全角符号" : "半角符号",
-                           detail: fullWidth ? "中文标点与数字使用全角" : "标点与数字使用半角",
-                           source: "punctuation",
-                           duration: DurnInputHintPanel.visibleDuration),
-                anchor: settings.panelAnchor,
-                bottomInset: CGFloat(settings.panelBottomInset))
-            DurnEventLog.record("shift punctuation width -> \(fullWidth ? "full" : "half")")
-            return true
-        }
-        // 旧的「单击 Shift 切中英」保留 0.35s 去抖；与全/半角切换互斥。
+        // 旧的「单击 Shift 切中英」保留 0.35s 去抖。
         if reason == .shiftShortcut {
             let now = Date().timeIntervalSinceReferenceDate
             guard now - lastModeSwitchAt > 0.35 else { return false }
@@ -780,6 +778,40 @@ public final class DurnInputController: IMKInputController {
                                      anchor: settings.panelAnchor,
                                      bottomInset: CGFloat(settings.panelBottomInset))
         DurnEventLog.record("\(source) mode switch -> \(target.rawValue)")
+    }
+
+    /// 输入法复合键的统一执行入口。只有真正被消费时才返回 true，
+    /// 无候选可删等不适用场景交还宿主，避免吞掉别处的同键快捷方式。
+    private func handleChord(_ chord: DurnInputChord, client: IMKTextInput) -> Bool {
+        switch chord {
+        case .togglePunctuationWidth:
+            let fullWidth = session.togglePunctuationWidth()
+            DurnNoticeCenter.shared.show(
+                DurnNotice(kind: .info,
+                           title: fullWidth ? "全角符号" : "半角符号",
+                           detail: fullWidth ? "中文标点与数字使用全角" : "标点与数字使用半角",
+                           source: "punctuation",
+                           duration: DurnInputHintPanel.visibleDuration),
+                anchor: settings.panelAnchor,
+                bottomInset: CGFloat(settings.panelBottomInset))
+            DurnEventLog.record("chord punctuation width -> \(fullWidth ? "full" : "half")")
+            return true
+        case .deleteSelectedCandidate:
+            let output = session.deleteSelectedCandidate()
+            guard output.handled, let banned = output.bannedCandidate else { return false }
+            apply(output, to: client)
+            DurnNoticeCenter.shared.show(
+                DurnNotice(kind: .info,
+                           title: "已删除候选「\(banned)」",
+                           detail: "同一编码后续不再出现；词条只在本机生效",
+                           source: "candidate-ban",
+                           duration: DurnInputHintPanel.visibleDuration),
+                anchor: settings.panelAnchor,
+                bottomInset: CGFloat(settings.panelBottomInset))
+            // 隐私：只记录动作，不把被删除的词写进日志。
+            DurnEventLog.record("chord candidate deleted")
+            return true
+        }
     }
 
     /// 「候选窗正在选词」的唯一判定真源：候选池非空且面板真的可见。

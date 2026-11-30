@@ -146,7 +146,7 @@ public enum DurnBuiltInPlugins {
             id: "voiceInput", name: "语音输入",
             summary: "把说的话实时转成文字，编辑后上屏。",
             phase: "本轮交付", permission: .microphone, availability: .requiresSetup,
-            defaultEnabled: false,
+            defaultEnabled: true,
             entryHint: "菜单 → 语音输入；左栏实时转译、右栏本次会话累积结果，支持编辑/复制/发送/清空"),
         DurnPluginDescriptor(
             id: "aiRecorder", name: "AI 录音笔",
@@ -189,13 +189,13 @@ public enum DurnBuiltInPlugins {
             summary: "截图并标注，图片只保存在本机。",
             phase: "Phase 3", permission: .screenCapture, availability: .requiresSetup,
             defaultEnabled: false,
-            entryHint: "菜单 → 截图 / 翻译 / 录屏…；权限归 Durn 输入进程，不另起 helper、不上传内容"),
+            entryHint: "菜单 → 截图…；权限归 Durn 输入进程，不另起 helper、不上传内容"),
         DurnPluginDescriptor(
             id: "screenRecording", name: "录屏",
             summary: "录制屏幕并保存到本机，可选录入麦克风。",
             phase: "Phase 3", permission: .screenCapture, availability: .requiresSetup,
             defaultEnabled: false,
-            entryHint: "菜单 → 截图 / 翻译 / 录屏… → 开始 / 停止录屏；可选麦克风"),
+            entryHint: "菜单 → 录屏… → 开始 / 停止录屏；可选麦克风"),
     ]
 
     public static func descriptor(id: String) -> DurnPluginDescriptor? {

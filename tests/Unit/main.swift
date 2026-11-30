@@ -20,6 +20,7 @@ let suites: [TestSuite] = [
     recorderSuite,
     voiceInputSuite,
     directionalKeySuite,
+    inputChordSuite,
     airTransferSuite,
     clipboardHistorySuite,
     snippetLibrarySuite,

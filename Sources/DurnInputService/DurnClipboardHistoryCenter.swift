@@ -35,6 +35,9 @@ public final class DurnClipboardHistoryCenter: NSObject {
     private let configURL: URL
     private let monitor = DurnClipboardMonitor()
     private var syncCoordinator: LocalSyncCoordinator?
+    /// 接收远端文本时置 true：写入本地剪贴板后，monitor 不能把它当成新复制再发回对端（回环）。
+    private var isReceivingRemote = false
+    private var transferObserver: NSObjectProtocol?
 
     public weak var historyWindow: NSWindow?
     public var onChange: (() -> Void)?
@@ -60,8 +63,19 @@ public final class DurnClipboardHistoryCenter: NSObject {
         refresh()
     }
 
+    public var autoSyncEnabled: Bool {
+        syncCoordinator?.syncStore.state().clipboardHistoryAutoSync ?? false
+    }
+
     public func attachSync(_ coordinator: LocalSyncCoordinator) {
         syncCoordinator = coordinator
+        wireTransferObserver()
+        applyCapture()
+    }
+
+    /// 设置页切换「剪贴板历史自动同步」后调用：据此启动/停止剪贴板监听。
+    public func reconcileAutoSync() {
+        applyCapture()
     }
 
     public var storageErrorText: String? { store.isAvailable ? nil : store.openError }
@@ -104,7 +118,7 @@ public final class DurnClipboardHistoryCenter: NSObject {
     }
 
     private func applyCapture() {
-        if captureConfig.captureEnabled, store.isAvailable {
+        if (captureConfig.captureEnabled || autoSyncEnabled), store.isAvailable {
             monitor.start()
         } else {
             monitor.stop()
@@ -133,6 +147,55 @@ public final class DurnClipboardHistoryCenter: NSObject {
         }
     }
 
+    // MARK: - 同步收发（剪贴板自动同步 + 接收落库/落盘）
+
+    private func wireTransferObserver() {
+        guard transferObserver == nil else { return }
+        transferObserver = NotificationCenter.default.addObserver(
+            forName: LocalSyncCoordinator.didAcceptTransferNotification,
+            object: nil, queue: .main) { [weak self] note in
+                self?.handleTransferAcceptance(note.userInfo ?? [:])
+            }
+    }
+
+    private func handleTransferAcceptance(_ info: [AnyHashable: Any]) {
+        if info["isFile"] as? Bool == true {
+            let name = info["fileName"] as? String ?? "文件"
+            if let path = info["path"] as? String {
+                lastActionMessage = "已保存文件 \(name) 到 \(path)"
+            } else if let error = info["error"] as? String {
+                lastActionMessage = "文件 \(name) 保存失败：\(error)"
+            }
+            onChange?()
+            return
+        }
+        guard let text = info["text"] as? String, !text.isEmpty else { return }
+        let from = info["from"] as? String ?? "设备"
+        applyReceivedClipboard(text: text, from: from)
+    }
+
+    /// 接收端确认（或自动同步免确认）后的文本：写剪贴板 + 入历史，并抑制 monitor 回环。
+    public func applyReceivedClipboard(text: String, from deviceName: String) {
+        DurnClipboardSession.shared.beginIgnoredCopy(content: text)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        isReceivingRemote = true
+        _ = recordExternalText(text, source: "来自 \(deviceName)")
+        isReceivingRemote = false
+    }
+
+    private var hasOnlinePairedPeer: Bool {
+        guard let coordinator = syncCoordinator else { return false }
+        return coordinator.discoveredPeers.contains { coordinator.isPaired($0.deviceID) }
+    }
+
+    private func maybeAutoSync(_ text: String) {
+        guard !isReceivingRemote, autoSyncEnabled, hasOnlinePairedPeer,
+              let coordinator = syncCoordinator else { return }
+        coordinator.sendText(text, scope: .clipboard,
+                             note: LocalSyncCoordinator.clipboardAutoSyncNote)
+    }
+
     /// Perch handleExternalCopy：先入库，再按「非空白字符 < 5」清理过短复制。
     @discardableResult
     public func recordExternalText(_ text: String, source: String,
@@ -149,6 +212,7 @@ public final class DurnClipboardHistoryCenter: NSObject {
             }
             refresh()
             onChange?()
+            maybeAutoSync(text)
             return chunkID
         } catch {
             lastActionMessage = "保存失败：\(error)"

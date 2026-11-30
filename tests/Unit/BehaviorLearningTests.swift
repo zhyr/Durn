@@ -369,10 +369,11 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
             }
             return nil
         }
-        try expect(find("拼音习惯纠错", in: menu.items) != nil, "纠错开关必须在菜单里")
-        try expect(find("连续输入自动组词", in: menu.items) != nil, "粘接开关必须在菜单里")
+        // 开关类配置只在偏好设置里改；菜单只保留导航与独立窗口。
+        try expect(find("输入习惯…", in: menu.items) != nil, "输入习惯必须直达偏好设置")
+        try expect(find("拼音习惯纠错", in: menu.items) == nil, "纠错开关不应再出现在菜单")
+        try expect(find("连续输入自动组词", in: menu.items) == nil, "粘接开关不应再出现在菜单")
         try expect(find("查看学习习惯模型…", in: menu.items) != nil, "本机模型文件入口必须存在")
-        try expectEqual(find("拼音习惯纠错", in: menu.items)?.state, .on)
     },
 
     TestCase(name: "legacy_settings_keep_new_switches_enabled") {

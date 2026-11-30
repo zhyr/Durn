@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  进程内嵌身份（链接时写入 __TEXT,__info_plist）。
+
+  为什么需要它：macOS 本地网络 / 蓝牙权限弹窗里的应用名来自「责任进程」的
+  bundle 身份。当进程不是从 .app 启动时（系统输入法守护进程直接 exec、
+  诊断 CLI、辅助工具），系统拿不到 CFBundleName，弹窗会显示 "<unknown>"。
+  把同一份身份嵌进二进制，任何启动方式都能显示「启椟 Durn」。
+-->
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleDisplayName</key>
+	<string>启椟 Durn</string>
+	<key>CFBundleExecutable</key>
+	<string>Durn</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.durn.inputmethod.durn</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>启椟 Durn</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.8</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Durn 使用蓝牙在附近自己的设备之间直连同步，需两台设备互相确认串码后才会传输。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_durn-sync._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Durn 需要访问本地网络来发现同一网络中的自己的设备并同步词库、常用语与偏好；数据不经过任何云端服务器。</string>
+</dict>
+</plist>

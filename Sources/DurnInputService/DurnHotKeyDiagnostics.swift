@@ -227,6 +227,19 @@ public enum DurnHotKeyDiagnostics {
         // 由上面的 windowCarriesKeys 覆盖。这里逐项核对真源，不再在菜单文字里
         // 找已经不存在的 "Ctrl+A" 字样，也不放宽为「只要非空就算通过」。
         let shortcuts = DurnFunctionShortcutID.allCases
+        // 以菜单里真实出现的标题为准：管理全部插件 / 管理用户自定义词典属于
+        // 纯配置项，只留在偏好设置里，不能因为 selector 相同就被误算进来。
+        // 菜单已按用户要求分成二级子菜单，标题必须递归收集；
+        // 只看第一层会把几乎所有功能项漏掉，误判 menus 未携带快捷键。
+        var menuTitles = Set<String>()
+        func collectTitles(_ target: NSMenu) {
+            for item in target.items {
+                menuTitles.insert(item.title)
+                if let sub = item.submenu { collectTitles(sub) }
+            }
+        }
+        collectTitles(menu)
+        let visibleShortcuts = shortcuts.filter { menuTitles.contains($0.title) }
         var matchedShortcuts = Set<String>()
         func collectShortcuts(_ target: NSMenu) {
             for item in target.items {
@@ -243,7 +256,8 @@ public enum DurnHotKeyDiagnostics {
             }
         }
         collectShortcuts(menu)
-        let menuCarriesKeys = shortcuts.count == 17 && matchedShortcuts.count == shortcuts.count
+        let menuCarriesKeys = !visibleShortcuts.isEmpty
+            && matchedShortcuts.count == visibleShortcuts.count
 
         let healthy = allResolved && oldBindingsRetired && strict && capsLockIgnored
             && switchesEffective

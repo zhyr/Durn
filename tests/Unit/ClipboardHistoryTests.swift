@@ -402,7 +402,7 @@ let clipboardHistorySuite = TestSuite(name: "ClipboardHistory", cases: [
                     + (item.submenu.map { count(title, in: $0.items) } ?? 0)
             }
         }
-        // K-041 后入口在「插件管理」子菜单里；取入口也要递归，否则是假阴性。
+        // 入口在「数据与个性化」子菜单里；取入口必须递归，否则是假阴性。
         func find(_ title: String, in items: [NSMenuItem]) -> NSMenuItem? {
             for item in items {
                 if item.title == title { return item }

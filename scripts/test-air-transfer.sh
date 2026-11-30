@@ -51,6 +51,33 @@ check '"invalidInputRejected"[[:space:]]*:[[:space:]]*true' "非法连接码输�
 check '"menuHasSingleEntry"[[:space:]]*:[[:space:]]*true' "菜单隔空传送入口重复或缺失"
 check '"deviceRowsAreFromCoordinator"[[:space:]]*:[[:space:]]*true' "设备列表出现编造数据"
 check '"ssidNotRead"[[:space:]]*:[[:space:]]*true' "诊断不应主动触发定位授权读取 SSID"
+check '"localModelRecognized"[[:space:]]*:[[:space:]]*true' "本机 hw.model 型号识别未通过"
+# 本地网络权限弹窗会显示进程 bundle 身份：必须是「启椟 Durn」，不能是 <unknown>。
+check '"processIdentityResolved"[[:space:]]*:[[:space:]]*true' \
+  "进程身份未解析（本地网络权限弹窗会显示 <unknown>）"
+check '"processBundleName"[[:space:]]*:[[:space:]]*"启椟 Durn"' \
+  "进程自报名不是「启椟 Durn」"
+check '"processBundleIdentifier"[[:space:]]*:[[:space:]]*"com\.durn\.inputmethod\.durn"' \
+  "进程 bundle id 缺失或错误"
+check '"localNetworkUsageDeclared"[[:space:]]*:[[:space:]]*true' \
+  "缺少 NSLocalNetworkUsageDescription，系统无法显示权限用途"
+HW_MODEL="$(sysctl -n hw.model 2>/dev/null || echo unknown)"
+check "\"localDeviceModelIdentifier\"[[:space:]]*:[[:space:]]*\"${HW_MODEL}\"" \
+  "设备列表显示的本机型号与 sysctl hw.model 不一致（期望 ${HW_MODEL}）"
+check '"localDeviceModelName"[[:space:]]*:[[:space:]]*"[^"]+"' "本机型号市场名为空"
+check '"localDeviceModelYear"[[:space:]]*:[[:space:]]*[0-9][0-9][0-9][0-9]' "本机型号年份缺失"
+
+# 2022 款映射在真实窗口链路上验证：用 DURN_HW_MODEL 覆盖只读取型号标识，不伪造任何设备。
+MODEL_2022="$(DURN_PROJECT_ROOT="$ROOT_DIR" DURN_HW_MODEL="Mac14,2" \
+  perl -e 'alarm 180; exec @ARGV' "$BIN" --diagnose-air-transfer 2>/dev/null || true)"
+if ! printf '%s\n' "$MODEL_2022" | grep -Eq '"localDeviceModelYear"[[:space:]]*:[[:space:]]*2022'; then
+  echo "FAIL: Mac14,2 没有识别为 2022 款（预期 MacBook Air (M2, 2022)）" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$MODEL_2022" | grep -Eq '"localDeviceModelName"[[:space:]]*:[[:space:]]*"MacBook Air \(M2, 2022\)"'; then
+  echo "FAIL: Mac14,2 的市场名映射错误" >&2
+  exit 1
+fi
 for title in "生成本机连接码…" "发送剪贴板文本" "复制" "重新生成" "作废" "连接"; do
   check "\"$title\"" "缺少真实动作按钮：$title"
 done

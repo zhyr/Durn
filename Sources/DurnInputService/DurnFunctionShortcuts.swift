@@ -2,12 +2,13 @@ import AppKit
 import Foundation
 import InputMethodKit
 
-// K-041：功能直达快捷键的唯一真源。
+// K-041：功能直达快捷键的唯一真源，同时定义菜单分类归属。
 //
-// 用户 2026-11-28 的要求：「所有这些菜单和子菜单均可以通过快捷键或者菜单
-// 打开激活对应功能」。实现口径：
-//   · 插件 / 数据功能全部收到两个主菜单的下一级，每一项都能从菜单点击；
-//   · 同时给每一项绑定 Ctrl+Option+字母，在当前输入法是 Durn 时由 IMK 直达；
+// 用户 2026-11-30 的要求：偏好设置 / 输入习惯留在第一层；AI 优化、插件管理、
+// 数据与个性化作为父菜单，把功能项收为二级子菜单；关于启椟 Durn 独立成父菜单。
+// 实现口径：
+//   · 每个功能项在整棵菜单树里只有一处，绝不顶层重复；
+//   · 每一项都能从菜单点击，同时绑定 Ctrl+Option+字母（当前输入法是 Durn 时直达）；
 //   · 菜单项右侧显示、IMK 路由、诊断与单测全部从本文件投影，禁止别处硬编码。
 //
 // 与 K-039 四个动作热键（Ctrl / Command 组合）严格隔离：这里一律要求
@@ -18,9 +19,19 @@ import InputMethodKit
 // 全局注册；宿主应用若占用同一组合，菜单点击始终是等价入口。
 // 「恢复默认设置…」是破坏性动作，只保留菜单点击，不绑定直达快捷键。
 
-public enum DurnFunctionShortcutGroup: String, Codable, Equatable {
+public enum DurnMenuSection: String, Codable, CaseIterable, Equatable {
+    case ai
     case plugins
     case data
+
+    /// 一级父菜单标题；「关于启椟 Durn」由菜单构建方单独维护。
+    public var parentTitle: String {
+        switch self {
+        case .ai: return "AI 优化…"
+        case .plugins: return "插件管理…"
+        case .data: return "数据与个性化…"
+        }
+    }
 }
 
 public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
@@ -29,7 +40,9 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
     case airTransfer
     case voice
     case recorder
-    case capture
+    case screenshot
+    case screenTranslate
+    case screenRecording
     case quickTranslate
     case aiConfig
     case textAssist
@@ -42,13 +55,15 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
     case dataFolder
     case logs
 
-    public var group: DurnFunctionShortcutGroup {
+    /// 功能项所属的二级菜单，菜单构建、诊断与单测都从这里投影，避免三处各写一份。
+    public var section: DurnMenuSection {
         switch self {
-        case .sync, .clipboard, .airTransfer, .voice, .recorder,
-             .capture, .quickTranslate, .aiConfig, .textAssist, .managePlugins:
+        case .aiConfig, .textAssist, .quickTranslate:
+            return .ai
+        case .voice, .recorder, .screenshot, .screenTranslate, .screenRecording:
             return .plugins
-        case .snippets, .dictionary, .phrases, .frequency,
-             .reloadData, .dataFolder, .logs:
+        case .sync, .clipboard, .airTransfer, .snippets, .phrases, .frequency,
+             .reloadData, .dataFolder, .logs, .managePlugins, .dictionary:
             return .data
         }
     }
@@ -61,7 +76,9 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .airTransfer: return "隔空传送…"
         case .voice: return "语音输入"
         case .recorder: return "录音笔笔记…"
-        case .capture: return "截图 / 翻译 / 录屏…"
+        case .screenshot: return "截图…"
+        case .screenTranslate: return "截图翻译…"
+        case .screenRecording: return "录屏…"
         case .quickTranslate: return "快速翻译…"
         case .aiConfig: return "AI API 配置…"
         case .textAssist: return "编程优化…"
@@ -84,7 +101,9 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .airTransfer: return "a"
         case .voice: return "v"
         case .recorder: return "r"
-        case .capture: return "s"
+        case .screenshot: return "s"
+        case .screenTranslate: return "u"
+        case .screenRecording: return "k"
         case .quickTranslate: return "t"
         case .aiConfig: return "i"
         case .textAssist: return "p"
@@ -108,7 +127,9 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .airTransfer: return 0      // A
         case .voice: return 9            // V
         case .recorder: return 15        // R
-        case .capture: return 1          // S
+        case .screenshot: return 1       // S
+        case .screenTranslate: return 32 // U
+        case .screenRecording: return 40 // K
         case .quickTranslate: return 17  // T
         case .aiConfig: return 34        // I
         case .textAssist: return 35      // P
@@ -131,7 +152,9 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .airTransfer: return #selector(DurnMenuActions.openAirTransfer)
         case .voice: return #selector(DurnMenuActions.toggleVoiceInput)
         case .recorder: return #selector(DurnMenuActions.openRecorder)
-        case .capture: return #selector(DurnMenuActions.openCapture)
+        case .screenshot: return #selector(DurnMenuActions.openScreenshot)
+        case .screenTranslate: return #selector(DurnMenuActions.openScreenTranslate)
+        case .screenRecording: return #selector(DurnMenuActions.openScreenRecording)
         case .quickTranslate: return #selector(DurnMenuActions.openQuickTranslate)
         case .aiConfig: return #selector(DurnMenuActions.openAIConfig)
         case .textAssist: return #selector(DurnMenuActions.openTextAssist)
@@ -157,7 +180,9 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .airTransfer: return "真实设备列表与 6 位 / 5 分钟连接码"
         case .voice: return "把候选窗整体切成语音输入，再按一次返回键盘输入"
         case .recorder: return "检测麦克风权限 / 设备 / 本机转写模型后开始录音"
-        case .capture: return "截图 / 标注 / Vision OCR / 三通道翻译 / 录屏，结果真落盘"
+        case .screenshot: return "打开截图页：全屏 / 区域截图、标注，结果真落盘"
+        case .screenTranslate: return "打开截图翻译页：OCR + 三通道翻译"
+        case .screenRecording: return "打开录屏页：开始 / 停止录屏，可选麦克风"
         case .quickTranslate: return "Ctrl+A 复制翻译、Command+S 截图翻译的配置与结果窗口"
         case .aiConfig: return "统一配置推理服务，真 HTTP 测试连接 / 拉模型 / 测试对话"
         case .textAssist: return "CLI / Git / 运维指令、网址与邮箱补全的数据与试跑"
@@ -175,7 +200,7 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
 
 public enum DurnFunctionShortcutCatalog {
     public static let requirementText =
-        "插件与数据功能统一收到两个主菜单下一级；每一项都可从菜单点击，也可用 Ctrl+Option+字母 直达"
+        "偏好设置 / 输入习惯保持在第一层；AI 优化、插件管理、数据与个性化各自作为父菜单收纳二级功能项；关于启椟 Durn 独立成父菜单；每一项也可用 Ctrl+Option+字母 直达"
 
     /// 恰好 control + option；Caps Lock 豁免，其余多按的修饰键一律拒绝。
     public static let modifiers: KeyEventModifiers = [.control, .option]
