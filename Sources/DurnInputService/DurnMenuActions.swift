@@ -561,7 +561,9 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         DurnSettingsWindowController.shared.checkUpdatesFromMenu()
     }
 
-    @objc func openUpdatePage() {
+    /// 菜单与诊断共用的「打开更新下载页」：地址来自最近一次检查写入的提示，
+    /// 即飞书版本表「下载地址」列；只交给默认浏览器，不自动下载安装。
+    @objc public func openUpdatePage() {
         let info = DurnBuildInfo.current
         let hint = DurnUpdateHintStore.load()
         let raw = hint?.pageURL ?? (info.releaseNotesURL.isEmpty ? info.communityURL : info.releaseNotesURL)
@@ -753,10 +755,10 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
         // ⑥ 关于：版本信息只读，更新 / 社区 / 帮助 / 关于全部收在二级菜单。
         let hint = DurnUpdateHintStore.load()
-        let hasNewer = hint.flatMap { h -> Bool in
-            guard let remote = DurnSemanticVersion(h.version),
-                  let local = DurnSemanticVersion(info.version) else { return false }
-            return remote > local
+        // 与更新检查同一口径：版本更高，或同版本但 hashcode 不同（热修）。
+        let hasNewer = hint.map { h in
+            DurnFeishuUpdate.indicatesUpdate(remoteVersion: h.version, remoteHash: h.buildNumber,
+                                             localVersion: info.version, localHash: info.versionHash)
         } ?? false
         menu.addItem(parent("关于启椟 Durn", [
             disabled("启椟 Durn \(versionText) · build \(info.buildNumber)"),

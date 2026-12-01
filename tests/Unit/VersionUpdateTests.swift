@@ -177,4 +177,27 @@ let versionUpdateSuite = TestSuite(name: "VersionUpdate", cases: [
             throw AssertionFailure(message: "非 HTTPS 更新源必须失败而不是降级请求", file: #file, line: #line)
         }
     },
+
+    // 菜单与启动检查共用的唯一判定口径：版本号或 hashcode 任一不同才提示。
+    TestCase(name: "update_decision_uses_version_or_hashcode") {
+        func decide(_ remoteVersion: String, _ remoteHash: String,
+                    _ localVersion: String, _ localHash: String) -> Bool {
+            DurnFeishuUpdate.indicatesUpdate(remoteVersion: remoteVersion, remoteHash: remoteHash,
+                                             localVersion: localVersion, localHash: localHash)
+        }
+        try expect(!decide("0.1.8", "abcd1234", "0.1.8", "abcd1234"),
+                   "版本号与 hashcode 都相同不得提示")
+        try expect(decide("0.1.9", "abcd1234", "0.1.8", "abcd1234"),
+                   "远端版本更高必须提示")
+        try expect(decide("0.1.8", "ffff9999", "0.1.8", "abcd1234"),
+                   "同版本 hashcode 不同（热修）必须提示")
+        try expect(decide("0.1.8", "abcd1234", "0.1.8", "unknown"),
+                   "本机没有 hashcode 时，远端有值即视为更新")
+        try expect(!decide("0.1.8", "", "0.1.8", "abcd1234"),
+                   "表里没有 hashcode 时只按版本号判断，不误报热修")
+        try expect(!decide("0.1.7", "abcd1234", "0.1.8", "ffff9999"),
+                   "本机版本更高时不提示降级")
+        try expect(!decide("not-a-version", "abcd1234", "0.1.8", "ffff9999"),
+                   "非法版本号必须保守返回不提示")
+    }
 ])

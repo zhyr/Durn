@@ -27,6 +27,8 @@ version = os.environ["DURN_VERSION"]
 build = os.environ["DURN_BUILD_NUMBER"]
 channel = os.environ["DURN_CHANNEL"]
 base = os.environ.get("DURN_DOWNLOAD_BASE_URL", "").rstrip("/")
+# 精确地址优先（例如网盘分享页）：原样使用，不拼包名。
+exact = os.environ.get("DURN_DOWNLOAD_URL", "").strip()
 notes = os.environ.get("DURN_RELEASE_NOTES_URL", "")
 pkg = os.environ["DURN_APPCAST_PKG"]
 zip_path = os.environ["DURN_APPCAST_ZIP"]
@@ -40,6 +42,8 @@ def digest(path):
     return h.hexdigest(), os.path.getsize(path)
 
 def url_for(path):
+    if exact:
+        return exact
     return (base + "/" + os.path.basename(path)) if base else ""
 
 downloads = []
@@ -88,8 +92,10 @@ for d in release["downloads"]:
     sha, size = digest(path)
     assert d["sha256"] == sha and d["size"] == size
 print("[appcast] 回读校验 OK：版本、渠道、pkg/zip 哈希与体积一致")
-if not base:
-    print("  !! 下载 URL 为空：请在 scripts/release/.env 填 DURN_DOWNLOAD_BASE_URL 后重跑")
+if exact:
+    print("  !! 下载地址是精确页面（可能是网盘分享页）：点击后跳转网页手动下载，客户端不会静默更新")
+if not exact and not base:
+    print("  !! 下载 URL 为空：请在 scripts/release/.env 填 DURN_DOWNLOAD_URL 或 DURN_DOWNLOAD_BASE_URL 后重跑")
 if not os.environ.get("DURN_UPDATE_FEED_URL"):
     print("  !! 更新源未配置：请在 .env 填 DURN_UPDATE_FEED_URL，并把 appcast.json 上传到该地址")
 PY

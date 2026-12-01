@@ -40,6 +40,7 @@ echo
 echo "--- 3. 更新源与社区入口 ---"
 durn_env_state DURN_UPDATE_FEED_URL
 durn_env_state DURN_DOWNLOAD_BASE_URL
+durn_env_state DURN_DOWNLOAD_URL
 durn_env_state DURN_RELEASE_NOTES_URL
 durn_env_state DURN_COMMUNITY_URL
 durn_env_state DURN_SUPPORT_URL

@@ -21,6 +21,11 @@ durn_require_cmd python3
 
 # 下载地址：优先 DURN_DOWNLOAD_BASE_URL + 本次 pkg 文件名；否则回读 appcast.json。
 durn_feishu_download_url() {
+  # 精确地址优先：人工在 .env 或飞书表里维护的分享页 / 直链，原样使用不拼接。
+  if [[ -n "${DURN_DOWNLOAD_URL:-}" ]]; then
+    printf '%s' "$DURN_DOWNLOAD_URL"
+    return 0
+  fi
   local base="${DURN_DOWNLOAD_BASE_URL:-}" pkg="" candidate
   for candidate in notarized signed unsigned; do
     if [[ -f "$DURN_DIST_DIR/Durn-$DURN_VERSION-$candidate.pkg" ]]; then

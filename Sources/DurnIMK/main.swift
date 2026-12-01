@@ -436,17 +436,9 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
     case "--check-update":
         // 手动检查更新（只向配置的 HTTPS 源发一个 GET，不上传本机数据）。
         // 退出码：0 已是最新 / 3 有新版 / 2 未配置更新源 / 1 检查失败。
-        let info = DurnBuildInfo.current
-        var outcome: DurnUpdateOutcome = .failed("检查未完成")
-        let semaphore = DispatchSemaphore(value: 0)
-        DurnUpdateChecker().check(feedURLString: info.updateFeedURL, current: info) { result in
-            outcome = result
-            semaphore.signal()
-        }
-        if semaphore.wait(timeout: .now() + 15) == .timedOut {
-            outcome = .failed("检查超时，15 秒内未返回")
-        }
-        switch outcome {
+        // 诊断可用环境变量模拟「本地版本 / 热修哈希」与表里不一致的情况，
+        // 不修改真实安装包，也不改动飞书表。
+        switch runUpdateCheckForDiagnostics() {
         case .upToDate(let version):
             print("up-to-date: \(version)")
             exit(0)
@@ -457,6 +449,32 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
             exit(3)
         case .unconfigured:
             print("update feed not configured: 在 scripts/release/.feishu.env 配置飞书版本表，或填 DURN_UPDATE_FEED_URL 后重新打包")
+            exit(2)
+        case .failed(let message):
+            print("update check failed: \(message)")
+            exit(1)
+        }
+    case "--open-update-page":
+        // 诊断：复现「启动检查 → 菜单点击更新」的真实动作。
+        // 会读取飞书表、写入同一份更新提示，并让默认浏览器打开表里的下载地址。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        switch runUpdateCheckForDiagnostics() {
+        case .available(let release):
+            guard let pkg = release.pkgDownload, !pkg.url.isEmpty else {
+                print("available but no download url")
+                exit(1)
+            }
+            DurnUpdateHintStore.save(DurnUpdateHint(
+                version: release.version, buildNumber: release.buildNumber, pageURL: pkg.url))
+            DurnMenuActions.shared.openUpdatePage()
+            print("opened: \(pkg.url)")
+            exit(0)
+        case .upToDate(let version):
+            print("up-to-date: \(version)")
+            exit(0)
+        case .unconfigured:
+            print("update feed not configured")
             exit(2)
         case .failed(let message):
             print("update check failed: \(message)")
@@ -505,7 +523,7 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         application.run()
         exit(1)
     default:
-        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--diagnose-recorder|--diagnose-voice|--diagnose-air-transfer|--diagnose-clipboard-history|--diagnose-snippets|--diagnose-capture|--diagnose-quick-translate|--diagnose-ai|--diagnose-sync|--diagnose-caps-lock|--diagnose-hotkeys|--diagnose-icons|--diagnose-settings|--diagnose-menu-actions|--diagnose-text-assist|--print-menu|--print-version|--print-behavior-config|--check-update]")
+        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--diagnose-recorder|--diagnose-voice|--diagnose-air-transfer|--diagnose-clipboard-history|--diagnose-snippets|--diagnose-capture|--diagnose-quick-translate|--diagnose-ai|--diagnose-sync|--diagnose-caps-lock|--diagnose-hotkeys|--diagnose-icons|--diagnose-settings|--diagnose-menu-actions|--diagnose-text-assist|--print-menu|--print-version|--print-behavior-config|--check-update|--open-update-page]")
         exit(2)
     }
 }
@@ -534,5 +552,58 @@ _ = DurnQuickTranslateCenter.shared.registerGlobalHotKeys()
 // K-038：把 NSWorkspace + AX 的真实宿主上下文装进 Core 注入点；
 // 未授权时只靠输入形态自识别，不谎称已确认地址栏。
 DurnHostContextProvider.install()
+// 启动时更新检查：主源是飞书多维表格（版本号 / hashcode / 下载地址列由人工维护）。
+// 只读一次、不下载、不安装；命中后写菜单提示并弹一条非交互提示。
+runLaunchUpdateCheck()
 application.run()
 _ = server
+
+/// 同步执行一次真实更新检查（诊断用）：主源仍是飞书表，允许用环境变量
+/// 模拟本地版本 / 哈希，验证「任一不同就提示」且不改动真实安装包或飞书表。
+func runUpdateCheckForDiagnostics() -> DurnUpdateOutcome {
+    var info = DurnBuildInfo.current
+    if let override = ProcessInfo.processInfo.environment["DURN_DIAG_LOCAL_VERSION"], !override.isEmpty {
+        info.version = override
+    }
+    if let override = ProcessInfo.processInfo.environment["DURN_DIAG_LOCAL_HASH"], !override.isEmpty {
+        info.versionHash = override
+    }
+    var outcome: DurnUpdateOutcome = .failed("检查未完成")
+    let semaphore = DispatchSemaphore(value: 0)
+    DurnUpdateChecker().check(feedURLString: info.updateFeedURL, current: info) { result in
+        outcome = result
+        semaphore.signal()
+    }
+    if semaphore.wait(timeout: .now() + 15) == .timedOut {
+        outcome = .failed("检查超时，15 秒内未返回")
+    }
+    return outcome
+}
+
+/// 启动检查只认飞书表；appcast 仅在飞书表不可用时由 DurnUpdateChecker 兜底。
+/// 下载地址始终取自表里「下载地址」列，不在 app 内写死或拼接。
+func runLaunchUpdateCheck() {
+    let info = DurnBuildInfo.current
+    DurnUpdateChecker().check(feedURLString: info.updateFeedURL, current: info) { outcome in
+        switch outcome {
+        case .upToDate:
+            // 表里版本号与 hashcode 都与本地一致：清掉上一次的提示，菜单不再显示更新。
+            DurnUpdateHintStore.clear()
+        case .available(let release):
+            guard let pkg = release.pkgDownload, !pkg.url.isEmpty else { return }
+            DurnUpdateHintStore.save(DurnUpdateHint(
+                version: release.version, buildNumber: release.buildNumber, pageURL: pkg.url))
+            DispatchQueue.main.async {
+                DurnNoticeCenter.shared.show(DurnNotice(
+                    kind: .info,
+                    title: "发现新版本 \(release.version)",
+                    detail: "菜单「关于启椟 Durn → 更新至最新版本」打开表里的下载地址；需手动下载安装，不会静默更新。",
+                    source: "update",
+                    duration: 8))
+            }
+        case .unconfigured, .failed:
+            // 飞书表读不到时保留上一次的提示，不凭空下结论。
+            break
+        }
+    }
+}

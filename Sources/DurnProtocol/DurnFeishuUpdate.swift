@@ -131,6 +131,18 @@ public enum DurnFeishuUpdate {
         return !blockedStatusTokens.contains { status.contains($0) }
     }
 
+    /// 更新判定唯一口径：远端版本更高，或版本相同但 hashcode 与本地不同。
+    /// 本机版本更高（开发构建）不提示降级；远端没有 hashcode 时只按版本号判断。
+    public static func indicatesUpdate(remoteVersion: String, remoteHash: String,
+                                       localVersion: String, localHash: String) -> Bool {
+        guard let remote = DurnSemanticVersion(remoteVersion),
+              let local = DurnSemanticVersion(localVersion) else { return false }
+        if remote > local { return true }
+        guard remote == local else { return false }
+        let remoteHashValue = effectiveHash(remoteHash)
+        return !remoteHashValue.isEmpty && remoteHashValue != effectiveHash(localHash)
+    }
+
     /// 选出需要提示更新的一条：远端 semver 更大，或同 semver 且双方哈希不同。
     public static func selectUpdate(
         rows: [DurnFeishuVersionRow],
@@ -155,11 +167,10 @@ public enum DurnFeishuUpdate {
             }
         }
         guard let latest = best else { return nil }
-        if latest.version > current { return latest.row }
-        // 版本号相同：只要远端哈希与本地不同就提示（本机无哈希也视为有更新）。
-        let remote = effectiveHash(latest.row.versionHash)
-        let local = effectiveHash(currentHash)
-        return (!remote.isEmpty && remote != local) ? latest.row : nil
+        return indicatesUpdate(remoteVersion: latest.row.version,
+                               remoteHash: latest.row.versionHash,
+                               localVersion: currentVersion,
+                               localHash: currentHash) ? latest.row : nil
     }
 
     public static func release(from row: DurnFeishuVersionRow, channel: String) -> DurnUpdateRelease {
