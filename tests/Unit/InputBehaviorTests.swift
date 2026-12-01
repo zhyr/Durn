@@ -130,7 +130,7 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(url.handle(KeyInput(key: ".")).committedText, "www.")
     },
 
-    TestCase(name: "version_numbers_always_use_half_width_dots") {
+    TestCase(name: "chinese_literal_digits_are_full_width_and_keep_numeric_dot") {
         let session = InputSession()
         var committed = ""
         for character in "0.1.4" {
@@ -138,13 +138,46 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
             if output.handled {
                 committed += output.committedText ?? ""
             } else {
-                // handled=false 的半角标点由宿主原样插入。
                 committed += String(character)
             }
         }
+        // 中文态、没有候选时，字面数字按中文全角上屏；全角数字后的点号用「．」，
+        // 保证 ０．１．４ 仍可读回为数字而不是句子。
+        try expectEqual(committed, "０．１．４",
+                        "中文态字面版本号必须是全角数字 + 全角小数点")
+        try expectEqual(session.composition, "", "数字逐段上屏，不留下组合串")
+    },
+
+    TestCase(name: "chinese_digit_selects_candidate_before_literal_conversion") {
+        let session = InputSession()
+        _ = type(session, "nihao")
+        try expect(!session.candidates.isEmpty, "先要有候选")
+        let first = session.candidates.first?.content.primary
+        let output = session.handle(KeyInput(key: "1"))
+        try expectEqual(output.committedText, first,
+                        "存在候选时数字键仍是选词，不能变成全角字面数字")
+    },
+
+    TestCase(name: "chinese_digits_stay_half_width_in_url_port_context") {
+        let session = InputSession(
+            configuration: SessionConfiguration(textAssistEnabled: true),
+            chineseEngine: FixedEngine(["你好"]))
+        var committed = ""
+        for character in "localhost:3000" {
+            let output = session.handle(KeyInput(key: String(character)))
+            committed += output.committedText ?? ""
+        }
         committed += session.handle(KeyInput(key: "return")).committedText ?? ""
-        try expectEqual(committed, "0.1.4", "版本号各段必须连续上屏，点号不能变成中文句号")
-        try expectEqual(session.composition, "", "回车后完成整段版本号上屏")
+        try expect(committed.contains("3000"),
+                   "端口 / 网址必须保持半角数字，不能被全角化：\(committed)")
+    },
+
+    TestCase(name: "half_width_policy_keeps_chinese_literal_digits_ascii") {
+        let session = InputSession(
+            configuration: SessionConfiguration(punctuationPolicy: .rawPreferred))
+        let output = session.handle(KeyInput(key: "7"))
+        try expectEqual(output.committedText, "7",
+                        "网址友好 / 半角策略下数字仍保持半角")
     },
 
     TestCase(name: "shift_punctuation_override_covers_chinese_english_and_traditional") {

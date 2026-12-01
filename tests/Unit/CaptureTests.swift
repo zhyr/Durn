@@ -129,6 +129,10 @@ let captureSuite = TestSuite(name: "Capture", cases: [
                            rect: DurnCaptureRect(x: 100, y: 60, width: 500, height: 120)),
             DurnAnnotation(kind: .rectangle,
                            rect: DurnCaptureRect(x: 10, y: 10, width: 200, height: 60)),
+            DurnAnnotation(kind: .ellipse,
+                           rect: DurnCaptureRect(x: 240, y: 10, width: 180, height: 80)),
+            DurnAnnotation(kind: .line,
+                           rect: DurnCaptureRect(x: 10, y: 190, width: 220, height: 60)),
             DurnAnnotation(kind: .text,
                            rect: DurnCaptureRect(x: 300, y: 170, width: 200, height: 40),
                            text: "标注")
@@ -208,12 +212,39 @@ let captureSuite = TestSuite(name: "Capture", cases: [
         try expect(exported != nil, "导出真文件")
         try expectEqual(center.annotations.count, 2,
                         "导出后标注列表必须保留，不能把编辑态清掉")
+        // 撤销 / 重做：历史栈必须真的改变标注列表，且新标注作废旧的重做分支。
+        try expectEqual(center.undoAnnotation(), true)
+        try expectEqual(center.annotations.count, 1)
+        try expectEqual(center.redoAnnotation(), true)
+        try expectEqual(center.annotations.count, 2)
+        _ = center.addAnnotation(kind: .ellipse,
+                                 rect: CGRect(x: 40, y: 40, width: 100, height: 60))
+        try expectEqual(center.canRedoAnnotation, false,
+                        "新增标注后旧的重做分支必须作废")
+        try expectEqual(center.undoAnnotation(), true)
+        try expectEqual(center.undoAnnotation(), true)
+        try expectEqual(center.annotations.count, 1)
         center.clearAnnotations()
         try expectEqual(center.annotations.count, 0)
         try expect(center.renderAndSave() == nil && !center.lastError.isEmpty,
                    "没有标注时导出必须如实报错")
         center.clearAll()
         try expect(center.currentImage == nil && center.ocrText.isEmpty, "清空真生效")
+    },
+
+    TestCase(name: "region_recording_coordinates_and_cancel_guard_are_real") {
+        let (paths, root) = captureTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let center = DurnCaptureCenter(paths: paths)
+        // 没有录制时取消必须是显式失败，而不是假装成功。
+        try expectEqual(center.cancelRecording(), false)
+        try expect(!center.lastError.isEmpty, "没有录制时取消必须给出明确原因")
+        // screencapture -R 收屏幕点坐标（左上原点、不乘 Retina），与截图像素坐标不同。
+        let screenRect = DurnCaptureCenter.screenRect(
+            fromAppKitRect: CGRect(x: 100, y: 800, width: 200, height: 100),
+            mainFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            mainDisplayBounds: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        try expectEqual(screenRect, CGRect(x: 100, y: 0, width: 200, height: 100))
     },
 
     TestCase(name: "capture_menu_entries_are_independent_and_plugins_are_honest") {
@@ -227,9 +258,10 @@ let captureSuite = TestSuite(name: "Capture", cases: [
             return total
         }
         // 截图、截图翻译、录屏是三种不同操作：各自一个入口，不能合并。
-        try expectEqual(count("截图…", in: menu), 1, "截图必须是独立入口")
-        try expectEqual(count("截图翻译…", in: menu), 1, "截图翻译必须是独立入口")
-        try expectEqual(count("录屏…", in: menu), 1, "录屏必须是独立入口")
+        // 2026-11-30：入口直接执行动作，标题与需求文本一致，不带省略号。
+        try expectEqual(count("截图", in: menu), 1, "截图必须是独立入口")
+        try expectEqual(count("截图翻译", in: menu), 1, "截图翻译必须是独立入口")
+        try expectEqual(count("录屏", in: menu), 1, "录屏必须是独立入口")
         try expectEqual(count("截图 / 翻译 / 录屏…", in: menu), 0, "旧合并入口必须消失")
         for id in ["screenshot", "screenRecording"] {
             let descriptor = DurnBuiltInPlugins.descriptor(id: id)

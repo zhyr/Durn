@@ -265,7 +265,7 @@ public enum DurnMenuActionDiagnostics {
         // 每个二级菜单必须收齐对应功能项；「关于」必须有更新 / 帮助 / 关于入口。
         let requiredSections: [String: [String]] = [
             "AI 优化…": ["AI API 配置…", "编程优化…", "快速翻译…"],
-            "插件管理…": ["语音输入", "录音笔笔记…", "截图…", "截图翻译…", "录屏…"],
+            "插件管理…": ["语音输入", "录音笔笔记…", "截图", "截图翻译", "录屏"],
             "数据与个性化…": ["设备与同步…", "剪贴板历史…", "隔空传送…",
                             "提示词 / 常用语…", "编辑自定义短语…", "打开个性化调频词表…",
                             "重新载入用户数据", "打开数据目录…", "查看日志…",
@@ -298,8 +298,12 @@ public enum DurnMenuActionDiagnostics {
 
         var screenshotBytes: Int64 = 0
         var screenshotSource = "none"
-        if let path = screenshotPath,
-           let window = DurnCaptureWindowController.shared.windowForDiagnostics {
+        // 截图 / 录屏菜单项现在直接执行动作而不是打开窗口，诊断不能再依赖截图窗口存在。
+        // 依次回退到刚被真实打开的功能窗口（快速翻译 / 偏好设置），保证证据仍是真窗口。
+        let probeWindow = DurnCaptureWindowController.shared.windowForDiagnostics
+            ?? DurnQuickTranslateWindowController.shared.windowForDiagnostics
+            ?? DurnSettingsWindowController.shared.windowForDiagnostics
+        if let path = screenshotPath, let window = probeWindow {
             let capture = DurnWindowCapture.capture(windowNumber: window.windowNumber,
                                                     contentView: window.contentView)
             screenshotSource = capture.source
@@ -336,8 +340,6 @@ public enum DurnMenuActionDiagnostics {
         case .recorder: return DurnRecorderWindowController.shared.windowForDiagnostics
         case .airTransfer: return DurnAirTransferWindowController.shared.windowForDiagnostics
         case .clipboard: return DurnClipboardHistoryWindowController.shared.windowForDiagnostics
-        case .screenshot, .screenTranslate, .screenRecording:
-            return DurnCaptureWindowController.shared.windowForDiagnostics
         case .quickTranslate: return DurnQuickTranslateWindowController.shared.windowForDiagnostics
         case .aiConfig: return DurnAIConfigWindowController.shared.windowForDiagnostics
         case .textAssist: return DurnTextAssistWindowController.shared.windowForDiagnostics

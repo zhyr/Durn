@@ -220,7 +220,7 @@ public enum DurnHotKeyDiagnostics {
         let windowCarriesKeys = keys.allSatisfy { windowText.contains($0) }
             && state.settingTitles.count == 8
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        // K-041 之后菜单快捷键的唯一真源是 DurnFunctionShortcutID：17 个功能项
+        // K-041 之后菜单快捷键的唯一真源是 DurnFunctionShortcutID：14 个功能项
         // 各带 Ctrl+Option+字母，由 NSMenuItem.keyEquivalent 展示、IMK 路由。
         // K-039 的四个输入态业务热键不属于菜单 keyEquivalent（Ctrl+A 是宿主
         // 「移到行首」、Command+S 是宿主「保存」），真实展示位置是设置窗口，

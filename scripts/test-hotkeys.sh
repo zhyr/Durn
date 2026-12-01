@@ -79,7 +79,7 @@ check '"recordingSourceBytes"[[:space:]]*:[[:space:]]*[1-9]' "录屏源文件没
 check '"recordingExportBytes"[[:space:]]*:[[:space:]]*[1-9]' "录屏另存为没有真实字节"
 check '"recordingOutputRecordOK"[[:space:]]*:[[:space:]]*true' "录屏另存为没有写入输出账本"
 
-check '"menuCarriesKeys"[[:space:]]*:[[:space:]]*true' "菜单功能项没有与 17 个 Ctrl+Option 直达快捷键真源逐项对齐（标题 / 键位 / 修饰键 / action）"
+check '"menuCarriesKeys"[[:space:]]*:[[:space:]]*true' "菜单功能项没有与 14 个 Ctrl+Option 直达快捷键真源逐项对齐（标题 / 键位 / 修饰键 / action）"
 check '"windowCarriesKeys"[[:space:]]*:[[:space:]]*true' "窗口文案没有同步四个快捷键"
 
 for title in "启用 Ctrl+A 复制翻译" "启用 Command+S 截图翻译" \

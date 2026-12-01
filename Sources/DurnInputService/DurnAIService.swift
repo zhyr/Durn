@@ -251,6 +251,66 @@ public enum DurnAIService {
         }
     }
 
+    // MARK: - 通用对话（插件窗口共用）
+
+    /// 供 AI 助手改写 / Prompt 执行 / 第三方连接器复用的真实对话入口。
+    /// 与连通测试完全同一条 HTTP / 解析路径，成功才返回文本，失败带可读原因。
+    public static func chat(
+        messages: [[String: String]],
+        config: DurnAIConfiguration,
+        session: URLSession = .shared
+    ) async -> DurnAIChatResult {
+        let endpoints = config.endpoints
+        guard let url = endpoints.chatURL, !endpoints.chatURLString.isEmpty else {
+            return DurnAIChatResult(
+                ok: false, status: "invalidURL", httpCode: 0, elapsedMilliseconds: 0,
+                answer: "", endpoint: endpoints.chatURLString,
+                detail: "对话地址无效，请先在 AI API 配置里填写服务地址")
+        }
+        let body = chatPayload(messages: messages, config: config, style: endpoints.style)
+        guard let payload = try? JSONSerialization.data(withJSONObject: body) else {
+            return DurnAIChatResult(ok: false, status: "requestFailed", httpCode: 0,
+                                    elapsedMilliseconds: 0, answer: "",
+                                    endpoint: url.absoluteString, detail: "请求体构造失败")
+        }
+        var request = authorizedRequest(url: url, config: config,
+                                        timeout: config.timeoutSeconds)
+        request.httpMethod = "POST"
+        request.httpBody = payload
+        let start = Date()
+        do {
+            let (data, response) = try await session.data(for: request)
+            let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            guard code == 200 else {
+                let snippet = String(data: data.prefix(160), encoding: .utf8) ?? ""
+                return DurnAIChatResult(
+                    ok: false, status: "httpError", httpCode: code,
+                    elapsedMilliseconds: elapsed, answer: "",
+                    endpoint: url.absoluteString, detail: "HTTP \(code)：\(snippet)")
+            }
+            let answer = parseChatText(data)
+            guard !answer.isEmpty else {
+                let reason = parseError(data)
+                return DurnAIChatResult(
+                    ok: false, status: "emptyAnswer", httpCode: code,
+                    elapsedMilliseconds: elapsed, answer: "",
+                    endpoint: url.absoluteString,
+                    detail: reason.isEmpty ? "服务有响应但没解析出答案" : "服务返回错误：\(reason)")
+            }
+            return DurnAIChatResult(
+                ok: true, status: "ok", httpCode: code, elapsedMilliseconds: elapsed,
+                answer: answer, endpoint: url.absoluteString,
+                detail: "真实对话成功 · \(endpoints.style.rawValue)")
+        } catch {
+            let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+            return DurnAIChatResult(
+                ok: false, status: "requestFailed", httpCode: 0,
+                elapsedMilliseconds: elapsed, answer: "",
+                endpoint: url.absoluteString, detail: "对话请求失败：\(error.localizedDescription)")
+        }
+    }
+
     // MARK: - 候选面板第三列：本机模型优化
 
     /// 候选优化的请求超时：用户正在打字，不能让面板等太久。

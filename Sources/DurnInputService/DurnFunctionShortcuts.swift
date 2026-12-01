@@ -15,6 +15,11 @@ import InputMethodKit
 // 恰好 control+option，多按 Shift / Command 都不命中；Ctrl+A、Command+S、
 // Ctrl+1、Ctrl+Command+S 不会被这里截走。
 //
+// 截图 / 截图翻译 / 录屏**不**在本目录定义快捷键：它们按需求文本分别固定为
+// Ctrl+1 / Command+S / Ctrl+Command+S，唯一真源是 DurnHotKeyCatalog。
+// 菜单里这三项直接执行对应动作，右侧按键也从 DurnHotKeyCatalog 投影，
+// 绝不再造一套 Ctrl+Option+S/U/K 的第二真源。
+//
 // 诚实边界：这些组合只在 IMK 通道（当前输入法是 Durn）生效，不做 Carbon
 // 全局注册；宿主应用若占用同一组合，菜单点击始终是等价入口。
 // 「恢复默认设置…」是破坏性动作，只保留菜单点击，不绑定直达快捷键。
@@ -40,9 +45,6 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
     case airTransfer
     case voice
     case recorder
-    case screenshot
-    case screenTranslate
-    case screenRecording
     case quickTranslate
     case aiConfig
     case textAssist
@@ -60,7 +62,7 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         switch self {
         case .aiConfig, .textAssist, .quickTranslate:
             return .ai
-        case .voice, .recorder, .screenshot, .screenTranslate, .screenRecording:
+        case .voice, .recorder:
             return .plugins
         case .sync, .clipboard, .airTransfer, .snippets, .phrases, .frequency,
              .reloadData, .dataFolder, .logs, .managePlugins, .dictionary:
@@ -76,9 +78,6 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .airTransfer: return "隔空传送…"
         case .voice: return "语音输入"
         case .recorder: return "录音笔笔记…"
-        case .screenshot: return "截图…"
-        case .screenTranslate: return "截图翻译…"
-        case .screenRecording: return "录屏…"
         case .quickTranslate: return "快速翻译…"
         case .aiConfig: return "AI API 配置…"
         case .textAssist: return "编程优化…"
@@ -101,9 +100,6 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .airTransfer: return "a"
         case .voice: return "v"
         case .recorder: return "r"
-        case .screenshot: return "s"
-        case .screenTranslate: return "u"
-        case .screenRecording: return "k"
         case .quickTranslate: return "t"
         case .aiConfig: return "i"
         case .textAssist: return "p"
@@ -127,9 +123,6 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .airTransfer: return 0      // A
         case .voice: return 9            // V
         case .recorder: return 15        // R
-        case .screenshot: return 1       // S
-        case .screenTranslate: return 32 // U
-        case .screenRecording: return 40 // K
         case .quickTranslate: return 17  // T
         case .aiConfig: return 34        // I
         case .textAssist: return 35      // P
@@ -152,9 +145,6 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .airTransfer: return #selector(DurnMenuActions.openAirTransfer)
         case .voice: return #selector(DurnMenuActions.toggleVoiceInput)
         case .recorder: return #selector(DurnMenuActions.openRecorder)
-        case .screenshot: return #selector(DurnMenuActions.openScreenshot)
-        case .screenTranslate: return #selector(DurnMenuActions.openScreenTranslate)
-        case .screenRecording: return #selector(DurnMenuActions.openScreenRecording)
         case .quickTranslate: return #selector(DurnMenuActions.openQuickTranslate)
         case .aiConfig: return #selector(DurnMenuActions.openAIConfig)
         case .textAssist: return #selector(DurnMenuActions.openTextAssist)
@@ -180,9 +170,6 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .airTransfer: return "真实设备列表与 6 位 / 5 分钟连接码"
         case .voice: return "把候选窗整体切成语音输入，再按一次返回键盘输入"
         case .recorder: return "检测麦克风权限 / 设备 / 本机转写模型后开始录音"
-        case .screenshot: return "打开截图页：全屏 / 区域截图、标注，结果真落盘"
-        case .screenTranslate: return "打开截图翻译页：OCR + 三通道翻译"
-        case .screenRecording: return "打开录屏页：开始 / 停止录屏，可选麦克风"
         case .quickTranslate: return "Ctrl+A 复制翻译、Command+S 截图翻译的配置与结果窗口"
         case .aiConfig: return "统一配置推理服务，真 HTTP 测试连接 / 拉模型 / 测试对话"
         case .textAssist: return "CLI / Git / 运维指令、网址与邮箱补全的数据与试跑"

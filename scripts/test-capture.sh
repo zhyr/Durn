@@ -47,6 +47,7 @@ check '"ocrRecognized"[[:space:]]*:[[:space:]]*true' "Vision OCR 没有识别出
 check '"annotatedPNGExists"[[:space:]]*:[[:space:]]*true' "标注没有导出真实 PNG"
 check '"annotatedPixelsChanged"[[:space:]]*:[[:space:]]*true' "标注只改了界面文字，没有烧进像素"
 check '"annotationCount"[[:space:]]*:[[:space:]]*3' "三条标注没有全部进入真实状态"
+check '"undoRedoOK"[[:space:]]*:[[:space:]]*true' "标注撤销 / 重做没有真正生效"
 check '"pixelRectConversion"[[:space:]]*:[[:space:]]*"200,0,400,200"' "AppKit 到图像像素坐标换算不对"
 check '"recordingArgsValid"[[:space:]]*:[[:space:]]*true' "系统 screencapture 参数不对"
 RECORDING_NOTE=""
@@ -104,7 +105,9 @@ check '"apple"' "缺少系统翻译通道结果"
 check '"llm"' "缺少 LLM API 通道结果"
 check '"foundation"' "缺少 Apple 端侧模型通道结果"
 
-for title in "全屏截图" "区域截图…" "申请权限…" "开始录屏" "停止录屏" "保存标注 PNG" "识别图中文字" "三通道翻译" "保存配置" "复制译文" "上屏译文" \
+for title in "全屏截图" "区域截图…" "申请权限…" "开始录屏" "区域录屏…" "停止录屏" "取消录屏" \
+             "保存标注 PNG" "撤销" "重做" "矩形" "椭圆" "直线" "箭头" "文字" "高亮" "画笔" "编号" "打码" \
+             "识别图中文字" "三通道翻译" "保存配置" "复制译文" "上屏译文" \
              "保存截图为…" "保存录屏为…" "在 Finder 显示" "选择保存目录…"; do
   check "\"$title\"" "缺少真实动作按钮：$title"
 done

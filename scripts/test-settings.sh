@@ -69,6 +69,11 @@ if ! PLUGIN_OUTPUT="$(DURN_PROJECT_ROOT="$ROOT_DIR" \
 fi
 printf '%s\n' "$PLUGIN_OUTPUT" | grep -Eq '"pluginAuthorizationButtons"[[:space:]]*:[[:space:]]*[1-9]' \
   || { echo "FAIL: 插件页没有渲染出授权按钮" >&2; exit 1; }
+# 用户要求：不点授权按钮也要能直接看到是否已授权。
+for badge in "本地网络：按需授权" "麦克风：" "屏幕录制："; do
+  printf '%s\n' "$PLUGIN_OUTPUT" | grep -Fq "$badge" \
+    || { echo "FAIL: 插件行缺少常显授权状态「${badge}」" >&2; exit 1; }
+done
 printf '%s\n' "$PLUGIN_OUTPUT" | grep -Eq '"windowMapped"[[:space:]]*:[[:space:]]*true' \
   || { echo "FAIL: 插件页窗口没有真正映射到屏幕" >&2; exit 1; }
 if [[ ! -s "$PLUGIN_SHOT" ]] || (( $(stat -f%z "$PLUGIN_SHOT" 2>/dev/null || echo 0) < 2048 )); then

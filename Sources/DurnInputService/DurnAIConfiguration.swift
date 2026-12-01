@@ -310,6 +310,21 @@ public struct DurnAIConfiguration: Codable, Equatable {
         let keyState = DurnAIConfigStore.effectiveAPIKey(self).isEmpty ? "无密钥" : "已配置密钥"
         return "\(host) · \(model) · \(keyState)"
     }
+
+    /// 第三列标题：真实目标，而不是笼统的「AI 优化」。
+    /// 本地 → `AI localhost：<模型>`；云端 → `AI <推理服务商>：<模型>`。
+    public var displayTarget: String {
+        let endpoints = self.endpoints
+        let name: String
+        if endpoints.isLocal {
+            name = "localhost"
+        } else if let vendor = DurnAIVendorCatalog.find(vendor) {
+            name = vendor.title
+        } else {
+            name = URL(string: endpoints.base)?.host ?? "自定义服务"
+        }
+        return "AI \(name)：\(model)"
+    }
 }
 
 public enum DurnAIConfigStore {

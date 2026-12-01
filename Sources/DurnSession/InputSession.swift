@@ -41,6 +41,12 @@ public struct SessionOutput: Equatable {
     public var bondedWord: String?
     /// Shift+Ctrl+- 删除候选后回传被删的词，供控制器提示；普通输入为 nil。
     public var bannedCandidate: String?
+    /// 第三列 AI 辅助生成的三类提示词（chatbot / copilot / agent workflow）。
+    public var aiPrompts: [DurnGeneratedPrompt]
+    /// 第三列当前选中的提示词下标（Tab 进入后 ↑↓ 移动）。
+    public var aiPromptSelectedIndex: Int
+    /// 第三列选中提示词内部的行滚动偏移（PageUp / PageDown 调整，鼠标滚轮由面板自己处理）。
+    public var aiPromptScrollLine: Int
 
     public init(
         handled: Bool,
@@ -60,7 +66,10 @@ public struct SessionOutput: Equatable {
         relatedSelectedIndex: Int = 0,
         correctionHint: String? = nil,
         bondedWord: String? = nil,
-        bannedCandidate: String? = nil
+        bannedCandidate: String? = nil,
+        aiPrompts: [DurnGeneratedPrompt] = [],
+        aiPromptSelectedIndex: Int = 0,
+        aiPromptScrollLine: Int = 0
     ) {
         self.handled = handled
         self.state = state
@@ -80,6 +89,9 @@ public struct SessionOutput: Equatable {
         self.correctionHint = correctionHint
         self.bondedWord = bondedWord
         self.bannedCandidate = bannedCandidate
+        self.aiPrompts = aiPrompts
+        self.aiPromptSelectedIndex = aiPromptSelectedIndex
+        self.aiPromptScrollLine = aiPromptScrollLine
     }
 
     public static let ignored = SessionOutput(handled: false, state: .idle)
@@ -124,6 +136,9 @@ public struct SessionConfiguration {
     /// 让邮箱、网址、CLI 指令能连续输入并由三个 Provider 补全。
     /// 默认 false —— 插件未启用时所有既有输入语义（标点分段、空格选词、数字选词）完全不变。
     public var textAssistEnabled: Bool
+    /// 「边写边译」插件：启用后为前面的中文候选追加一条本机词表英文候选。
+    /// 默认 false，未启用时候选池与排序完全不变。
+    public var inlineTranslationEnabled: Bool
 
     public init(
         sessionID: String = "session_" + UUID().uuidString,
@@ -146,7 +161,8 @@ public struct SessionConfiguration {
         englishAutoSpace: Bool = true,
         enabledFuzzyPinyinRules: Set<String>? = nil,
         maxCompositionLength: Int = ContinuousInputParameters.sharedMaxInputLength,
-        textAssistEnabled: Bool = false
+        textAssistEnabled: Bool = false,
+        inlineTranslationEnabled: Bool = false
     ) {
         self.sessionID = sessionID
         self.mode = mode
@@ -169,6 +185,7 @@ public struct SessionConfiguration {
         self.enabledFuzzyPinyinRules = enabledFuzzyPinyinRules
         self.maxCompositionLength = maxCompositionLength
         self.textAssistEnabled = textAssistEnabled
+        self.inlineTranslationEnabled = inlineTranslationEnabled
     }
 
     /// 从用户偏好构造会话配置。设置中的 maxCandidates 是分页前的候选池上限。
@@ -193,7 +210,9 @@ public struct SessionConfiguration {
             mixedInputEnabled: settings.mixedInputEnabled,
             englishAutoSpace: settings.englishAutoSpaceAfterSelection,
             enabledFuzzyPinyinRules: settings.enabledFuzzyPinyinRules,
-            maxCompositionLength: ContinuousInputParameters().maxCompositionLength
+            maxCompositionLength: ContinuousInputParameters().maxCompositionLength,
+            textAssistEnabled: false,
+            inlineTranslationEnabled: false
         )
     }
 }
@@ -217,6 +236,11 @@ public final class InputSession {
     public private(set) var currentRequestID: String?
     /// 右侧相关候选与焦点状态，UI 只渲染这一份，重放测试也读同一份。
     public private(set) var focus: CandidateFocus = .list
+    /// 第三列 AI 辅助提示词：由控制器异步生成后回填；空数组表示本版未生成。
+    public private(set) var aiPrompts: [DurnGeneratedPrompt] = []
+    public private(set) var aiPromptSelectedIndex = 0
+    /// 选中提示词的行滚动偏移；换条目 / 重新生成 / 离开第三列时归零。
+    public private(set) var aiPromptScrollLine = 0
     public private(set) var relatedCandidates: [Candidate] = []
     public private(set) var relatedSelectedIndex: Int = 0
     /// 条件化选词学习：key 是 input|word，只修正该输入串下的排序。
@@ -242,6 +266,9 @@ public final class InputSession {
     private var keyTimestamps: [TimeInterval] = []
     /// 上一段是否以 ASCII 数字或分隔符收尾，用于版本号 / 网址 / 文件名继续半角。
     private var lastCommitNeedsHalfWidthPunctuation = false
+    /// 上一次字面上屏是否以全角数字结尾（０-９）。只用于把紧随其后的「.」
+    /// 映射成全角小数点「．」，不影响其它标点规则。
+    private var lastCommitWasFullWidthDigit = false
     /// 本轮组合周期内「连续上屏」已累计的汉字数：把一次连续上屏限制在一个自然
     /// 句段内（目标 16 汉字收尾，硬上限 24 汉字），避免无限串联。
     private var partialCommitHanzi = 0
@@ -513,6 +540,15 @@ public final class InputSession {
             if let handled = handleDetailFocus(key) { return handled }
             focus = .list
         }
+        if focus == .ai {
+            if aiPrompts.isEmpty {
+                focus = .list
+            } else if let handled = handleAIFocus(key) {
+                return handled
+            } else {
+                focus = .list
+            }
+        }
 
         // → 始终是右侧焦点入口；Shift+D 仅在关闭「Shift 大写」开关时走这里，
         // 开启时由上面的分流分支处理，避免同一个键出现两套互相打架的语义。
@@ -605,9 +641,18 @@ public final class InputSession {
                 return appendCharacter(key.key)
             }
             if key.isDigit, composition.isEmpty {
-                // 裸数字立即可见上屏，同时记录数字上下文；随后的 . 必须半角（0.1.4）。
-                // 不能交还宿主后再遗忘上下文，否则中文态会把小数点切成「。」。
-                return finishCommit(key.key, recordWord: nil, boundary: true)
+                // 中文态、没有候选、也不是网址 / 端口 / 版本号的延续时，
+                // 数字按字面上屏应为中文全角（０-９），与中文标点保持一致。
+                // 网址 / 端口 / 版本号（上一段以 ASCII 数字或 . : / 结尾）仍保持半角，
+                // 邮箱 / URL / 命令上下文则继续原样追加，绝不被全角化带坏。
+                let fullWidthLiteral = configuration.mode == .chinese
+                    && (configuration.punctuationPolicy == .followInputState
+                        || configuration.punctuationPolicy == .fullWidth)
+                    && !lastCommitNeedsHalfWidthPunctuation
+                return finishCommit(fullWidthLiteral
+                                    ? (Self.fullWidthDigits[key.key] ?? key.key)
+                                    : key.key,
+                                    recordWord: nil, boundary: true)
             }
             if key.isCharacter {
                 return appendCharacter(key.key)
@@ -629,8 +674,8 @@ public final class InputSession {
         case "right":
             return output(handled: true)
         case "tab":
-            // Tab 在列之间循环：第二列再按 Tab 回到第一列。
-            return leaveDetail()
+            // Tab 在列之间循环：第二列 → 第三列（有 AI 提示词时）→ 第一列。
+            return advanceFocusColumn()
         case "space", "return", "enter":
             return commitSelectedRelated()
         default:
@@ -656,12 +701,18 @@ public final class InputSession {
         return output(handled: true)
     }
 
-    /// Tab 的列焦点推进：第一列（主列表）→ 第二列（相关候选）→ 回到第一列。
-    /// 没有相关候选时退回旧语义（展开 / 收起详情），不吞掉按键。
+    /// Tab 的列焦点推进：第一列 → 第二列（有相关候选时）→ 第三列（有 AI 提示词时）→ 第一列。
+    /// 没有对应列时跳过，不吞掉按键。
     private func advanceFocusColumn() -> SessionOutput {
-        if focus == .detail { return leaveDetail() }
-        guard !relatedCandidates.isEmpty else { return expandSelection() }
-        return focusDetail()
+        switch focus {
+        case .detail:
+            return aiPrompts.isEmpty ? leaveDetail() : focusAI()
+        case .ai:
+            return leaveAI()
+        case .list:
+            if !relatedCandidates.isEmpty { return focusDetail() }
+            return aiPrompts.isEmpty ? expandSelection() : focusAI()
+        }
     }
 
     private func leaveDetail() -> SessionOutput {
@@ -669,6 +720,96 @@ public final class InputSession {
         relatedSelectedIndex = 0
         state = candidates.isEmpty ? .composing : .presenting
         return output(handled: true)
+    }
+
+    // MARK: - 第三列 AI 辅助提示词
+
+    /// 控制器生成完三类提示词后回填。只在第三列展开且用户打开 AI 辅助时才会被调用。
+    @discardableResult
+    public func setAIPrompts(_ prompts: [DurnGeneratedPrompt]) -> SessionOutput {
+        aiPrompts = prompts
+        if aiPromptSelectedIndex >= prompts.count { aiPromptSelectedIndex = 0 }
+        aiPromptScrollLine = 0
+        if focus == .ai, prompts.isEmpty { focus = .list }
+        return output(handled: true)
+    }
+
+    /// 组合结束 / 关闭 AI 列时清空，避免上屏后残留上一轮的提示词。
+    public func clearAIPrompts() {
+        aiPrompts = []
+        aiPromptSelectedIndex = 0
+        aiPromptScrollLine = 0
+        if focus == .ai { focus = .list }
+    }
+
+    private func focusAI() -> SessionOutput {
+        guard !aiPrompts.isEmpty else {
+            return composition.isEmpty ? .ignored : output(handled: true)
+        }
+        focus = .ai
+        aiPromptSelectedIndex = min(aiPromptSelectedIndex, aiPrompts.count - 1)
+        aiPromptScrollLine = 0
+        state = .expanded
+        return output(handled: true)
+    }
+
+    private func leaveAI() -> SessionOutput {
+        focus = .list
+        aiPromptSelectedIndex = 0
+        aiPromptScrollLine = 0
+        state = candidates.isEmpty ? .composing : .presenting
+        return output(handled: true)
+    }
+
+    private func moveAIPrompt(by delta: Int) -> SessionOutput {
+        guard !aiPrompts.isEmpty else { return leaveAI() }
+        aiPromptSelectedIndex = min(max(aiPromptSelectedIndex + delta, 0), aiPrompts.count - 1)
+        // 换一条提示词从第一行开始看，避免沿用上一条的滚动位置。
+        aiPromptScrollLine = 0
+        return output(handled: true)
+    }
+
+    /// PageUp / PageDown 只滚动当前条目内部的内容，不改选中项、不离开第三列。
+    /// 上限按折行估算；面板渲染时再按真实内容高度夹紧，鼠标滚轮走 NSScrollView。
+    private func scrollAIPrompt(by delta: Int) -> SessionOutput {
+        guard aiPrompts.indices.contains(aiPromptSelectedIndex) else {
+            return output(handled: true)
+        }
+        let text = aiPrompts[aiPromptSelectedIndex].text
+        let lines = DurnPromptTextLayout.estimatedLineCount(text)
+        let maxOffset = max(0, lines - 3)
+        aiPromptScrollLine = min(max(aiPromptScrollLine + delta, 0), maxOffset)
+        return output(handled: true)
+    }
+
+    private func commitSelectedAIPrompt() -> SessionOutput {
+        guard aiPrompts.indices.contains(aiPromptSelectedIndex) else { return leaveAI() }
+        let text = aiPrompts[aiPromptSelectedIndex].text
+        focus = .list
+        aiPromptSelectedIndex = 0
+        aiPromptScrollLine = 0
+        return finishCommit(text, recordWord: nil, boundary: false)
+    }
+
+    private func handleAIFocus(_ key: KeyInput) -> SessionOutput? {
+        switch key.key {
+        case "tab":
+            return advanceFocusColumn()
+        case "up":
+            return moveAIPrompt(by: -1)
+        case "down":
+            return moveAIPrompt(by: 1)
+        case "left", "escape":
+            return leaveAI()
+        case "pageup", "prevpage":
+            return scrollAIPrompt(by: -1)
+        case "pagedown", "nextpage":
+            return scrollAIPrompt(by: 1)
+        case "space", "return", "enter":
+            return commitSelectedAIPrompt()
+        default:
+            return nil
+        }
     }
 
     private func moveRelatedSelection(by delta: Int) -> SessionOutput {
@@ -805,7 +946,10 @@ public final class InputSession {
             }
             switch configuration.punctuationPolicy {
             case .followInputState, .fullWidth:
-                let mapped = fullWidthPunctuation(symbol)
+                // 全角数字后用全角小数点，保持「３．１４」这类数字可读。
+                let mapped = Self.fullWidthLiteralPunctuation(
+                    symbol, afterDigit: lastCommitWasFullWidthDigit)
+                    ?? fullWidthPunctuation(symbol)
                 guard mapped != symbol else { return .ignored }
                 state = .idle
                 return output(handled: true, committedText: mapped)
@@ -847,6 +991,23 @@ public final class InputSession {
 
     /// 中文全角标点映射；Shift 显式覆盖优先，未覆盖时网址 / 文件名仍保持半角。
     /// 引号按键成对交替，避免连续输入时永远只有左引号。
+    /// 边写边译使用的本机词表：只有插件启用、真正需要翻译时才初始化，
+    /// 不影响常规输入路径的首帧耗时。
+    private static let inlineTranslationGlossary = EnglishGlossary()
+
+    private static let fullWidthDigits: [String: String] = [
+        "0": "０", "1": "１", "2": "２", "3": "３", "4": "４",
+        "5": "５", "6": "６", "7": "７", "8": "８", "9": "９"
+    ]
+
+    /// 全角数字之后的「.」必须是全角小数点「．」，不能变成句号「。」：
+    /// ３．１４ 仍然是可以读回数字的形式；句号只用于句子结束。
+    private static func fullWidthLiteralPunctuation(_ symbol: String,
+                                                    afterDigit: Bool) -> String? {
+        if afterDigit, symbol == "." { return "．" }
+        return nil
+    }
+
     private func fullWidthPunctuation(_ symbol: String) -> String {
         switch symbol {
         case "'":
@@ -1090,6 +1251,9 @@ public final class InputSession {
         // ASCII 数字或分隔符后保持半角：版本号、网址、文件名都不能出现中文句号。
         lastCommitNeedsHalfWidthPunctuation = committed.last.map {
             $0.isASCII && ($0.isNumber || ".,/:;-_".contains($0))
+        } ?? false
+        lastCommitWasFullWidthDigit = committed.last.map {
+            ("０"..."９").contains($0)
         } ?? false
         let now = Date()
         let edited = compositionEdited
@@ -1556,6 +1720,17 @@ public final class InputSession {
             results.removeAll { $0.match.strategy == .fuzzy }
         }
 
+        // 「边写边译」：为前几条中文候选追加本机词表英文候选。
+        // 只在插件启用时执行；未启用时零开销、候选完全不变。
+        if configuration.inlineTranslationEnabled,
+           configuration.mode == .chinese,
+           configuration.outputScript != .english {
+            results.append(contentsOf: DurnInlineTranslation.candidates(
+                for: results,
+                sessionID: configuration.sessionID,
+                glossary: Self.inlineTranslationGlossary))
+        }
+
         // 用户主动删除的候选：按「编码 + 词」精确过滤。
         // 必须放在去重与排序之前，否则被删的词仍会从合并池里冒回来。
         if !candidateBans.isEmpty {
@@ -1651,6 +1826,10 @@ public final class InputSession {
         focus = .list
         relatedCandidates = []
         relatedSelectedIndex = 0
+        // 一轮输入结束：上一轮的 AI 提示词不能残留到下一轮。
+        aiPrompts = []
+        aiPromptSelectedIndex = 0
+        aiPromptScrollLine = 0
         userExplicitlySelected = false
         compositionEdited = false
         keyTimestamps.removeAll()
@@ -1676,7 +1855,10 @@ public final class InputSession {
             relatedSelectedIndex: relatedSelectedIndex,
             correctionHint: currentCorrectionHint,
             bondedWord: currentBondedWord,
-            bannedCandidate: lastBannedCandidate
+            bannedCandidate: lastBannedCandidate,
+            aiPrompts: aiPrompts,
+            aiPromptSelectedIndex: aiPromptSelectedIndex,
+            aiPromptScrollLine: aiPromptScrollLine
         )
         lastBannedCandidate = nil
         return result

@@ -100,6 +100,13 @@ tests/replay/cases/    仿真输入用例
 reports/               评估、追踪矩阵、测试与发布报告
 ```
 
+## 第三方组件与许可
+
+- **Socorin**（https://github.com/NguyenDuyKy/socorin，Apache-2.0）：截图选区 overlay、标注工具与历史栈、录屏启动 / 停止语义参考了其 `src/windows/Overlay.tsx`、`src-tauri/src/capture.rs`、`src/editor/Shapes.tsx`、`src/editor/useHistory.ts`、`src-tauri/src/record.rs`。
+- Durn 用 Swift / AppKit / CoreGraphics 重写为**单进程**实现：不内置 WebView、Tauri、Rust 运行时或独立 helper 进程；保留区域 / 全屏截图、九种标注（矩形、椭圆、直线、箭头、文字、高亮、画笔、编号、打码）与撤销 / 重做、区域 / 全屏录屏（含麦克风开关、停止、取消）。
+- 与参考实现的差异：移除了上传 / 分享、自动更新、在线域名与账户体系；截图翻译只保留系统翻译与 LLM 两条后端；录屏使用 macOS 自带 `screencapture`，麦克风设备切换仍由系统输入设备决定。
+- 安装包随附完整 Apache-2.0 许可证与 NOTICE（`Durn.app/Contents/Resources/SOCORIN-LICENSE.txt`、`SOCORIN-NOTICE.txt`），源码见 `vendor/socorin`。上述标注不表示 Socorin 作者对 Durn 的官方背书。
+
 ## 当前明确未完成 / 阻塞
 
 - **输入法人工启用**：系统输入源列表在登录时构建，必须在安装后注销重登，再用 `./scripts/install-dev.sh --verify` 判定；在系统设置中添加输入源仍需人工。

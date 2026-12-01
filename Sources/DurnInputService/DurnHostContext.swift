@@ -61,6 +61,37 @@ public enum DurnHostContextProvider {
         DurnTextAssistEnvironment.hostContextProvider = { current() }
     }
 
+    /// 读取当前焦点控件里的选中文本（辅助功能未授权时返回空串）。
+    /// AI 助手用它把用户真正选中的内容带进窗口，而不是偷偷读取整段文档。
+    public static func selectedText() -> String {
+        guard AXIsProcessTrusted() else { return "" }
+        let system = AXUIElementCreateSystemWide()
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let focused else { return "" }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            focused as! AXUIElement, kAXSelectedTextAttribute as CFString, &value) == .success
+        else { return "" }
+        return (value as? String) ?? ""
+    }
+
+    /// 当前焦点窗口标题：AI 提示词生成用它识别「窗口: chrome」。
+    public static func focusedWindowTitle() -> String {
+        guard AXIsProcessTrusted() else { return "" }
+        let system = AXUIElementCreateSystemWide()
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let focused else { return "" }
+        var window: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            focused as! AXUIElement, kAXWindowAttribute as CFString, &window) == .success,
+              let window else { return "" }
+        return axString(window as! AXUIElement, kAXTitleAttribute) ?? ""
+    }
+
     private static func axString(_ element: AXUIElement, _ attribute: String) -> String? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,

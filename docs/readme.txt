@@ -165,6 +165,7 @@ https://github.com/zhyr/doccfraft
 录屏
 直接使用GitHub 地址为 https://github.com/huystr/socorin基于 Tauri + Rust，跨平台（Windows / macOS / Linux）。代码拖到本地,完全本地代码集成到新的durn中
 它体积小（Windows 安装包约 3.8 MB，macOS 约 7.7 MB），支持截图、标注和录屏，文件默认保存在本地。但确认为真正的开源软件。
+（实际仓库为 https://github.com/NguyenDuyKy/socorin ，Apache-2.0。Durn 只吸收选区 / 标注 / 录屏语义并用 Swift 原生重写，移除上传、更新与在线域名；许可证与 NOTICE 随安装包分发，不表示原作者背书。）
 
 # AI 提示词、常用语,指的是用户可以打开一个窗口,可以在再这里添加 Clipboard_Screenshot.png 和保存 Clipboard_Screenshot-1.png,用户输入标题或者编码时,右侧窗口直接显示指令活着常用语,选中直接将对应的内容详情插入输入框中.
 

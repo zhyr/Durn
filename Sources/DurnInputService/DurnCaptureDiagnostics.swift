@@ -33,6 +33,7 @@ public struct DurnCaptureDiagnosticsReport: Codable, Equatable {
 
     public var annotationCount: Int
     public var annotationKinds: [String]
+    public var undoRedoOK: Bool
     public var annotatedPNGExists: Bool
     public var annotatedPNGBytes: Int64
     public var annotatedPixelsChanged: Bool
@@ -155,6 +156,26 @@ public enum DurnCaptureDiagnostics {
         let annotatedFingerprint = annotatedURL.flatMap { imageAt($0) }.map { fingerprint($0) } ?? ""
         let annotationState = controller.stateForDiagnostics()
 
+        // ⑤-2 撤销 / 重做真动作：先撤销再重做，最终必须回到 3 条标注，
+        // 证明历史栈不是「按钮画了但没接线」。
+        let undoWorked = center.undoAnnotation()
+        let afterUndo = center.annotations.count
+        let redoWorked = center.redoAnnotation()
+        let undoRedoOK = undoWorked && afterUndo == 2
+            && redoWorked && center.annotations.count == annotationState.annotationCount
+
+        // 证据：可选的标注页窗口截图（与另外两页同一真实窗口取图口径）。
+        if let annotatePath = ProcessInfo.processInfo.environment["DURN_DIAG_ANNOTATE_SCREENSHOT"],
+           !annotatePath.isEmpty {
+            // 切换到标注页后必须等窗口提交一帧，否则 WindowServer 会返回上一页的旧 backing store。
+            controller.windowForDiagnostics?.displayIfNeeded()
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            let shot = DurnWindowCapture.capture(
+                windowNumber: controller.windowNumberForDiagnostics,
+                contentView: controller.diagnosticsContentView)
+            _ = DurnWindowCapture.writePNG(shot.image, to: annotatePath)
+        }
+
         // ⑥ 坐标换算 / 录屏参数（纯函数，但断言的是生产实现）。
         let converted = DurnCaptureCenter.pixelRect(
             fromAppKitRect: CGRect(x: 100, y: 800, width: 200, height: 100),
@@ -219,6 +240,14 @@ public enum DurnCaptureDiagnostics {
                     .joined(separator: " | ")
                 recordingLiveBytes = result.bytes
                 recordingFinalSaved = result.exists
+                // 证据：可选把本次真实录屏产物复制到指定路径，供发布与验收留档。
+                if result.exists,
+                   let copyPath = ProcessInfo.processInfo.environment["DURN_DIAG_RECORDING_COPY"],
+                   !copyPath.isEmpty, let source = live.outputURL {
+                    try? FileManager.default.removeItem(atPath: copyPath)
+                    try? FileManager.default.copyItem(at: source,
+                                                      to: URL(fileURLWithPath: copyPath))
+                }
                 if result.exists {
                     recordingLiveOK = true
                     recordingLiveStatus = "mov-written"
@@ -269,19 +298,26 @@ public enum DurnCaptureDiagnostics {
         let commitText = observer.text
 
         // ⑪ 三个独立入口 + 各自真实 action（截图 / 截图翻译 / 录屏不再合并）。
+        // 菜单项点击即执行动作，快捷键严格对齐需求文本：Ctrl+1 / Command+S / Ctrl+Command+S。
         var menuCount = 0
         var menuActionIsReal = true
-        let expectedEntries: [(String, Selector)] = [
-            ("截图…", #selector(DurnMenuActions.openScreenshot)),
-            ("截图翻译…", #selector(DurnMenuActions.openScreenTranslate)),
-            ("录屏…", #selector(DurnMenuActions.openScreenRecording))
+        let expectedEntries: [(String, Selector, String, NSEvent.ModifierFlags)] = [
+            ("截图", #selector(DurnMenuActions.performScreenshotHotKey), "1", .control),
+            ("截图翻译", #selector(DurnMenuActions.performScreenTranslateHotKey), "s", .command),
+            ("录屏", #selector(DurnMenuActions.performScreenRecordingHotKey), "s",
+             [.control, .command])
         ]
         func scan(_ menu: NSMenu) {
             for item in menu.items {
                 if let expected = expectedEntries.first(where: { $0.0 == item.title }) {
                     menuCount += 1
+                    let maskOK = item.keyEquivalentModifierMask
+                        .intersection([.control, .command, .option])
+                        == expected.3.intersection([.control, .command, .option])
                     menuActionIsReal = menuActionIsReal
                         && item.action == expected.1
+                        && item.keyEquivalent == expected.2
+                        && maskOK
                         && (item.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared
                 }
                 if let sub = item.submenu { scan(sub) }
@@ -292,7 +328,9 @@ public enum DurnCaptureDiagnostics {
         if menuCount != expectedEntries.count { menuActionIsReal = false }
 
         let requiredButtons = ["全屏截图", "区域截图…", "申请权限…", "刷新检测",
-                               "打开保存目录", "开始录屏", "停止录屏", "保存标注 PNG",
+                               "打开保存目录", "开始录屏", "区域录屏…", "停止录屏", "取消录屏",
+                               "保存标注 PNG", "撤销", "重做", "矩形", "椭圆", "直线", "箭头",
+                               "文字", "高亮", "画笔", "编号", "打码",
                                "识别图中文字", "三通道翻译", "保存配置", "复制译文", "上屏译文"]
         let buttonsPresent = requiredButtons.allSatisfy { actionButtons.contains($0) }
         let ocrRecognized = ocrText.contains("Hello") || ocrText.contains("世界")
@@ -321,6 +359,7 @@ public enum DurnCaptureDiagnostics {
             ocrRecognized: ocrRecognized,
             annotationCount: annotationState.annotationCount,
             annotationKinds: annotationState.annotationKinds,
+            undoRedoOK: undoRedoOK,
             annotatedPNGExists: annotatedBytes > 0,
             annotatedPNGBytes: annotatedBytes,
             annotatedPixelsChanged: !annotatedFingerprint.isEmpty
@@ -375,6 +414,7 @@ public enum DurnCaptureDiagnostics {
             && realCaptureOK
             && savedBytes > 1_000 && ocrRecognized && !ocrText.isEmpty
             && annotationState.annotationCount == 3 && annotatedBytes > 1_000
+            && undoRedoOK
             && report.annotatedPixelsChanged
             && report.annotationKinds.contains("highlight")
             && conversionText == "200,0,400,200" && recordingValid
@@ -406,7 +446,7 @@ public enum DurnCaptureDiagnostics {
             storageWritable: capability.storageWritable, displayCount: capability.displayCount,
             installIssue: capability.installIssue ?? "", realCaptureWidth: 0, realCaptureHeight: 0,
             savedPNGExists: false, savedPNGBytes: 0, ocrText: "", ocrRecognized: false,
-            annotationCount: 0, annotationKinds: [], annotatedPNGExists: false,
+            annotationCount: 0, annotationKinds: [], undoRedoOK: false, annotatedPNGExists: false,
             annotatedPNGBytes: 0, annotatedPixelsChanged: false,
             pixelRectConversion: "", recordingArguments: [], recordingArgsValid: false,
             recordingLiveOK: false, recordingLiveBytes: 0, recordingLiveStatus: "skipped",

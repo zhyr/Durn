@@ -79,7 +79,7 @@ let k041Suite = TestSuite(name: "K041", cases: [
     TestCase(name: "every_function_shortcut_resolves_and_matches_its_menu_item") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
         let items = k041AllItems(menu)
-        try expectEqual(DurnFunctionShortcutCatalog.all.count, 19, "应有 19 条功能直达快捷键")
+        try expectEqual(DurnFunctionShortcutCatalog.all.count, 16, "应有 16 条功能直达快捷键")
         let removed: Set<DurnFunctionShortcutID> = [.dictionary, .managePlugins]
         for id in DurnFunctionShortcutCatalog.all where !removed.contains(id) {
             let snapshot = DurnFunctionShortcutCatalog.snapshot(for: id)
@@ -120,17 +120,35 @@ let k041Suite = TestSuite(name: "K041", cases: [
             try expect(DurnFunctionShortcutCatalog.resolve(snapshot) == nil,
                        "\(binding.label) 不能被功能直达快捷键截走")
         }
-        let optionS = DurnFunctionShortcutCatalog.snapshot(for: .screenshot)
-        try expectEqual(DurnFunctionShortcutCatalog.resolve(optionS), .screenshot,
-                        "Ctrl+Option+S 必须打开截图")
-        let optionU = DurnFunctionShortcutCatalog.snapshot(for: .screenTranslate)
-        try expectEqual(DurnFunctionShortcutCatalog.resolve(optionU), .screenTranslate,
-                        "Ctrl+Option+U 必须打开截图翻译")
-        let optionK = DurnFunctionShortcutCatalog.snapshot(for: .screenRecording)
-        try expectEqual(DurnFunctionShortcutCatalog.resolve(optionK), .screenRecording,
-                        "Ctrl+Option+K 必须打开录屏")
-        try expect(DurnHotKeyCatalog.resolve(optionS) == nil,
-                   "功能快捷键不该命中 K-039 四个动作热键")
+        // 需求文本约定的三个动作只允许出现在菜单里，并且右侧按键必须与文档一致：
+        // 截图 Ctrl+1、截图翻译 Command+S、录屏 Ctrl+Command+S。
+        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
+        let documented: [(String, Selector, String, NSEvent.ModifierFlags)] = [
+            ("截图", #selector(DurnMenuActions.performScreenshotHotKey), "1", .control),
+            ("截图翻译", #selector(DurnMenuActions.performScreenTranslateHotKey), "s", .command),
+            ("录屏", #selector(DurnMenuActions.performScreenRecordingHotKey), "s",
+             [.control, .command])
+        ]
+        for (title, action, key, mask) in documented {
+            guard let item = k041AllItems(menu).first(where: { $0.title == title }) else {
+                try expect(false, "菜单树里找不到「\(title)」")
+                continue
+            }
+            try expectEqual(item.action, action, "「\(title)」必须直接执行真实动作")
+            try expectEqual(item.keyEquivalent, key, "「\(title)」右侧按键必须与文档一致")
+            try expectEqual(item.keyEquivalentModifierMask
+                                .intersection([.control, .command, .option]), mask,
+                            "「\(title)」修饰键必须与文档一致")
+            try expect(item.isEnabled, "「\(title)」必须可点")
+        }
+        // 旧实现留下的 Ctrl+Option+S/U/K 不允许再解析成任何动作。
+        for keyCode in [UInt16(1), UInt16(32), UInt16(40)] {
+            let snapshot = DurnKeyEventSnapshot(
+                keyCode: keyCode, characters: nil, charactersIgnoringModifiers: nil,
+                modifiers: [.control, .option])
+            try expect(DurnFunctionShortcutCatalog.resolve(snapshot) == nil,
+                       "Ctrl+Option+\(keyCode) 不得再是截图 / 截图翻译 / 录屏的快捷键")
+        }
     },
 
     TestCase(name: "global_notice_model_has_kind_duration_and_honest_inference") {

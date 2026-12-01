@@ -65,8 +65,8 @@ data = d.get("dataChildren") or []
 about = d.get("aboutChildren") or []
 required = {
     "AI 优化…": (ai, ["AI API 配置…", "编程优化…", "快速翻译…"]),
-    "插件管理…": (plugins, ["语音输入", "录音笔笔记…", "截图…",
-                          "截图翻译…", "录屏…"]),
+    "插件管理…": (plugins, ["语音输入", "录音笔笔记…", "截图",
+                          "截图翻译", "录屏"]),
     "数据与个性化…": (data, ["设备与同步…", "剪贴板历史…", "隔空传送…",
                           "提示词 / 常用语…", "编辑自定义短语…", "打开个性化调频词表…",
                           "重新载入用户数据", "打开数据目录…", "查看日志…",
@@ -84,8 +84,8 @@ need(not any(t not in allowed_top for t in top),
      "仍有功能项残留在第一层（应为二级子菜单）")
 
 reports = d.get("shortcutReports") or []
-# 19 条功能直达快捷键里，管理词典 / 管理全部插件属于纯配置项，只在偏好设置里。
-need(len(reports) == 17, "功能直达快捷键应有 17 条菜单项，实际 %d 条" % len(reports))
+# 16 条功能直达快捷键里，管理词典 / 管理全部插件属于纯配置项，只在偏好设置里。
+need(len(reports) == 14, "功能直达快捷键应有 14 条菜单项，实际 %d 条" % len(reports))
 external = {"打开数据目录…", "查看日志…", "打开个性化调频词表…"}
 for r in reports:
     tag = r.get("label", r.get("id", "?"))
@@ -97,7 +97,7 @@ for r in reports:
         need(r.get("executed") is True, "%s 没有真执行菜单 action" % tag)
 
 windows = d.get("windowReports") or []
-need(len(windows) >= 10, "窗口类动作真执行数量不足：%d" % len(windows))
+need(len(windows) >= 9, "窗口类动作真执行数量不足：%d" % len(windows))
 for w in windows:
     need(w.get("presentable") is True,
          "「%s」窗口在输入法进程里不可见（windowNumber=%s isVisible=%s hidesOnDeactivate=%s）"
@@ -128,7 +128,7 @@ need(d.get("screenshotSource") in ("window-server", "view-cache"),
 need(os.path.exists(shot) and os.path.getsize(shot) > 0, "截图文件没有真落盘")
 
 tab_summary = "、".join("%s→%s" % (t["id"], t["actualTab"]) for t in tabs)
-print("PASS: 一级 5 类入口 + 关于 / 功能项正确归入二级子菜单 / 17 条直达快捷键 / "
+print("PASS: 一级 5 类入口 + 关于 / 功能项正确归入二级子菜单 / 14 条直达快捷键 / "
       "每个 action 真执行 / %d 个窗口真实可见 / 偏好设置真实切 tab（%s，截图 %dB；"
       "外部打开与破坏性动作已如实标注未执行）"
       % (len(windows), tab_summary, d["screenshotBytes"]))

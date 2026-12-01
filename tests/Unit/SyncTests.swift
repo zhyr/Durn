@@ -103,17 +103,18 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
         try expectEqual(reloaded.audit(limit: 10).count, 1, "同步必须写入审计日志")
     },
 
-    TestCase(name: "plugin_registry_locks_planned_plugins") {
+    TestCase(name: "plugin_registry_reflects_delivered_plugins") {
         let suite = "com.durn.tests.plugins.\(UUID().uuidString)"
         let registry = DurnPluginRegistry(store: DurnSettingsStore(suiteName: suite))
         let store = DurnSettingsStore(suiteName: suite)
         try expect(registry.isEnabled("phraseLibrary"), "常用语插件默认启用")
         try expect(registry.isEnabled("promptLibrary"), "Prompt 插件默认启用")
-        // K-034 后录屏已交付（requiresSetup），改用仍规划中的「在线翻译」验证锁定语义。
-        try expect(!registry.isEnabled("translation"), "规划中的在线翻译默认关闭")
+        // 用户要求：不再保留「规划中」占位，所有列出的插件都必须已交付。
+        try expect(!DurnBuiltInPlugins.all.contains { $0.availability == .planned },
+                   "不允许残留规划中插件")
 
-        registry.setEnabled("translation", true)
-        try expect(!registry.isEnabled("translation"), "规划中能力不允许被打开")
+        registry.setEnabled("aiAssistant", true)
+        try expect(registry.isEnabled("aiAssistant"), "已交付插件必须可以打开")
         registry.setEnabled("phraseLibrary", false)
         try expect(!registry.isEnabled("phraseLibrary"), "已可用插件必须可以关闭")
         store.reset()

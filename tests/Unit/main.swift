@@ -32,6 +32,7 @@ let suites: [TestSuite] = [
     captureSaveSuite,
     textAssistSuite,
     wubiSingleKeySuite,
+    deliveredPluginsSuite,
     k040Suite,
     k041Suite,
     k042Suite,

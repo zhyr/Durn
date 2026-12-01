@@ -33,11 +33,13 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 菜单作为刷新兜底，保证动作写盘后整棵树都从同一份偏好重算。
     private weak var lastPresentedMenu: NSMenu?
     /// 同步 / 剪贴板 / 隔空传送三个开关必须读写真实的 SyncState，而不是只写偏好标志位。
-    private lazy var plugins: DurnPluginRegistry = {
-        let registry = DurnPluginRegistry()
+    /// 每次都按当前 store 构造：测试注入隔离 store 后，插件开关判定同步隔离，
+    /// 不会沿用注入前创建的注册表（那会读回用户真机偏好）。
+    private var plugins: DurnPluginRegistry {
+        let registry = DurnPluginRegistry(store: store)
         registry.runtimeState = DurnSyncPluginRuntimeState()
         return registry
-    }()
+    }
 
     /// 仅供回归测试替换存储域，避免测试写改用户真机偏好；生产代码不要调用。
     /// `makeMenu` 与所有动作共用 `shared`，因此注入后整条链路都在隔离域里验证。
@@ -224,19 +226,24 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// composer 无法锚定到任何输入框——这里明确提示，绝不静默无反应。
     @objc func toggleVoiceInput() {
         DurnEventLog.record("toggle voice input mode")
-        let registry = DurnPluginRegistry()
-        guard registry.isEnabled("voiceInput") else {
+        // 语音能力本身已交付：即使旧偏好里把它记成关闭，点击菜单也直接启用并继续，
+        // 不再出现「授权通过但点了没反应」。
+        if !plugins.isEnabled("voiceInput") {
+            plugins.setEnabled("voiceInput", true)
+        }
+        let wasActive = DurnVoiceInputSession.shared.isActive
+        NotificationCenter.default.post(name: DurnVoiceInputActions.toggleNotification, object: nil)
+        let active = DurnVoiceInputSession.shared.isActive
+        if active == wasActive {
+            // 状态没变说明没有活动输入上下文（或事件没被任何控制器接收）。
             DurnNoticeCenter.shared.show(DurnNotice(
-                kind: .warning, title: "语音输入已关闭",
-                detail: "请在 偏好设置 → 插件 中启用「语音输入」",
+                kind: .warning, title: "语音输入未开启",
+                detail: "请先把光标放进任意可输入文本框，再点菜单「语音输入」",
                 source: "voice-input"))
             return
         }
-        NotificationCenter.default.post(name: DurnVoiceInputActions.toggleNotification, object: nil)
-        // 通知是同步投递：控制器若真的切进 / 退出语音模式，isActive 已是最新值。
-        let active = DurnVoiceInputSession.shared.isActive
         DurnNoticeCenter.shared.show(DurnNotice(
-            kind: active ? .success : .warning,
+            kind: active ? .success : .info,
             title: active ? "语音输入已开启" : "语音输入已关闭",
             detail: active ? "说话即可实时转写；再点一次菜单返回键盘输入" : "已回到键盘输入",
             source: "voice-input"))
@@ -268,24 +275,64 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// K-034：截图 / 截图翻译 / 录屏的窗口入口。
     /// 三者是三种不同操作，菜单与快捷键各自独立，不能合并成一个「截图 / 翻译 / 录屏…」。
     /// 权限挂在 Durn 输入进程内，不另起 helper；所有文件只写本机。
-    @objc public func openCapture() {
-        DurnEventLog.record("open capture")
-        DurnCaptureWindowController.shared.show()
+    /// 2026-11-30 修正：菜单点击不再只打开窗口，而是与文档约定的快捷键执行同一动作。
+    @objc public func performScreenshotHotKey() {
+        let outcome = DurnCaptureHotKeyActions.perform(.screenshot)
+        DurnEventLog.record("menu screenshot ok=\(outcome.ok)")
+        DurnNoticeCenter.shared.show(DurnNotice(
+            kind: .inferred(from: outcome.ok ? "截图已保存" : outcome.note),
+            title: outcome.note,
+            detail: outcome.path.isEmpty ? nil : outcome.path,
+            source: "menu-capture"))
     }
 
-    @objc public func openScreenshot() {
-        DurnEventLog.record("open screenshot")
-        DurnCaptureWindowController.shared.show(section: .screenshot)
+    @objc public func performScreenTranslateHotKey() {
+        DurnEventLog.record("menu screen translate")
+        // 与 Command+S 完全同一条真实链路：抓屏 → 落盘 → Vision OCR → 系统翻译 → LLM 兜底。
+        Task { @MainActor in
+            await DurnQuickTranslateCenter.shared.run(action: .screenshot, source: .menu)
+        }
     }
 
-    @objc public func openScreenTranslate() {
-        DurnEventLog.record("open screen translate")
-        DurnCaptureWindowController.shared.show(section: .translate)
+    @objc public func performScreenRecordingHotKey() {
+        let outcome = DurnCaptureHotKeyActions.perform(.screenRecording)
+        DurnEventLog.record("menu screen recording ok=\(outcome.ok)")
+        DurnNoticeCenter.shared.show(DurnNotice(
+            kind: .inferred(from: outcome.ok ? "录屏已开始" : outcome.note),
+            title: outcome.note,
+            detail: outcome.path.isEmpty ? nil : outcome.path,
+            source: "menu-recording"))
     }
 
-    @objc public func openScreenRecording() {
-        DurnEventLog.record("open screen recording")
-        DurnCaptureWindowController.shared.show(section: .recording)
+    /// 操作类入口被点击即视为启用对应插件：旧偏好里的 false 不再让入口「点了没反应」。
+    private func ensurePluginEnabled(_ id: String) {
+        guard !plugins.isEnabled(id) else { return }
+        plugins.setEnabled(id, true)
+    }
+
+    /// AI 插件是操作类入口：直接打开窗口，不落到偏好设置页。
+    @objc public func openAIAssistant() {
+        ensurePluginEnabled("aiAssistant")
+        DurnEventLog.record("open ai assistant")
+        DurnAIWorkbenchWindowController.shared.show(mode: .rewrite)
+    }
+
+    @objc public func openPromptExecution() {
+        ensurePluginEnabled("promptExecution")
+        DurnEventLog.record("open prompt execution")
+        DurnAIWorkbenchWindowController.shared.show(mode: .execute)
+    }
+
+    @objc public func openSemanticRecall() {
+        ensurePluginEnabled("semanticRecall")
+        DurnEventLog.record("open semantic recall")
+        DurnSemanticRecallWindowController.shared.show()
+    }
+
+    @objc public func openPluginEcosystem() {
+        ensurePluginEnabled("pluginEcosystem")
+        DurnEventLog.record("open plugin ecosystem")
+        DurnPluginEcosystemWindowController.shared.show()
     }
 
     /// K-039：四个动作快捷键配置与快速翻译结果的唯一一级入口。
@@ -564,7 +611,8 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             object: String? = nil,
             enabled: Bool = true,
             tip: String? = nil,
-            shortcut: DurnFunctionShortcutID? = nil
+            shortcut: DurnFunctionShortcutID? = nil,
+            modifiers: NSEvent.ModifierFlags? = nil
         ) -> NSMenuItem {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
             // 输入法菜单由系统转发点击。统一 target 为命令端点：
@@ -579,6 +627,8 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             // 与菜单点击共用同一个 selector，不存在两套状态。
             if shortcut != nil {
                 entry.keyEquivalentModifierMask = [.control, .option]
+            } else if let modifiers {
+                entry.keyEquivalentModifierMask = modifiers
             }
             return entry
         }
@@ -616,10 +666,36 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
                  tip: "\(id.menuLabel) 直达 · \(id.note)", shortcut: id)
         }
 
+        /// 需求文本里写死的动作热键（截图 Ctrl+1 / 截图翻译 Command+S / 录屏 Ctrl+Command+S）。
+        /// 标题、右侧字符与修饰键全部从 DurnHotKeyCatalog 投影，菜单点击直接执行动作。
+        func documentedActionItem(_ id: DurnHotKeyID,
+                                  _ action: Selector,
+                                  note: String) -> NSMenuItem {
+            let binding = DurnHotKeyCatalog.binding(id)
+            let key: String
+            switch binding.keyCode {
+            case 0: key = "a"
+            case 1: key = "s"
+            case 18: key = "1"
+            default: key = ""
+            }
+            var mask: NSEvent.ModifierFlags = []
+            let bits = binding.modifiers.rawValue
+            if bits & KeyEventModifiers.control.rawValue != 0 { mask.insert(.control) }
+            if bits & KeyEventModifiers.command.rawValue != 0 { mask.insert(.command) }
+            if bits & KeyEventModifiers.option.rawValue != 0 { mask.insert(.option) }
+            return item(id.title, action, key,
+                        tip: "\(binding.label) 直接执行 · \(note)", modifiers: mask)
+        }
+
         // ③ AI 增强：AI 配置、文本优化与翻译都收在 AI 优化下一级。
         menu.addItem(parent("AI 优化…", [
             item("偏好设置 → 候选与扩展", #selector(DurnMenuActions.openAIOptimizationSettings),
                  tip: "打开偏好设置 → 候选与扩展：第三列与 AI 助手"),
+            item("AI 助手改写…", #selector(DurnMenuActions.openAIAssistant),
+                 tip: "读取选中文本，用已配置模型改写 / 总结 / 扩写"),
+            item("Prompt 执行…", #selector(DurnMenuActions.openPromptExecution),
+                 tip: "执行提示词前会二次确认发送内容"),
             .separator(),
             shortcutItem(.aiConfig),
             shortcutItem(.textAssist),
@@ -633,15 +709,28 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             .separator(),
             shortcutItem(.voice, object: MenuPayload.make("voiceMode", "toggle")),
             shortcutItem(.recorder),
-            shortcutItem(.screenshot),
-            shortcutItem(.screenTranslate),
-            shortcutItem(.screenRecording)
+            // 需求文本：截图(Ctrl+1) / 截图翻译(Command+S) / 录屏(Ctrl+Command+S)。
+            // 这三项点击即执行真实动作（截图与录屏落盘、截图翻译走 OCR + 翻译），
+            // 不再只是打开配置窗口，也不再用 Ctrl+Option 字母另造一套快捷键。
+            documentedActionItem(.screenshot,
+                                 #selector(DurnMenuActions.performScreenshotHotKey),
+                                 note: "全屏截图并保存到本机"),
+            documentedActionItem(.screenshotTranslate,
+                                 #selector(DurnMenuActions.performScreenTranslateHotKey),
+                                 note: "截屏 OCR 后系统翻译，LLM API 兜底"),
+            documentedActionItem(.screenRecording,
+                                 #selector(DurnMenuActions.performScreenRecordingHotKey),
+                                 note: "第一次开始、第二次停止，MOV 保存到本机"),
+            item("第三方插件…", #selector(DurnMenuActions.openPluginEcosystem),
+                 tip: "加载本机声明式插件包，不执行任意代码")
         ], tip: "语音、录音笔、截图、截图翻译与录屏"))
 
         // ⑤ 数据与个性化：同步、剪贴板、隔空传送、词库 / 短语 / 日志与重置。
         menu.addItem(parent("数据与个性化…", [
             item("偏好设置 → 数据管理", #selector(DurnMenuActions.openDataPersonalizationSettings),
-                 tip: "打开偏好设置 → 数据管理：词库、短语、个性化与日志"),
+                 tip: "打开偏好设置 → 数据管理"),
+            item("语义召回…", #selector(DurnMenuActions.openSemanticRecall),
+                 tip: "按语义查找本机提示词 / 短语 / 词典，完全离线"),
             .separator(),
             shortcutItem(.sync),
             shortcutItem(.clipboard),

@@ -1,0 +1,34 @@
+== 时间 ==
+2026年12月 1日 星期二 05时52分43秒 CST
+
+== pkg 公证/装订 ==
+Processing: /Users/yr.z/work/Durn/dist/Durn-0.1.8-notarized.pkg
+The validate action worked!
+dist/Durn-0.1.8-notarized.pkg: accepted
+source=Notarized Developer ID
+origin=Developer ID Installer: chunfeng zhang (YHR6R2GD5V)
+
+== 已安装 app ==
+/Library/Input Methods/Durn.app: valid on disk
+/Library/Input Methods/Durn.app: satisfies its Designated Requirement
+Processing: /Library/Input Methods/Durn.app
+The validate action worked!
+/Library/Input Methods/Durn.app: accepted
+source=Notarized Developer ID
+origin=Developer ID Application: chunfeng zhang (YHR6R2GD5V)
+
+== 版本/哈希 ==
+0.1.8
+20261201053844
+691536665883e0bba8037b55b8d8e053b34f6aa3431e3c1c9926cb7f5b9cd85c  dist/Durn.app/Contents/MacOS/Durn
+691536665883e0bba8037b55b8d8e053b34f6aa3431e3c1c9926cb7f5b9cd85c  /Library/Input Methods/Durn.app/Contents/MacOS/Durn
+
+== 运行进程 ==
+38414 /Library/Input Methods/Durn.app/Contents/MacOS/Durn
+
+== 回执 ==
+package-id: com.durn.inputmethod.durn.pkg
+version: 0.1.8
+volume: /
+location: Library/Input Methods
+install-time: 1796075540

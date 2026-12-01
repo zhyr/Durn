@@ -29,6 +29,107 @@ public enum DurnPasswordInputGuard {
         return terminalBundleIDs.contains(bundleID)
     }
 
+    /// 宿主类别：决定英文态是否直接放行。判定必须保守，认不出就按普通输入框处理。
+    public enum CLIHostKind: Equatable {
+        /// Terminal / iTerm2 / Warp / kitty …：整窗都是 TTY，可高置信放行。
+        case nativeTerminal
+        /// VS Code / Cursor / Windsurf：同一个 app 里既有编辑器也有集成终端，
+        /// 必须再用辅助功能确认焦点是终端文本区，否则会误伤编辑器。
+        case editorTerminal
+        /// 浏览器里的网页终端：只能靠焦点元素的辅助功能标签判断，置信度最低。
+        case browserTerminal
+        case unknown
+    }
+
+    private static let editorBundleIDs: Set<String> = [
+        "com.microsoft.VSCode",
+        "com.microsoft.VSCodeInsiders",
+        "com.todesktop.230313mzl4w4u92",   // Cursor
+        "com.exafunction.windsurf",        // Windsurf
+        "com.jetbrains.intellij",
+        "com.jetbrains.intellij.ce",
+        "com.jetbrains.pycharm",
+        "com.jetbrains.pycharm.ce",
+        "com.jetbrains.WebStorm",
+        "com.jetbrains.goland",
+        "com.jetbrains.CLion"
+    ]
+
+    private static let browserBundleIDs: Set<String> = [
+        "com.apple.Safari",
+        "com.google.Chrome",
+        "com.microsoft.edgemac",
+        "org.mozilla.firefox",
+        "com.brave.Browser",
+        "company.thebrowser.Browser",      // Arc
+        "org.chromium.Chromium"
+    ]
+
+    public static func cliHostKind(bundleID: String?) -> CLIHostKind {
+        guard let bundleID = bundleID else { return .unknown }
+        if terminalBundleIDs.contains(bundleID) { return .nativeTerminal }
+        if editorBundleIDs.contains(bundleID) { return .editorTerminal }
+        if browserBundleIDs.contains(bundleID) { return .browserTerminal }
+        return .unknown
+    }
+
+    /// 英文态 CLI 放行的唯一判定入口，纯函数便于单测。
+    /// 原生终端直接放行；编辑器 / 浏览器必须由辅助功能确认「焦点是终端」。
+    public static func shouldPassThroughCLIEnglish(bundleID: String?,
+                                                   axLooksLikeTerminal: Bool) -> Bool {
+        switch cliHostKind(bundleID: bundleID) {
+        case .nativeTerminal: return true
+        case .editorTerminal, .browserTerminal: return axLooksLikeTerminal
+        case .unknown: return false
+        }
+    }
+
+    /// 只看焦点元素及其最近 4 层父级的描述 / 标题 / 帮助文本，**不读取正文内容**。
+    /// 识别不到辅助功能权限或没有终端标签时返回 false，退化为现有组词行为。
+    public static func focusedElementLooksLikeTerminal() -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let system = AXUIElementCreateSystemWide()
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+            let focusedValue = focused,
+            CFGetTypeID(focusedValue) == AXUIElementGetTypeID() else { return false }
+        var element = focusedValue as! AXUIElement
+        for _ in 0..<5 {
+            let role = stringAttribute(element, kAXRoleAttribute)
+            let labels = [
+                stringAttribute(element, kAXDescriptionAttribute),
+                stringAttribute(element, kAXTitleAttribute),
+                stringAttribute(element, kAXHelpAttribute),
+                stringAttribute(element, "AXPlaceholderValue")
+            ].joined(separator: " ").lowercased()
+            // 只认终端特征词；不碰 kAXValueAttribute，避免读到用户正在敲的内容。
+            let isTextSurface = role == "AXTextArea" || role == "AXTextField"
+            if isTextSurface, terminalLabelHints.contains(where: { labels.contains($0) }) {
+                return true
+            }
+            var parent: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(
+                element, kAXParentAttribute as CFString, &parent) == .success,
+                let parentValue = parent,
+                CFGetTypeID(parentValue) == AXUIElementGetTypeID() else { return false }
+            element = parentValue as! AXUIElement
+        }
+        return false
+    }
+
+    private static let terminalLabelHints = [
+        "terminal", "shell", "zsh", "bash", "fish", "powershell", "console",
+        "终端", "命令"
+    ]
+
+    private static func stringAttribute(_ element: AXUIElement, _ attribute: String) -> String {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+              let text = value as? String else { return "" }
+        return text
+    }
+
     /// 只匹配「行尾」的密码提示，避免把正文里的 password 当成提示。
     public static func looksLikePasswordPrompt(_ text: String) -> Bool {
         let line = text.split(whereSeparator: \.isNewline).last.map(String.init) ?? text

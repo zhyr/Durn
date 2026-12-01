@@ -1,3 +1,21 @@
 Socorin
 Copyright 2026 Socorin
 https://socorin.com
+Source: https://github.com/NguyenDuyKy/socorin (Apache-2.0)
+
+This product includes Swift/AppKit/CoreGraphics code adapted from Socorin:
+- region selection overlay: src/windows/Overlay.tsx, src-tauri/src/capture.rs
+- annotation tools and undo/redo history: src/editor/Shapes.tsx, src/editor/useHistory.ts
+- recording start / stop semantics: src-tauri/src/record.rs
+
+Modifications by Durn:
+- rewritten as a native, single-process implementation (no WebView, Tauri,
+  Rust runtime, or separate helper process);
+- removed upload/share, auto-update, online domains and account features;
+- screenshot translation keeps only the macOS system translation and LLM APIs;
+- annotation toolset extended to rectangle, ellipse, line, arrow, text,
+  highlight, freehand, numbered marker and pixelate, with undo/redo;
+- recording uses the macOS `screencapture` tool and supports region/fullscreen,
+  microphone on/off, stop and cancel.
+
+No endorsement by the Socorin authors is implied.

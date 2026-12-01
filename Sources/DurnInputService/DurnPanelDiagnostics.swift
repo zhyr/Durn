@@ -1,4 +1,5 @@
 import AppKit
+import AppKit
 import CoreGraphics
 import Foundation
 import DurnCore
@@ -53,6 +54,13 @@ public struct DurnPanelDiagnosticsReport: Codable, Equatable {
     public var relatedSummaries: [String]
     /// DURN_DIAG_AI=1 时真实调用本机模型的结果；未开启时为 nil。
     public var aiOptimizationResult: String?
+    /// 长提示词诊断：三条提示词各自的估算行数、可滚动上限与本次滚动到的行。
+    /// 只由 DURN_DIAG_LONG_PROMPTS=1 触发，用于验证「最多 3 行 + 内部滚动」。
+    public var aiPromptLineCounts: [Int]
+    public var aiPromptMaxScrollLine: Int
+    public var aiPromptScrollLine: Int
+    /// 长提示词诊断：向条目内 NSScrollView 投递真实滚轮事件后的内容偏移变化（pt）。
+    public var aiPromptWheelDelta: Int
     public var conclusion: String
 }
 
@@ -160,6 +168,38 @@ public enum DurnPanelDiagnostics {
         aiAppearance.showAIAssistant = true
         aiAppearance.aiAssistantPrompt = "改写：{text}"
         aiAppearance.translatePrompt = "翻译：{text}"
+        aiAppearance.aiModelTitle = DurnAIConfigStore.load().displayTarget
+
+        // 长提示词诊断：验证按列宽折行、每条最多 3 行、超出后条目内部可滚动。
+        // 文本是固定样例，不含用户输入，也不会写进任何发布配置。
+        var aiPromptLineCounts: [Int] = []
+        var aiPromptMaxScrollLine = 0
+        var aiPromptScrollLine = 0
+        if ProcessInfo.processInfo.environment["DURN_DIAG_LONG_PROMPTS"] == "1" {
+            let prompts = [
+                "请以资深产品经理身份，结合我当前正在编辑的文档，逐段指出结构、信息密度与语气问题，并给出可直接替换的改写版本；保留所有数字、链接与专有名词，不要新增事实，也不要省略任何一段。",
+                "你是一名写作副驾驶。请沿用我上一段的语气与术语继续写三句，保持相同的段落节奏；不要重复已有内容，不要使用夸张形容词，并在最后用一句话说明你做了哪些改写。",
+                "你是任务执行代理。请把我下一条指令拆成可验证的步骤：标出每一步需要的输入、执行动作与完成标准；遇到缺失信息先列出需要我确认的问题，不要臆测，也不要在未确认前执行。"
+            ]
+            aiPromptLineCounts = prompts.map { DurnPromptTextLayout.estimatedLineCount($0) }
+            aiPromptMaxScrollLine = max(0, (aiPromptLineCounts.first ?? 0) - AIPromptItemView.visibleLines)
+            aiPromptScrollLine = min(max(
+                Int(ProcessInfo.processInfo.environment["DURN_DIAG_AI_SCROLL_LINE"] ?? "0") ?? 0,
+                0), aiPromptMaxScrollLine)
+            aiAppearance.aiPrompts = prompts
+            aiAppearance.aiPromptSelectedIndex = 0
+            aiAppearance.aiPromptFocused = true
+            aiAppearance.aiPromptScrollLine = aiPromptScrollLine
+        }
+        // 状态截图：不改生产状态，只用于验证生成中 / 不可用时条目的禁用视觉。
+        switch ProcessInfo.processInfo.environment["DURN_DIAG_AI_STATE"] {
+        case "loading": aiAppearance.aiOptimization = .loading(model: "qwen3.5")
+        case "failed": aiAppearance.aiOptimization = .failed("连接超时，未返回结果")
+        case "ready": aiAppearance.aiOptimization = .ready(
+            text: "请把这段文字改写得更清楚，保留数字与专有名词，并逐段说明修改原因。",
+            model: "qwen3.5")
+        default: break
+        }
 
         // DURN_DIAG_AI=1：真实请求本机模型，验证第三列不是占位骨架。
         // 只写「成功 / 失败原因 + 模型名」，最多 40 字，不记录用户输入以外的内容。
@@ -209,12 +249,24 @@ public enum DurnPanelDiagnostics {
             composition: input
         )
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        // 悬停态截图：只悬停第二条，第一条保持选中，方便对照两种状态的视觉差异。
+        if ProcessInfo.processInfo.environment["DURN_DIAG_AI_HOVER"] == "1" {
+            let items = DurnPanelDiagnostics.promptItems(in: panel.contentView)
+            if items.count > 1 { items[1].setHoveredForDiagnostics(true) }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        }
         let aiCapture = DurnWindowCapture.capture(
             windowNumber: panel.windowNumber, contentView: panel.contentView)
         let aiMapped = aiCapture.windowMapped
         let aiWidth = Int(panel.frame.width)
         if let path = ProcessInfo.processInfo.environment["DURN_DIAG_SCREENSHOT"] {
             _ = DurnWindowCapture.writePNG(aiCapture.image, to: path)
+        }
+        // 鼠标滚轮验证：截图后再滚，避免改变验收截图内容。
+        var aiPromptWheelDelta = 0
+        if ProcessInfo.processInfo.environment["DURN_DIAG_LONG_PROMPTS"] == "1",
+           let item = DurnPanelDiagnostics.firstPromptItem(in: panel.contentView) {
+            aiPromptWheelDelta = Int(item.scrollWheelForDiagnostics(lines: -2).rounded())
         }
         panel.hidePanel()
 
@@ -268,7 +320,21 @@ public enum DurnPanelDiagnostics {
             candidateSummaries: candidateSummaries,
             relatedSummaries: relatedSummaries,
             aiOptimizationResult: aiOptimizationResult,
+            aiPromptLineCounts: aiPromptLineCounts,
+            aiPromptMaxScrollLine: aiPromptMaxScrollLine,
+            aiPromptScrollLine: aiPromptScrollLine,
+            aiPromptWheelDelta: aiPromptWheelDelta,
             conclusion: conclusion
         )
+    }
+
+    private static func firstPromptItem(in view: NSView?) -> AIPromptItemView? {
+        promptItems(in: view).first
+    }
+
+    private static func promptItems(in view: NSView?) -> [AIPromptItemView] {
+        guard let view else { return [] }
+        if let item = view as? AIPromptItemView { return [item] }
+        return view.subviews.flatMap { promptItems(in: $0) }
     }
 }

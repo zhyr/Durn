@@ -62,7 +62,7 @@ if ! printf '%s\n' "$OUTPUT" | grep -Eq '"aiScreenshotSource"[[:space:]]*:[[:spa
 fi
 SHOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/durn-panel-shot.XXXXXX")"
 # 同 test-voice.sh：EXIT trap 必须保留脚本真实退出码，不能被清理命令的 || true 覆盖。
-trap 'code=$?; rm -f "$SHOT_DIR/base.png"; rmdir "$SHOT_DIR" 2>/dev/null || true; exit "$code"' EXIT
+trap 'code=$?; rm -f "$SHOT_DIR"/*.png "$SHOT_DIR"/*.json; rmdir "$SHOT_DIR" 2>/dev/null || true; exit "$code"' EXIT
 SHOT="$SHOT_DIR/base.png"
 SHOT_OUTPUT="$(DURN_PROJECT_ROOT="$ROOT_DIR" DURN_DIAG_BASE_SCREENSHOT="$SHOT" "$BIN" --diagnose-panel 2>/dev/null || true)"
 SHOT_BYTES="$(stat -f%z "$SHOT" 2>/dev/null || echo 0)"
@@ -79,6 +79,32 @@ if [[ -z "$BASE_WIDTH" || -z "$AI_WIDTH" ]] || (( AI_WIDTH < BASE_WIDTH + 100 ))
   exit 1
 fi
 echo "PASS: 候选已生成，两列 / 三列窗口在屏幕上均真实可见（$BASE_WIDTH → $AI_WIDTH pt）"
+
+# 长提示词：第三列每条最多 3 行，超出部分在条目内部滚动；
+# 同时验证鼠标滚轮事件真的改变了内容偏移，以及 PageDown 上限不会滚出空白。
+DURN_PROJECT_ROOT="$ROOT_DIR" DURN_DIAG_LONG_PROMPTS=1 DURN_DIAG_AI_SCROLL_LINE=0 \
+  DURN_DIAG_SCREENSHOT="$SHOT_DIR/ai-prompts-top.png" "$BIN" --diagnose-panel \
+  > "$SHOT_DIR/ai-top.json" 2>/dev/null || true
+DURN_PROJECT_ROOT="$ROOT_DIR" DURN_DIAG_LONG_PROMPTS=1 DURN_DIAG_AI_SCROLL_LINE=999 \
+  DURN_DIAG_SCREENSHOT="$SHOT_DIR/ai-prompts-scrolled.png" "$BIN" --diagnose-panel \
+  > "$SHOT_DIR/ai-scrolled.json" 2>/dev/null || true
+python3 - "$SHOT_DIR/ai-top.json" "$SHOT_DIR/ai-scrolled.json" <<'PY' || {
+import json, sys
+top = json.load(open(sys.argv[1]))
+scrolled = json.load(open(sys.argv[2]))
+counts = top.get("aiPromptLineCounts") or []
+max_line = top.get("aiPromptMaxScrollLine") or 0
+assert len(counts) == 3 and min(counts) > 3, "长提示词必须超过 3 行：%s" % counts
+assert max_line >= 1, "长提示词必须存在可滚动余量"
+assert top.get("aiPromptScrollLine") == 0, "初始滚动位置必须为第一行"
+assert scrolled.get("aiPromptScrollLine") == max_line, "滚动上限必须停在最后一页"
+assert (top.get("aiPromptWheelDelta") or 0) > 0, "鼠标滚轮没有改变条目内容偏移"
+assert top.get("aiWindowMapped") and scrolled.get("aiWindowMapped"), "滚动截图窗口未映射"
+PY
+  echo "FAIL: 长提示词折行 / 内部滚动 / 滚轮验证未通过" >&2
+  exit 1
+}
+echo "PASS: 第三列长提示词每条最多 3 行，PageUp/PageDown 与鼠标滚轮均可滚动查看"
 
 # K-026 回归：用户反馈「设置候选为 7 完全无效」。
 # 同一份词库、同一个输入串，只改每页候选数，真实会话链路必须渲染出 7 行。

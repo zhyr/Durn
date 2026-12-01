@@ -64,7 +64,10 @@ private final class DurnAnnotationCanvas: NSView {
         DS.current.surfaceAlt.setFill()
         bounds.fill()
         if let image {
-            image.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1)
+            // 视图是 flipped（左上原点），必须 respectFlipped，否则预览图会上下颠倒，
+            // 与标注坐标（同样左上原点）错位。导出 PNG 由 CGContext 单独翻转。
+            image.draw(in: fittedRect, from: .zero, operation: .sourceOver,
+                       fraction: 1, respectFlipped: true, hints: nil)
         } else {
             let hint = "尚未截图 · 先到「截图 / 录屏」页抓一张图" as NSString
             let attributes: [NSAttributedString.Key: Any] = [
@@ -85,14 +88,29 @@ private final class DurnAnnotationCanvas: NSView {
         }
     }
 
+    /// 等比缩放后的图片区域：预览与点击换算必须共用同一份几何，避免拉伸变形。
+    private var fittedRect: CGRect {
+        guard let image, image.size.width > 0, image.size.height > 0,
+              bounds.width > 0, bounds.height > 0 else { return bounds }
+        let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
+        let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+        return CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                      width: size.width, height: size.height)
+    }
+
     /// 视图坐标 → 图像像素坐标。canvas 是 flipped（左上原点），与标注渲染口径一致。
     private func imageRect(_ viewRect: CGRect) -> CGRect {
-        guard let image, image.size.width > 0, image.size.height > 0,
-              bounds.width > 0, bounds.height > 0 else { return .zero }
-        let sx = image.size.width / bounds.width
-        let sy = image.size.height / bounds.height
-        return CGRect(x: viewRect.minX * sx, y: viewRect.minY * sy,
-                      width: viewRect.width * sx, height: viewRect.height * sy)
+        guard let image, image.size.width > 0, image.size.height > 0 else { return .zero }
+        let target = fittedRect
+        guard target.width > 0, target.height > 0 else { return .zero }
+        let sx = image.size.width / target.width
+        let sy = image.size.height / target.height
+        // 限制在图片内，避免在留白处拖拽产生越界标注。
+        let x = max(0, min(target.width, viewRect.minX - target.minX))
+        let y = max(0, min(target.height, viewRect.minY - target.minY))
+        let w = max(0, min(target.width - x, viewRect.width))
+        let h = max(0, min(target.height - y, viewRect.height))
+        return CGRect(x: x * sx, y: y * sy, width: w * sx, height: h * sy)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -302,18 +320,25 @@ public final class DurnCaptureWindowController: NSObject {
         recordTitle.frame = NSRect(x: 40, y: height - 314, width: 400, height: 22)
         page.addSubview(recordTitle)
         button("开始录屏", action: #selector(startRecording(_:)),
-               x: 40, y: height - 358, width: 108, page: page)
+               x: 40, y: height - 358, width: 100, page: page,
+               tip: "全屏开始录制，文件自动保存到本机")
+        button("区域录屏…", action: #selector(startRegionRecording(_:)),
+               x: 146, y: height - 358, width: 108, page: page,
+               tip: "透明 overlay 拖拽选区，Esc 取消；只录制所选区域")
         button("停止录屏", action: #selector(stopRecording(_:)),
-               x: 156, y: height - 358, width: 108, page: page,
+               x: 260, y: height - 358, width: 100, page: page,
                tip: "发送 SIGINT 让系统封装 MOV，并检查文件真实字节数")
+        button("取消录屏", action: #selector(cancelRecording(_:)),
+               x: 366, y: height - 358, width: 96, page: page,
+               tip: "终止录制并删除本次文件，不产出“看起来成功”的视频")
         microphoneButton.target = self
         microphoneButton.action = #selector(toggleMicrophone(_:))
-        microphoneButton.frame = NSRect(x: 276, y: height - 354, width: 164, height: 24)
+        microphoneButton.frame = NSRect(x: 472, y: height - 354, width: 164, height: 24)
         microphoneButton.font = DS.Font.scaled(12)
         page.addSubview(microphoneButton)
         recordingLabel.font = DS.Font.scaled(11)
         recordingLabel.textColor = DS.current.textSecondary
-        recordingLabel.frame = NSRect(x: 450, y: height - 354, width: width - 474, height: 24)
+        recordingLabel.frame = NSRect(x: 644, y: height - 354, width: width - 668, height: 24)
         page.addSubview(recordingLabel)
 
         // K-039：录屏框底部 = height-392（368），预览框顶部 = 288，中间这一行
@@ -393,11 +418,19 @@ public final class DurnCaptureWindowController: NSObject {
                x: 336, y: height - 158, width: 100, page: page)
         button("保存标注 PNG", action: #selector(saveAnnotated(_:)),
                x: 444, y: height - 158, width: 128, page: page,
-               tip: "把七种标注渲染进像素并另存新 PNG")
+               tip: "把九种标注渲染进像素并另存新 PNG")
         button("复制图片", action: #selector(copyImage(_:)),
                x: 580, y: height - 158, width: 96, page: page)
         button("上屏 OCR 文字", action: #selector(sendOCR(_:)),
                x: 684, y: height - 158, width: 124, page: page)
+
+        // 撤销 / 重做：与 socorin useHistory.ts 的语义一致，只作用于本机标注列表。
+        button("撤销", action: #selector(undoAnnotation(_:)),
+               x: 24, y: height - 188, width: 88, page: page,
+               tip: "撤销最近一条标注")
+        button("重做", action: #selector(redoAnnotation(_:)),
+               x: 120, y: height - 188, width: 88, page: page,
+               tip: "恢复刚刚撤销的标注")
 
         _ = box(NSRect(x: 24, y: 78, width: width - 48, height: height - 262), in: page)
         canvas.frame = NSRect(x: 34, y: 88, width: width - 68, height: height - 282)
@@ -721,8 +754,27 @@ public final class DurnCaptureWindowController: NSObject {
         notifyCaptureResult()
     }
 
+    @objc private func startRegionRecording(_ sender: Any?) {
+        DurnRegionSelector.shared.select { [weak self] rect in
+            guard let self else { return }
+            if let rect {
+                _ = self.center.startRecording(appKitRect: rect)
+            } else {
+                self.center.noteEmptyResult("区域录屏")
+            }
+            self.render()
+            self.notifyCaptureResult()
+        }
+    }
+
     @objc private func stopRecording(_ sender: Any?) {
         _ = center.stopRecording()
+        render()
+        notifyCaptureResult()
+    }
+
+    @objc private func cancelRecording(_ sender: Any?) {
+        _ = center.cancelRecording()
         render()
         notifyCaptureResult()
     }
@@ -737,6 +789,8 @@ public final class DurnCaptureWindowController: NSObject {
     }
 
     @objc private func clearAnnotations(_ sender: Any?) { center.clearAnnotations(); render(); notifyCaptureResult() }
+    @objc private func undoAnnotation(_ sender: Any?) { _ = center.undoAnnotation(); render() }
+    @objc private func redoAnnotation(_ sender: Any?) { _ = center.redoAnnotation(); render() }
     @objc private func saveAnnotated(_ sender: Any?) { _ = center.renderAndSave(); render(); notifyCaptureResult() }
     @objc private func copyImage(_ sender: Any?) { _ = center.copyImageToPasteboard(); render(); notifyCaptureResult() }
 

@@ -11,7 +11,7 @@ import Vision
 //   capture.rs  区域/全屏两种模式、显示器几何、本地 PNG 优先
 //   macos.rs    CGPreflightScreenCaptureAccess 权限预检、AppTranslocation/磁盘镜像导致权限无法授予
 //   record.rs   系统 screencapture -v 录制、一次只录一个、停止后落盘
-//   editor/*    箭头/矩形/文字/高亮/自由绘制/编号/像素化七种标注
+//   editor/*    箭头/矩形/椭圆/直线/文字/高亮/自由绘制/编号/像素化九种标注
 // 全部改成 Swift/AppKit 原生实现，不引入 Tauri/WebView/Rust 运行时；
 // socorin 的 share.rs / update.rs / updater 插件 / socorin.com 域名白名单一律不移植（完全本地）。
 
@@ -249,11 +249,13 @@ public enum DurnCaptureOCR {
 // MARK: - 标注
 
 public enum DurnAnnotationKind: String, Codable, Equatable, CaseIterable {
-    case rectangle, arrow, text, highlight, freehand, numbered, pixelate
+    case rectangle, ellipse, line, arrow, text, highlight, freehand, numbered, pixelate
 
     public var displayName: String {
         switch self {
         case .rectangle: return "矩形"
+        case .ellipse: return "椭圆"
+        case .line: return "直线"
         case .arrow: return "箭头"
         case .text: return "文字"
         case .highlight: return "高亮"
@@ -333,6 +335,21 @@ public enum DurnAnnotationRenderer {
             context.setStrokeColor(DS.ExportInk.stroke.cgColor)
             context.setLineWidth(3)
             context.stroke(rect)
+
+        case .ellipse:
+            // 与 socorin Shapes.tsx 的 ellipse 同语义：拖拽矩形内切椭圆。
+            context.setStrokeColor(DS.ExportInk.stroke.cgColor)
+            context.setLineWidth(3)
+            context.strokeEllipse(in: rect)
+
+        case .line:
+            // 与 socorin Shapes.tsx 的 line 同语义：起点到终点的直线，无箭头。
+            context.setStrokeColor(DS.ExportInk.stroke.cgColor)
+            context.setLineWidth(3)
+            context.beginPath()
+            context.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            context.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            context.strokePath()
 
         case .highlight:
             context.setFillColor(DS.ExportInk.highlight.cgColor)
@@ -527,6 +544,37 @@ public final class DurnRecordingSession {
             ? "SIGINT 后 8s 进程仍未退出，已发送 SIGTERM 强制终止；\(systemOutput)；最终 MOV \(bytes) 字节"
             : "SIGINT 后进程已退出；\(systemOutput)；最终 MOV \(bytes) 字节"
         return (url, bytes > 0, bytes)
+    }
+
+    /// 取消录屏：终止系统进程，并且**删除**本次尚未完成的文件。
+    /// 与 stop() 的区别是「用户明确不要这次结果」，因此绝不留下一个看起来成功的 MOV。
+    @discardableResult
+    public func cancel() -> Bool {
+        guard isRecording else { return false }
+        let task = process
+        task?.interrupt()
+        let deadline = Date().addingTimeInterval(5)
+        while task?.isRunning == true, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if task?.isRunning == true { task?.terminate() }
+        process = nil
+        isRecording = false
+        outputHandle?.closeFile()
+        errorHandle?.closeFile()
+        outputHandle = nil
+        errorHandle = nil
+        if !outputLogPath.isEmpty { try? FileManager.default.removeItem(atPath: outputLogPath) }
+        if !errorLogPath.isEmpty { try? FileManager.default.removeItem(atPath: errorLogPath) }
+        outputLogPath = ""
+        errorLogPath = ""
+        if let url = outputURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        outputURL = nil
+        stopDetail = "用户取消录屏：已终止并删除本次文件"
+        lastDiagnostic = ""
+        return true
     }
 
     private func recoverRecording(into url: URL, since: Date) -> Int64 {

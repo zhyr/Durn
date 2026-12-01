@@ -67,9 +67,9 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
     TestCase(name: "independent_windows_are_direct_top_level_entries") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
         let windows: [(String, Selector)] = [
-            ("截图…", #selector(DurnMenuActions.openScreenshot)),
-            ("截图翻译…", #selector(DurnMenuActions.openScreenTranslate)),
-            ("录屏…", #selector(DurnMenuActions.openScreenRecording)),
+            ("截图", #selector(DurnMenuActions.performScreenshotHotKey)),
+            ("截图翻译", #selector(DurnMenuActions.performScreenTranslateHotKey)),
+            ("录屏", #selector(DurnMenuActions.performScreenRecordingHotKey)),
             ("快速翻译…", #selector(DurnMenuActions.openQuickTranslate)),
             ("AI API 配置…", #selector(DurnMenuActions.openAIConfig)),
             ("剪贴板历史…", #selector(DurnMenuActions.openClipboardHistory)),
@@ -84,7 +84,7 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
             try expect(item.isEnabled, "\(title) 必须可点")
         }
         // 已有独立窗口的能力，不能再在菜单里放同名假开关。
-        for title in ["截图与标注", "录屏", "隔空传送"] {
+        for title in ["截图与标注", "隔空传送"] {
             try expectEqual(occurrences(title, in: menu), 0, "\(title) 不应再有假开关")
         }
         for title in ["显示表情与符号", "显示虚拟键盘…", "打开键盘偏好设置…"] {
@@ -144,6 +144,20 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
         try expectEqual(appearance.translatePrompt, "翻译：{text}")
         try expectEqual(CandidatePanelAppearance.applying(.default).showAIOptimizationColumn, false,
                         "third column hidden by default")
+    },
+
+    TestCase(name: "ai_column_title_shows_real_local_or_cloud_target") {
+        let local = DurnAIConfiguration(vendor: "ollama", model: "qwen3.5")
+        try expectEqual(local.displayTarget, "AI localhost：qwen3.5",
+                        "本地模型必须显示 localhost 与模型 Id")
+        let cloud = DurnAIConfiguration(vendor: "deepseek", model: "deepseek-chat")
+        try expectEqual(cloud.displayTarget, "AI DeepSeek：deepseek-chat",
+                        "云端模型必须显示服务商与模型 Id")
+        let custom = DurnAIConfiguration(vendor: "custom",
+                                         apiBase: "https://api.example.com/v1",
+                                         model: "m1")
+        try expectEqual(custom.displayTarget, "AI api.example.com：m1",
+                        "自定义地址回退显示真实 host")
     },
 
     TestCase(name: "update_hint_codable_roundtrip") {

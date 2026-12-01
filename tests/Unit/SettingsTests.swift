@@ -190,7 +190,8 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
     TestCase(name: "plugin_authorization_targets_only_real_permissions") {
         let byID = Dictionary(uniqueKeysWithValues: DurnBuiltInPlugins.all.map { ($0.id, $0) })
         let needingAuthorization = ["sync", "clipboard", "airTransfer", "voiceInput",
-                                    "aiRecorder", "screenshot", "screenRecording"]
+                                    "aiRecorder", "screenshot", "screenRecording",
+                                    "aiAssistant"]
         for id in needingAuthorization {
             guard let descriptor = byID[id] else {
                 try expect(false, "missing plugin \(id)")
@@ -200,7 +201,7 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
                        "\(id) must offer 点击激活授权")
         }
         let notNeeding = ["phraseLibrary", "promptLibrary", "vocabularyLearning",
-                          "programmingAssist", "dataImport", "aiAssistant",
+                          "programmingAssist", "dataImport",
                           "promptExecution", "semanticRecall", "pluginEcosystem", "translation"]
         for id in notNeeding {
             guard let descriptor = byID[id] else {
@@ -215,7 +216,7 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
         try expect(DurnPluginAuthorizationCenter.state(for: .clipboardRead) == .managed,
                    "clipboard authorization is app-managed")
         try expect(DurnPluginAuthorizationCenter.state(for: .agentExecution) == nil,
-                   "planned agent capability must not claim an authorization state")
+                   "agent capability must not claim a system authorization state")
     },
 
     // 「应用设置」只发一条提示：输出字形变化必须合并进去，不能再发第二条把它覆盖掉。
@@ -258,5 +259,48 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
                    "普通应用不能被当成终端")
         try expect(!DurnPasswordInputGuard.isTerminal(bundleID: nil),
                    "未知客户端不能被当成终端")
+    },
+
+    // CLI 英文直通判定：原生终端高置信放行；编辑器 / 浏览器必须辅助功能确认；
+    // 认不出的宿主一律不放行，保持现有组词行为。
+    TestCase(name: "cli_english_passthrough_is_conservative") {
+        let guardrail = DurnPasswordInputGuard.self
+        // 原生终端：不需要辅助功能也能放行。
+        for bundleID in ["com.apple.Terminal", "com.googlecode.iterm2",
+                         "dev.warp.Warp-Stable", "com.mitchellh.ghostty"] {
+            try expectEqual(guardrail.cliHostKind(bundleID: bundleID), .nativeTerminal,
+                            "应识别为原生终端：\(bundleID)")
+            try expect(guardrail.shouldPassThroughCLIEnglish(
+                bundleID: bundleID, axLooksLikeTerminal: false),
+                "原生终端英文态应放行：\(bundleID)")
+        }
+        // 编辑器：同一个 app 里还有普通编辑器，必须由辅助功能确认焦点是终端。
+        for bundleID in ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92",
+                         "com.jetbrains.intellij"] {
+            try expectEqual(guardrail.cliHostKind(bundleID: bundleID), .editorTerminal,
+                            "应识别为编辑器宿主：\(bundleID)")
+            try expect(!guardrail.shouldPassThroughCLIEnglish(
+                bundleID: bundleID, axLooksLikeTerminal: false),
+                "编辑器正文不能被误放行：\(bundleID)")
+            try expect(guardrail.shouldPassThroughCLIEnglish(
+                bundleID: bundleID, axLooksLikeTerminal: true),
+                "焦点确认是集成终端后应放行：\(bundleID)")
+        }
+        // 浏览器：只认辅助功能确认的网页终端。
+        try expectEqual(guardrail.cliHostKind(bundleID: "com.google.Chrome"), .browserTerminal)
+        try expect(!guardrail.shouldPassThroughCLIEnglish(
+            bundleID: "com.google.Chrome", axLooksLikeTerminal: false),
+            "浏览器普通输入框不能被放行")
+        try expect(guardrail.shouldPassThroughCLIEnglish(
+            bundleID: "com.google.Chrome", axLooksLikeTerminal: true),
+            "网页终端确认后应放行")
+        // 认不出的宿主：无论辅助功能结果如何都不放行。
+        for bundleID in [nil, "com.tinyspeck.slackmacgap", "com.apple.TextEdit"] {
+            try expectEqual(guardrail.cliHostKind(bundleID: bundleID), .unknown,
+                            "未知宿主必须归为 unknown")
+            try expect(!guardrail.shouldPassThroughCLIEnglish(
+                bundleID: bundleID, axLooksLikeTerminal: true),
+                "未知宿主不能误放行：\(bundleID ?? "nil")")
+        }
     }
 ])

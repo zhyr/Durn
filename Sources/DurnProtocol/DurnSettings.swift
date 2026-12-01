@@ -188,7 +188,7 @@ public enum DurnPunctuationPolicy: String, Codable, CaseIterable, Equatable {
 
     public var explanatoryText: String {
         switch self {
-        case .followInputState: return "中文拼音输入插入全角标点；英文、数字和网址保持半角"
+        case .followInputState: return "中文模式插入全角标点与全角数字；英文、网址、端口和命令保持半角"
         case .rawPreferred: return "组合串原样上屏并插入半角标点，适合网址和文件名"
         case .selectedCandidate: return "先上屏当前候选，再插入半角标点"
         case .fullWidth: return "先上屏当前候选，再插入中文全角标点"
@@ -200,6 +200,8 @@ public enum DurnPunctuationPolicy: String, Codable, CaseIterable, Equatable {
 public enum CandidateFocus: String, Codable, Equatable {
     case list
     case detail
+    /// 第三列 AI 辅助提示词：仅在展开且生成出提示词时可进入。
+    case ai
 }
 
 /// 中文输入引擎选择。默认使用 Durn 自有的 C++17 内核，
@@ -236,19 +238,10 @@ public enum DurnFeatureID {
         ("prompt.library", "Prompt 与意图", "按触发词给出候选"),
     ]
 
-    /// PRD 3.2：后续阶段能力。开关默认关闭，UI 明确标注「规划中」，不伪装成已实现。
-    public static let roadmap: [(id: String, name: String, phase: String)] = [
-        ("semanticRecall", "本地向量语义召回", "Phase 2"),
-        ("translation", "边写边译", "Phase 2"),
-        ("vocabularyLearning", "学单词模式", "Phase 2"),
-        ("voiceInput", "语音输入", "Phase 3"),
-        ("clipboard", "剪贴板同步与召回", "Phase 3"),
-        ("aiAssistant", "AI 助手与文本改写", "Phase 3"),
-        ("promptExecution", "提示词执行", "Phase 3"),
-        ("sync", "自定义同步服务", "Phase 4"),
-        ("airTransfer", "隔空传送", "Phase 4"),
-        ("pluginEcosystem", "第三方插件", "Phase 5"),
-    ]
+    /// 已交付能力不再进入 roadmap：所有列出的插件都带真实实现与入口。
+    /// 保留这个列表是为了给后续尚未交付的能力留位置；当前为空，
+    /// 因此插件开关直接采用描述符里的 `defaultEnabled`，不会被默认注入的 false 永久压住。
+    public static let roadmap: [(id: String, name: String, phase: String)] = []
 
     public static let syncProviders = ["none", "icloud", "webdav", "https", "s3", "lan"]
 }

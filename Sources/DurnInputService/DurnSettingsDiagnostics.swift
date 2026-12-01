@@ -55,6 +55,8 @@ public struct DurnSettingsDiagnosticsReport: Codable, Equatable {
     /// 本轮新增入口的真实界面证据：底部「应用设置」、插件授权按钮、AI API 配置入口。
     public var applyButtonTitle: String
     public var pluginAuthorizationButtons: Int
+    /// 插件行常显的授权状态文案：证明不点按钮也能看到是否已授权。
+    public var pluginAuthorizationBadges: [String]
     public var aiConfigEntryPresent: Bool
     public var applyButtonWired: Bool
     public var textFieldsCommitOnEndEditing: Bool
@@ -252,6 +254,7 @@ public enum DurnSettingsDiagnostics {
             windowMapped: windowMapped,
             applyButtonTitle: windowState.applyButtonTitle,
             pluginAuthorizationButtons: windowState.pluginAuthorizationButtons,
+            pluginAuthorizationBadges: windowState.pluginAuthorizationBadges,
             aiConfigEntryPresent: windowState.aiConfigEntryPresent,
             applyButtonWired: windowState.applyButtonWired,
             textFieldsCommitOnEndEditing: windowState.textFieldsCommitOnEndEditing,
@@ -277,6 +280,7 @@ public enum DurnSettingsDiagnostics {
             && windowState.applyButtonWired
             && windowState.textFieldsCommitOnEndEditing
             && windowState.pluginAuthorizationButtons > 0
+            && windowState.pluginAuthorizationBadges.count >= 3
             && windowState.aiConfigEntryPresent
             && windowMapped && screenshotUsable && screenshotBytes > 2_048
         return report

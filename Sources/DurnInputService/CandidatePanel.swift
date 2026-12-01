@@ -21,8 +21,16 @@ public struct CandidatePanelAppearance: Equatable {
     public var showAIAssistant: Bool
     public var aiAssistantPrompt: String
     public var translatePrompt: String
+    /// 第三列标题的真实目标：`AI localhost：<模型>` 或 `AI <服务商>：<模型>`。
+    public var aiModelTitle: String
     /// 第三列的真实状态：待机 / 生成中 / 结果 / 失败。由控制器异步回填。
     public var aiOptimization: DurnAIOptimizationState
+    /// AI 辅助提示词（chatbot / copilot / agent workflow），Tab 可进入第三列选择。
+    public var aiPrompts: [String]
+    public var aiPromptSelectedIndex: Int
+    public var aiPromptFocused: Bool
+    /// 选中提示词内部的行滚动偏移（PageUp / PageDown）；鼠标滚轮由条目自己的 NSScrollView 处理。
+    public var aiPromptScrollLine: Int
     /// 固定锚点：默认屏幕中间底部（横向居中 + 123px 底边距），不跟随 caretRect。
     public var panelAnchor: DurnPanelAnchor
     public var panelBottomInset: CGFloat
@@ -45,7 +53,12 @@ public struct CandidatePanelAppearance: Equatable {
         showAIAssistant: Bool = false,
         aiAssistantPrompt: String = "",
         translatePrompt: String = "",
+        aiModelTitle: String = "",
         aiOptimization: DurnAIOptimizationState = .idle,
+        aiPrompts: [String] = [],
+        aiPromptSelectedIndex: Int = 0,
+        aiPromptFocused: Bool = false,
+        aiPromptScrollLine: Int = 0,
         panelAnchor: DurnPanelAnchor = .bottomCenter,
         panelBottomInset: CGFloat = 123,
         pagingEnabled: Bool = true,
@@ -66,7 +79,12 @@ public struct CandidatePanelAppearance: Equatable {
         self.showAIAssistant = showAIAssistant
         self.aiAssistantPrompt = aiAssistantPrompt
         self.translatePrompt = translatePrompt
+        self.aiModelTitle = aiModelTitle
         self.aiOptimization = aiOptimization
+        self.aiPrompts = aiPrompts
+        self.aiPromptSelectedIndex = aiPromptSelectedIndex
+        self.aiPromptFocused = aiPromptFocused
+        self.aiPromptScrollLine = aiPromptScrollLine
         self.panelAnchor = panelAnchor
         self.panelBottomInset = panelBottomInset
         self.pagingEnabled = pagingEnabled
@@ -580,50 +598,300 @@ final class CandidateDetailView: DSView {
 
 // MARK: - 第三列：AI 优化（本地配置骨架）
 
-/// 可点击的配置行。候选面板是 nonactivatingPanel，首击必须 acceptedFirstMouse，
+/// 可点击的设置行：只显示设置名称与进入箭头，不在候选窗里展开模板正文。
+/// 候选面板是 nonactivatingPanel，首击必须 acceptedFirstMouse，
 /// 否则第一次点击只会激活窗口而不触发动作。
 final class AIConfigRowView: DSView {
+    static let height: CGFloat = 40
     var onTap: (() -> Void)?
 
     private let titleLabel = NSTextField(labelWithString: "")
-    private let detailLabel = NSTextField(labelWithString: "")
+    private let chevron = NSTextField(labelWithString: "›")
+    private var hovered = false
+    private var trackingArea: NSTrackingArea?
 
-    init(title: String, preview: String, width: CGFloat) {
-        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 50))
+    init(title: String, width: CGFloat) {
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: Self.height))
         layer?.cornerRadius = DS.Radius.small
 
         titleLabel.stringValue = title
         titleLabel.font = DS.Font.scaled(11, weight: .medium)
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.frame = NSRect(x: DS.Space.md, y: 27, width: width - DS.Space.md * 2, height: 17)
+        titleLabel.frame = NSRect(x: DS.Space.md, y: 11,
+                                  width: width - DS.Space.md * 2 - 18, height: 18)
         titleLabel.tag = 1
         titleLabel.setAccessibilityLabel(title)
         addSubview(titleLabel)
 
-        detailLabel.stringValue = preview.isEmpty ? "未配置 · 点击编辑" : preview
-        detailLabel.font = DS.Font.scaled(10)
-        detailLabel.lineBreakMode = .byTruncatingTail
-        detailLabel.frame = NSRect(x: DS.Space.md, y: 6, width: width - DS.Space.md * 2, height: 17)
-        detailLabel.tag = 2
-        detailLabel.setAccessibilityLabel(preview)
-        addSubview(detailLabel)
+        chevron.font = DS.Font.scaled(14, weight: .medium)
+        chevron.alignment = .right
+        chevron.frame = NSRect(x: width - 26, y: 8, width: 14, height: 22)
+        chevron.tag = 2
+        addSubview(chevron)
 
-        themeStyle = { [weak self] theme in
-            guard let self = self else { return }
-            self.layer?.backgroundColor = theme.surfaceAlt.cgColor
-            self.titleLabel.textColor = theme.brand
-            self.detailLabel.textColor = theme.textTertiary
-        }
+        themeStyle = { [weak self] theme in self?.applyStyle(theme) }
         applyTheme()
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("\(title)，点击打开偏好设置进行配置")
+        setAccessibilityLabel("\(title)，点击打开设置")
+    }
+
+    private func applyStyle(_ theme: DS.Theme) {
+        layer?.backgroundColor = (hovered ? theme.surface : theme.surfaceAlt).cgColor
+        layer?.borderWidth = hovered ? 1 : 0
+        layer?.borderColor = theme.borderStrong.cgColor
+        titleLabel.textColor = hovered ? theme.brand : theme.text
+        chevron.textColor = hovered ? theme.brand : theme.textTertiary
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds,
+                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        applyTheme()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        applyTheme()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { onTap?() }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+}
+
+/// 第三列的单条 AI 提示词：按列宽折行，固定最多 3 行；
+/// 超出部分放在条目内部的 NSScrollView 里，鼠标滚轮可滚，
+/// PageUp / PageDown 的键盘滚动由会话状态驱动，不改变选中项与上屏键。
+final class AIPromptItemView: DSView {
+    static let visibleLines = 3
+    /// 用真实字体行高，避免固定 16pt 时第三行被裁掉半行。
+    /// 用 computed 而不是静态常量：系统字号放大后，面板重建会立即按新行高排版。
+    static var lineHeight: CGFloat {
+        ceil(NSLayoutManager().defaultLineHeight(for: DS.Font.scaled(11)))
+    }
+    static let verticalPadding: CGFloat = 6
+    /// 3 行可视高度 + 2pt 安全余量，保证正好显示三条完整文字。
+    static var visibleHeight: CGFloat { lineHeight * CGFloat(visibleLines) + 2 }
+    static var height: CGFloat { visibleHeight + verticalPadding * 2 }
+    private static let markerWidth: CGFloat = 14
+
+    private let marker = NSTextField(labelWithString: "▶")
+    private let scrollView = NSScrollView()
+    private let documentView = FlippedDocumentView()
+    private let contentLabel = NSTextField(wrappingLabelWithString: "")
+    private let fadeLayer = CAGradientLayer()
+    private let moreIndicator = NSTextField(labelWithString: "⌄")
+    private let selected: Bool
+    private let isFocused: Bool
+    private let enabled: Bool
+    private var hovered = false
+    private var trackingArea: NSTrackingArea?
+    private var scrollable = false
+    private var maxScrollOffset: CGFloat = 0
+
+    init(kind: String, text: String, selected: Bool, focused: Bool,
+         enabled: Bool, width: CGFloat, scrollLine: Int) {
+        self.selected = selected
+        self.isFocused = focused
+        self.enabled = enabled
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: Self.height))
+        layer?.cornerRadius = DS.Radius.medium
+
+        marker.font = DS.Font.scaled(9, weight: .semibold)
+        marker.alignment = .center
+        marker.frame = NSRect(x: 3, y: Self.height - Self.lineHeight - Self.verticalPadding,
+                              width: Self.markerWidth, height: Self.lineHeight)
+        marker.tag = 6
+        addSubview(marker)
+
+        let contentWidth = max(20, width - Self.markerWidth - 14)
+        let visibleHeight = Self.visibleHeight
+        let display = "\(kind) · \(text)"
+        let font = DS.Font.scaled(11, weight: selected ? .medium : .regular)
+        contentLabel.stringValue = display
+        contentLabel.font = font
+        contentLabel.lineBreakMode = .byWordWrapping
+        contentLabel.maximumNumberOfLines = 0
+        contentLabel.cell?.wraps = true
+        contentLabel.cell?.isScrollable = false
+        contentLabel.isEditable = false
+        contentLabel.isSelectable = false
+        contentLabel.drawsBackground = false
+        contentLabel.isBordered = false
+        contentLabel.tag = 4
+
+        let measured = ceil(display.boundingRect(
+            with: NSSize(width: contentWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]).height)
+        let labelHeight = max(visibleHeight, measured)
+        scrollable = labelHeight > visibleHeight
+        maxScrollOffset = max(0, labelHeight - visibleHeight)
+
+        scrollView.frame = NSRect(x: Self.markerWidth + 6,
+                                  y: Self.verticalPadding,
+                                  width: contentWidth,
+                                  height: visibleHeight)
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = scrollable
+        scrollView.autohidesScrollers = false
+        scrollView.scrollerStyle = .overlay
+        scrollView.verticalScrollElasticity = .allowed
+        documentView.frame = NSRect(x: 0, y: 0, width: contentWidth, height: labelHeight)
+        contentLabel.frame = NSRect(x: 0, y: 0, width: contentWidth, height: labelHeight)
+        documentView.addSubview(contentLabel)
+        scrollView.documentView = documentView
+        addSubview(scrollView)
+
+        // 底部渐隐：内容超过 3 行时提示「下面还有」，滚到底自动消失。
+        fadeLayer.frame = NSRect(x: Self.markerWidth + 6, y: Self.verticalPadding,
+                                 width: contentWidth, height: 14)
+        fadeLayer.startPoint = CGPoint(x: 0.5, y: 1)
+        fadeLayer.endPoint = CGPoint(x: 0.5, y: 0)
+        fadeLayer.isHidden = true
+        layer?.addSublayer(fadeLayer)
+
+        // 明确的「下面还有」指示：只有内容超出 3 行、且尚未滚到底时显示。
+        moreIndicator.font = DS.Font.scaled(9, weight: .semibold)
+        moreIndicator.alignment = .center
+        moreIndicator.frame = NSRect(x: width - 20, y: 1, width: 12, height: 12)
+        moreIndicator.tag = 7
+        moreIndicator.isHidden = true
+        addSubview(moreIndicator)
+
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrollDidChange),
+            name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+
+        // 键盘滚动：lineHeight 对齐；面板渲染时按真实内容高度夹紧，不会滚出空白。
+        let offset = min(CGFloat(max(0, scrollLine)) * Self.lineHeight, maxScrollOffset)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: offset))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(display)
+        if !enabled {
+            setAccessibilityHelp("当前不可交互：正在生成或所选服务不可用")
+        }
+
+        themeStyle = { [weak self] theme in self?.applyStyle(theme) }
+        applyTheme()
+    }
+
+    private func background(_ theme: DS.Theme) -> NSColor {
+        if !enabled { return theme.surfaceAlt }
+        if selected { return theme.brandSubtle }
+        if hovered { return theme.surface }
+        return theme.surfaceAlt
+    }
+
+    private func applyStyle(_ theme: DS.Theme) {
+        let bg = background(theme)
+        layer?.backgroundColor = bg.cgColor
+        marker.isHidden = !(enabled && selected)
+        marker.textColor = theme.brand
+        if !enabled {
+            contentLabel.textColor = theme.textTertiary
+        } else if selected {
+            contentLabel.textColor = theme.text
+        } else {
+            contentLabel.textColor = theme.textSecondary
+        }
+        if enabled && selected && isFocused {
+            layer?.borderWidth = 1.5
+            layer?.borderColor = theme.brand.cgColor
+        } else if enabled && selected {
+            layer?.borderWidth = 1
+            layer?.borderColor = theme.brand.withAlphaComponent(0.4).cgColor
+        } else if enabled && hovered {
+            layer?.borderWidth = 1
+            layer?.borderColor = theme.borderStrong.cgColor
+        } else {
+            layer?.borderWidth = 0
+        }
+        fadeLayer.colors = [bg.withAlphaComponent(0).cgColor, bg.cgColor]
+        moreIndicator.textColor = enabled && selected ? theme.brand : theme.textTertiary
+        updateScrollAffordance()
+    }
+
+    private func updateScrollAffordance() {
+        guard scrollable else {
+            fadeLayer.isHidden = true
+            moreIndicator.isHidden = true
+            return
+        }
+        let y = scrollView.contentView.bounds.origin.y
+        let atBottom = y >= maxScrollOffset - 0.5
+        fadeLayer.isHidden = atBottom
+        moreIndicator.isHidden = atBottom
+    }
+
+    @objc private func scrollDidChange() {
+        updateScrollAffordance()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds,
+                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        applyTheme()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        applyTheme()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    /// 诊断用：模拟悬停态，验证选中 / 悬停在同一张截图里可区分。
+    func setHoveredForDiagnostics(_ value: Bool) {
+        hovered = value
+        applyTheme()
+    }
+
+    /// 诊断用：向条目自己的 NSScrollView 投递真实滚轮事件，返回滚动偏移变化。
+    /// 走的是 AppKit 真实滚动路径，不是直接改 clipView，能验证鼠标滚轮确实生效。
+    func scrollWheelForDiagnostics(lines: Int32) -> CGFloat {
+        let before = scrollView.contentView.bounds.origin.y
+        guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                               wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0),
+              let event = NSEvent(cgEvent: cg) else { return 0 }
+        scrollView.scrollWheel(with: event)
+        return scrollView.contentView.bounds.origin.y - before
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// NSScrollView 的 documentView 必须是 flipped，文字才会从第一行开始排列；
+/// 非 flipped 视图会把内容压在底部，滚动方向也会反过来。
+final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 /// 第三列：本机模型优化结果。
@@ -661,59 +929,91 @@ final class AIOptimizationColumnView: DSView {
             textLabels.append(label)
         }
 
-        var y = height - 8
-        addLabel("AI 优化 · 第三列", y: y, size: 13, weight: .semibold, semantic: 3)
-        y -= 22
+        var y = height - 10
+        // 标题显示真实目标：本地是 AI localhost：模型，云端是 AI 服务商：模型。
+        let header = appearance.aiModelTitle.isEmpty ? "AI 优化" : appearance.aiModelTitle
+        addLabel(header, y: y, size: 12, weight: .semibold, semantic: 3)
+        y -= 24
+
+        // AI 辅助提示词：真实上下文生成的三类结果，Tab 进入第三列后可 ↑↓ 选择、空格上屏。
+        // 不再额外显示操作提示行与本地/云端说明行，交互说明放在偏好设置里。
+        if !appearance.aiPrompts.isEmpty {
+            let interactive: Bool
+            switch appearance.aiOptimization {
+            case .loading, .unavailable, .failed: interactive = false
+            default: interactive = true
+            }
+            let kinds = ["Chatbot", "Copilot", "Agent"]
+            let itemWidth = width - DS.Space.md * 2
+            for (index, text) in appearance.aiPrompts.prefix(3).enumerated() {
+                let selected = index == appearance.aiPromptSelectedIndex
+                let kind = index < kinds.count ? kinds[index] : "Prompt"
+                let item = AIPromptItemView(
+                    kind: kind, text: text, selected: selected,
+                    focused: selected && appearance.aiPromptFocused,
+                    enabled: interactive,
+                    width: itemWidth,
+                    scrollLine: selected ? appearance.aiPromptScrollLine : 0)
+                item.frame = NSRect(x: DS.Space.md, y: y - AIPromptItemView.height,
+                                    width: itemWidth, height: AIPromptItemView.height)
+                addSubview(item)
+                y -= AIPromptItemView.height + 6
+            }
+            y -= 2
+        }
+
+        // 底部设置块固定在列底，状态内容只使用它上方的空间，避免为了占位而留空白。
+        let rowHeight = AIConfigRowView.height
+        let rowGap: CGFloat = 8
+        let bottomInset: CGFloat = 12
+        let secondRowY = bottomInset
+        let firstRowY = secondRowY + rowHeight + rowGap
+        let separatorY = firstRowY + rowHeight + 10
+        let contentLimit = separatorY + 4
 
         switch appearance.aiOptimization {
         case .unavailable(let reason):
-            addLabel("未启用 · \(reason)", y: y, semantic: 2)
-            y -= 18
+            guard y - 30 > contentLimit else { break }
+            addLabel("不可用 · \(reason)", y: y, size: 10, semantic: 2, lines: 2)
+            y -= 32
         case .idle:
-            addLabel("本机模型 · 等待输入", y: y, semantic: 2)
-            y -= 18
-        case .loading(let model):
-            addLabel("本机生成中 · \(model)", y: y, semantic: 1)
-            y -= 18
-        case .ready(let text, let model):
-            addLabel("本机 Ollama · \(model)", y: y, semantic: 2)
-            y -= 18
-            addLabel("优化结果", y: y - 2, size: 11, weight: .medium, semantic: 3)
-            y -= 18
+            // 待机不占行：标题已经说明目标，不再重复「等待输入 / 不发送到云端」。
+            break
+        case .loading:
+            guard y - 16 > contentLimit else { break }
+            addLabel("生成中…", y: y, size: 10, semantic: 2)
+            y -= 16
+        case .ready(let text, _):
             let lines = Self.wrapped(text, perLine: 11).prefix(4)
             for lineText in lines {
-                addLabel(lineText, y: y, size: 12, semantic: 4)
-                y -= 18
+                guard y - 16 > contentLimit else { break }
+                addLabel(lineText, y: y, size: 11, semantic: 4)
+                y -= 16
             }
         case .failed(let reason):
-            addLabel("本机模型不可用", y: y, semantic: 1)
-            y -= 18
-            addLabel(reason, y: y, semantic: 2, lines: 2)
-            y -= 40
+            guard y - 32 > contentLimit else { break }
+            addLabel("不可用 · \(reason)", y: y, size: 10, semantic: 1, lines: 2)
+            y -= 34
         }
-        addLabel("仅 localhost · 不发送到云端", y: y, semantic: 2)
-        y -= 18
 
-        separator.frame = NSRect(x: DS.Space.md, y: y, width: width - DS.Space.md * 2, height: 1)
+        separator.frame = NSRect(x: DS.Space.md, y: separatorY,
+                                 width: width - DS.Space.md * 2, height: 1)
         let line = separator
         line.themeStyle = { [weak line] theme in line?.layer?.backgroundColor = theme.border.cgColor }
         line.applyTheme()
         addSubview(line)
-        y -= 8
 
-        let rows: [(String, String, String)] = [
-            ("AI 助手提示词", appearance.aiAssistantPrompt, "assistant"),
-            ("边写边译 Prompt", appearance.translatePrompt, "translate")
+        // 两个模板改为设置项：只显示名称与箭头，点击打开偏好设置对应配置，不再展开模板正文。
+        let rows: [(String, String, CGFloat)] = [
+            ("AI 助手提示词", "assistant", firstRowY),
+            ("边写边译 Prompt", "translate", secondRowY)
         ]
-        for (title, prompt, kind) in rows {
-            guard y - 50 > 20 else { break }
-            let row = AIConfigRowView(title: title, preview: prompt, width: width - DS.Space.md * 2)
-            row.frame = NSRect(x: 0, y: y - 50, width: width - DS.Space.md * 2, height: 50)
+        for (title, kind, rowY) in rows {
+            let row = AIConfigRowView(title: title, width: width - DS.Space.md * 2)
+            row.frame = NSRect(x: 0, y: rowY, width: width - DS.Space.md * 2, height: rowHeight)
             row.onTap = { onConfigure?(kind) }
             addSubview(row)
-            y -= 56
         }
-        addLabel("点击条目打开配置", y: 22, semantic: 2)
 
         themeStyle = { [weak self] theme in
             guard let self = self else { return }
@@ -723,6 +1023,7 @@ final class AIOptimizationColumnView: DSView {
                 case 1: label.textColor = theme.textSecondary
                 case 2: label.textColor = theme.textTertiary
                 case 3: label.textColor = theme.brand
+                case 5: label.textColor = theme.brand
                 default: label.textColor = theme.text
                 }
             }
@@ -758,12 +1059,23 @@ final class AIOptimizationColumnView: DSView {
 /// 手动布局保证窗口尺寸完全由「候选条数 + 右侧详情」决定，不会被约束撑成全屏空白面板。
 final class CandidatePanel: NSPanel {
     private static let detailWidth: CGFloat = 240
-    private static let aiColumnWidth: CGFloat = 190
+    private static let aiColumnWidth: CGFloat = 210
     /// 第三列高度：标题 + 状态 + 最多四行结果 + 两条 Prompt 配置行。
     private static let aiColumnMinHeight: CGFloat = 300
+    /// 有 AI 提示词时的最小列高：随字体缩放动态增长，保证 3 条 + 设置块不被挤压。
+    private static var aiPromptColumnMinHeight: CGFloat {
+        let settings = 12 + AIConfigRowView.height * 2 + 8 + 10
+        let items = 3 * (AIPromptItemView.height + 6)
+        return max(360, 24 + items + 6 + settings)
+    }
     private static let footerHeight: CGFloat = 22
     /// 顶部组合串（preedit）条高度：用户要求标注 1 的位置显示当前输入的字符。
     private static let preeditHeight: CGFloat = 34
+
+    /// 有 AI 提示词时列更高；没有提示词保持原来的 300pt，避免无谓地撑大面板。
+    private static func aiColumnMinHeight(for appearance: CandidatePanelAppearance) -> CGFloat {
+        appearance.aiPrompts.isEmpty ? aiColumnMinHeight : aiPromptColumnMinHeight
+    }
 
     var onSelect: ((Int) -> Void)?
     var onCommit: ((Int) -> Void)?
@@ -1020,7 +1332,7 @@ final class CandidatePanel: NSPanel {
             : 0
         let bodyHeight = max(max(CandidatePanel.preeditHeight + rowsHeight,
                                 wantsDetail ? max(280, detailNeeded) : 0),
-                            wantsAI ? CandidatePanel.aiColumnMinHeight : 0)
+                            wantsAI ? CandidatePanel.aiColumnMinHeight(for: appearance) : 0)
         let detailHeight = bodyHeight
 
         var contentHeight = bodyHeight + CandidatePanel.footerHeight + DS.Space.sm * 2

@@ -289,7 +289,14 @@ public final class AppearanceManager {
 
     /// 重新解析主题、同步原生控件外观，并通知所有已挂载视图重绘 layer 颜色。
     public func refresh() {
-        let nextMode = store.load().appearanceMode
+        // 诊断截图可在不写用户设置的前提下强制浅色 / 深色，验证双主题布局。
+        let envMode = ProcessInfo.processInfo.environment["DURN_DIAG_APPEARANCE"]
+        let nextMode: DurnAppearanceMode
+        switch envMode {
+        case "dark": nextMode = .dark
+        case "light": nextMode = .light
+        default: nextMode = store.load().appearanceMode
+        }
         let dark = nextMode == .dark || (nextMode == .system && DS.systemIsDark)
         let stamp = "\(nextMode.rawValue)|\(dark)"
         mode = nextMode

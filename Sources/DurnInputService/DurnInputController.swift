@@ -47,6 +47,11 @@ public final class DurnInputController: IMKInputController {
     /// 密码输入保护：终端 TTY 提示 / 辅助功能密码框识别到后，本轮按键全部放行。
     private var passwordPassthrough = false
     private var lastPasswordProbe: TimeInterval = 0
+    /// CLI 英文直通：已知终端 / 集成终端里，英文态按键原样交给宿主，不组词。
+    /// 与密码放行分开记状态：密码是「整轮粘住直到回车」，CLI 是逐键判定、切中文立即失效。
+    private var cliPassthroughActive = false
+    private var lastCLIAXProbe: TimeInterval = 0
+    private var cachedAXLooksLikeTerminal = false
     /// K-037：Caps Lock 是电平开关，单独记状态才能同时识别开→关与关→开两个边沿，
     /// 并避免系统重复投递同一状态的 flagsChanged 造成误切。
     private var lastCapsLockState: DurnCapsLockFlagState = .idle
@@ -60,6 +65,9 @@ public final class DurnInputController: IMKInputController {
     private var aiRequestKey: String?
     private var aiTask: Task<Void, Never>?
     private var aiCache: [String: DurnAIOptimizationState] = [:]
+    /// AI 辅助提示词的请求键与任务：上下文或输入变化才重新生成。
+    private var aiPromptKey: String?
+    private var aiPromptTask: Task<Void, Never>?
     /// 最近一次渲染出去的会话输出，AI 结果回填时据此重画同一个面板。
     private var lastShownOutput: SessionOutput?
 
@@ -136,6 +144,8 @@ public final class DurnInputController: IMKInputController {
         configuration.enabledProviderIDs = plugins.enabledProviderIDs(from: settings)
         // K-038：只有显式启用了「编程优化」才改变 @ / . / 命令空格的输入语义。
         configuration.textAssistEnabled = plugins.isEnabled("programmingAssist")
+        // 「边写边译」：启用后由本机词表为中文候选追加英文候选。
+        configuration.inlineTranslationEnabled = plugins.isEnabled("translation")
         let policy = SelectionRankingStore.load()
         // ② C++ 全局词频只是弱先验，缩放由条件化选词策略统一下发；禁用时置 0。
         native?.setLearnScale(policy.parameters.globalLearnEnabled ? policy.parameters.globalLearnScale : 0)
@@ -299,6 +309,10 @@ public final class DurnInputController: IMKInputController {
     /// 但 AI 异步回填必须一起取消：否则结果回来会把已经隐藏的面板重新 show 出来。
     private func hidePanelUnlessVoice() {
         cancelAIOptimization()
+        aiPromptTask?.cancel()
+        aiPromptTask = nil
+        aiPromptKey = nil
+        session.clearAIPrompts()
         lastShownOutput = nil
         guard !voiceSession.isActive else { return }
         panel.hidePanel()
@@ -309,6 +323,10 @@ public final class DurnInputController: IMKInputController {
     /// 保证任何异步路径都不能再把面板重新显示出来（旧实现的面板复活 bug）。
     private func dismissComposer(exitVoice: Bool = true) {
         cancelAIOptimization()
+        aiPromptTask?.cancel()
+        aiPromptTask = nil
+        aiPromptKey = nil
+        session.clearAIPrompts()
         lastShownOutput = nil
         if exitVoice, voiceSession.isActive { exitVoiceMode() }
         panel.hidePanel()
@@ -321,11 +339,8 @@ public final class DurnInputController: IMKInputController {
         }
         // 没有活动输入上下文时，语音 composer 没有可锚定的输入框。
         // 旧实现仍然 enter() 并把面板画在过期位置，用户看到的就是「点了没反应」。
+        // 可见提示由菜单入口统一给出（菜单在任何进程状态都能显示），这里只记录原因。
         guard isInputContextActive, client() != nil else {
-            DurnNoticeCenter.shared.show(DurnNotice(
-                kind: .warning, title: "语音输入未开启",
-                detail: "请先把光标放进任意可输入文本框，再点菜单「语音输入」",
-                source: "voice-input"))
             DurnEventLog.record("voice input rejected: no active input context")
             return
         }
@@ -374,6 +389,7 @@ public final class DurnInputController: IMKInputController {
             var configuration = SessionConfiguration.applying(settings)
             configuration.enabledProviderIDs = pluginRegistry.enabledProviderIDs(from: settings)
             configuration.textAssistEnabled = pluginRegistry.isEnabled("programmingAssist")
+            configuration.inlineTranslationEnabled = pluginRegistry.isEnabled("translation")
             session.apply(configuration)
             if requestedMode != previousRequestedMode {
                 _ = session.switchToFreshMode(requestedMode,
@@ -496,6 +512,7 @@ public final class DurnInputController: IMKInputController {
         session.reset()
         resetAIState()
         passwordPassthrough = false
+        cliPassthroughActive = false
         lastCaretRect = nil
         // Durn 激活时 Caps Lock 可能已经是亮的；把它作为电平基线记下来，
         // 否则系统紧接着投递的一次 flagsChanged 会被误判成「刚按下」而切错模式。
@@ -523,6 +540,10 @@ public final class DurnInputController: IMKInputController {
         }
         session.reset()
         passwordPassthrough = false
+        // CLI 直通是逐键状态，失活后必须归零，避免下次激活的第一个键被误放行。
+        cliPassthroughActive = false
+        cachedAXLooksLikeTerminal = false
+        lastCLIAXProbe = 0
         // 切走时释放这一轮输入占用的异步 AI 请求、缓存与提示窗，
         // 避免下一个输入状态继承旧候选、旧任务或残留 toast。
         resetAIState()
@@ -589,6 +610,8 @@ public final class DurnInputController: IMKInputController {
             DurnNoticeCenter.shared.hide()
             return false
         }
+        // 统一宿主放行判定：密码提示与 CLI 英文直通合并在一处，避免两套规则互相抢按键。
+        if shouldPassThroughToHost(event, client: sender) { return false }
         // 英文态组合串是纯 ASCII 时（密码、命令、邮箱），回车先原样上屏，
         // 再把回车交还宿主；否则密码框 / 网页表单的提交会被组词吞掉。
         if (event.keyCode == 36 || event.keyCode == 76),
@@ -598,15 +621,19 @@ public final class DurnInputController: IMKInputController {
            session.composition.unicodeScalars.allSatisfy({ $0.isASCII }) {
             let text = session.composition
             session.reset()
-            (sender as? IMKTextInput)?.insertText(
-                text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            if let textClient = sender as? IMKTextInput {
+                // 必须先把宿主的 marked text 清空，再插入字面串；
+                // 否则宿主里残留的拼音会和新插入的文本叠加，终端表现为重复输入。
+                textClient.setMarkedText(
+                    "", selectionRange: NSRange(location: 0, length: 0),
+                    replacementRange: NSRange(location: NSNotFound, length: 0))
+                textClient.insertText(
+                    text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
             dismissComposer()
             DurnNoticeCenter.shared.hide()
             return false
         }
-        // 终端 TTY 密码提示 / 辅助功能密码框：整轮按键原样放行，
-        // 避免数字被当成选词、标点转全角、回车被组词吞掉导致密码反复报错。
-        if watchPasswordInput(event, client: sender) { return false }
         if event.type == .flagsChanged { return handleFlagsChanged(event, client: sender) }
         guard event.type == .keyDown else { return false }
         if event.modifierFlags.contains(.shift), lastCapsLockState.shift {
@@ -660,8 +687,11 @@ public final class DurnInputController: IMKInputController {
     }
 
     /// 返回 true 表示这一轮按键必须原样交给宿主，输入法不得组词或消费。
-    /// 探测按 250ms 节流，避免每次按键都做辅助功能查询与终端上下文读取。
-    private func watchPasswordInput(_ event: NSEvent, client: Any?) -> Bool {
+    /// 这里合并两类放行，避免两套判定互相抢按键：
+    ///   ① 密码提示：识别后「整轮粘住」直到回车 / Esc；
+    ///   ② CLI 英文直通：逐键判定，只放行无 Command / Control / Option 的英文按键，
+    ///      切中文或离开终端立即恢复组词。
+    private func shouldPassThroughToHost(_ event: NSEvent, client: Any?) -> Bool {
         if passwordPassthrough {
             // 回车 / 小键盘回车 / Esc 之后结束本轮保护，下次输入重新判断。
             if event.type == .keyDown,
@@ -673,6 +703,33 @@ public final class DurnInputController: IMKInputController {
         }
         guard event.type == .keyDown else { return false }
         let now = Date().timeIntervalSinceReferenceDate
+
+        // ① CLI 英文直通：终端里英文态与系统 ABC 行为一致，按键原样进 TTY。
+        if session.configuration.mode == .english,
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+           cliEnglishContext(client: client, now: now) {
+            if !cliPassthroughActive {
+                cliPassthroughActive = true
+                // 从普通输入框切进终端时，清掉宿主里可能残留的 marked text，
+                // 否则终端会把旧组合串和新按键拼在一起，表现为重复输入。
+                if !session.composition.isEmpty { session.reset() }
+                if let textClient = client as? IMKTextInput {
+                    textClient.setMarkedText(
+                        "", selectionRange: NSRange(location: 0, length: 0),
+                        replacementRange: NSRange(location: NSNotFound, length: 0))
+                }
+                dismissComposer()
+                DurnNoticeCenter.shared.hide()
+                DurnEventLog.record("cli english passthrough: "
+                                    + (DurnPasswordInputGuard.cliHostKind(
+                                        bundleID: (client as? IMKTextInput)?.bundleIdentifier())
+                                       == .nativeTerminal ? "native" : "embedded"))
+            }
+            return true
+        }
+        cliPassthroughActive = false
+
+        // ② 密码提示按 250ms 节流探测，避免每次按键都做辅助功能查询。
         guard now - lastPasswordProbe >= 0.25 else { return false }
         lastPasswordProbe = now
 
@@ -689,6 +746,26 @@ public final class DurnInputController: IMKInputController {
         hardResetForPassword()
         DurnEventLog.record("password passthrough: \(reason)")
         return true
+    }
+
+    /// CLI 上下文判定：原生终端高置信；编辑器 / 浏览器必须辅助功能确认焦点是终端。
+    /// 未授权辅助功能或标签不明确时返回 false，保守退化为现有组词行为。
+    private func cliEnglishContext(client: Any?, now: TimeInterval) -> Bool {
+        let bundleID = (client as? IMKTextInput)?.bundleIdentifier()
+        let kind = DurnPasswordInputGuard.cliHostKind(bundleID: bundleID)
+        switch kind {
+        case .nativeTerminal:
+            return true
+        case .editorTerminal, .browserTerminal:
+            if now - lastCLIAXProbe >= 0.25 {
+                lastCLIAXProbe = now
+                cachedAXLooksLikeTerminal = DurnPasswordInputGuard.focusedElementLooksLikeTerminal()
+            }
+            return DurnPasswordInputGuard.shouldPassThroughCLIEnglish(
+                bundleID: bundleID, axLooksLikeTerminal: cachedAXLooksLikeTerminal)
+        case .unknown:
+            return false
+        }
     }
 
     /// 与安全输入同一条硬收起路径：清组合、隐藏候选与全局提示。
@@ -952,11 +1029,13 @@ public final class DurnInputController: IMKInputController {
         lastShownOutput = output
         if output.candidates.isEmpty {
             cancelAIOptimization()
+            session.clearAIPrompts()
             hidePanelUnlessVoice()
             return
         }
         refreshAIOptimization(for: output)
-        showPanel(for: output)
+        let displayOutput = refreshAIPromptAssist(for: output)
+        showPanel(for: displayOutput)
     }
 
     /// 候选项面板的唯一渲染入口：控制器状态变化（设置、AI 结果回填）都走这里，
@@ -983,6 +1062,11 @@ public final class DurnInputController: IMKInputController {
             ? .english
             : session.configuration.outputScript
         appearance.aiOptimization = aiOptimizationState
+        appearance.aiPrompts = output.aiPrompts.map(\.text)
+        appearance.aiModelTitle = DurnAIConfigStore.load().displayTarget
+        appearance.aiPromptSelectedIndex = output.aiPromptSelectedIndex
+        appearance.aiPromptFocused = output.focus == .ai
+        appearance.aiPromptScrollLine = output.aiPromptScrollLine
         panel.show(
             candidates: output.candidates,
             selectedIndex: output.selectedIndex,
@@ -1061,6 +1145,68 @@ public final class DurnInputController: IMKInputController {
         aiTask = nil
         aiRequestKey = nil
         aiOptimizationState = .idle
+    }
+
+    // MARK: - 第三列：AI 辅助提示词（chatbot / copilot / agent workflow）
+
+    /// 真实识别当前窗口 / 应用 / 场景 / 用户标签，结合输入上下文生成三类提示词。
+    /// 未配置模型时用本地确定性模板立即给出结果；配置后异步换成模型结果。
+    private func refreshAIPromptAssist(for output: SessionOutput) -> SessionOutput {
+        guard settings.showAIOptimizationColumn, settings.showAIAssistant,
+              !session.composition.isEmpty else {
+            aiPromptTask?.cancel()
+            aiPromptTask = nil
+            aiPromptKey = nil
+            guard !session.aiPrompts.isEmpty else { return output }
+            return session.setAIPrompts([])
+        }
+        let context = promptContext(input: session.composition)
+        let key = "\(context.summary)|\(session.composition)"
+        guard key != aiPromptKey else { return output }
+        aiPromptKey = key
+        aiPromptTask?.cancel()
+        // 本地模板是真实可用的兜底：先同步回填，面板立刻能 Tab 进入并上屏。
+        let local = DurnPromptAssist.localPrompts(context: context, input: session.composition)
+        let displayed = session.setAIPrompts(local)
+        lastShownOutput = displayed
+
+        let config = DurnAIConfigStore.load()
+        guard !config.endpoints.chatURLString.isEmpty else { return displayed }
+        let input = session.composition
+        aiPromptTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self else { return }
+            let result = await DurnAIService.chat(
+                messages: DurnPromptAssist.messages(context: context, input: input),
+                config: config)
+            guard !Task.isCancelled, self.aiPromptKey == key,
+                  self.isInputContextActive, self.panel.isVisible,
+                  result.ok else { return }
+            let parsed = DurnPromptAssist.parse(result.answer, context: context, input: input)
+            let updated = self.session.setAIPrompts(parsed)
+            self.lastShownOutput = updated
+            self.showPanel(for: updated)
+        }
+        return displayed
+    }
+
+    /// 上下文只包含当前输入框所属应用、窗口标题、场景与标签，不读取文档正文。
+    private func promptContext(input: String) -> DurnPromptContext {
+        let host = DurnHostContextProvider.current()
+        let windowTitle = DurnHostContextProvider.focusedWindowTitle()
+        let scene = DurnPromptAssist.scene(
+            bundleIdentifier: host.bundleIdentifier,
+            application: host.applicationName,
+            windowTitle: windowTitle)
+        var context = DurnPromptContext(
+            window: windowTitle.isEmpty ? host.applicationName : windowTitle,
+            application: host.applicationName,
+            bundleIdentifier: host.bundleIdentifier,
+            scene: scene,
+            environment: "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
+            userTags: [])
+        context.userTags = DurnPromptAssist.tags(context: context, input: input)
+        return context
     }
 
     /// ② 全局词频学习可由策略关闭；开启时也只按缩放系数作为弱先验。

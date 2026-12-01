@@ -19,6 +19,8 @@ public final class DurnCaptureCenter {
     public private(set) var currentImage: CGImage?
     public private(set) var imageLabel = "尚未截图"
     public private(set) var annotations: [DurnAnnotation] = []
+    /// 撤销栈：只记录「被撤销掉、还能重做」的标注，新增标注会清空它。
+    public private(set) var undoneAnnotations: [DurnAnnotation] = []
     public private(set) var lastSavedURL: URL?
     public private(set) var ocrText = ""
     public private(set) var outcomes: [DurnTranslationOutcome] = []
@@ -132,12 +134,23 @@ public final class DurnCaptureCenter {
         capture(rectInPixels: Self.pixelRect(fromAppKitRect: appKitRect))
     }
 
+    /// AppKit 全局点坐标 → 系统 screencapture -R 的屏幕点坐标（左上原点，不乘 Retina 缩放）。
+    /// 区域录屏必须与区域截图分开换算：-R 收的是点，CGDisplayCreateImage 收的是像素。
+    public static func screenRect(fromAppKitRect rect: CGRect,
+                                  mainFrame: CGRect = NSScreen.main?.frame ?? .zero,
+                                  mainDisplayBounds: CGRect = CGDisplayBounds(CGMainDisplayID())) -> CGRect {
+        let x = (rect.minX - mainFrame.minX) + mainDisplayBounds.minX
+        let y = (mainFrame.maxY - rect.maxY) + mainDisplayBounds.minY
+        return CGRect(x: x, y: y, width: rect.width, height: rect.height)
+    }
+
     /// 诊断注入程序生成的测试图，走与真实截图完全相同的落盘 / OCR / 标注链路。
     @discardableResult
     public func loadForDiagnostics(_ image: CGImage, label: String) -> URL? {
         currentImage = image
         imageLabel = label
         annotations = []
+        undoneAnnotations = []
         ocrText = ""
         outcomes = []
         lastError = ""
@@ -161,6 +174,7 @@ public final class DurnCaptureCenter {
         currentImage = image
         imageLabel = label
         annotations = []
+        undoneAnnotations = []
         ocrText = ""
         outcomes = []
         lastSavedURL = url
@@ -206,12 +220,42 @@ public final class DurnCaptureCenter {
         let item = DurnAnnotation(kind: kind, rect: DurnCaptureRect(rect),
                                   text: text, number: nextNumber)
         annotations.append(item)
+        // 新标注产生后，旧的「重做」分支必须作废，否则重做会把已被覆盖的历史塞回来。
+        undoneAnnotations = []
         statusText = "已添加\(kind.displayName)标注 · 共 \(annotations.count) 个"
         return item
     }
 
+    public var canUndoAnnotation: Bool { !annotations.isEmpty }
+    public var canRedoAnnotation: Bool { !undoneAnnotations.isEmpty }
+
+    /// 撤销最近一条标注：移入重做栈，像素导出仍以当前 annotations 为准。
+    @discardableResult
+    public func undoAnnotation() -> Bool {
+        guard let last = annotations.popLast() else {
+            statusText = "没有可撤销的标注"
+            return false
+        }
+        undoneAnnotations.append(last)
+        statusText = "已撤销\(last.kind.displayName)标注 · 剩余 \(annotations.count) 个"
+        return true
+    }
+
+    /// 重做最近一次撤销：按撤销的逆序恢复。
+    @discardableResult
+    public func redoAnnotation() -> Bool {
+        guard let item = undoneAnnotations.popLast() else {
+            statusText = "没有可重做的标注"
+            return false
+        }
+        annotations.append(item)
+        statusText = "已重做\(item.kind.displayName)标注 · 共 \(annotations.count) 个"
+        return true
+    }
+
     public func clearAnnotations() {
         annotations = []
+        undoneAnnotations = []
         statusText = "已清空标注，原图不变"
     }
 
@@ -339,7 +383,8 @@ public final class DurnCaptureCenter {
             return nil
         }
         do {
-            let url = try recording.start(rect: appKitRect, includeAudio: includeAudio,
+            let screenRect = appKitRect.map { Self.screenRect(fromAppKitRect: $0) }
+            let url = try recording.start(rect: screenRect, includeAudio: includeAudio,
                                           directory: paths.recordings)
             lastRecordingURL = url
             lastRecordingBytes = 0
@@ -381,6 +426,25 @@ public final class DurnCaptureCenter {
                         ? "录屏停止并封装 MOV"
                         : "录屏停止后最终路径无有效文件：\(recordingDiagnostic)")
         return (result.exists, result.bytes)
+    }
+
+    /// 取消录屏：不保存任何文件，并在输出账本里如实记一条 ok=false。
+    @discardableResult
+    public func cancelRecording() -> Bool {
+        guard recording.isRecording else {
+            lastError = "当前没有正在进行的录屏"
+            statusText = "取消录屏：\(lastError)"
+            return false
+        }
+        let cancelled = recording.cancel()
+        lastRecordingURL = nil
+        lastRecordingBytes = 0
+        recordingDiagnostic = recording.stopDetail
+        statusText = "已取消本次录屏，未保存任何文件"
+        lastError = ""
+        recordOutput(action: "screenRecording", url: nil, ok: false,
+                     note: "用户取消录屏，不保留文件")
+        return cancelled
     }
 
     // MARK: - 输出动作
@@ -529,6 +593,7 @@ public final class DurnCaptureCenter {
         currentImage = nil
         imageLabel = "尚未截图"
         annotations = []
+        undoneAnnotations = []
         ocrText = ""
         outcomes = []
         lastError = ""

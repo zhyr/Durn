@@ -1083,7 +1083,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         switch id {
         case "phraseLibrary", "promptLibrary", "vocabularyLearning", "programmingAssist",
              "dataImport", "sync", "clipboard", "airTransfer", "aiRecorder",
-             "screenshot", "screenRecording":
+             "screenshot", "screenRecording", "aiAssistant", "promptExecution",
+             "semanticRecall", "pluginEcosystem", "translation":
             return true
         default:
             return false
@@ -1120,6 +1121,16 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             DurnRecorderWindowController.shared.show()
         case "screenshot", "screenRecording":
             DurnCaptureWindowController.shared.show()
+        case "aiAssistant":
+            DurnAIWorkbenchWindowController.shared.show(mode: .rewrite)
+        case "promptExecution":
+            DurnAIWorkbenchWindowController.shared.show(mode: .execute)
+        case "semanticRecall":
+            DurnSemanticRecallWindowController.shared.show()
+        case "pluginEcosystem":
+            DurnPluginEcosystemWindowController.shared.show()
+        case "translation":
+            selectSettingsTab(.candidates)
         default:
             return
         }
