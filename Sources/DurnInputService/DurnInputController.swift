@@ -105,6 +105,11 @@ public final class DurnInputController: IMKInputController {
         // 10MB 随包词表不能在控制器 init / 输入法切换时同步解析：后台排队预解析，
         // 第一次真正查词时若尚未完成才同步等待。
         EnglishGlossary.preload()
+        // 英文前缀索引同样后台预构建：首次英文按键不再承担 21 万词条排序成本。
+        EnglishEngine.preloadVocabulary(
+            lexicon: EnglishGlossary.sharedEnglishLexicon,
+            frequency: EnglishGlossary.sharedEnglishFrequency
+        )
         let glossary = EnglishGlossary()
         if let custom = try? EnglishGlossary.loadCustom(from: store.customGlossaryURL(settings)) {
             glossary.merge(custom)
@@ -199,8 +204,9 @@ public final class DurnInputController: IMKInputController {
         panel.onAction = { [weak self] action, index in self?.perform(action: action, at: index) }
         panel.onRelatedSelect = { [weak self] index in self?.selectRelated(at: index) }
         panel.onRelatedCommit = { [weak self] index in self?.commitRelated(at: index) }
-        panel.onConfigureAIPrompt = { kind in
-            DurnSettingsWindowController.shared.showAIPromptEditor(kind: kind)
+        // 面板三处齿轮统一进入「候选与扩展」页：AI 助手提示词与边写边译 Prompt 都在这里。
+        panel.onOpenSettings = {
+            DurnSettingsWindowController.shared.show(tab: .candidates)
         }
     }
 
@@ -866,7 +872,7 @@ public final class DurnInputController: IMKInputController {
             DurnNoticeCenter.shared.show(
                 DurnNotice(kind: .info,
                            title: fullWidth ? "全角符号" : "半角符号",
-                           detail: fullWidth ? "中文标点与数字使用全角" : "标点与数字使用半角",
+                           detail: fullWidth ? "中文标点使用全角 · 数字保持半角" : "标点与数字使用半角",
                            source: "punctuation",
                            duration: DurnInputHintPanel.visibleDuration),
                 anchor: settings.panelAnchor,

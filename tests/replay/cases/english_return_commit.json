@@ -1,0 +1,11 @@
+{
+  "case_id": "english_return_commit",
+  "description": "英文模式默认策略下回车上屏当前候选（按生产词频 hel → help，不自动补空格）",
+  "mode": "english",
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "english", "composition_after": "h"},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "english", "composition_after": "he"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 70, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "english", "composition_after": "hel", "expected_candidates": ["help", "held"]},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 100, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "english", "composition_after": "", "expected_commit": "help", "expected_handled": true, "note": "回车与空格一致地选候选，但不补空格"}
+  ]
+}

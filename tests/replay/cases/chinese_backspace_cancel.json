@@ -63,7 +63,7 @@
       "modifiers": [],
       "input_mode": "chinese",
       "composition_after": "niha",
-      "expected_candidates": ["你好"]
+      "expected_candidates": ["你"]
     },
     {
       "event_id": "e7",

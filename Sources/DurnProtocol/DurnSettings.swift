@@ -188,7 +188,7 @@ public enum DurnPunctuationPolicy: String, Codable, CaseIterable, Equatable {
 
     public var explanatoryText: String {
         switch self {
-        case .followInputState: return "中文模式插入全角标点与全角数字；英文、网址、端口和命令保持半角"
+        case .followInputState: return "中文模式插入全角标点；数字与字母始终保持半角，英文、网址、端口和命令保持半角"
         case .rawPreferred: return "组合串原样上屏并插入半角标点，适合网址和文件名"
         case .selectedCandidate: return "先上屏当前候选，再插入半角标点"
         case .fullWidth: return "先上屏当前候选，再插入中文全角标点"
@@ -254,6 +254,9 @@ public struct DurnSettings: Codable, Equatable {
 
     // 外观
     public var appearanceMode: DurnAppearanceMode
+    /// 输入法窗口透明度（0–30，百分比）。默认 0（完全不透明）；
+    /// 候选面板固定悬浮在宿主窗口之上，过高透明度会让人看不清上屏位置。
+    public var panelTransparency: Double
 
     // 常规 / 候选窗口
     public var chineseEngine: DurnChineseEngine
@@ -332,6 +335,7 @@ public struct DurnSettings: Codable, Equatable {
     public init(
         schemaVersion: Int = 1,
         appearanceMode: DurnAppearanceMode = .system,
+        panelTransparency: Double = 0,
         chineseEngine: DurnChineseEngine = .native,
         pageSize: Int = 5,
         maxCandidates: Int = 30,
@@ -378,6 +382,7 @@ public struct DurnSettings: Codable, Equatable {
     ) {
         self.schemaVersion = schemaVersion
         self.appearanceMode = appearanceMode
+        self.panelTransparency = panelTransparency
         self.chineseEngine = chineseEngine
         self.pageSize = pageSize
         self.maxCandidates = maxCandidates
@@ -447,7 +452,7 @@ public struct DurnSettings: Codable, Equatable {
     /// Swift 合成解码器对非 Optional 属性缺键会直接抛错，导致 load() 回退到默认值、
     /// 用户已有偏好被静默清空。这里逐键 decodeIfPresent，保证任何历史快照都能升级。
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, appearanceMode, chineseEngine, pageSize, maxCandidates, pagingEnabled
+        case schemaVersion, appearanceMode, panelTransparency, chineseEngine, pageSize, maxCandidates, pagingEnabled
         case candidateFontSize, panelWidth, panelAnchor, panelBottomInset, modeSwitchShortcut, defaultMode
         case outputScript, punctuationPolicy
         case showTypeBadge, showEnglishGloss, glossStyle, showEnglishInDetail
@@ -476,6 +481,7 @@ public struct DurnSettings: Codable, Equatable {
         self.init(
             schemaVersion: try field(.schemaVersion, baseline.schemaVersion),
             appearanceMode: try enumField(.appearanceMode, baseline.appearanceMode),
+            panelTransparency: try field(.panelTransparency, baseline.panelTransparency),
             chineseEngine: try enumField(.chineseEngine, baseline.chineseEngine),
             pageSize: try field(.pageSize, baseline.pageSize),
             maxCandidates: try field(.maxCandidates, baseline.maxCandidates),
@@ -530,6 +536,8 @@ public struct DurnSettings: Codable, Equatable {
         value.candidateFontSize = min(max(value.candidateFontSize, 11), 24)
         value.panelWidth = min(max(value.panelWidth, 180), 520)
         value.panelBottomInset = min(max(value.panelBottomInset, 0), 400)
+        // 透明度上限 30%：再高会看不清候选与上屏位置，也失去面板的可读性。
+        value.panelTransparency = min(max(value.panelTransparency, 0), 30)
         // Prompt 是用户可编辑的自由文本，过长会撑坏第三列布局；只截长度不做语义改写。
         value.aiAssistantPrompt = String(value.aiAssistantPrompt.prefix(2000))
         value.translatePrompt = String(value.translatePrompt.prefix(2000))

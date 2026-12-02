@@ -1,0 +1,16 @@
+{
+  "case_id": "english_escape_backspace",
+  "description": "英文模式退格缩短组合、Esc 放弃组合，随后重新补全并上屏",
+  "mode": "english",
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "english", "composition_after": "h"},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "english", "composition_after": "he"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 70, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "english", "composition_after": "hel"},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 100, "event_type": "key_down", "key": "backspace", "modifiers": [], "input_mode": "english", "composition_after": "he", "expected_handled": true},
+    {"event_id": "e5", "sequence": 5, "timestamp_ms": 130, "event_type": "key_down", "key": "escape", "modifiers": [], "input_mode": "english", "composition_after": "", "expected_handled": true},
+    {"event_id": "e6", "sequence": 6, "timestamp_ms": 160, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "english", "composition_after": "h"},
+    {"event_id": "e7", "sequence": 7, "timestamp_ms": 190, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "english", "composition_after": "he"},
+    {"event_id": "e8", "sequence": 8, "timestamp_ms": 220, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "english", "composition_after": "hel"},
+    {"event_id": "e9", "sequence": 9, "timestamp_ms": 250, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "english", "composition_after": "", "expected_commit": "help ", "expected_handled": true}
+  ]
+}

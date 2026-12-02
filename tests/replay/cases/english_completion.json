@@ -1,6 +1,6 @@
 {
   "case_id": "english_completion",
-  "description": "英文模式前缀补全 hel → hello，空格上屏并自动补空格",
+  "description": "英文模式前缀补全按生产词频排序：hel → help（词频 6.1 亿）优先，空格上屏并补空格",
   "mode": "english",
   "events": [
     {
@@ -11,7 +11,9 @@
       "key": "h",
       "modifiers": [],
       "input_mode": "english",
-      "composition_after": "h"
+      "composition_after": "h",
+      "expected_candidates": ["have", "home"],
+      "note": "单字母走首字母预计算 top 列表，仍按生产词频排序"
     },
     {
       "event_id": "e2",
@@ -32,7 +34,8 @@
       "modifiers": [],
       "input_mode": "english",
       "composition_after": "hel",
-      "expected_candidates": ["hello", "help"]
+      "expected_candidates": ["help", "held"],
+      "note": "hello（0.33 亿）按生产词频排在 help/held/helpful 之后"
     },
     {
       "event_id": "e4",
@@ -43,7 +46,7 @@
       "modifiers": [],
       "input_mode": "english",
       "composition_after": "",
-      "expected_commit": "hello "
+      "expected_commit": "help "
     }
   ]
 }

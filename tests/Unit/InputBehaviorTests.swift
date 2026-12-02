@@ -141,10 +141,10 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
                 committed += String(character)
             }
         }
-        // 中文态、没有候选时，字面数字按中文全角上屏；全角数字后的点号用「．」，
-        // 保证 ０．１．４ 仍可读回为数字而不是句子。
-        try expectEqual(committed, "０．１．４",
-                        "中文态字面版本号必须是全角数字 + 全角小数点")
+        // 中文态、没有候选时，字面数字也保持 ASCII 半角：0.1.4 原样上屏，
+        // 不再出现「０．１．４」这类全角数字与全角小数点。
+        try expectEqual(committed, "0.1.4",
+                        "中文态字面版本号也必须保持半角数字与半角小数点")
         try expectEqual(session.composition, "", "数字逐段上屏，不留下组合串")
     },
 
@@ -155,7 +155,7 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         let first = session.candidates.first?.content.primary
         let output = session.handle(KeyInput(key: "1"))
         try expectEqual(output.committedText, first,
-                        "存在候选时数字键仍是选词，不能变成全角字面数字")
+                        "存在候选时数字键仍是选词，不能变成字面数字")
     },
 
     TestCase(name: "chinese_digits_stay_half_width_in_url_port_context") {
@@ -278,6 +278,33 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
             englishEngine: EnglishEngine())
         _ = type(enter, "hel")
         try expectEqual(enter.handle(KeyInput(key: "return")).committedText, "hello")
+    },
+
+    TestCase(name: "english_return_commits_candidate_with_default_policy") {
+        // 默认 returnPolicy 是「上屏原始输入串」，但英文模式的回车应上屏当前候选，
+        // 与空格一致（只是不自动补空格）；没有候选时才回退原样上屏。
+        let session = InputSession(
+            configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
+        _ = type(session, "hel")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "hello",
+                        "英文模式回车必须上屏当前候选")
+        try expectEqual(session.composition, "", "回车上屏后组合串必须清空")
+    },
+
+    TestCase(name: "english_symbol_input_skips_dictionary_correction") {
+        // 英文 + 符号不应进入编辑距离纠错：词表里没有可匹配项，纠错只会遍历全词表，
+        // 表现为「空格上屏很卡」。引擎应直接返回空，由会话原样上屏。
+        let engine = EnglishEngine()
+        let request = MatchRequest(sessionID: "test", input: "hello@", mode: .english)
+        try expect(engine.candidates(for: request).isEmpty,
+                   "含符号的英文串不应返回词表候选")
+
+        let session = InputSession(
+            configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
+        _ = type(session, "hello@")
+        try expect(session.candidates.isEmpty, "含符号的英文串不应有候选")
+        try expectEqual(session.handle(KeyInput(key: "space")).committedText, "hello@",
+                        "无候选时空格必须原样上屏，且不能卡在纠错上")
     },
 
     // 全角标点对表：键盘每个符号键的 Shift / 非 Shift 形态都必须出对应中文标点。

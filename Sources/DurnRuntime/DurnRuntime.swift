@@ -85,7 +85,12 @@ public final class DurnRuntime {
         InputSession(
             configuration: SessionConfiguration(sessionID: sessionID, mode: mode),
             chineseEngine: PinyinEngine(),
-            englishEngine: EnglishEngine(),
+            // 与生产控制器保持一致：回放必须使用同一份英文释义词表 + 词频，
+            // 否则离线回放与真实输入的首选排序会出现偏差（例如 hel → hello / help）。
+            englishEngine: EnglishEngine(
+                lexicon: EnglishGlossary.sharedEnglishLexicon,
+                frequency: EnglishGlossary.sharedEnglishFrequency
+            ),
             candidateManager: candidateManager
         )
     }

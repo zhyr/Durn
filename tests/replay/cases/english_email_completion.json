@@ -1,0 +1,16 @@
+{
+  "case_id": "english_email_completion",
+  "description": "编程优化开启时 hello@ 由邮箱 Provider 补全域名，空格接受补全（生产行为基线）",
+  "mode": "english",
+  "enabled_providers": ["email.completion"],
+  "text_assist": true,
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "english", "composition_after": "h"},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "english", "composition_after": "he"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 70, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "english", "composition_after": "hel"},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 100, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "english", "composition_after": "hell"},
+    {"event_id": "e5", "sequence": 5, "timestamp_ms": 130, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "english", "composition_after": "hello"},
+    {"event_id": "e6", "sequence": 6, "timestamp_ms": 160, "event_type": "key_down", "key": "@", "modifiers": [], "input_mode": "english", "composition_after": "hello@", "expected_candidates": ["hello@gmail.com"]},
+    {"event_id": "e7", "sequence": 7, "timestamp_ms": 190, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "english", "composition_after": "", "expected_commit": "hello@gmail.com ", "expected_handled": true}
+  ]
+}

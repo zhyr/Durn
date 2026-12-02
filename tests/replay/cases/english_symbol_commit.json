@@ -1,0 +1,16 @@
+{
+  "case_id": "english_symbol_commit",
+  "description": "英文 + 符号：hello@ 不进入词表纠错，空格原样上屏且不得卡顿",
+  "mode": "english",
+  "enabled_providers": [],
+  "text_assist": false,
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "english", "composition_after": "h"},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 30, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "english", "composition_after": "he"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 50, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "english", "composition_after": "hel", "expected_candidates": ["help", "held"]},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 70, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "english", "composition_after": "hell"},
+    {"event_id": "e5", "sequence": 5, "timestamp_ms": 90, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "english", "composition_after": "hello"},
+    {"event_id": "e6", "sequence": 6, "timestamp_ms": 110, "event_type": "key_down", "key": "@", "modifiers": [], "input_mode": "english", "composition_after": "hello@", "note": "符号进入组合串，但英文词表不得再做全表纠错"},
+    {"event_id": "e7", "sequence": 7, "timestamp_ms": 130, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "english", "composition_after": "", "expected_commit": "hello@", "expected_handled": true}
+  ]
+}

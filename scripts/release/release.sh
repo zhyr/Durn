@@ -6,6 +6,7 @@
 #   ./scripts/release/release.sh --notarize       # 签名 + Apple 公证 + staple（正式分发）
 #   ./scripts/release/release.sh --notarize --publish
 #   ./scripts/release/release.sh --notarize --no-feishu   # 不写飞书版本表
+#   ./scripts/release/release.sh --notarize --keep-version # 版本号不变，重打同版本热修
 #
 # 正式模式在产物生成后自动把版本记录写入飞书多维表格（scripts/release/.feishu.env）；
 # 写入失败只告警，不推翻已经签名/公证的本地产物。
@@ -20,6 +21,7 @@ durn_init
 
 MODE="adhoc"
 DO_PUBLISH=0
+KEEP_VERSION=0
 FEISHU_MODE="auto"   # auto：正式模式自动写；force：ad-hoc 也写；off：不写
 for arg in "$@"; do
   case "$arg" in
@@ -27,6 +29,7 @@ for arg in "$@"; do
     --sign) MODE="sign" ;;
     --adhoc-only) MODE="adhoc" ;;
     --publish) DO_PUBLISH=1 ;;
+    --keep-version) KEEP_VERSION=1 ;;
     --feishu) FEISHU_MODE="force" ;;
     --no-feishu) FEISHU_MODE="off" ;;
     -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
@@ -34,8 +37,12 @@ for arg in "$@"; do
   esac
 done
 
-# 每次真实打包都推进尾号；--help 在上面已经退出，不会被误加。
-durn_bump_patch_version
+# 每次真实打包默认推进尾号；--keep-version 用于同版本热修（版本号不变，构建号与哈希变化）。
+if [[ "$KEEP_VERSION" == 1 ]]; then
+  durn_log "保持版本号 ${DURN_VERSION}（同版本重打）"
+else
+  durn_bump_patch_version
+fi
 
 durn_log "发布模式=$MODE version=$DURN_VERSION build=$DURN_BUILD_NUMBER channel=$DURN_CHANNEL"
 

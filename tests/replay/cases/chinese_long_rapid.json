@@ -1,0 +1,22 @@
+{
+  "case_id": "chinese_long_rapid",
+  "description": "14 字符连续长拼音：组合串完整增长、候选不丢失、空格可上屏",
+  "mode": "chinese",
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "r", "modifiers": [], "input_mode": "chinese", "composition_after": "r"},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 25, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "re"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 40, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "ren"},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 55, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "reng"},
+    {"event_id": "e5", "sequence": 5, "timestamp_ms": 70, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese", "composition_after": "rengo"},
+    {"event_id": "e6", "sequence": 6, "timestamp_ms": 85, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "rengon"},
+    {"event_id": "e7", "sequence": 7, "timestamp_ms": 100, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "rengong"},
+    {"event_id": "e8", "sequence": 8, "timestamp_ms": 115, "event_type": "key_down", "key": "z", "modifiers": [], "input_mode": "chinese", "composition_after": "rengongz"},
+    {"event_id": "e9", "sequence": 9, "timestamp_ms": 130, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "rengongzh"},
+    {"event_id": "e10", "sequence": 10, "timestamp_ms": 145, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "rengongzhi"},
+    {"event_id": "e11", "sequence": 11, "timestamp_ms": 160, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "rengongzhin"},
+    {"event_id": "e12", "sequence": 12, "timestamp_ms": 175, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "rengongzhine"},
+    {"event_id": "e13", "sequence": 13, "timestamp_ms": 190, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "rengongzhinen"},
+    {"event_id": "e14", "sequence": 14, "timestamp_ms": 205, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "rengongzhineng"},
+    {"event_id": "e15", "sequence": 15, "timestamp_ms": 240, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_handled": true}
+  ]
+}

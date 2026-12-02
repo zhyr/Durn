@@ -32,7 +32,7 @@
       "modifiers": [],
       "input_mode": "english",
       "composition_after": "h",
-      "expected_candidates": ["hello", "help", "here"]
+      "expected_candidates": ["have", "home", "has"]
     },
     {
       "event_id": "e4",
@@ -53,7 +53,7 @@
       "modifiers": [],
       "input_mode": "english",
       "composition_after": "hel",
-      "expected_candidates": ["hello", "help"]
+      "expected_candidates": ["help", "held"]
     },
     {
       "event_id": "e6",
@@ -64,7 +64,7 @@
       "modifiers": [],
       "input_mode": "english",
       "composition_after": "",
-      "expected_commit": "hello "
+      "expected_commit": "help "
     }
   ]
 }

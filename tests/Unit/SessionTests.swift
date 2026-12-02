@@ -36,6 +36,39 @@ private final class ExactMappingEngine: InputEngine {
     func reset() {}
 }
 
+/// 拓展词排前、完整同音词排后的引擎：验证会话层强制「读音完全匹配优先」。
+private final class ExtensionFirstEngine: InputEngine {
+    let identifier = "test.extension-first"
+    let isAvailable = true
+    var statusMessage: String { "extension first test engine" }
+
+    func candidates(for request: MatchRequest, limit: Int) -> [Candidate] {
+        guard request.input.lowercased() == "shifou" else { return [] }
+        return [
+            Candidate(
+                candidateID: "cand_ext_authorize",
+                sessionID: request.sessionID,
+                type: .phrase,
+                content: CandidateContent(primary: "是否授权", secondary: "shifoushouquan"),
+                metadata: CandidateMetadata(source: "test.extension-first", languages: ["zh-CN"]),
+                match: CandidateMatch(strategy: .prefix, trigger: request.input, score: 1.0),
+                ranking: CandidateRanking(priority: 95, personalWeight: 1, usageWeight: 1)
+            ),
+            Candidate(
+                candidateID: "cand_exact_shifou",
+                sessionID: request.sessionID,
+                type: .word,
+                content: CandidateContent(primary: "是否", secondary: "shifou"),
+                metadata: CandidateMetadata(source: "test.extension-first", languages: ["zh-CN"]),
+                match: CandidateMatch(strategy: .exact, trigger: request.input, score: 0.85),
+                ranking: CandidateRanking(priority: 70)
+            )
+        ].prefix(limit).map { $0 }
+    }
+
+    func reset() {}
+}
+
 private func asyncCandidate(sessionID: String, primary: String) -> Candidate {
     Candidate(
         candidateID: "cand_async_" + primary,
@@ -119,6 +152,14 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         try expectEqual(full.committedText, "你好")
         try expectEqual(full.composition, "")
         try expectEqual(full.state, .idle)
+    },
+
+    TestCase(name: "full_reading_match_outranks_longer_extension") {
+        // 即使拓展词带着更高的学习权重，读音与输入完全相等的整词也必须第一。
+        let session = InputSession(chineseEngine: ExtensionFirstEngine())
+        _ = typeText(session, "shifou")
+        try expectEqual(session.candidates.first?.content.primary, "是否")
+        try expectEqual(session.candidates.first?.content.secondary, "shifou")
     },
 
     TestCase(name: "backoff_chain_lists_prefixes_and_recombines") {

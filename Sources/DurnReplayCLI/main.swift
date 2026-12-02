@@ -1,4 +1,5 @@
 import Foundation
+import DurnCore
 import DurnEngines
 import DurnProtocol
 import DurnRuntime
@@ -191,6 +192,17 @@ if let benchRaw = argumentValue("--bench") {
     measure("candidate_manager_sqlite_lookup", iterations) {
         _ = runtime.query(managerRequest, limit: 9)
     }
+    // 生产英文引擎：衡量真实词表 / 词频下的单键查询成本（短前缀是最坏情况）。
+    let prodEnglish = EnglishEngine(
+        lexicon: EnglishGlossary.sharedEnglishLexicon,
+        frequency: EnglishGlossary.sharedEnglishFrequency
+    )
+    for query in ["h", "he", "hel", "hello"] {
+        let englishRequest = MatchRequest(sessionID: "bench", input: query, mode: .english)
+        measure("english_engine_query_\(query)", iterations) {
+            _ = prodEnglish.candidates(for: englishRequest, limit: 9)
+        }
+    }
     measure("fts5_search", iterations) {
         _ = try? runtime.searchIndex.search("测试词1", limit: 10)
     }
@@ -272,6 +284,12 @@ func rimeBenchmark(iterations: Int) -> [BenchScenario]? {
 
 // MARK: - Replay
 
+// 计时前同步预热英文词表索引，避免把一次性构建成本算进第一条英文事件。
+EnglishEngine.warmUpVocabulary(
+    lexicon: EnglishGlossary.sharedEnglishLexicon,
+    frequency: EnglishGlossary.sharedEnglishFrequency
+)
+
 let casesDirectory = argumentValue("--cases") ?? (FileManager.default.currentDirectoryPath + "/tests/replay/cases")
 let filter = argumentValue("--filter")
 let jsonOutput = argumentValue("--json")
@@ -328,6 +346,19 @@ for file in caseFiles {
     }
 
     let session = runtime.makeSession(mode: replayCase.mode, sessionID: "replay_" + replayCase.caseID)
+    // 生产环境由插件开关/设置下发 Provider 白名单；回放按用例声明隔离被测路径，
+    // 避免所有 Provider 默认参与召回、把被测分支的真实行为盖住。
+    var configuration = session.configuration
+    if let providers = replayCase.enabledProviders {
+        configuration.enabledProviderIDs = Set(providers)
+    }
+    if let textAssist = replayCase.textAssist {
+        configuration.textAssistEnabled = textAssist
+    }
+    if let pageSize = replayCase.pageSize {
+        configuration.pageSize = pageSize
+    }
+    session.apply(configuration)
     var eventResults: [EventResult] = []
     var caseFailures: [String] = []
 

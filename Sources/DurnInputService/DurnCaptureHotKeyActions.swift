@@ -88,9 +88,16 @@ public enum DurnHotKeyDispatcher {
         let outcome = DurnCaptureHotKeyActions.perform(id)
         DurnEventLog.record("hotkey \(DurnHotKeyCatalog.binding(id).label) \(id.rawValue) ok=\(outcome.ok)")
         if !outcome.note.isEmpty {
+            // 截图成功后必须让用户一眼看到真实落盘位置：标题只报结果，
+            // 具体路径放在 detail 里（`~/Downloads/Durn/screenshots/...`），
+            // 避免「截图已保存」却没人知道文件在哪。
+            let detail = (id == .screenshot && outcome.ok && !outcome.path.isEmpty)
+                ? "已保存到 " + (outcome.path as NSString).abbreviatingWithTildeInPath
+                : nil
             DurnNoticeCenter.shared.show(
                 DurnNotice(kind: outcome.ok ? .success : .error,
                            title: outcome.note,
+                           detail: detail,
                            source: "hotkey-capture"))
         }
         return outcome.consumed

@@ -1,0 +1,12 @@
+{
+  "case_id": "chinese_halfwidth_digits",
+  "description": "中文模式字面数字保持半角：0.1.4 不再变成 ０．１．４",
+  "mode": "chinese",
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "0", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "0", "expected_handled": true},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": ".", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_handled": false, "note": "ASCII 数字后的点号交还宿主，保持半角"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 70, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "1", "expected_handled": true},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 100, "event_type": "key_down", "key": ".", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_handled": false},
+    {"event_id": "e5", "sequence": 5, "timestamp_ms": 130, "event_type": "key_down", "key": "4", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "4", "expected_handled": true}
+  ]
+}

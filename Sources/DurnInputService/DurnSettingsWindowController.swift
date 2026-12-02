@@ -743,6 +743,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         popup(page, "主题", options: DurnAppearanceMode.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.appearanceMode.rawValue },
               set: { $0.appearanceMode = DurnAppearanceMode(rawValue: $1) ?? .system })
+        slider(page, "输入法窗口透明度", min: 0, max: 30,
+               get: { Int($0.panelTransparency) },
+               set: { $0.panelTransparency = Double($1) }, suffix: " %",
+               note: "0% 为完全不透明。调高后可透过候选窗看到下方输入位置，但会降低面板可读性。")
 
         page.section("候选窗口")
         popup(page, "每页候选数", options: (1...10).map { ("\($0) 个", "\($0)") },

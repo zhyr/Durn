@@ -42,13 +42,26 @@ public final class EnglishGlossary {
     /// 绝不解析；`preload()` 在进程启动后后台预解析，避免第一次选词时卡主线程。
     private static let bundled: (entries: [String: EnglishGloss], reverse: [String: EnglishGloss]) = {
         var merged: [String: EnglishGloss] = [:]
-        if let url = Bundle.main.url(forResource: "english-glossary", withExtension: "json"),
+        if let url = resourceURL(name: "english-glossary", ext: "json"),
            let loaded = try? EnglishGlossary.loadCustom(from: url) {
             merged = loaded
         }
         for (key, value) in EnglishGlossary.builtIn { merged[key] = value }
         return (merged, makeReverse(merged))
     }()
+
+    /// 资源定位：安装包内走 Bundle.main；命令行回放 / 单元测试没有 App bundle 时，
+    /// 退化到 `DURN_ASSETS_DIR` 或仓库 `assets/`，保证回放使用与生产相同的词表与词频。
+    private static func resourceURL(name: String, ext: String) -> URL? {
+        if let url = Bundle.main.url(forResource: name, withExtension: ext) { return url }
+        var candidates: [URL] = []
+        if let dir = ProcessInfo.processInfo.environment["DURN_ASSETS_DIR"] {
+            candidates.append(URL(fileURLWithPath: dir).appendingPathComponent("\(name).\(ext)"))
+        }
+        candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("assets/\(name).\(ext)"))
+        return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
 
     private static let preloadLock = NSLock()
     private static var didPreload = false
@@ -154,7 +167,7 @@ public final class EnglishGlossary {
     /// Google 词频表（前 10 万高频词，word → count），随包 1.7MB JSON。
     /// 英文候选按词频降序；缺失资源时为空表，引擎退化为词长 / 字母序。
     public static let sharedEnglishFrequency: [String: Int] = {
-        guard let url = Bundle.main.url(forResource: "english-frequency", withExtension: "json"),
+        guard let url = resourceURL(name: "english-frequency", ext: "json"),
               let data = try? Data(contentsOf: url),
               let table = try? JSONDecoder().decode([String: Int].self, from: data)
         else { return [:] }

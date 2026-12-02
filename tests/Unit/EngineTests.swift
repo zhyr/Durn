@@ -84,10 +84,19 @@ let engineSuite = TestSuite(name: "Engines", cases: [
         ]).candidates(for: MatchRequest(sessionID: "s", input: "hel", mode: .english), limit: 5)
         try expectEqual(ranked.map { $0.content.primary }, ["help", "held", "hello"])
 
-        // 精确匹配永远第一，不受词频影响。
-        let exact = EnglishEngine(frequency: ["help": 611_054_034, "hello": 32_960_381])
-            .candidates(for: MatchRequest(sessionID: "s", input: "hello", mode: .english), limit: 5)
-        try expectEqual(exact.first?.content.primary, "hello")
+        // 词频表里的非词 token（hel）不享受「完整单词置顶」，仍按词频排在 help 后。
+        let exact = EnglishEngine(frequency: ["hel": 1, "help": 611_054_034])
+            .candidates(for: MatchRequest(sessionID: "s", input: "hel", mode: .english), limit: 5)
+        try expectEqual(Array(exact.prefix(2)).map { $0.content.primary }, ["help", "hel"])
+        try expectEqual(exact.first { $0.content.primary == "hel" }?.match.strategy, .prefix)
+
+        // 输入本身是词典完整单词时，必须压过词频更高的拓展词。
+        let exactWord = EnglishEngine(
+            lexicon: ["moon": "月亮"],
+            frequency: ["moon": 1, "moonlight": 1_000_000])
+            .candidates(for: MatchRequest(sessionID: "s", input: "moon", mode: .english), limit: 5)
+        try expectEqual(exactWord.first?.content.primary, "moon")
+        try expectEqual(exactWord.first?.match.strategy, .exact)
 
         // 模糊音：kerrage 与 courage 编辑距离为 3，靠发音骨架命中。
         let fuzzy = EnglishEngine(lexicon: ["courage": "勇气；胆量"])
@@ -95,6 +104,27 @@ let engineSuite = TestSuite(name: "Engines", cases: [
         try expect(fuzzy.contains { $0.content.primary == "courage" },
                    "模糊音必须给出 courage，实际 \(fuzzy.map { $0.content.primary })")
         try expectEqual(fuzzy.first { $0.content.primary == "courage" }?.match.strategy, .fuzzy)
+    },
+
+    TestCase(name: "english_single_letter_fast_path_keeps_frequency_order") {
+        // 生产量级词表会走索引快路径；单字母直接取预计算 top 列表。
+        var lexicon = ["hello": "你好", "help": "帮助", "have": "有"]
+        for index in 0..<1200 {
+            lexicon["hword\(index)"] = "占位"
+            lexicon["zword\(index)"] = "占位"
+        }
+        let engine = EnglishEngine(
+            lexicon: lexicon,
+            frequency: ["have": 200, "hello": 100, "help": 90])
+        let top = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "h", mode: .english), limit: 3)
+        try expectEqual(top.map { $0.content.primary }, ["have", "hello", "help"])
+
+        // limit 超过预计算容量时回退通用路径，排序保持一致。
+        let wide = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "h", mode: .english), limit: 70)
+        try expectEqual(wide.count, 70)
+        try expectEqual(Array(wide.prefix(3)).map { $0.content.primary }, ["have", "hello", "help"])
     },
 
     TestCase(name: "rime_translator_maps_records_and_clamps_score") {

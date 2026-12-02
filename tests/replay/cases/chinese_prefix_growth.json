@@ -63,7 +63,7 @@
       "modifiers": [],
       "input_mode": "chinese",
       "composition_after": "zhongg",
-      "expected_candidates": ["中国"]
+      "expected_candidates": ["中"]
     },
     {
       "event_id": "e7",
@@ -74,7 +74,7 @@
       "modifiers": [],
       "input_mode": "chinese",
       "composition_after": "zhonggu",
-      "expected_candidates": ["中国"]
+      "expected_candidates": ["中"]
     },
     {
       "event_id": "e8",

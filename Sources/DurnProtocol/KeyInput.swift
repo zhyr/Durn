@@ -118,6 +118,12 @@ public struct ReplayCase: Codable, Equatable {
     public var description: String
     public var mode: InputMode
     public var dictionary: [ReplayDictionaryEntry]?
+    /// 可选：只允许这些 Provider 参与召回，用来隔离被测路径（生产中由插件开关下发）。
+    public var enabledProviders: [String]?
+    /// 可选：是否启用编程优化语义（命令空格保持字面量等）。
+    public var textAssist: Bool?
+    /// 可选：覆盖每页候选数，用来回放翻页 / 长列表路径（生产由设置下发）。
+    public var pageSize: Int?
     public var events: [ReplayEvent]
 
     public init(
@@ -125,18 +131,27 @@ public struct ReplayCase: Codable, Equatable {
         description: String,
         mode: InputMode = .chinese,
         dictionary: [ReplayDictionaryEntry]? = nil,
+        enabledProviders: [String]? = nil,
+        textAssist: Bool? = nil,
+        pageSize: Int? = nil,
         events: [ReplayEvent]
     ) {
         self.caseID = caseID
         self.description = description
         self.mode = mode
         self.dictionary = dictionary
+        self.enabledProviders = enabledProviders
+        self.textAssist = textAssist
+        self.pageSize = pageSize
         self.events = events
     }
 
     enum CodingKeys: String, CodingKey {
         case caseID = "case_id"
         case description, mode, dictionary, events
+        case enabledProviders = "enabled_providers"
+        case textAssist = "text_assist"
+        case pageSize = "page_size"
     }
 }
 

@@ -449,7 +449,7 @@ public final class InputSession {
     /// 在本轮已渲染的池上应用选词修正，并保持当前选中项可见。
     private func reorderRendered(keeping candidateID: String) {
         guard !allCandidates.isEmpty else { return }
-        allCandidates = selectionPolicy.reorder(allCandidates, input: composition)
+        allCandidates = applyCandidatePolicy(allCandidates)
         let size = max(1, configuration.pageSize)
         if let global = allCandidates.firstIndex(where: { $0.candidateID == candidateID }) {
             pageIndex = min(global / size, max(0, (allCandidates.count - 1) / size))
@@ -458,6 +458,14 @@ public final class InputSession {
         } else {
             applyPage(resetSelection: false)
         }
+    }
+
+    /// 统一候选策略：个人数据 > 点击调权 > 完全匹配 > 最大子串 > 模糊纠错 > 扩展 > 五笔。
+    private func applyCandidatePolicy(_ candidates: [Candidate]) -> [Candidate] {
+        let boosts = Dictionary(uniqueKeysWithValues: candidates.map {
+            ($0.candidateID, selectionPolicy.selectionBoost(for: $0, input: composition))
+        })
+        return CandidatePolicy.order(candidates, input: composition, boosts: boosts)
     }
 
     /// 右侧相关候选：单击只选中，双击 / 空格 / 回车上屏。
@@ -641,18 +649,9 @@ public final class InputSession {
                 return appendCharacter(key.key)
             }
             if key.isDigit, composition.isEmpty {
-                // 中文态、没有候选、也不是网址 / 端口 / 版本号的延续时，
-                // 数字按字面上屏应为中文全角（０-９），与中文标点保持一致。
-                // 网址 / 端口 / 版本号（上一段以 ASCII 数字或 . : / 结尾）仍保持半角，
-                // 邮箱 / URL / 命令上下文则继续原样追加，绝不被全角化带坏。
-                let fullWidthLiteral = configuration.mode == .chinese
-                    && (configuration.punctuationPolicy == .followInputState
-                        || configuration.punctuationPolicy == .fullWidth)
-                    && !lastCommitNeedsHalfWidthPunctuation
-                return finishCommit(fullWidthLiteral
-                                    ? (Self.fullWidthDigits[key.key] ?? key.key)
-                                    : key.key,
-                                    recordWord: nil, boundary: true)
+                // 中文态的数字也一律半角：与英文字母一致，密码 / 端口 / 版本号
+                // 在任何输入状态下都输入相同的 ASCII 字符，不再出现「１２３」。
+                return finishCommit(key.key, recordWord: nil, boundary: true)
             }
             if key.isCharacter {
                 return appendCharacter(key.key)
@@ -857,8 +856,7 @@ public final class InputSession {
                 allCandidates.append(candidate)
             }
         }
-        allCandidates = Array(selectionPolicy
-            .reorder(allCandidates, input: composition)
+        allCandidates = Array(applyCandidatePolicy(allCandidates)
             .prefix(configuration.maxCandidates))
         applyPage(resetSelection: false)
         if state == .matching {
@@ -995,11 +993,6 @@ public final class InputSession {
     /// 不影响常规输入路径的首帧耗时。
     private static let inlineTranslationGlossary = EnglishGlossary()
 
-    private static let fullWidthDigits: [String: String] = [
-        "0": "０", "1": "１", "2": "２", "3": "３", "4": "４",
-        "5": "５", "6": "６", "7": "７", "8": "８", "9": "９"
-    ]
-
     /// 全角数字之后的「.」必须是全角小数点「．」，不能变成句号「。」：
     /// ３．１４ 仍然是可以读回数字的形式；句号只用于句子结束。
     private static func fullWidthLiteralPunctuation(_ symbol: String,
@@ -1068,6 +1061,11 @@ public final class InputSession {
         }
         switch configuration.returnPolicy {
         case .rawComposition:
+            // 英文模式回车的预期是「上屏当前候选」（与空格一致，但不自动补空格）；
+            // 没有候选时才退回原样上屏。中文模式保持原始串语义不变。
+            if configuration.mode == .english, let candidate = selectedCandidate {
+                return commit(candidate)
+            }
             return commitRaw(rawComposition)
         case .firstCandidate:
             if let first = candidates.first { return commit(first) }
@@ -1087,9 +1085,12 @@ public final class InputSession {
             return output(handled: true)
         }
         guard !composition.isEmpty || !candidates.isEmpty else { return .ignored }
-        // ③ 负反馈：放弃本轮组合时，对首位候选记一次弱降权；用户没显式选过词
-        //    才记，避免把「只是浏览候选后取消」误判成对该词的否定。
-        if !userExplicitlySelected, let first = candidates.first, !composition.isEmpty {
+        // ③ 负反馈：只有在候选里移动过、再放弃本轮组合时，才对首位候选记一次弱降权。
+        //    用户直接按 Esc 只是取消本轮输入（切应用 / 放弃打字），没有任何「不想要这个词」
+        //    的语义；旧逻辑在这里降权首选词，重新输入同一前缀时候选顺序会默默改变
+        //    （replay: hel → 空格本应继续 hello，Esc 后却变成 help），属于错误学习。
+        if !userExplicitlySelected, selectedIndex > 0,
+           let first = candidates.first, !composition.isEmpty {
             selectionPolicy.record(.abandon, input: composition, word: first.content.primary, rank: 0)
         }
         continuousInput.markBoundary()
@@ -1220,7 +1221,8 @@ public final class InputSession {
                                rank: rank)
         // 拼音习惯修正确认：把「原始串 → 修正串」交给控制器写本机计数，
         // 会话层与单测都不直接写用户目录。
-        if candidate.metadata.tags.contains("pinyin-correction"),
+        if candidate.metadata.tags.contains("pinyin-correction")
+            || candidate.metadata.tags.contains("pinyin-equivalent"),
            let corrected = candidate.content.raw, !corrected.isEmpty, corrected != composition {
             pendingCorrectionLearnings.append(CorrectionLearning(raw: composition, corrected: corrected))
         }
@@ -1421,7 +1423,7 @@ public final class InputSession {
     ) -> (candidates: [Candidate], hint: String?) {
         guard configuration.pinyinCorrectionEnabled,
               configuration.mode == .chinese, configuration.outputScript != .english,
-              input.count >= 4, input.count <= max(16, configuration.maxCompositionLength),
+              input.count >= 3, input.count <= max(16, configuration.maxCompositionLength),
               input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }),
               !existing.contains(where: {
                   guard $0.match.strategy == .exact, $0.match.score >= 0.85 else { return false }
@@ -1442,32 +1444,54 @@ public final class InputSession {
             // 修正读音要和原串走同一批数据源：个人词库 / Provider 里的词条
             // 也必须能被纠错命中，不能只查内置引擎。
             var hits = currentEngine.candidates(for: request, limit: 6)
-            hits.append(contentsOf: candidateManager.query(
-                request, limit: 6, allowedProviders: configuration.enabledProviderIDs
-            ).candidates)
+            hits.append(contentsOf: cachedProviderCandidates(request, limit: 6))
             var mapped: [Candidate] = []
+            var hasEquivalent = false
             for hit in hits where hit.match.score >= 0.80
                         && (hit.match.strategy == .exact || hit.match.strategy == .abbreviation) {
+                // u/v（ü）等价：只有「修正后读音与原串在 u/v 上完全等价」才算，
+                // 例如 celve→策略 是等价读音；celvexing→策略性 只是前缀扩展。
+                let equivalent = (correction.rule == "u-to-v" || correction.rule == "v-to-u")
+                    && InputSession.uvEquivalent(hit.content.secondary ?? correction.input, input)
                 var candidate = hit
                 candidate.candidateID = hit.candidateID + "_corrected_\(correction.input)"
                 candidate.content.raw = correction.input
-                candidate.metadata.description = "拼音习惯修正：\(input) → \(correction.input)"
+                candidate.metadata.description = equivalent
+                    ? "拼音等价：\(input) ≡ \(correction.input)"
+                    : "拼音习惯修正：\(input) → \(correction.input)"
                 candidate.metadata.tags = Array(Set(candidate.metadata.tags
-                    + ["pinyin-correction", correction.rule])).sorted()
+                    + (equivalent ? ["pinyin-equivalent", correction.rule]
+                                  : ["pinyin-correction", correction.rule]))).sorted()
                 candidate.match = CandidateMatch(
                     strategy: .engine, trigger: input,
-                    score: min(0.84, hit.match.score * correction.confidence),
-                    confidence: "medium", matchedTerms: [correction.input]
+                    score: equivalent
+                        ? max(0.90, min(0.99, hit.match.score))
+                        : min(0.84, hit.match.score * correction.confidence),
+                    confidence: equivalent ? "high" : "medium",
+                    matchedTerms: [correction.input]
                 )
-                // 低于精确词条、高于模糊兜底：修正候选不能抢占正常输入的结果。
-                candidate.ranking = CandidateRanking(priority: 66, personalWeight: 0.2, usageWeight: 0)
+                // 等价读音与完全匹配同层；其他纠错低于精确词条、高于扩展词。
+                candidate.ranking = CandidateRanking(
+                    priority: equivalent ? 88 : 66,
+                    personalWeight: 0.2, usageWeight: 0)
+                hasEquivalent = hasEquivalent || equivalent
                 mapped.append(candidate)
             }
             if !mapped.isEmpty {
-                return (mapped, "拼音修正 \(input) → \(correction.input)")
+                let hint = hasEquivalent
+                    ? "拼音等价 \(input) ≡ \(correction.input)"
+                    : "拼音修正 \(input) → \(correction.input)"
+                return (mapped, hint)
             }
         }
         return ([], nil)
+    }
+
+    /// u/v（ü）等价：汉语拼音里二者只是同一个音位的键盘写法差异。
+    /// 只折叠 v→u，不做平翘舌等模糊归一，避免把「读音相似」误判成「等价」。
+    private static func uvEquivalent(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.lowercased().replacingOccurrences(of: "v", with: "u")
+            == rhs.lowercased().replacingOccurrences(of: "v", with: "u")
     }
 
     /// 连续输入粘接产生的新词：按用户已确认的习惯展示，不调用模型、不联网。
@@ -1508,21 +1532,6 @@ public final class InputSession {
                 )
             )
         }
-    }
-
-    /// 已确认的连续输入新词置顶（最多 2 条），其余保持原有相对顺序。
-    /// 只提升**读音与输入串完全一致**的习惯词；前缀扩展词一律按正常排序，
-    /// 避免一次误上屏形成的脏词长期霸占第一列首位。
-    private static func prioritizeHabitWords(
-        _ candidates: [Candidate], input: String, limit: Int
-    ) -> [Candidate] {
-        guard limit > 0 else { return candidates }
-        let habits = Array(candidates.filter {
-            $0.metadata.source == "durn.habit" && $0.content.secondary == input
-        }.prefix(limit))
-        guard !habits.isEmpty else { return candidates }
-        let identifiers = Set(habits.map { $0.candidateID })
-        return habits + candidates.filter { !identifiers.contains($0.candidateID) }
     }
 
     /// 回退链最多逐层缩短的层数：10 字母的串覆盖到 yue / yu 层足够组词，
@@ -1568,34 +1577,6 @@ public final class InputSession {
         return 0
     }
 
-    /// 第一列稳定排序：吃掉输入前缀越长的候选越靠前，等长时保持原有次序。
-    private static func orderByLongestMatch(
-        _ candidates: [Candidate], input: String
-    ) -> [Candidate] {
-        guard input.count > 1 else { return candidates }
-        // 拼音修正候选是整串纠错假设，不该被「测 / ce」这类单音节噪声挤下去，
-        // 但必须让位给至少覆盖 3 个字符的真实前缀词条（我要和乐 / 我要和）。
-        // 回退链里的词条按覆盖长度正常插队；纯字母的「原样前缀」占位位殿后，
-        // 排在真实词条与纠错之后、整串兜底位之前，绝不抢中文候选的位置。
-        func score(_ candidate: Candidate) -> Int {
-            let tags = candidate.metadata.tags
-            if tags.contains("prefix-backoff"), hanziCount(of: candidate.content.primary) == 0 {
-                return -1
-            }
-            if tags.contains("pinyin-correction") {
-                return min(3, input.count)
-            }
-            return prefixCoverage(of: candidate, input: input)
-        }
-        let scores = candidates.map(score)
-        return candidates.enumerated().sorted { lhs, rhs in
-            let left = scores[lhs.offset]
-            let right = scores[rhs.offset]
-            if left != right { return left > right }
-            return lhs.offset < rhs.offset
-        }.map { $0.element }
-    }
-
     // MARK: - Query
 
     /// 返回非 nil 表示「精确快捷码自动上屏」已产生提交结果。
@@ -1624,11 +1605,8 @@ public final class InputSession {
         currentCorrectionHint = nil
 
         var results = currentEngine.candidates(for: request, limit: configuration.maxCandidates)
-        results.append(contentsOf: candidateManager.query(
-            request,
-            limit: configuration.maxCandidates,
-            allowedProviders: configuration.enabledProviderIDs
-        ).candidates)
+        results.append(contentsOf: cachedProviderCandidates(
+            request, limit: configuration.maxCandidates))
         // 拼音习惯纠错与原串的离线习惯词：两者都只在中文模式下参与召回。
         let correction = correctionCandidates(for: composition, existing: results)
         results.append(contentsOf: correction.candidates)
@@ -1660,10 +1638,7 @@ public final class InputSession {
                     sessionID: configuration.sessionID, input: prefix,
                     mode: configuration.mode)
                 var hits = currentEngine.candidates(for: request, limit: 6)
-                hits.append(contentsOf: candidateManager.query(
-                    request, limit: 6,
-                    allowedProviders: configuration.enabledProviderIDs
-                ).candidates)
+                hits.append(contentsOf: cachedProviderCandidates(request, limit: 6))
                 let matched = hits.filter {
                     InputSession.prefixCoverage(of: $0, input: composition) == length
                 }
@@ -1695,10 +1670,8 @@ public final class InputSession {
                 sessionID: configuration.sessionID, input: firstSyllable,
                 mode: configuration.mode)
             var syllableHits = currentEngine.candidates(for: syllableRequest, limit: 64)
-            syllableHits.append(contentsOf: candidateManager.query(
-                syllableRequest, limit: 64,
-                allowedProviders: configuration.enabledProviderIDs
-            ).candidates)
+            syllableHits.append(contentsOf: cachedProviderCandidates(
+                syllableRequest, limit: 64))
             var seen = Set(results.map { "\($0.type.rawValue)|\($0.content.primary)" })
             var added = 0
             for candidate in RankingEngine().rank(syllableHits) {
@@ -1756,32 +1729,55 @@ public final class InputSession {
             merged.append(candidate)
         }
         let ranked = RankingEngine().rank(merged)
-        // 输出脚本归一化（简 / 繁 / 英）→ 条件化选词提权 → 习惯新词置顶 → 截断。
+        // 输出脚本归一化（简 / 繁 / 英）→ 统一候选策略（个人数据 / 点击 / 完全匹配 /
+        // 最大子串 / 模糊纠错 / 扩展 / 五笔）→ 截断。
         let normalized = ScriptNormalizer.normalize(ranked, script: configuration.outputScript)
-        let reordered = selectionPolicy.reorder(normalized, input: composition)
-        // 用户自己反复确认过的词应该排第一。个人词库候选带 priority 95 +
-        // usageWeight，纯靠评分无法稳定压过；用显式置顶而不是把分数调到荒谬的高。
-        let prioritized = InputSession.prioritizeHabitWords(
-            reordered, input: composition, limit: 2)
-        // 第一列按「最长前缀匹配」排序：吃掉输入前缀越多的候选越靠前。
-        // woyaohele 必须先把「我要和乐」排出来，而不是只匹配 wo 的「我」。
-        let matched = InputSession.orderByLongestMatch(prioritized, input: composition)
-        // 五笔一级简码：单字母输入时固定放进第一页最后一格。
-        // 它的排序分低于拼音候选，不固定位置就会被挤出可视区，表现为「简码未生效」。
+        let matched = applyCandidatePolicy(normalized)
+        // 五笔单键简码：单字母输入时把所有「未被点击提权」的简码候选固定到
+        // 第一页末尾，保证 86/98 两套方案的字都可见；被用户点击调权过的那条
+        // 已经处于点击层（优先级高于完全匹配），不再移动。
         var ordered = matched
-        if composition.count == 1, configuration.pageSize > 1,
-           let index = ordered.firstIndex(where: { $0.metadata.source.hasPrefix("wubi.") }) {
-            let wubi = ordered.remove(at: index)
-            ordered.insert(wubi, at: min(configuration.pageSize - 1, ordered.count))
+        if composition.count == 1, configuration.pageSize > 1 {
+            let movable = ordered.filter {
+                $0.metadata.source.hasPrefix("wubi.")
+                    && selectionPolicy.selectionBoost(for: $0, input: composition) <= 0
+            }
+            if !movable.isEmpty {
+                let ids = Set(movable.map(\.candidateID))
+                ordered.removeAll { ids.contains($0.candidateID) }
+                // 最多占两格；小页面（page_size ≤ 3）只保留一条，避免把正常候选挤光。
+                let reserved = max(1, min(2, configuration.pageSize - 2))
+                let visible = Array(movable.prefix(reserved))
+                let index = max(0, min(ordered.count, configuration.pageSize - visible.count))
+                ordered.insert(contentsOf: visible, at: index)
+            }
         }
         // 回退链（含原样前缀位）不参与 maxCandidates 截断：长串组词要靠翻页
         // 翻到「阅粒 / 阅 / 原样前缀」这些层，截掉就等于功能失效。
         var normalCount = 0
-        allCandidates = ordered.filter { candidate in
+        var filtered = ordered.filter { candidate in
             if candidate.metadata.tags.contains("prefix-backoff") { return true }
             normalCount += 1
             return normalCount <= configuration.maxCandidates
         }
+        // 模糊音纠错排在扩展词之前，但长串回退链仍可能把它挤出窗口：
+        // 在最后一个可翻页席位保留一条，保证「可召回」。
+        if let fuzzy = ordered.first(where: { CandidatePolicy.isFuzzy($0) }),
+           !filtered.contains(where: { $0.candidateID == fuzzy.candidateID }) {
+            if filtered.count >= configuration.maxCandidates, !filtered.isEmpty {
+                filtered[filtered.count - 1] = fuzzy
+            } else {
+                filtered.append(fuzzy)
+            }
+        }
+        // 纠错可能因回退链候选过多落到第二页；把它固定在第一页最后一格，
+        // 既保持最低优先级，又保证用户不需要翻页才能看到纠错结果。
+        if let position = filtered.firstIndex(where: { CandidatePolicy.isFuzzy($0) }),
+           position >= max(1, configuration.pageSize) {
+            let fuzzy = filtered.remove(at: position)
+            filtered.insert(fuzzy, at: min(max(1, configuration.pageSize) - 1, filtered.count))
+        }
+        allCandidates = filtered
         applyPage()
         state = candidates.isEmpty ? .composing : .presenting
 
@@ -1814,9 +1810,33 @@ public final class InputSession {
         refreshRelated()
     }
 
+    /// 同一次组合内，回退链与首音节池会反复查询相同前缀的 Provider。
+    /// SQLite 单次很快，但长串每键 8–12 次叠加会把 p99 推到 15ms；
+    /// 缓存键含输入 / limit / 模式 / Provider 白名单，提交或重置时清空，
+    /// 保证候选内容与「每次重新查库」完全一致。
+    private var providerQueryCache: [String: [Candidate]] = [:]
+
+    /// 带缓存的 Provider 召回；只在一次组合周期内复用，不跨上屏。
+    private func cachedProviderCandidates(_ request: MatchRequest, limit: Int) -> [Candidate] {
+        let providers = configuration.enabledProviderIDs?
+            .sorted().joined(separator: ",") ?? "*"
+        let key = "\(configuration.mode.rawValue)|\(request.input)|\(limit)|\(providers)"
+        if let cached = providerQueryCache[key] { return cached }
+        let hits = candidateManager.query(
+            request, limit: limit,
+            allowedProviders: configuration.enabledProviderIDs
+        ).candidates
+        if providerQueryCache.count >= 128 {
+            providerQueryCache.removeAll(keepingCapacity: true)
+        }
+        providerQueryCache[key] = hits
+        return hits
+    }
+
     private func resetComposition() {
         composition = ""
         rawComposition = ""
+        providerQueryCache.removeAll(keepingCapacity: true)
         candidates = []
         allCandidates = []
         selectedIndex = 0

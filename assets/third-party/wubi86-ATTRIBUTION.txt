@@ -1,0 +1,16 @@
+Durn 五笔单键简码数据来源
+================================
+
+词表：极点五笔 86（wubi86_jidian）
+作者：KyleBing（基于王永民先生五笔字型）
+许可证：Apache License 2.0
+来源：Rime 五笔输入法方案的 wubi86_jidian.dict.yaml
+      （本机备份目录：文稿/备份明月-rime-五笔输入法）
+
+Durn 只提取单字母编码（一级简码 / 字根）生成
+assets/wubi/wubi86-single.tsv，用于拼音输入时补一条五笔简码候选；
+完整码表保存在 vendor/wubi/wubi86_jidian.dict.yaml，不随 app 分发。
+
+五笔 98：本机未找到独立的 wubi98 码表，assets/wubi/wubi98-single.tsv
+由内置的 98 一级简码生成；如提供 wubi98 dict.yaml，可运行
+scripts/data/build-wubi-single.py 重新生成。

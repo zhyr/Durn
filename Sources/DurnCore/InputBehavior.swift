@@ -351,6 +351,14 @@ public struct SelectionRankingPolicy: Codable, Equatable {
         return best
     }
 
+    /// 单个候选当前累积的点击/选词调权值；全局排序策略据此判断是否应优先。
+    public func selectionBoost(
+        for candidate: Candidate, input: String, now: Date = Date()
+    ) -> Double {
+        boost(input: input, word: candidate.content.primary,
+              reading: candidate.content.secondary, now: now)
+    }
+
     /// 在既有排序结果上应用用户反馈：正向提权最多前移 maxPromotion 位，
     /// 负向反馈最多后移 maxDemotion 位；两侧都不会跨越分数更优的候选。
     public func reorder(_ candidates: [Candidate], input: String, now: Date = Date()) -> [Candidate] {

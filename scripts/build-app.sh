@@ -40,6 +40,11 @@ cp "$ROOT_DIR/assets/english-glossary.json" "$APP/Contents/Resources/english-glo
 cp "$ROOT_DIR/assets/english-frequency.json" "$APP/Contents/Resources/english-frequency.json"
 cp -X "$ROOT_DIR/assets/third-party/cc-cedict-ATTRIBUTION.txt" "$APP/Contents/Resources/CC-CEDICT-ATTRIBUTION.txt"
 cp -X "$ROOT_DIR/assets/third-party/chinese-literary-ATTRIBUTION.txt" "$APP/Contents/Resources/CHINESE-LITERARY-ATTRIBUTION.txt"
+# 五笔单键简码：从 Rime wubi86 码表提取单字母编码（Apache-2.0，见随包说明）。
+cp "$ROOT_DIR/assets/wubi/wubi86-single.tsv" "$APP/Contents/Resources/wubi86-single.tsv"
+cp "$ROOT_DIR/assets/wubi/wubi98-single.tsv" "$APP/Contents/Resources/wubi98-single.tsv"
+cp -X "$ROOT_DIR/assets/third-party/wubi86-ATTRIBUTION.txt" "$APP/Contents/Resources/WUBI-ATTRIBUTION.txt"
+cp -X "$ROOT_DIR/assets/third-party/wubi86-APACHE-2.0.txt" "$APP/Contents/Resources/WUBI-APACHE-2.0.txt"
 # K-030：本地 ASR 兜底是「可插拔、不随包模型」，只随包一份真实可执行的安装脚本；
 # composer 的「安装本地兜底」按钮会把这个路径复制给用户去终端执行。
 cp -X "$ROOT_DIR/scripts/install-local-asr.sh" "$APP/Contents/Resources/install-local-asr.sh"

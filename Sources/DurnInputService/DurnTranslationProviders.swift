@@ -49,7 +49,7 @@ public struct DurnLLMConfigStore {
     /// K-036：生产路径（默认 Application Support）从统一 AI 配置投影；
     /// K-034 / 单测用的隔离临时目录仍读写旧文件，保证诊断不污染用户数据。
     private static func usesUnifiedStore(_ paths: DurnCapturePaths) -> Bool {
-        paths.root == DurnCapturePaths.applicationSupport().root
+        paths.root == DurnCaptureSaveSettingsStore.defaultRoot()
     }
 
     /// K-036 投影纯函数：统一配置 → K-034/K-035 旧结构，供单测与诊断直接断言。

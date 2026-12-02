@@ -13,7 +13,7 @@ import Foundation
 public struct DurnCaptureSaveSettings: Codable, Equatable {
     public var root: String
 
-    public init(root: String = DurnCapturePaths.applicationSupport().root) {
+    public init(root: String = DurnCaptureSaveSettingsStore.defaultRoot()) {
         self.root = root
     }
 
@@ -24,6 +24,12 @@ public struct DurnCaptureSaveSettings: Codable, Equatable {
 }
 
 public enum DurnCaptureSaveSettingsStore {
+    /// 默认保存目录放在用户最容易找到的「下载」里，而不是藏在 Application Support。
+    /// 截图实际落在 `<root>/screenshots/`，录屏落在 `<root>/recordings/`。
+    public static func defaultRoot() -> String {
+        ("~/Downloads/Durn" as NSString).expandingTildeInPath
+    }
+
     /// 诊断传隔离 root 时配置也落在隔离目录，绝不污染用户真实偏好。
     public static func configPath(root: String? = nil) -> String {
         let base = root ?? ("~/Library/Application Support/Durn" as NSString).expandingTildeInPath

@@ -14,6 +14,8 @@ public struct CandidatePanelAppearance: Equatable {
     public var showEnglishInDetail: Bool
     public var horizontalDetail: Bool
     public var showDetail: Bool
+    /// 输入法窗口透明度（0–30，百分比），来自偏好设置「外观」。
+    public var panelTransparency: CGFloat
     /// 当前输出模式：简体中文 / 繁体中文 / 英文。只用于底部状态栏展示，不改变任何切换方式。
     public var outputScript: DurnOutputScript
     /// 第三列「AI 优化」：默认关闭，只展示本地配置骨架，不产生 AI 结果。
@@ -48,6 +50,7 @@ public struct CandidatePanelAppearance: Equatable {
         showEnglishInDetail: Bool = true,
         horizontalDetail: Bool = true,
         showDetail: Bool = true,
+        panelTransparency: CGFloat = 0,
         outputScript: DurnOutputScript = .simplified,
         showAIOptimizationColumn: Bool = false,
         showAIAssistant: Bool = false,
@@ -74,6 +77,7 @@ public struct CandidatePanelAppearance: Equatable {
         self.showEnglishInDetail = showEnglishInDetail
         self.horizontalDetail = horizontalDetail
         self.showDetail = showDetail
+        self.panelTransparency = panelTransparency
         self.outputScript = outputScript
         self.showAIOptimizationColumn = showAIOptimizationColumn
         self.showAIAssistant = showAIAssistant
@@ -104,6 +108,7 @@ public struct CandidatePanelAppearance: Equatable {
             showEnglishInDetail: normalized.showEnglishInDetail,
             horizontalDetail: normalized.horizontalDetail,
             showDetail: normalized.horizontalDetail || normalized.learningMode,
+            panelTransparency: CGFloat(normalized.panelTransparency),
             outputScript: normalized.outputScript,
             showAIOptimizationColumn: normalized.showAIOptimizationColumn,
             showAIAssistant: normalized.showAIAssistant,
@@ -166,7 +171,9 @@ final class CandidateRowView: DSView {
 
         themeStyle = { [weak self] theme in
             guard let self = self else { return }
-            self.layer?.backgroundColor = (selected ? theme.brandSubtle : NSColor.clear).cgColor
+            self.layer?.backgroundColor = (selected
+                ? theme.brandSubtle.withAlphaComponent(0.65)
+                : NSColor.clear).cgColor
             self.indexLabel.textColor = selected ? theme.brand : theme.textTertiary
             self.titleLabel.textColor = theme.text
         }
@@ -262,7 +269,9 @@ final class RelatedCandidateRowView: DSView {
 
         themeStyle = { [weak self] theme in
             guard let self = self else { return }
-            self.layer?.backgroundColor = (selected ? theme.brandSubtle : NSColor.clear).cgColor
+            self.layer?.backgroundColor = (selected
+                ? theme.brandSubtle.withAlphaComponent(0.65)
+                : NSColor.clear).cgColor
             self.numberLabel.textColor = selected ? theme.brand : theme.textTertiary
             self.titleLabel.textColor = theme.text
         }
@@ -385,7 +394,8 @@ final class CandidateDetailView: DSView {
         relatedSelectedIndex: Int = 0,
         focus: CandidateFocus = .list,
         onRelatedSelect: ((Int) -> Void)? = nil,
-        onRelatedCommit: ((Int) -> Void)? = nil
+        onRelatedCommit: ((Int) -> Void)? = nil,
+        onSettings: (() -> Void)? = nil
     ) {
         // 「上屏」按钮没有意义：空格 / 数字键 / 双击 / 回车已经能上屏，
         // 详情区再放一个只会制造误触并挤占英文释义与例句的空间。
@@ -430,6 +440,17 @@ final class CandidateDetailView: DSView {
         }
 
         addLabel(candidate.content.primary, size: 16, weight: .semibold)
+
+        // 详情列右上角的齿轮：三处设置入口之一，长标题会为它让出宽度。
+        if let onSettings {
+            if let title = textLabels.first {
+                title.frame.size.width = max(40, title.frame.width - PanelSettingsButton.size - 2)
+            }
+            let gear = PanelSettingsButton(size: 20)
+            gear.frame = NSRect(x: width - DS.Space.md - 20, y: height - 26, width: 20, height: 20)
+            gear.onTap = onSettings
+            addSubview(gear)
+        }
 
         // K-033：提示词候选的 primary 只是名称。用户输入标题 / 编码召回后，
         // 右侧必须直接显示指令正文全文，且「看到什么就上屏什么」。
@@ -548,7 +569,7 @@ final class CandidateDetailView: DSView {
 
         themeStyle = { [weak self] theme in
             guard let self = self else { return }
-            self.layer?.backgroundColor = theme.surfaceAlt.cgColor
+            self.layer?.backgroundColor = theme.surfaceAlt.withAlphaComponent(0.6).cgColor
             for label in self.textLabels {
                 switch label.tag {
                 case 1: label.textColor = theme.textSecondary
@@ -598,50 +619,42 @@ final class CandidateDetailView: DSView {
 
 // MARK: - 第三列：AI 优化（本地配置骨架）
 
-/// 可点击的设置行：只显示设置名称与进入箭头，不在候选窗里展开模板正文。
+/// composer 的透明度由偏好设置控制（0–30%）。0 = 完全不透明；
+/// 候选窗固定悬浮在宿主窗口之上，透明度越高越容易看不清上屏位置。
+private func composerAlpha(for transparency: CGFloat) -> CGFloat {
+    1 - min(max(transparency, 0), 30) / 100
+}
+
+/// 面板内的紧凑齿轮：直接打开 AI 偏好设置（AI 助手提示词 / 边写边译 Prompt）。
+/// 只占 22pt 图标位，不再用两行 40pt 的设置行挤占列菜单空间。
 /// 候选面板是 nonactivatingPanel，首击必须 acceptedFirstMouse，
 /// 否则第一次点击只会激活窗口而不触发动作。
-final class AIConfigRowView: DSView {
-    static let height: CGFloat = 40
+final class PanelSettingsButton: DSView {
+    static let size: CGFloat = 22
     var onTap: (() -> Void)?
 
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let chevron = NSTextField(labelWithString: "›")
+    private let icon = NSTextField(labelWithString: "⚙︎")
     private var hovered = false
     private var trackingArea: NSTrackingArea?
 
-    init(title: String, width: CGFloat) {
-        super.init(frame: NSRect(x: 0, y: 0, width: width, height: Self.height))
+    init(size: CGFloat = PanelSettingsButton.size) {
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
         layer?.cornerRadius = DS.Radius.small
+        icon.font = DS.Font.scaled(13, weight: .medium)
+        icon.alignment = .center
+        icon.frame = NSRect(x: 0, y: (size - 15) / 2, width: size, height: 15)
+        addSubview(icon)
 
-        titleLabel.stringValue = title
-        titleLabel.font = DS.Font.scaled(11, weight: .medium)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.frame = NSRect(x: DS.Space.md, y: 11,
-                                  width: width - DS.Space.md * 2 - 18, height: 18)
-        titleLabel.tag = 1
-        titleLabel.setAccessibilityLabel(title)
-        addSubview(titleLabel)
-
-        chevron.font = DS.Font.scaled(14, weight: .medium)
-        chevron.alignment = .right
-        chevron.frame = NSRect(x: width - 26, y: 8, width: 14, height: 22)
-        chevron.tag = 2
-        addSubview(chevron)
-
-        themeStyle = { [weak self] theme in self?.applyStyle(theme) }
+        themeStyle = { [weak self] theme in
+            guard let self else { return }
+            self.layer?.backgroundColor = (self.hovered ? theme.surface : NSColor.clear).cgColor
+            self.icon.textColor = self.hovered ? theme.brand : theme.textTertiary
+        }
         applyTheme()
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("\(title)，点击打开设置")
-    }
-
-    private func applyStyle(_ theme: DS.Theme) {
-        layer?.backgroundColor = (hovered ? theme.surface : theme.surfaceAlt).cgColor
-        layer?.borderWidth = hovered ? 1 : 0
-        layer?.borderColor = theme.borderStrong.cgColor
-        titleLabel.textColor = hovered ? theme.brand : theme.text
-        chevron.textColor = hovered ? theme.brand : theme.textTertiary
+        setAccessibilityLabel("打开设置")
+        setAccessibilityHelp("配置 AI 助手提示词与边写边译 Prompt")
     }
 
     override func updateTrackingAreas() {
@@ -793,10 +806,10 @@ final class AIPromptItemView: DSView {
     }
 
     private func background(_ theme: DS.Theme) -> NSColor {
-        if !enabled { return theme.surfaceAlt }
-        if selected { return theme.brandSubtle }
-        if hovered { return theme.surface }
-        return theme.surfaceAlt
+        if !enabled { return theme.surfaceAlt.withAlphaComponent(0.45) }
+        if selected { return theme.brandSubtle.withAlphaComponent(0.6) }
+        if hovered { return theme.surface.withAlphaComponent(0.7) }
+        return theme.surfaceAlt.withAlphaComponent(0.5)
     }
 
     private func applyStyle(_ theme: DS.Theme) {
@@ -899,13 +912,12 @@ final class FlippedDocumentView: NSView {
 /// 不会把「开关打开」伪装成「AI 已经在工作」。
 final class AIOptimizationColumnView: DSView {
     private var textLabels: [NSTextField] = []
-    private let separator = DSView()
 
     init(
         appearance: CandidatePanelAppearance,
         width: CGFloat,
         height: CGFloat,
-        onConfigure: ((String) -> Void)?
+        onSettings: (() -> Void)?
     ) {
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
         layer?.cornerRadius = DS.Radius.medium
@@ -931,8 +943,28 @@ final class AIOptimizationColumnView: DSView {
 
         var y = height - 10
         // 标题显示真实目标：本地是 AI localhost：模型，云端是 AI 服务商：模型。
+        // 右上角的齿轮是设置入口：两个 Prompt 不再各占一整行，点齿轮直接进偏好设置。
+        let settingsSize = PanelSettingsButton.size
+        let headerWidth = width - DS.Space.md * 2 - settingsSize - DS.Space.xs
         let header = appearance.aiModelTitle.isEmpty ? "AI 优化" : appearance.aiModelTitle
-        addLabel(header, y: y, size: 12, weight: .semibold, semantic: 3)
+        if !header.isEmpty {
+            let label = NSTextField(labelWithString: header)
+            label.font = DS.Font.scaled(12, weight: .semibold)
+            label.lineBreakMode = .byTruncatingTail
+            label.frame = NSRect(x: DS.Space.md, y: y - 17, width: max(40, headerWidth), height: 17)
+            label.tag = 3
+            label.setAccessibilityLabel(header)
+            addSubview(label)
+            textLabels.append(label)
+        }
+        if let onSettings {
+            let gear = PanelSettingsButton(size: settingsSize)
+            gear.frame = NSRect(x: width - DS.Space.md - settingsSize,
+                                y: y - settingsSize + 2,
+                                width: settingsSize, height: settingsSize)
+            gear.onTap = onSettings
+            addSubview(gear)
+        }
         y -= 24
 
         // AI 辅助提示词：真实上下文生成的三类结果，Tab 进入第三列后可 ↑↓ 选择、空格上屏。
@@ -962,14 +994,9 @@ final class AIOptimizationColumnView: DSView {
             y -= 2
         }
 
-        // 底部设置块固定在列底，状态内容只使用它上方的空间，避免为了占位而留空白。
-        let rowHeight = AIConfigRowView.height
-        let rowGap: CGFloat = 8
-        let bottomInset: CGFloat = 12
-        let secondRowY = bottomInset
-        let firstRowY = secondRowY + rowHeight + rowGap
-        let separatorY = firstRowY + rowHeight + 10
-        let contentLimit = separatorY + 4
+        // 状态行只使用光标上方的剩余空间，底部不再为两行设置块预留高度；
+        // 列高由真实内容决定，避免候选列表下方出现大片空白。
+        let contentLimit: CGFloat = 8
 
         switch appearance.aiOptimization {
         case .unavailable(let reason):
@@ -996,28 +1023,10 @@ final class AIOptimizationColumnView: DSView {
             y -= 34
         }
 
-        separator.frame = NSRect(x: DS.Space.md, y: separatorY,
-                                 width: width - DS.Space.md * 2, height: 1)
-        let line = separator
-        line.themeStyle = { [weak line] theme in line?.layer?.backgroundColor = theme.border.cgColor }
-        line.applyTheme()
-        addSubview(line)
-
-        // 两个模板改为设置项：只显示名称与箭头，点击打开偏好设置对应配置，不再展开模板正文。
-        let rows: [(String, String, CGFloat)] = [
-            ("AI 助手提示词", "assistant", firstRowY),
-            ("边写边译 Prompt", "translate", secondRowY)
-        ]
-        for (title, kind, rowY) in rows {
-            let row = AIConfigRowView(title: title, width: width - DS.Space.md * 2)
-            row.frame = NSRect(x: 0, y: rowY, width: width - DS.Space.md * 2, height: rowHeight)
-            row.onTap = { onConfigure?(kind) }
-            addSubview(row)
-        }
-
         themeStyle = { [weak self] theme in
             guard let self = self else { return }
-            self.layer?.backgroundColor = theme.window.cgColor
+            // 与 composer 同一层半透明底：不要再用不透明 window 色盖住容器。
+            self.layer?.backgroundColor = NSColor.clear.cgColor
             for label in self.textLabels {
                 switch label.tag {
                 case 1: label.textColor = theme.textSecondary
@@ -1060,21 +1069,21 @@ final class AIOptimizationColumnView: DSView {
 final class CandidatePanel: NSPanel {
     private static let detailWidth: CGFloat = 240
     private static let aiColumnWidth: CGFloat = 210
-    /// 第三列高度：标题 + 状态 + 最多四行结果 + 两条 Prompt 配置行。
-    private static let aiColumnMinHeight: CGFloat = 300
-    /// 有 AI 提示词时的最小列高：随字体缩放动态增长，保证 3 条 + 设置块不被挤压。
-    private static var aiPromptColumnMinHeight: CGFloat {
-        let settings = 12 + AIConfigRowView.height * 2 + 8 + 10
-        let items = 3 * (AIPromptItemView.height + 6)
-        return max(360, 24 + items + 6 + settings)
+    /// 第三列高度：标题 + 状态结果；两个 Prompt 配置行已收进右上角齿轮，不再占列高。
+    private static let aiColumnMinHeight: CGFloat = 180
+    /// 有 AI 提示词时的最小列高：按真实条目数增长，保证 3 条 3 行提示词不被挤压。
+    private static func aiPromptColumnMinHeight(for appearance: CandidatePanelAppearance) -> CGFloat {
+        let itemCount = CGFloat(min(appearance.aiPrompts.count, 3))
+        let items = itemCount * (AIPromptItemView.height + 6)
+        return max(220, 34 + items + 6 + 22)
     }
     private static let footerHeight: CGFloat = 22
     /// 顶部组合串（preedit）条高度：用户要求标注 1 的位置显示当前输入的字符。
     private static let preeditHeight: CGFloat = 34
 
-    /// 有 AI 提示词时列更高；没有提示词保持原来的 300pt，避免无谓地撑大面板。
+    /// 有 AI 提示词时按条目数增高；没有提示词保持紧凑列高，避免无谓地撑大面板。
     private static func aiColumnMinHeight(for appearance: CandidatePanelAppearance) -> CGFloat {
-        appearance.aiPrompts.isEmpty ? aiColumnMinHeight : aiPromptColumnMinHeight
+        appearance.aiPrompts.isEmpty ? aiColumnMinHeight : aiPromptColumnMinHeight(for: appearance)
     }
 
     var onSelect: ((Int) -> Void)?
@@ -1083,13 +1092,17 @@ final class CandidatePanel: NSPanel {
     var onAction: ((CandidateAction, Int) -> Void)?
     var onRelatedSelect: ((Int) -> Void)?
     var onRelatedCommit: ((Int) -> Void)?
-    /// 第三列配置行：kind = "assistant" / "translate"。
-    var onConfigureAIPrompt: ((String) -> Void)?
+    /// 齿轮入口：直接打开偏好设置里的 AI 提示词与边写边译配置。
+    var onOpenSettings: (() -> Void)?
 
     private let container = DSView()
+    /// 输入法窗口透明度（0–30，百分比），由 Appearance 设置下发。
+    private var panelTransparency: CGFloat = 0
     private let footerLabel = NSTextField(labelWithString: "")
     private let previousPageButton = NSButton(title: "‹", target: nil, action: nil)
     private let nextPageButton = NSButton(title: "›", target: nil, action: nil)
+    /// 底部常驻的紧凑设置入口（三处齿轮之一）：不随渲染被移除。
+    private let settingsButton = PanelSettingsButton()
     /// 顶部组合串条：显示当前输入字符（如 tuozhuai），同时是明确的拖拽把手。
     private let preeditView = DSView()
     private let preeditLabel = NSTextField(labelWithString: "")
@@ -1155,8 +1168,9 @@ final class CandidatePanel: NSPanel {
         container.layer?.borderWidth = 1
         container.themeStyle = { [weak self] theme in
             guard let self = self else { return }
-            self.container.layer?.backgroundColor = theme.window.cgColor
-            self.container.layer?.borderColor = theme.border.cgColor
+            // 半透明面板：让用户透过 composer 看到下面真实的输入框与上屏位置。
+            self.container.layer?.backgroundColor = theme.window.withAlphaComponent(composerAlpha(for: self.panelTransparency)).cgColor
+            self.container.layer?.borderColor = theme.border.withAlphaComponent(0.9).cgColor
             self.footerLabel.textColor = theme.textTertiary
             self.previousPageButton.contentTintColor = theme.brand
             self.nextPageButton.contentTintColor = theme.brand
@@ -1167,6 +1181,11 @@ final class CandidatePanel: NSPanel {
         footerLabel.alignment = .right
         footerLabel.lineBreakMode = .byTruncatingTail
         container.addSubview(footerLabel)
+
+        // 底部齿轮：三处设置入口之一，始终固定，不参与每次重建的子视图清理。
+        settingsButton.toolTip = "打开设置 · AI 助手提示词 / 边写边译 Prompt"
+        settingsButton.onTap = { [weak self] in self?.onOpenSettings?() }
+        container.addSubview(settingsButton)
 
         // 组合串条：圆角浅底 + 输入字符 + 右侧拖拽把手。
         // 用 themeStyle 而不是写死颜色，切换浅/深色主题时会重设 CGColor 快照。
@@ -1182,7 +1201,7 @@ final class CandidatePanel: NSPanel {
         let label = preeditLabel
         let grip = preeditGrip
         bar.themeStyle = { [weak bar, weak label, weak grip] theme in
-            bar?.layer?.backgroundColor = theme.brandSubtle.cgColor
+            bar?.layer?.backgroundColor = theme.brandSubtle.withAlphaComponent(0.8).cgColor
             label?.textColor = theme.text
             grip?.textColor = theme.textTertiary
         }
@@ -1302,10 +1321,12 @@ final class CandidatePanel: NSPanel {
         claimExclusiveVisibility()
         for view in container.subviews where view !== footerLabel
             && view !== previousPageButton && view !== nextPageButton
-            && view !== preeditView {
+            && view !== preeditView && view !== settingsButton {
             view.removeFromSuperview()
         }
         preeditLabel.stringValue = composition
+        // 透明度来自偏好设置「外观」，每次重建时同步，避免设置窗口改完不生效。
+        panelTransparency = appearance.panelTransparency
         currentDetail = detail
         pageIndex = appearance.pageIndex
         pageCount = appearance.pageCount
@@ -1320,8 +1341,8 @@ final class CandidatePanel: NSPanel {
         let gaps = CGFloat((wantsDetail ? 1 : 0) + (wantsAI ? 1 : 0)) * DS.Space.sm
         let rowsHeight = CGFloat(candidates.count) * DS.Space.rowHeight
         // 顶部组合串条占 preeditHeight；候选行整体下移，不与输入串重叠。
-        // 相关候选 / 英文释义按实际折行高度参与计算，详情区不再用固定 280pt 截断内容；
-        // 第三列状态 + 两行 Prompt 预览至少 220pt，由 bodyHeight 统一三列高度。
+        // 相关候选 / 英文释义按实际折行高度参与计算，详情区不再用固定高度截断内容；
+        // 第三列只按真实提示词条数计算，设置入口已收进齿轮，不再为两行设置块预留列高。
         let detailGloss = wantsDetail && appearance.showEnglishInDetail
             ? glossary?.gloss(for: detail?.candidate.content.primary ?? "")
             : nil
@@ -1330,8 +1351,7 @@ final class CandidatePanel: NSPanel {
                 detail: detail!, gloss: detailGloss, appearance: appearance,
                 width: detailW, relatedCandidates: relatedCandidates)
             : 0
-        let bodyHeight = max(max(CandidatePanel.preeditHeight + rowsHeight,
-                                wantsDetail ? max(280, detailNeeded) : 0),
+        let bodyHeight = max(max(CandidatePanel.preeditHeight + rowsHeight, detailNeeded),
                             wantsAI ? CandidatePanel.aiColumnMinHeight(for: appearance) : 0)
         let detailHeight = bodyHeight
 
@@ -1389,7 +1409,8 @@ final class CandidatePanel: NSPanel {
                 relatedSelectedIndex: relatedSelectedIndex,
                 focus: focus,
                 onRelatedSelect: { [weak self] index in self?.onRelatedSelect?(index) },
-                onRelatedCommit: { [weak self] index in self?.onRelatedCommit?(index) }
+                onRelatedCommit: { [weak self] index in self?.onRelatedCommit?(index) },
+                onSettings: { [weak self] in self?.onOpenSettings?() }
             )
             view.frame = NSRect(
                 x: DS.Space.sm + listWidth + DS.Space.sm,
@@ -1412,8 +1433,8 @@ final class CandidatePanel: NSPanel {
                 appearance: appearance,
                 width: aiW,
                 height: bodyHeight
-            ) { [weak self] kind in
-                self?.onConfigureAIPrompt?(kind)
+            ) { [weak self] in
+                self?.onOpenSettings?()
             }
             view.frame = NSRect(
                 x: aiX,
@@ -1431,6 +1452,13 @@ final class CandidatePanel: NSPanel {
         nextPageButton.isEnabled = canPage && appearance.pageIndex < appearance.pageCount - 1
         nextPageButton.frame = NSRect(x: contentWidth - 30, y: 1, width: 26, height: 20)
         previousPageButton.frame = NSRect(x: contentWidth - 58, y: 1, width: 26, height: 20)
+        // 底部齿轮固定在最右（翻页按钮左侧），是第三处设置入口。
+        settingsButton.isHidden = false
+        settingsButton.frame = NSRect(
+            x: contentWidth - 26 - (canPage ? 58 : 0),
+            y: 0,
+            width: PanelSettingsButton.size,
+            height: PanelSettingsButton.size)
 
         // - / = 在选词态等价于 ↑ / ↓（事件层映射），必须写成可见提示而不是藏起来。
         var hints = ["↑↓ 或 - / = 选择", "数字上屏"]
@@ -1471,7 +1499,7 @@ final class CandidatePanel: NSPanel {
         footerLabel.frame = NSRect(
             x: DS.Space.sm,
             y: 3,
-            width: contentWidth - DS.Space.sm * 2 - (canPage ? 62 : 0),
+            width: contentWidth - DS.Space.sm * 2 - 26 - (canPage ? 62 : 0),
             height: 16
         )
 
@@ -1511,7 +1539,7 @@ final class CandidatePanel: NSPanel {
                         appearance: CandidatePanelAppearance) {
         for view in container.subviews where view !== footerLabel
             && view !== previousPageButton && view !== nextPageButton
-            && view !== preeditView {
+            && view !== preeditView && view !== settingsButton {
             view.removeFromSuperview()
         }
         voiceModeActive = true
@@ -1556,6 +1584,8 @@ final class CandidatePanel: NSPanel {
         )
         previousPageButton.isHidden = true
         nextPageButton.isHidden = true
+        // 语音模式底部整条是操作说明，齿轮让位，避免和文字重叠。
+        settingsButton.isHidden = true
         footerLabel.stringValue = "拖组合条移动 · 红色麦克风开始/停止 · 编辑 / 复制 / 发送 / 清空 · 返回键盘输入"
         footerLabel.frame = NSRect(x: DS.Space.sm, y: 3,
                                    width: contentWidth - DS.Space.sm * 2, height: 16)
