@@ -1,0 +1,53 @@
+=== Durn 发布配置体检 ===
+版本真源 : scripts/VERSION = 0.1.9
+构建号   : 20261202132744
+Git 提交 : e505a96
+渠道     : stable
+.env     : 已加载
+
+--- 1. 代码签名身份 ---
+  DURN_SIGN_IDENTITY               [已配置]
+  DURN_PKG_SIGN_IDENTITY           [已配置]
+  DURN_TEAM_ID                     [已配置]
+
+--- 2. Apple 公证认证（三选一）---
+  DURN_NOTARY_PROFILE              [未配置]
+  APPLE_ID                         [已配置]
+  APPLE_TEAM_ID                    [已配置]
+  APPLE_APP_SPECIFIC_PASSWORD      [已配置]
+  APPLE_API_KEY                    [未配置]
+  APPLE_API_ISSUER                 [未配置]
+  APPLE_API_KEY_PATH               [未配置]
+
+--- 3. 更新源与社区入口 ---
+  DURN_UPDATE_FEED_URL             [未配置]
+  DURN_DOWNLOAD_BASE_URL           [未配置]
+  DURN_DOWNLOAD_URL                [已配置]
+  DURN_RELEASE_NOTES_URL           [已配置]
+  DURN_COMMUNITY_URL               [已配置]
+  DURN_SUPPORT_URL                 [已配置]
+  DURN_FEEDBACK_URL                [已配置]
+
+--- 4. 发布通道（可选）---
+  DURN_GITHUB_REPO                 [未配置]
+  DURN_PUBLISH_COMMAND             [未配置]
+
+--- 5. 飞书版本表（版本更新管理）---
+  FEISHU_APP_ID                    [已配置]
+  FEISHU_APP_SECRET                [已配置]
+  FEISHU_BITABLE_TOKEN             [已配置]
+  FEISHU_VERSION_TABLE_ID          [已配置]
+  .feishu.env                    [已加载]；连通性: ./scripts/release/feishu.sh check
+
+--- 6. 本机工具链 ---
+  codesign         [可用]
+  productsign      [可用]
+  pkgbuild         [可用]
+  productbuild     [可用]
+  xcrun            [可用]
+  ditto            [可用]
+  gh               [可用]
+  notarytool       [可用]
+  app 证书       [钥匙串命中]
+
+==> STRICT PASS：签名与公证所需的配置齐备
