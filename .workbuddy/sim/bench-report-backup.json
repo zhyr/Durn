@@ -1,0 +1,113 @@
+{
+  "generatedAt" : "2026-12-02T05:10:01Z",
+  "scenarios" : [
+    {
+      "averageMs" : 0.012334700000000007,
+      "iterations" : 60,
+      "maxMs" : 0.0265,
+      "name" : "pinyin_engine_query_cold_path",
+      "p50Ms" : 0.011916,
+      "p95Ms" : 0.014792,
+      "p99Ms" : 0.0265
+    },
+    {
+      "averageMs" : 0.028629233333333344,
+      "iterations" : 60,
+      "maxMs" : 0.030959,
+      "name" : "durn_native_engine_query_nihao",
+      "p50Ms" : 0.028833,
+      "p95Ms" : 0.02925,
+      "p99Ms" : 0.030959
+    },
+    {
+      "averageMs" : 0.7159603499999999,
+      "iterations" : 60,
+      "maxMs" : 1.160583,
+      "name" : "candidate_manager_sqlite_lookup",
+      "p50Ms" : 0.675542,
+      "p95Ms" : 1.08875,
+      "p99Ms" : 1.160583
+    },
+    {
+      "averageMs" : 0.012606200000000001,
+      "iterations" : 60,
+      "maxMs" : 0.012958,
+      "name" : "english_engine_query_h",
+      "p50Ms" : 0.012584,
+      "p95Ms" : 0.012792,
+      "p99Ms" : 0.012958
+    },
+    {
+      "averageMs" : 0.32937848333333336,
+      "iterations" : 60,
+      "maxMs" : 0.485708,
+      "name" : "english_engine_query_he",
+      "p50Ms" : 0.322042,
+      "p95Ms" : 0.362833,
+      "p99Ms" : 0.485708
+    },
+    {
+      "averageMs" : 0.05074511666666662,
+      "iterations" : 60,
+      "maxMs" : 0.0535,
+      "name" : "english_engine_query_hel",
+      "p50Ms" : 0.050625,
+      "p95Ms" : 0.051625,
+      "p99Ms" : 0.0535
+    },
+    {
+      "averageMs" : 0.019778399999999988,
+      "iterations" : 60,
+      "maxMs" : 0.038792,
+      "name" : "english_engine_query_hello",
+      "p50Ms" : 0.019208,
+      "p95Ms" : 0.019375,
+      "p99Ms" : 0.038792
+    },
+    {
+      "averageMs" : 0.03408193333333333,
+      "iterations" : 60,
+      "maxMs" : 0.036958,
+      "name" : "fts5_search",
+      "p50Ms" : 0.033917,
+      "p95Ms" : 0.035792,
+      "p99Ms" : 0.036958
+    },
+    {
+      "averageMs" : 70.87396250000002,
+      "iterations" : 20,
+      "maxMs" : 117.689542,
+      "name" : "session_full_pinyin_11_chars_commit",
+      "p50Ms" : 68.317959,
+      "p95Ms" : 117.689542,
+      "p99Ms" : 117.689542
+    },
+    {
+      "averageMs" : 17.064483316666674,
+      "iterations" : 60,
+      "maxMs" : 22.604084,
+      "name" : "ime_candidate_refresh_per_key",
+      "p50Ms" : 16.751459,
+      "p95Ms" : 20.71475,
+      "p99Ms" : 22.604084
+    },
+    {
+      "averageMs" : 0.02217915,
+      "iterations" : 20,
+      "maxMs" : 0.0375,
+      "name" : "ime_text_commit",
+      "p50Ms" : 0.020667,
+      "p95Ms" : 0.0375,
+      "p99Ms" : 0.0375
+    },
+    {
+      "averageMs" : 0.0255029,
+      "iterations" : 60,
+      "maxMs" : 0.025709,
+      "name" : "durn_native_engine_query_typo_dna",
+      "p50Ms" : 0.0255,
+      "p95Ms" : 0.025667,
+      "p99Ms" : 0.025709
+    }
+  ]
+}

@@ -29,19 +29,13 @@ let package = Package(
             cxxSettings: [.headerSearchPath("include")],
             linkerSettings: [.linkedLibrary("c++")]
         ),
-        .target(
-            name: "DurnRimeC",
-            path: "Sources/DurnRimeC",
-            publicHeadersPath: "include",
-            cSettings: [.unsafeFlags(["-I", "vendor/rime"])]
-        ),
         .target(name: "DurnProtocol"),
         .target(
             name: "DurnStorage",
             dependencies: ["DurnProtocol"],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
-        .target(name: "DurnEngines", dependencies: ["DurnProtocol", "DurnRimeC", "DurnEngineC"]),
+        .target(name: "DurnEngines", dependencies: ["DurnProtocol", "DurnEngineC"]),
         .target(name: "DurnCore", dependencies: ["DurnProtocol", "DurnEngines"]),
         .target(name: "DurnIPC", dependencies: ["DurnProtocol"]),
         .target(name: "DurnSession", dependencies: ["DurnProtocol", "DurnEngines", "DurnCore"]),

@@ -52,6 +52,24 @@ public enum FuzzyPinyinRules {
             legacyRuleIDs: ["u-to-v", "v-to-u"]
         ),
         FuzzyPinyinGroup(
+            id: "umlaut-context", name: "条件省略 j/q/x/y + ü",
+            note: "j、q、x、y 后的 ü 写作 u，键入 jv/qv/xv/yv 也能打出对应汉字。",
+            defaultEnabled: true,
+            legacyRuleIDs: ["orthography-contextual"]
+        ),
+        FuzzyPinyinGroup(
+            id: "zero-initial", name: "零声母 i/u/ü 补写",
+            note: "键入 in、ue、ve 等裸韵母时，按 yin、yue、yuan 等标准拼写找词。",
+            defaultEnabled: true,
+            legacyRuleIDs: ["orthography-zero-initial"]
+        ),
+        FuzzyPinyinGroup(
+            id: "contraction", name: "韵母缩写 iou/uei/uen",
+            note: "键入 liou、guei、luen 完整韵母时，按 liu、gui、lun 找词。",
+            defaultEnabled: true,
+            legacyRuleIDs: ["orthography-contraction"]
+        ),
+        FuzzyPinyinGroup(
             id: "vowel", name: "韵母混淆 iu/ui · ie/ei · ou/uo",
             note: "iu 与 ui、ie 与 ei、ou 与 uo 互认，例如 dou 也能打出 duo。",
             defaultEnabled: true,

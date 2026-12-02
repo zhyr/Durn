@@ -7,7 +7,7 @@ import DurnProtocol
 ///   0. 用户自定义词典 / 个人 pattern / 个人短语 / 个人提示词（个人数据）
 ///   1. 点击调权（SelectionRankingPolicy 的净正向反馈）
 ///   2. 完全匹配（中文读音 == 输入；英文输入本身是词典词）
-///      以及 u/v（ü）等价读音：celue ≡ celve。
+///      以及正字法等价读音：celue ≡ celve、jv ≡ ju、liou ≡ liu。
 ///   3. 最大子串匹配（读音是输入的前缀，用于连续部分上屏）
 ///   4. 模糊音纠错（平翘舌、前后鼻音等，用户已确认「模糊纠错 > 扩展词」）
 ///   5. 扩展词汇（读音比输入更长、短语、组合句、AI / 翻译扩展）
@@ -77,8 +77,8 @@ public enum CandidatePolicy {
         if isPersonal(candidate, input: input) { return .personal }
         if selectionBoost > 0 { return .clicked }
         if isRawFallback(candidate, input: input) { return .rawFallback }
-        // u/v（ü）是同一个音位的两种键盘写法（Rime 的 speller algebra 同口径），
-        // celue 与 celve 是等价读音，不是「纠错」，应与完全匹配同层。
+        // 正字法等价读音不是「纠错」，与完全匹配同层：
+        // celue≡celve、jv≡ju、liou≡liu、ve≡yue（由 PinyinOrthography.areEquivalent 严格判定）。
         if candidate.metadata.tags.contains("pinyin-equivalent") { return .exact }
         if isWubi(candidate) { return .wubi }
         if isFuzzy(candidate) { return .fuzzy }

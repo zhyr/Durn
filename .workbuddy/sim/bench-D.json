@@ -1,0 +1,104 @@
+{
+  "generatedAt" : "2026-12-02T03:40:28Z",
+  "scenarios" : [
+    {
+      "averageMs" : 0.011414533333333327,
+      "iterations" : 60,
+      "maxMs" : 0.021291,
+      "name" : "pinyin_engine_query_cold_path",
+      "p50Ms" : 0.01125,
+      "p95Ms" : 0.011417,
+      "p99Ms" : 0.021291
+    },
+    {
+      "averageMs" : 0.027104916666666683,
+      "iterations" : 60,
+      "maxMs" : 0.041625,
+      "name" : "durn_native_engine_query_nihao",
+      "p50Ms" : 0.026833,
+      "p95Ms" : 0.0275,
+      "p99Ms" : 0.041625
+    },
+    {
+      "averageMs" : 0.7176791166666665,
+      "iterations" : 60,
+      "maxMs" : 1.110667,
+      "name" : "candidate_manager_sqlite_lookup",
+      "p50Ms" : 0.686292,
+      "p95Ms" : 1.004334,
+      "p99Ms" : 1.110667
+    },
+    {
+      "averageMs" : 0.013060350000000005,
+      "iterations" : 60,
+      "maxMs" : 0.016417,
+      "name" : "english_engine_query_h",
+      "p50Ms" : 0.013,
+      "p95Ms" : 0.013625,
+      "p99Ms" : 0.016417
+    },
+    {
+      "averageMs" : 0.33921391666666667,
+      "iterations" : 60,
+      "maxMs" : 0.515125,
+      "name" : "english_engine_query_he",
+      "p50Ms" : 0.326333,
+      "p95Ms" : 0.4745,
+      "p99Ms" : 0.515125
+    },
+    {
+      "averageMs" : 0.051105600000000015,
+      "iterations" : 60,
+      "maxMs" : 0.052833,
+      "name" : "english_engine_query_hel",
+      "p50Ms" : 0.050875,
+      "p95Ms" : 0.052708,
+      "p99Ms" : 0.052833
+    },
+    {
+      "averageMs" : 0.03644653333333332,
+      "iterations" : 60,
+      "maxMs" : 0.248208,
+      "name" : "english_engine_query_hello",
+      "p50Ms" : 0.02075,
+      "p95Ms" : 0.124917,
+      "p99Ms" : 0.248208
+    },
+    {
+      "averageMs" : 0.04141601666666667,
+      "iterations" : 60,
+      "maxMs" : 0.129583,
+      "name" : "fts5_search",
+      "p50Ms" : 0.03825,
+      "p95Ms" : 0.051375,
+      "p99Ms" : 0.129583
+    },
+    {
+      "averageMs" : 67.24509379999999,
+      "iterations" : 20,
+      "maxMs" : 72.381917,
+      "name" : "session_full_pinyin_11_chars_commit",
+      "p50Ms" : 66.955583,
+      "p95Ms" : 72.381917,
+      "p99Ms" : 72.381917
+    },
+    {
+      "averageMs" : 0.003996500000000001,
+      "iterations" : 60,
+      "maxMs" : 0.093792,
+      "name" : "rime_engine_query_ceshi",
+      "p50Ms" : 0.002417,
+      "p95Ms" : 0.002917,
+      "p99Ms" : 0.093792
+    },
+    {
+      "averageMs" : 1818.7771248999998,
+      "iterations" : 20,
+      "maxMs" : 1845.771375,
+      "name" : "rime_session_full_pinyin_11_chars_commit",
+      "p50Ms" : 1817.735792,
+      "p95Ms" : 1845.771375,
+      "p99Ms" : 1845.771375
+    }
+  ]
+}

@@ -55,7 +55,7 @@ use_arch() {
   SWIFT_FLAGS=(-sdk "$SDK_PATH" -target "$SWIFT_TARGET" \
     -module-cache-path "$BUILD_ROOT/module-cache/$arch" \
     -I "$MODULE_DIR" \
-    -I "$ROOT_DIR/Sources/DurnRimeC/include" -I "$ROOT_DIR/Sources/DurnEngineC/include" \
+    -I "$ROOT_DIR/Sources/DurnEngineC/include" \
     -swift-version 5)
   mkdir -p "$MODULE_DIR" "$LIB_DIR" "$OBJ_DIR" "$BIN_DIR" "$BUILD_ROOT/module-cache/$arch"
 }
@@ -104,7 +104,8 @@ build_c_module() {
   local objects=()
   for file in "$src"/*.c; do
     local object="$OBJ_DIR/$name/$(basename "${file%.c}").o"
-    clang -arch "$CURRENT_ARCH" -c "$file" -I "$src/include" -I "$ROOT_DIR/vendor/rime" \
+    clang -arch "$CURRENT_ARCH" -mmacosx-version-min="$DURN_MACOS_TARGET" \
+      -c "$file" -I "$src/include" -I "$ROOT_DIR/vendor/rime" \
       -fPIC -O2 -o "$object"
     objects+=("$object")
   done
@@ -124,7 +125,11 @@ build_cpp_module() {
   local objects=()
   for file in "$src"/*.cpp; do
     local object="$OBJ_DIR/$name/$(basename "${file%.cpp}").o"
-    clang++ -arch "$CURRENT_ARCH" -std=c++17 -O2 -fPIC -Wall -I "$src/include" \
+    # 必须显式设置最低部署目标：否则 clang++ 用 SDK 默认值（本机 26.0），
+    # 链接到 minos 12.0 的 Swift 产物时产生「built for newer macOS」警告；
+    # 一旦内核用到高版本 API，12.x 机器上会运行时崩溃。
+    clang++ -arch "$CURRENT_ARCH" -mmacosx-version-min="$DURN_MACOS_TARGET" \
+      -std=c++17 -O2 -fPIC -Wall -I "$src/include" \
       -c "$file" -o "$object"
     objects+=("$object")
   done
@@ -134,14 +139,52 @@ build_cpp_module() {
 # 所有可执行 / 测试目标都要链入 C++ 运行时与原生引擎静态库。
 NATIVE_LINK_ARGS=(-lDurnEngineC -lc++)
 
+# 模块编译缓存：20 步门禁里每个测试脚本都会调 build_all_modules，
+# 无缓存时重复编译 12 模块 × 2 架构，实测全量门禁耗时 27 分钟。
+# 缓存键 = 所有源文件/头文件/构建脚本的最新 mtime + 架构集合。
+# 任何输入变化都让缓存失效，避免旧二进制冒充新代码。
+_MODULES_STAMP="$BUILD_ROOT/.modules-current"
+_MODULES_ARCH_STAMP="$BUILD_ROOT/.modules-archs"
+
+modules_are_current() {
+  [[ -f "$_MODULES_STAMP" ]] || return 1
+  local arch_key
+  arch_key=$(echo "$DURN_ARCHS" | tr ' ' ',')
+  [[ -f "$_MODULES_ARCH_STAMP" ]] || return 1
+  [[ "$(cat "$_MODULES_ARCH_STAMP")" == "$arch_key" ]] || return 1
+
+  local stamp_time
+  stamp_time=$(stat -f %m "$_MODULES_STAMP" 2>/dev/null || echo 0)
+  local f t
+  while IFS= read -r f; do
+    t=$(stat -f %m "$f" 2>/dev/null || echo 0)
+    (( t > stamp_time )) && return 1
+  done < <(find "$ROOT_DIR/Sources" -type f \
+    \( -name '*.swift' -o -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.modulemap' \) 2>/dev/null)
+  t=$(stat -f %m "$ROOT_DIR/scripts/lib.sh" 2>/dev/null || echo 0)
+  (( t > stamp_time )) && return 1
+
+  # 关键库必须齐全，否则视为缓存不完整。
+  local arch
+  for arch in $DURN_ARCHS; do
+    [[ -f "$BUILD_ROOT/lib/$arch/libDurnCore.a" ]] || return 1
+    [[ -f "$BUILD_ROOT/lib/$arch/libDurnInputService.a" ]] || return 1
+  done
+  return 0
+}
+
 # build_all_modules：按依赖顺序编译全部库模块；每个架构独立目录。
 build_all_modules() {
+  if modules_are_current; then
+    log "modules up to date, skip rebuild"
+    use_arch "$DURN_HOST_ARCH"
+    return 0
+  fi
   local arch
   for arch in $DURN_ARCHS; do
     use_arch "$arch"
     log "architecture $arch ($SWIFT_TARGET)"
     build_cpp_module DurnEngineC
-    build_c_module DurnRimeC
     build_module DurnProtocol
     build_module DurnEngines
     build_module DurnStorage
@@ -153,6 +196,8 @@ build_all_modules() {
     build_module DurnSync
     build_module DurnInputService
   done
+  echo "$(echo "$DURN_ARCHS" | tr ' ' ',')" > "$_MODULES_ARCH_STAMP"
+  touch "$_MODULES_STAMP"
   # 后续测试二进制固定链接本机架构的静态库。
   use_arch "$DURN_HOST_ARCH"
 }

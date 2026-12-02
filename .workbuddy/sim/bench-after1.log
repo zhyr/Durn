@@ -1,0 +1,51 @@
+[durn] architecture arm64 (arm64-apple-macos12.0)
+[durn] module DurnEngineC (c++) [arm64]
+[durn] module DurnRimeC (c) [arm64]
+[durn] module DurnProtocol [arm64]
+[durn] module DurnEngines [arm64]
+[durn] module DurnStorage [arm64]
+[durn] module DurnCore [arm64]
+[durn] module DurnIPC [arm64]
+[durn] module DurnSession [arm64]
+[durn] module DurnRuntime [arm64]
+[durn] module DurnPlugins [arm64]
+[durn] module DurnSync [arm64]
+sandbox-exec: sandbox_apply: Operation not permitted
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/include/sys/sysctl.h:810:9: warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+808 | int     sysctl(int *, u_int, void *__sized_by(*oldlenp), size_t *oldlenp,
+809 |     void *__sized_by(newlen), size_t newlen);
+810 | int     sysctlbyname(const char *, void *__sized_by(*oldlenp), size_t *oldlenp,
+    |         `- warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+811 |     void *__sized_by(newlen), size_t newlen);
+812 | int     sysctlnametomib(const char *, int *__counted_by(*sizep), size_t *sizep);
+sandbox-exec: sandbox_apply: Operation not permitted
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/include/sys/sysctl.h:810:9: warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+808 | int     sysctl(int *, u_int, void *__sized_by(*oldlenp), size_t *oldlenp,
+809 |     void *__sized_by(newlen), size_t newlen);
+810 | int     sysctlbyname(const char *, void *__sized_by(*oldlenp), size_t *oldlenp,
+    |         `- warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+811 |     void *__sized_by(newlen), size_t newlen);
+812 | int     sysctlnametomib(const char *, int *__counted_by(*sizep), size_t *sizep);
+[durn] module DurnInputService [arm64]
+[durn] executable durn-replay [arm64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnRimeC.a[2](durn_rime_shim.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+WARNING: Logging before InitGoogleLogging() is written to STDERR
+I20261202 11:42:38.088274 0x1f3d8e240 modules.cc:96] registering components from module 'lua'.
+I20261202 11:42:38.089210 0x1f3d8e240 modules.cc:87] rime.lua info: rime.lua should be either in the rime user data directory or in the rime shared data directory
+WARNING: Logging before InitGoogleLogging() is written to STDERR
+I20261202 11:42:38.090328 0x1f3d8e240 grammar_module.cc:15] registering components from module 'grammar'.
+Could not create logging file: Illegal byte sequence
+COULD NOT CREATE A LOGGINGFILE 20261202-114238.86160!== durn-replay bench ==
+pinyin_engine_query_cold_path n=60 p50=0.011ms p95=0.011ms p99=0.020ms max=0.020ms
+durn_native_engine_query_nihao n=60 p50=0.027ms p95=0.027ms p99=0.029ms max=0.029ms
+candidate_manager_sqlite_lookup n=60 p50=0.701ms p95=0.963ms p99=1.010ms max=1.010ms
+english_engine_query_h n=60 p50=0.013ms p95=0.013ms p99=0.030ms max=0.030ms
+english_engine_query_he n=60 p50=0.324ms p95=0.402ms p99=0.624ms max=0.624ms
+english_engine_query_hel n=60 p50=0.052ms p95=0.052ms p99=0.052ms max=0.052ms
+english_engine_query_hello n=60 p50=0.019ms p95=0.019ms p99=0.019ms max=0.019ms
+fts5_search n=60 p50=0.036ms p95=0.040ms p99=0.042ms max=0.042ms
+session_full_pinyin_11_chars_commit n=20 p50=66.743ms p95=68.027ms p99=68.027ms max=68.027ms
+rime_engine_query_ceshi n=60 p50=0.003ms p95=0.003ms p99=0.087ms max=0.087ms
+rime_session_full_pinyin_11_chars_commit n=20 p50=2637.309ms p95=3308.688ms p99=3308.688ms max=3308.688ms
+[durn-replay] report written to /Users/yr.z/work/Durn/dist/bench-report.json

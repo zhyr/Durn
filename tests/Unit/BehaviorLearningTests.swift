@@ -81,6 +81,90 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
                         PinyinHabitCorrector.readingKey("si"))
     },
 
+    // MARK: 拼音正字法等价（条件 ü / 零声母 / 韵母缩写）
+
+    TestCase(name: "orthography_contextual_umlaut_maps_jqx_to_standard") {
+        let enabled: Set<String> = ["umlaut-context"]
+        for (typed, standard) in [("jv", "ju"), ("qv", "qu"), ("xv", "xu"), ("yv", "yu"),
+                                  ("jve", "jue"), ("xve", "xue"), ("yve", "yue"),
+                                  ("jvan", "juan"), ("yvan", "yuan"), ("xvn", "xun")] {
+            let hits = PinyinOrthography.variants(for: typed, enabled: enabled)
+            try expect(hits.contains { $0.standard == standard && $0.kind == .contextual },
+                       "\(typed) must map to standard \(standard)")
+        }
+        // n/l 后的 u 是普通 u，不能碰：lu「路」≠ lü「绿」。
+        try expect(PinyinOrthography.variants(for: "lu", enabled: enabled).isEmpty,
+                   "n/l + u must not be treated as contextual umlaut")
+    },
+
+    TestCase(name: "orthography_zero_initial_expands_bare_finals") {
+        let enabled: Set<String> = ["zero-initial"]
+        for (typed, standard) in [("ve", "yue"), ("van", "yuan"), ("vn", "yun"),
+                                  ("iu", "you"), ("uei", "wei"), ("uen", "wen"),
+                                  ("in", "yin"), ("ie", "ye"), ("uo", "wo")] {
+            let hits = PinyinOrthography.variants(for: typed, enabled: enabled)
+            try expect(hits.contains { $0.standard == standard && $0.kind == .zeroInitial },
+                       "\(typed) must expand to standard \(standard)")
+        }
+        // 零声母只在音节起点生效，不能把 liu 的 iu 改成 you。
+        try expect(!PinyinOrthography.variants(for: "liu", enabled: enabled)
+            .contains { $0.standard == "lyou" || $0.standard == "you" },
+                   "zero-initial must not rewrite medial iu inside a syllable")
+    },
+
+    TestCase(name: "orthography_contraction_expands_iou_uei_uen") {
+        let enabled: Set<String> = ["contraction"]
+        for (typed, standard) in [("liou", "liu"), ("jiou", "jiu"), ("guei", "gui"),
+                                  ("huei", "hui"), ("luen", "lun"), ("guen", "gun")] {
+            let hits = PinyinOrthography.variants(for: typed, enabled: enabled)
+            try expect(hits.contains { $0.standard == standard && $0.kind == .contraction },
+                       "\(typed) must contract to \(standard)")
+        }
+        try expect(PinyinOrthography.variants(for: "liu", enabled: enabled).isEmpty,
+                   "already-contracted spelling must not generate a variant")
+    },
+
+    TestCase(name: "orthography_are_equivalent_uses_phonemic_key") {
+        for (lhs, rhs) in [("celue", "celve"), ("lve", "lue"), ("jv", "ju"),
+                           ("liou", "liu"), ("guei", "gui"), ("luen", "lun"),
+                           ("ve", "yue"), ("van", "yuan"), ("you", "iou"),
+                           ("jun", "jvn"), ("yi", "i"), ("wu", "u")] {
+            try expect(PinyinOrthography.areEquivalent(lhs, rhs),
+                       "\(lhs) and \(rhs) are the same phoneme, two spellings")
+        }
+        try expect(!PinyinOrthography.areEquivalent("celue", "celue"),
+                   "identical strings are not an equivalence variant")
+    },
+
+    TestCase(name: "orthography_preserves_phonetic_distinctions") {
+        for (left, right, reason) in PinyinOrthography.phoneticDistinctions {
+            try expect(!PinyinOrthography.areEquivalent(left, right), reason)
+        }
+        // 近似音交给模糊音组，不能混进等价层冒充同一个音。
+        try expect(!PinyinOrthography.areEquivalent("zheng", "zhen"),
+                   "retroflex pairing is fuzzy, not equivalent")
+        try expect(!PinyinOrthography.areEquivalent("lan", "lang"),
+                   "nasal pairing is fuzzy, not equivalent")
+        try expect(!PinyinOrthography.isEquivalenceRule("fuzzy-nasal"),
+                   "fuzzy rules must stay in the correction tier")
+        try expect(PinyinOrthography.isEquivalenceRule("orthography-contraction"),
+                   "orthography rules belong to the exact tier")
+    },
+
+    TestCase(name: "orthography_groups_independently_switchable") {
+        let off = PinyinHabitCorrector.corrections(for: "liou", limit: 12, enabled: [])
+        try expect(!off.contains { $0.rule == "orthography-contraction" },
+                   "disabled group must not generate contraction")
+        let on = PinyinHabitCorrector.corrections(for: "liou", limit: 12,
+                                                  enabled: ["contraction"])
+        try expect(on.contains { $0.rule == "orthography-contraction" && $0.input == "liu" },
+                   "enabled group must generate liou → liu")
+        let umlautOn = PinyinHabitCorrector.corrections(for: "jve", limit: 12,
+                                                        enabled: ["umlaut-context"])
+        try expect(umlautOn.contains { $0.rule == "orthography-contextual" && $0.input == "jue" },
+                   "enabled group must generate jve → jue")
+    },
+
     TestCase(name: "correction_rules_cover_retroflex_and_nasal") {
         let retroflex = PinyinHabitCorrector.corrections(for: "zhang", limit: 12)
         try expect(retroflex.contains { $0.rule == "retroflex-flat" && $0.input == "zang" },
@@ -273,6 +357,48 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
         let learnings = session.takeCorrectionLearnings()
         try expect(learnings.contains { $0.raw == "celue" && $0.corrected == "celve" },
                    "上屏确认应产生本机习惯计数事件")
+    },
+
+    TestCase(name: "session_liou_shows_contracted_liu_candidate") {
+        let engine = MappingEngine(["liu": ["流"], "gui": ["归"], "lun": ["论"]])
+        let session = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 9),
+            chineseEngine: engine
+        )
+        let output = typeKeys(session, "liou")
+        try expect(output.candidates.contains { $0.content.primary == "流" },
+                   "liou 应通过韵母缩写等价命中「流」")
+        try expect(output.correctionHint?.contains("liu") == true,
+                   "面板应显示 liou ≡ liu 的等价提示")
+    },
+
+    TestCase(name: "session_jvece_shows_contextual_juece_candidate") {
+        let engine = MappingEngine(["juece": ["决策"]])
+        let session = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 9),
+            chineseEngine: engine
+        )
+        let output = typeKeys(session, "jvece")
+        try expect(output.candidates.contains { $0.content.primary == "决策" },
+                   "jvece 应通过条件 ü 等价命中「决策」")
+    },
+
+    TestCase(name: "session_short_zero_initial_shows_yue_candidate") {
+        let engine = MappingEngine(["yue": ["月"], "yin": ["因"], "wu": ["五"]])
+        let session = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 9),
+            chineseEngine: engine
+        )
+        let short = typeKeys(session, "ve")
+        try expect(short.candidates.contains { $0.content.primary == "月" },
+                   "2 字符 ve 必须能零声母补写成 yue 并命中「月」")
+        let bareSession = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 9),
+            chineseEngine: engine
+        )
+        let bare = typeKeys(bareSession, "u")
+        try expect(bare.candidates.contains { $0.content.primary == "五" },
+                   "单字符 u 必须能补写成 wu 并命中「五」")
     },
 
     TestCase(name: "native_engine_celue_maps_to_celve") {

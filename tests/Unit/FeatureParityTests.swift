@@ -86,7 +86,7 @@ let featureParitySuite = TestSuite(name: "FeatureParity", cases: [
     },
 
     TestCase(name: "fuzzy_pinyin_groups_are_independently_switchable") {
-        try expectEqual(FuzzyPinyinRules.groups.count, 10, "模糊音应覆盖 10 组")
+        try expectEqual(FuzzyPinyinRules.groups.count, 13, "模糊音应覆盖 13 组（含 3 组正字法等价）")
         try expectEqual(FuzzyPinyinRules.defaultEnabledIDs, DurnFuzzyPinyin.defaultEnabledRules)
         try expectEqual(FuzzyPinyinRules.resolved(nil), FuzzyPinyinRules.defaultEnabledIDs)
         try expect(FuzzyPinyinRules.resolved([]).isEmpty, "空集合必须关闭全部模糊音")

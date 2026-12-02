@@ -1423,7 +1423,9 @@ public final class InputSession {
     ) -> (candidates: [Candidate], hint: String?) {
         guard configuration.pinyinCorrectionEnabled,
               configuration.mode == .chinese, configuration.outputScript != .english,
-              input.count >= 3, input.count <= max(16, configuration.maxCompositionLength),
+              // 零声母等价允许 1~2 字符（ve→yue、in→yin、u→wu）；
+              // 短串只走正字法等价，不跑 typo/相邻键等纠错规则。
+              input.count >= 1, input.count <= max(16, configuration.maxCompositionLength),
               input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }),
               !existing.contains(where: {
                   guard $0.match.strategy == .exact, $0.match.score >= 0.85 else { return false }
@@ -1434,10 +1436,20 @@ public final class InputSession {
               }) else {
             return ([], nil)
         }
-        let corrections = PinyinHabitCorrector.corrections(
-            for: input, limit: 4, habitCounts: PinyinHabitStore.snapshot(),
-            enabled: configuration.enabledFuzzyPinyinRules
-        )
+        let corrections: [PinyinCorrection]
+        if input.count >= 3 {
+            corrections = PinyinHabitCorrector.corrections(
+                for: input, limit: 4, habitCounts: PinyinHabitStore.snapshot(),
+                enabled: configuration.enabledFuzzyPinyinRules
+            )
+        } else {
+            let active = FuzzyPinyinRules.resolved(configuration.enabledFuzzyPinyinRules)
+            corrections = PinyinOrthography.variants(for: input, enabled: active).map {
+                PinyinCorrection(input: $0.standard, rule: $0.rule,
+                                 confidence: $0.confidence, note: $0.note)
+            }
+            if corrections.isEmpty { return ([], nil) }
+        }
         for correction in corrections {
             let request = MatchRequest(sessionID: configuration.sessionID,
                                        input: correction.input, mode: configuration.mode)
@@ -1449,10 +1461,12 @@ public final class InputSession {
             var hasEquivalent = false
             for hit in hits where hit.match.score >= 0.80
                         && (hit.match.strategy == .exact || hit.match.strategy == .abbreviation) {
-                // u/v（ü）等价：只有「修正后读音与原串在 u/v 上完全等价」才算，
-                // 例如 celve→策略 是等价读音；celvexing→策略性 只是前缀扩展。
-                let equivalent = (correction.rule == "u-to-v" || correction.rule == "v-to-u")
-                    && InputSession.uvEquivalent(hit.content.secondary ?? correction.input, input)
+                // 正字法等价：只有底层音韵键完全相同才算，例如 celue≡celve、
+                // jv≡ju、liou≡liu；celvexing→策略性 只是前缀扩展，不算等价。
+                // 音韵键刻意不折叠 zh/z、n/l 等近似音，避免把纠错冒充等价。
+                let equivalent = PinyinOrthography.isEquivalenceRule(correction.rule)
+                    && PinyinOrthography.areEquivalent(
+                        hit.content.secondary ?? correction.input, input)
                 var candidate = hit
                 candidate.candidateID = hit.candidateID + "_corrected_\(correction.input)"
                 candidate.content.raw = correction.input
@@ -1485,13 +1499,6 @@ public final class InputSession {
             }
         }
         return ([], nil)
-    }
-
-    /// u/v（ü）等价：汉语拼音里二者只是同一个音位的键盘写法差异。
-    /// 只折叠 v→u，不做平翘舌等模糊归一，避免把「读音相似」误判成「等价」。
-    private static func uvEquivalent(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.lowercased().replacingOccurrences(of: "v", with: "u")
-            == rhs.lowercased().replacingOccurrences(of: "v", with: "u")
     }
 
     /// 连续输入粘接产生的新词：按用户已确认的习惯展示，不调用模型、不联网。

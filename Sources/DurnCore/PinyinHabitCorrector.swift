@@ -98,7 +98,9 @@ public struct PinyinCorrection: Codable, Equatable {
 /// 典型规则：v/u(ü) 输入习惯（celue → celve → 策略，以及反向容错）、平翘舌、
 /// 前后鼻音、韵母混淆、QWERTY 相邻键误触、漏字、相邻换位，以及
 /// `FuzzyPinyinRules` 提供的音节级模糊音组（n/l、r/l、f/h、o/uo、iang/ian…）。
-/// 全部规则按组可配置，开关见「偏好设置 → 常规 → 模糊音」。
+/// 另有 `PinyinOrthography` 提供的正字法等价（jv→ju、ve→yue、liou→liu），
+/// 它们表示同一个音的不同写法，优先级高于纠错。全部规则按组可配置，
+/// 开关见「偏好设置 → 常规 → 模糊音」。
 public enum PinyinHabitCorrector {
     /// 同音归一化键：用于「同音跨串泛化」与模糊音比较。
     /// zh→z、ch→c、sh→s、ng→n、v→u，不区分音节边界。
@@ -150,6 +152,15 @@ public enum PinyinHabitCorrector {
                 input: value, rule: rule,
                 confidence: min(0.98, confidence + bonus), note: note
             ))
+        }
+
+        // ⓪ 正字法等价：条件 ü 省略（jv→ju）、零声母补写（ve→yue）、
+        //   韵母缩写（liou→liu）。必须最先生成——liou 删一个字母也正好是 liu，
+        //   若让 typo 规则先占用 seen，等价读音会被错标成「漏打字母」而降级。
+        //   产出仍是合法标准拼写，走同一个 add() 校验与组开关。
+        for variant in PinyinOrthography.variants(for: input, enabled: active) {
+            add(variant.standard, rule: variant.rule,
+                confidence: variant.confidence, note: variant.note)
         }
 
         // ① v / u(ü) 输入习惯：本机词库用 v 表示 ü（lve / nve），

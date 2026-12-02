@@ -1,0 +1,19 @@
+[durn] modules up to date, skip rebuild
+[durn] executable durn-replay [arm64]
+[durn] executable durn-replay [x86_64]
+[durn] lipo create durn-replay (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-replay /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-replay)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
+== durn-replay bench ==
+pinyin_engine_query_cold_path n=60 p50=0.012ms p95=0.012ms p99=0.021ms max=0.021ms
+durn_native_engine_query_nihao n=60 p50=0.027ms p95=0.028ms p99=0.029ms max=0.029ms
+candidate_manager_sqlite_lookup n=60 p50=0.646ms p95=0.660ms p99=0.671ms max=0.671ms
+english_engine_query_h n=60 p50=0.013ms p95=0.013ms p99=0.024ms max=0.024ms
+english_engine_query_he n=60 p50=0.315ms p95=0.336ms p99=0.399ms max=0.399ms
+english_engine_query_hel n=60 p50=0.051ms p95=0.054ms p99=0.057ms max=0.057ms
+english_engine_query_hello n=60 p50=0.019ms p95=0.019ms p99=0.020ms max=0.020ms
+fts5_search n=60 p50=0.034ms p95=0.035ms p99=0.040ms max=0.040ms
+session_full_pinyin_11_chars_commit n=20 p50=61.620ms p95=66.604ms p99=66.604ms max=66.604ms
+ime_candidate_refresh_per_key n=60 p50=14.953ms p95=15.430ms p99=15.957ms max=15.957ms
+ime_text_commit n=20 p50=0.016ms p95=0.025ms p99=0.025ms max=0.025ms
+durn_native_engine_query_typo_dna n=60 p50=0.026ms p95=0.026ms p99=0.026ms max=0.026ms
+[durn-replay] report written to /Users/yr.z/work/Durn/dist/bench-report.json

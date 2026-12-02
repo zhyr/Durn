@@ -1,0 +1,35 @@
+[durn-dictc] 语料未变化，复用 /Users/yr.z/work/Durn/dist/durn-base.ddb
+[durn] modules up to date, skip rebuild
+[durn] executable durn-imk [arm64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[3](rime_algebra.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] executable durn-imk [x86_64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/x86_64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/x86_64/libDurnEngineC.a[3](rime_algebra.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] lipo create durn-imk (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-imk /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-imk)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-imk are: x86_64 arm64 
+[durn] executable durn-core-service [arm64]
+[durn] executable durn-core-service [x86_64]
+[durn] lipo create durn-core-service (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-core-service /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-core-service)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-core-service are: x86_64 arm64 
+[durn] executable durn-replay [arm64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[3](rime_algebra.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] executable durn-replay [x86_64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/x86_64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/x86_64/libDurnEngineC.a[3](rime_algebra.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] lipo create durn-replay (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-replay /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-replay)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
+[durn] executable durn-data [arm64]
+[durn] executable durn-data [x86_64]
+[durn] lipo create durn-data (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-data /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-data)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-data are: x86_64 arm64 
+[durn] build complete: /Users/yr.z/work/Durn/.build/manual/bin
+[durn-icons] 黑色图标.png (light) + 白色图标.png (dark) -> 2 套模板 PDF / 品牌 PNG / icns at /Users/yr.z/work/Durn/dist/icons
+OK  : Durn → arm64 + x86_64
+PASS: 1 个可执行文件均为 universal binary
+/Users/yr.z/work/Durn/dist/Durn.app/Contents/Info.plist: OK
+/Users/yr.z/work/Durn/dist/Durn.app: replacing existing signature
+/Users/yr.z/work/Durn/dist/Durn.app: valid on disk
+/Users/yr.z/work/Durn/dist/Durn.app: satisfies its Designated Requirement
+[durn] app bundle ready: /Users/yr.z/work/Durn/dist/Durn.app (version=0.1.9 build=20261202131040 channel=stable)

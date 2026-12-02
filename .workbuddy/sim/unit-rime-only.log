@@ -1,0 +1,58 @@
+[durn-dictc] 语料未变化，复用 /Users/yr.z/work/Durn/dist/durn-base.ddb
+[durn] modules up to date, skip rebuild
+[durn] tests durn-tests-unit [arm64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnRimeC.a[2](durn_rime_shim.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+WARNING: Logging before InitGoogleLogging() is written to STDERR
+I20261202 12:23:15.362192 0x1f3d8e240 modules.cc:96] registering components from module 'lua'.
+WARNING: Logging before InitGoogleLogging() is written to STDERR
+I20261202 12:23:15.371250 0x1f3d8e240 grammar_module.cc:15] registering components from module 'grammar'.
+E20261202 12:23:15.380102 0x1f3d8e240 level_db.cc:259] Error opening db 'rime_ice': IO error: lock /Users/yr.z/Library/Rime/rime_ice.userdb/LOCK: Resource temporarily unavailable
+E20261202 12:23:15.406146 0x1f3d8e240 level_db.cc:259] Error opening db 'rime_ice': IO error: lock /Users/yr.z/Library/Rime/rime_ice.userdb/LOCK: Resource temporarily unavailable
+== Protocol ==
+== Engines ==
+PASS  Engines.rime_translator_maps_records_and_clamps_score
+[evidence] rime probe: library=/Library/Input Methods/Squirrel.app/Contents/Frameworks/librime.1.dylib version=1.16.0 shared=/Library/Input Methods/Squirrel.app/Contents/SharedSupport
+PASS  Engines.rime_runtime_probe_reports_actionable_status
+[evidence] rime library /Library/Input Methods/Squirrel.app/Contents/Frameworks/librime.1.dylib current_version=1.16.0 abi_baseline=1.8.5
+PASS  Engines.rime_library_version_matches_vendored_header
+[evidence] rime session: librime 1.16.0 · 方案 rime_ice schemaSelected=true
+[evidence] rime nihao -> ["你好", "👋", "利好", "理好", "拟好"]
+[evidence] rime incremental n->ni->nihao -> ["你好", "👋", "利好", "理好", "拟好"]
+[evidence] rime after reset zhongguo -> ["中国", "🇨🇳", "种过", "中过", "中果"]
+PASS  Engines.rime_engine_creates_real_session_and_queries_candidates
+== Core ==
+== Session ==
+== KeyEvents ==
+== Storage ==
+== Settings ==
+== DesignSystem ==
+== LocalSync ==
+== NativeEngine ==
+== VersionUpdate ==
+== InputBehavior ==
+== MenuLayout ==
+== BehaviorLearning ==
+== FeatureParity ==
+== Recorder ==
+== VoiceInput ==
+== DirectionalKeys ==
+== InputChord ==
+== AirTransfer ==
+== ClipboardHistory ==
+== SnippetLibrary ==
+== Capture ==
+== QuickTranslate ==
+== AIConfig ==
+== CapsLock ==
+== HotKeyCatalog ==
+== CaptureSave ==
+== TextAssist ==
+== WubiSingleKey ==
+== DeliveredPlugins ==
+== K040 ==
+== K041 ==
+== K042 ==
+== MenuClickRegression ==
+== MenuContract ==
+summary: 4 passed, 0 failed, 0.082s

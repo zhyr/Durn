@@ -467,18 +467,18 @@ let sessionSuite = TestSuite(name: "Session", cases: [
                         "返回中文时必须恢复用户原本的繁体偏好")
     },
 
-    TestCase(name: "rime_engine_session_commits_nihao") {
-        let engine = RimeInputEngine(fallback: PinyinEngine())
+    TestCase(name: "native_engine_session_commits_nihao") {
+        let engine = DurnNativeEngine()
         guard engine.isAvailable else {
-            print("[evidence] rime session unavailable: \(engine.statusMessage)")
+            print("[evidence] native session unavailable: \(engine.statusMessage)")
             return
         }
         let session = InputSession(chineseEngine: engine)
         let typed = typeText(session, "nihao")
         try expectEqual(typed.state, .presenting)
-        try expect(typed.candidates.contains { $0.content.primary == "你好" }, "rime session missing 你好")
+        try expect(typed.candidates.contains { $0.content.primary == "你好" }, "native session missing 你好")
         let committed = session.handle(KeyInput(key: "space"))
-        print("[evidence] rime session commit nihao -> \(committed.committedText ?? "nil")")
+        print("[evidence] native session commit nihao -> \(committed.committedText ?? "nil")")
         try expectEqual(committed.committedText, "你好")
     }
 ])

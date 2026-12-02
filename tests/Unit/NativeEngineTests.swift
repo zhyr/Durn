@@ -118,6 +118,36 @@ let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
         try expect(result.contains("中国"), "平翘舌模糊音 zongguo 应召回中国")
     },
 
+    // 正字法等价必须在 C++ 自有内核层直接命中，不能只靠 Swift 会话层兜。
+    // 数据全在 DDB + orthographicIndex，不依赖 librime 或任何外部词库。
+    TestCase(name: "native_engine_orthographic_equivalents_in_kernel") {
+        let engine = DurnNativeEngine()
+        let cases: [(String, String)] = [
+            ("lue", "略"),      // l + üe，词库存 lve
+            ("celue", "策略"),  // 词库存 celve
+            ("jv", "句"),       // j/q/x 后 ü 写作 u，词库存 ju
+            ("jve", "决"),      // 词库存 jue
+            ("liou", "流"),     // iou 缩写为 iu
+            ("guei", "规"),     // uei 缩写为 ui
+            ("luen", "论"),     // uen 缩写为 un
+            ("ve", "月")        // 零声母 ü → yue
+        ]
+        for (input, expected) in cases {
+            let words = primary(engine.candidates(for: request(input), limit: 9))
+            try expect(words.contains(expected),
+                       "内核层 \(input) 应等价命中「\(expected)」，实际为 \(words.prefix(3))")
+        }
+    },
+
+    TestCase(name: "native_engine_orthography_preserves_distinctions") {
+        let engine = DurnNativeEngine()
+        // 正字法等价层不得合并真正的音韵差异：lu≠lü。
+        // 注意 zi↔zhi 现由 Rime algebra 的模糊音组显式提供（用户可感知的策略），
+        // 不再用它验证「等价不越界」；该语义由 PinyinOrthography 单测守护。
+        let lu = primary(engine.candidates(for: request("lu"), limit: 9))
+        try expect(!lu.contains("绿"), "lu（路）不得等价到 lü（绿）")
+    },
+
     TestCase(name: "composition_does_not_pollute_exact_hits") {
         let engine = DurnNativeEngine()
         let exact = primary(engine.candidates(for: request("rengongzhinengzhuanxing"), limit: 9))

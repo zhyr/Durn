@@ -1,0 +1,68 @@
+[durn-dictc] 语料未变化，复用 /Users/yr.z/work/Durn/dist/durn-base.ddb
+[durn] architecture arm64 (arm64-apple-macos12.0)
+[durn] module DurnEngineC (c++) [arm64]
+[durn] module DurnProtocol [arm64]
+[durn] module DurnEngines [arm64]
+[durn] module DurnStorage [arm64]
+[durn] module DurnCore [arm64]
+[durn] module DurnIPC [arm64]
+[durn] module DurnSession [arm64]
+[durn] module DurnRuntime [arm64]
+[durn] module DurnPlugins [arm64]
+[durn] module DurnSync [arm64]
+sandbox-exec: sandbox_apply: Operation not permitted
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/include/sys/sysctl.h:810:9: warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+808 | int     sysctl(int *, u_int, void *__sized_by(*oldlenp), size_t *oldlenp,
+809 |     void *__sized_by(newlen), size_t newlen);
+810 | int     sysctlbyname(const char *, void *__sized_by(*oldlenp), size_t *oldlenp,
+    |         `- warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+811 |     void *__sized_by(newlen), size_t newlen);
+812 | int     sysctlnametomib(const char *, int *__counted_by(*sizep), size_t *sizep);
+sandbox-exec: sandbox_apply: Operation not permitted
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/include/sys/sysctl.h:810:9: warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+808 | int     sysctl(int *, u_int, void *__sized_by(*oldlenp), size_t *oldlenp,
+809 |     void *__sized_by(newlen), size_t newlen);
+810 | int     sysctlbyname(const char *, void *__sized_by(*oldlenp), size_t *oldlenp,
+    |         `- warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+811 |     void *__sized_by(newlen), size_t newlen);
+812 | int     sysctlnametomib(const char *, int *__counted_by(*sizep), size_t *sizep);
+[durn] module DurnInputService [arm64]
+[durn] tests durn-tests-unit [arm64]
+== Protocol ==
+== Engines ==
+== Core ==
+== Session ==
+== KeyEvents ==
+== Storage ==
+== Settings ==
+== DesignSystem ==
+== LocalSync ==
+== NativeEngine ==
+PASS  NativeEngine.native_engine_orthographic_equivalents_in_kernel
+== VersionUpdate ==
+== InputBehavior ==
+== MenuLayout ==
+== BehaviorLearning ==
+== FeatureParity ==
+== Recorder ==
+== VoiceInput ==
+== DirectionalKeys ==
+== InputChord ==
+== AirTransfer ==
+== ClipboardHistory ==
+== SnippetLibrary ==
+== Capture ==
+== QuickTranslate ==
+== AIConfig ==
+== CapsLock ==
+== HotKeyCatalog ==
+== CaptureSave ==
+== TextAssist ==
+== WubiSingleKey ==
+== DeliveredPlugins ==
+== K040 ==
+== K041 ==
+== K042 ==
+== MenuClickRegression ==
+== MenuContract ==
+summary: 1 passed, 0 failed, 1.423s

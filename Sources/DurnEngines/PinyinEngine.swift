@@ -19,9 +19,8 @@ public struct PinyinLexiconEntry: Codable, Equatable {
 
 /// 全拼兜底引擎。
 ///
-/// 这是 Phase 0 在没有 librime 开发包时仍可真实构建与回归测试的中文输入链路。
-/// 它不是 Rime 的替代品：只覆盖内置词表，用于验证组合文本、候选与上屏；
-/// librime 接入见 `RimeAdapter.swift`（当前环境缺少开发头文件，标记为阻塞）。
+/// 只在自有内核词库缺失时兜底：覆盖内置词表，用于维持组合文本、候选与上屏链路。
+/// 正常路径由 `DurnNativeEngine` 承载；Rime 策略已编译进内核，不再有兼容引擎实例。
 public final class PinyinEngine: InputEngine {
     public let identifier = "pinyin.fallback"
     public private(set) var isAvailable = true

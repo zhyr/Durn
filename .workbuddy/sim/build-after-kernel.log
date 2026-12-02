@@ -1,0 +1,9 @@
+[durn] modules up to date, skip rebuild
+[durn] executable durn-imk [arm64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] executable durn-core-service [arm64]
+[durn] executable durn-replay [arm64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnRimeC.a[2](durn_rime_shim.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] executable durn-data [arm64]
+[durn] build complete: /Users/yr.z/work/Durn/.build/manual/bin

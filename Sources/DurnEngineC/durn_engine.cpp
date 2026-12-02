@@ -5,6 +5,7 @@
 // 引擎只读 Rust 编译器预生成的 DDB 二进制，运行期零文本解析、零网络、零外部进程。
 
 #include "DurnEngineC.h"
+#include "RimeAlgebra.h"
 
 #include <algorithm>
 #include <chrono>
@@ -73,6 +74,79 @@ std::unordered_set<std::string> &syllables() {
         return set;
     }();
     return table;
+}
+
+// ---------------------------------------------------------------- 正字法等价
+//
+// 汉语拼音同一个音有多种合法/输入写法。DDB 只存 v 拼写（celve/lve/nv），
+// 用户敲 celue/lue、jv/jve、liou/guei/luen、ve 时内核查不到标准词条。
+// 这里按 Swift 侧 PinyinOrthography.phonemicKey 的同一口径做归一化，
+// 建立独立的等价索引：不改合法音节表、不改 DDB、不依赖任何外部运行时。
+//
+// 严格只折叠「同一个音的不同写法」，绝不合并音韵差异：
+//   - an/ang、zi/zhi、ong/iong 原样保留；
+//   - n/l 后的 ue 才是 üe（lue≡lve），但 luen 是 uen 缩写（luen≡lun）。
+std::string orthographicKey(std::string_view value) {
+    std::string input;
+    input.reserve(value.size());
+    for (char ch : value) {
+        if (ch >= 'A' && ch <= 'Z') input.push_back(static_cast<char>(ch + 32));
+        else if (ch >= 'a' && ch <= 'z') input.push_back(ch);
+    }
+    // 零声母还原表（最长优先）：y/w 补写拆回裸韵母，ü 内部统一记为 v。
+    static const std::vector<std::pair<std::string, std::string>> kZeroInitial = {
+        {"ueng", "ueng"}, {"iang", "iang"}, {"uang", "uang"}, {"iong", "iong"},
+        {"ying", "ing"}, {"yang", "iang"}, {"wang", "uang"},
+        {"iao", "iao"}, {"ian", "ian"}, {"uai", "uai"}, {"wan", "uan"},
+        {"you", "iou"}, {"wei", "uei"}, {"wen", "uen"}, {"weng", "ueng"},
+        {"yvan", "van"}, {"yve", "ve"}, {"yvn", "vn"},
+        {"yuan", "van"}, {"yue", "ve"}, {"yun", "vn"},
+        {"yao", "iao"}, {"yan", "ian"}, {"wai", "uai"},
+        {"yin", "in"}, {"yi", "i"}, {"ya", "ia"}, {"ye", "ie"}, {"yu", "v"},
+        {"wu", "u"}, {"wo", "uo"}, {"wa", "ua"}
+    };
+    std::string out;
+    out.reserve(input.size() + 4);
+    size_t i = 0;
+    while (i < input.size()) {
+        const std::string_view rest(input.data() + i, input.size() - i);
+        bool matched = false;
+        for (const auto &pair : kZeroInitial) {
+            if (rest.substr(0, pair.first.size()) == pair.first) {
+                out += pair.second;
+                i += pair.first.size();
+                matched = true;
+                break;
+            }
+        }
+        if (matched) continue;
+        const char ch = input[i];
+        if (ch == 'j' || ch == 'q' || ch == 'x') {
+            if (i + 3 < input.size() && input.compare(i + 1, 3, "uen") == 0) {
+                out.push_back(ch); out += "vn"; i += 4; continue;
+            }
+            if (i + 1 < input.size() && input[i + 1] == 'u') {
+                out.push_back(ch); out.push_back('v'); i += 2; continue;
+            }
+        }
+        if ((ch == 'l' || ch == 'n') && i + 2 < input.size() &&
+            input.compare(i + 1, 2, "ue") == 0 &&
+            (i + 3 >= input.size() || input[i + 3] != 'n')) {
+            out.push_back(ch); out += "ve"; i += 3; continue;
+        }
+        if (ch == 'i' && i + 1 < input.size() && input[i + 1] == 'u') {
+            out += "iou"; i += 2; continue;
+        }
+        if (ch == 'u' && i + 1 < input.size() && input[i + 1] == 'i') {
+            out += "uei"; i += 2; continue;
+        }
+        if (ch == 'u' && i + 1 < input.size() && input[i + 1] == 'n') {
+            out += "uen"; i += 2; continue;
+        }
+        out.push_back(ch);
+        ++i;
+    }
+    return out;
 }
 
 constexpr size_t kMaxSyllableLength = 6;  // zhuang / chuang
@@ -213,6 +287,15 @@ struct durn_engine {
     // 复杂度 O(logN + K)，且只存 string_view，不复制 90 万个字符串。
     std::vector<std::pair<std::string_view, uint32_t>> abbrevKeys;
     std::unordered_map<std::string, std::vector<uint32_t>> fuzzyIndex;
+    // 正字法等价索引：key 是 orthographicKey(reading)，value 是按词频排序的
+    // 词条下标。lue/jv/liou/ve 这类输入通过它直接命中词库里的 celve/ju/liu/yue。
+    // 只收核心高频语料，避免 95 万条全建索引吃掉内存与启动时间。
+    std::unordered_map<std::string, std::vector<uint32_t>> orthographicIndex;
+    // Rime algebra 兼容索引：key 是「从标准读音派生出的用户拼写」，
+    // 与 Rime derive 方向一致。等价拼写（ü/v、zh/z、l/n、f/h）与
+    // 自动纠错拼写（dna→dan、wia→wai）分开，分别落在 EXACT / FUZZY 分数带。
+    std::unordered_map<std::string, std::vector<uint32_t>> algebraEquivalentIndex;
+    std::unordered_map<std::string, std::vector<uint32_t>> algebraTypoIndex;
     // 1~3 字母短前缀的「全库高频 top-K」索引。按 reading 字典序做前缀范围扫描
     // 时，ni 的 512 条预算会全耗在 nia* 组里，漏掉 nihao→你好。这里在加载期
     // 为每个短前缀预选最高频的 24 条，使常用词不受字典序扫描预算影响。
@@ -318,8 +401,15 @@ void rebuildIndexes(durn_engine *engine) {
     }
     engine->abbrevKeys.clear();
     engine->fuzzyIndex.clear();
+    engine->orthographicIndex.clear();
+    engine->algebraEquivalentIndex.clear();
+    engine->algebraTypoIndex.clear();
     engine->shortPrefixIndex.clear();
     engine->abbrevKeys.reserve(engine->entries.size());
+    // Rime algebra 派生结果按 reading 缓存：同一个读音在 95 万条语料里会重复很多次，
+    // 音节级 variants() 又按音节缓存逻辑相同，重复调用会拖慢冷启动。
+    std::unordered_map<std::string, std::vector<std::vector<durn::rime_algebra::Variant>>>
+        readingVariants;
     for (uint32_t i = 0; i < engine->entries.size(); ++i) {
         const auto &entry = engine->entries[i];
         // 只存 string_view，指向 mmap 字符串池或 staticOwned/ownedUser，不复制。
@@ -329,6 +419,62 @@ void rebuildIndexes(durn_engine *engine) {
         if (entry.tier <= 1 && entry.frequency >= 300000) {
             std::string key = fuzzyKey(entry.reading);
             if (!key.empty()) engine->fuzzyIndex[key].push_back(i);
+        }
+        // 正字法等价只召回核心高频词条：覆盖 celue/lue/jv/liou/ve 等
+        // 常见拼写的等价词，长尾词条进候选也没有价值。
+        if (entry.tier <= 1 && entry.frequency >= 100000) {
+            std::string key = orthographicKey(entry.reading);
+            // 标准 v 拼写（celve/lve/ju）归一化后往往等于自身，但这些正是
+            // celue/lue/jv 要命中的词，绝不能用 key != reading 把它们过滤掉。
+            if (!key.empty()) engine->orthographicIndex[key].push_back(i);
+        }
+        // Rime algebra：按音节应用规则链，再把每个音节的派生拼写做有限组合。
+        // 只对「单音节词条 + Durn 自建词条」建索引：95 万条语料里多音节读音
+        // 几乎各不相同，全量派生会产生 390 万个索引 key、冷启动 55 秒（实测）。
+        // 单音节只有约 3.3 万条、派生 key 仅数千个；误拼本身也发生在音节内，
+        // 多音节输入仍可经内核既有的 DP 组合通道逐音节召回。
+        // 用音节集合直接判定，不能在这里调 splitAll：它会为几十万个短词条
+        // 做 DFS 与字符串分配，实测冷启动凭空多 100ms。
+        const bool algebraWorthy =
+            entry.tier == 0 ||
+            (entry.tier <= 1 && entry.reading.size() <= kMaxSyllableLength &&
+             syllables().count(std::string(entry.reading)) != 0);
+        if (algebraWorthy && entry.tier <= 1 && entry.frequency >= 100000) {
+            const std::string reading(entry.reading);
+            auto cached = readingVariants.find(reading);
+            if (cached == readingVariants.end()) {
+                std::vector<std::vector<durn::rime_algebra::Variant>> perSyllable;
+                const auto cuts = splitAll(reading);
+                if (!cuts.empty()) {
+                    for (const auto &syllable : cuts.front()) {
+                        perSyllable.push_back(durn::rime_algebra::variants(syllable));
+                    }
+                }
+                cached = readingVariants.emplace(reading, std::move(perSyllable)).first;
+            }
+            if (!cached->second.empty()) {
+                constexpr std::size_t kMaxCombos = 12;
+                std::vector<std::pair<std::string, bool>> combos = {{"", true}};
+                for (const auto &syllableVariants : cached->second) {
+                    std::vector<std::pair<std::string, bool>> next;
+                    for (const auto &combo : combos) {
+                        for (const auto &variant : syllableVariants) {
+                            if (next.size() >= kMaxCombos) break;
+                            next.push_back({combo.first + variant.spelling,
+                                            combo.second && variant.equivalent});
+                        }
+                        if (next.size() >= kMaxCombos) break;
+                    }
+                    combos = std::move(next);
+                    if (combos.empty()) break;
+                }
+                for (const auto &combo : combos) {
+                    if (combo.first.empty() || combo.first == reading) continue;
+                    auto &target = combo.second ? engine->algebraEquivalentIndex
+                                                : engine->algebraTypoIndex;
+                    target[combo.first].push_back(i);
+                }
+            }
         }
         // 短前缀高频索引：bucket 始终按 frequency 降序，只保留 top K。
         // tier2/3 的词频永远低于 tier0/1，不可能进入 top K，跳过可省下
@@ -657,6 +803,63 @@ static void queryPlain(durn_engine *engine, const std::string &input,
         words.reserve(3);
         compose(engine, input, 0, 0, words, 0.0, out, budget);
     }
+
+    // 3c) 正字法等价：lue/jv/liou/ve 这类写法在 DDB 里没有词条，
+    //     用音韵键直接命中标准读音（lve/ju/liu/yue）。
+    //     注意门禁不能用 hasExactMatch：celue 在词库里恰好有「测」（celue），
+    //     但它不是用户想打的「策略」（celve）。只要输入的音韵键与标准写法
+    //     不同，就补入等价候选；分数落在 FUZZY 带，不抢正常前缀候选。
+    const std::string orthoKey = orthographicKey(input);
+    if (!orthoKey.empty()) {
+        auto ortho = engine->orthographicIndex.find(orthoKey);
+        int added = 0;
+        if (ortho != engine->orthographicIndex.end()) {
+            for (uint32_t index : ortho->second) {
+                if (index >= engine->entries.size() || added >= 6) break;
+                const auto &entry = engine->entries[index];
+                if (entry.reading == input) continue;
+                const double userCount = userCountFor(engine, std::string(entry.word));
+                appendCandidate(out, engine, entry, input, DURN_STRATEGY_FUZZY,
+                                userCount, 1);
+                // 正字法等价是同一个音的另一种写法，与完全匹配同层
+                // （对齐 Swift 侧 CandidatePolicy 的 pinyin-equivalent → .exact）。
+                // strategy 仍保留 FUZZY 供诊断区分，但分数按 EXACT 计算。
+                out.back().score = scoreFor(DURN_STRATEGY_EXACT, input.size(),
+                                            entry.reading.size(), entry.frequency,
+                                            entry.tier, userCount, 1,
+                                            std::string(entry.word));
+                ++added;
+            }
+        }
+    }
+
+    // 3d) Rime algebra 兼容策略。
+    //     Rime 的 derive 拼写与原拼写是同一召回层：用户键入 zih/dna/wia 时，
+    //     由 zhi/dan/wai 派生出的词应与直接命中的词同权竞争，否则低分会被
+    //     EXACT 候选挤满 limit 而永远看不到（实测 zih/dna/lng 全部消失）。
+    //     因此分数统一按 EXACT 计算；strategy 仍标 FUZZY，供诊断区分来源。
+    auto appendAlgebra = [&](const std::unordered_map<std::string, std::vector<uint32_t>> &index,
+                             int cap) {
+        auto found = index.find(input);
+        if (found == index.end()) return;
+        int added = 0;
+        for (uint32_t indexValue : found->second) {
+            if (added >= cap) break;
+            if (indexValue >= engine->entries.size()) continue;
+            const auto &entry = engine->entries[indexValue];
+            if (entry.reading == input) continue;
+            const double userCount = userCountFor(engine, std::string(entry.word));
+            appendCandidate(out, engine, entry, input, DURN_STRATEGY_FUZZY,
+                            userCount, 1);
+            out.back().score = scoreFor(DURN_STRATEGY_EXACT, input.size(),
+                                        entry.reading.size(), entry.frequency,
+                                        entry.tier, userCount, 1,
+                                        std::string(entry.word));
+            ++added;
+        }
+    };
+    appendAlgebra(engine->algebraEquivalentIndex, 6);
+    appendAlgebra(engine->algebraTypoIndex, 4);
 
     // 4) 模糊音兜底：结果不足时补充，避免抢占正常候选。
     if (static_cast<int>(out.size()) < limit) {

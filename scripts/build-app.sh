@@ -24,6 +24,10 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp "$BIN_DIR/durn-imk" "$APP/Contents/MacOS/Durn"
+# 交付新鲜度 stamp：签名会改写二进制末尾的 CodeDirectory，导致 app 内 Durn
+# 与 durn-imk 的 hash 永远不同；因此签名前记录「源二进制 hash」到 bundle 内，
+# 由 verify-app-freshness.sh 比对 stamp 与当前 durn-imk，判断 app 是否过期。
+shasum -a 256 "$BIN_DIR/durn-imk" | awk '{print $1}' > "$APP/Contents/Resources/.durn-source-hash"
 cp "$ROOT_DIR/packaging/Info.plist" "$APP/Contents/Info.plist"
 # 版本真源注入：市场版本 / 构建号 / git commit / 渠道 / 社区与更新 URL。
 # packaging/Info.plist 模板只保留稳定字段，动态值只写进 app 副本。

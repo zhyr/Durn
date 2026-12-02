@@ -160,3 +160,78 @@ Swift 封装 P50 76.75µs 仍低于同机 librime 单次查询 97.01µs（第三
 
 `scripts/test-all.sh`：单测 **91/0**、集成 **4/0**、重放 **8/8**（49 events）、
 候选窗 `dictionaryEntries=957867 / windowMapped=true`、`== all checks passed ==`。
+
+---
+
+## 第五轮：Rime 策略数据迁入自有内核，移除 Rime 实例（2026-12-02）
+
+> 前四轮的 `rime_engine_query_*` / `rime_session_*` 场景由 librime 实例产生。
+> 本轮按用户要求把 Rime 的 speller algebra **规则与算法**搬进 C++ 内核，
+> 运行期不再创建 Rime 实例、不再读取用户 `~/Library/Rime`。
+
+### 1. 策略数据与算法落在哪里
+
+- `Sources/DurnEngineC/rime_algebra.cpp` + `include/RimeAlgebra.h`：
+  逐条移植 `rime_ice.schema.yaml` / `rime_ice.custom.yaml` 中生效的
+  **54 条 derive 规则**（ü/v 双向、zh/ch/sh ↔ z/c/s、l↔n、f↔h、
+  zh/ch/sh 顺序误触、40 余条韵母换位）。规则以字符串数据表保存；
+  求值器是只支持 Rime algebra 实际语法的受限正则子集。
+- 派生方向与 Rime 一致：从词典标准读音 → 用户可能键入的拼写，
+  在加载期建 `algebraEquivalentIndex` / `algebraTypoIndex` 两张索引。
+- 简拼（`abbrev`）由内核既有 `abbrevKeys` 覆盖；`erase` / `xlit`
+  对小写 ASCII 输入无作用，未移植。
+- 词库数据（rime-ice / squirrel / hallelujahIM）此前已合入
+  `dist/durn-base.ddb`，本轮未改动 DDB。
+
+### 2. 功能正反馈（C ABI 探针，同一份 957k 词库）
+
+| 输入 | 移植前内核返回 | 移植后内核返回 |
+|---|---|---|
+| `hzi` | 空 | **之 / 只 / 知** |
+| `wia` | 空 | **外 / 歪 / 舀** |
+| `qni` | 空 | **亲 / 親 / 秦** |
+| `qnig` | 空 | **请 / 清 / 情** |
+| `dnog` | 空 | **动 / 东 / 動** |
+| `lui` | Luis | **流 / 留 / 劉** |
+| `lng` | 列宁格勒… | **狼 / 浪 / 廊** |
+| `zih` | 滓穢 / 自豪 | **之 / 只 / 知** |
+| `dna` | DNA / 电脑爱好者 | **但 / 单 / 單** |
+| `nihao` | 你好 | 你好（未变） |
+
+调试中两次负收益已修掉：① 对全部高频词条做多音节笛卡尔派生会产生
+390 万个索引 key、冷启动 55 秒；改为只索引单音节词条 + Durn 自建词条后
+索引仅 1,570 个 key。② 派生候选若按 FUZZY 0.48 计分会被 EXACT 候选挤满
+limit，`zih/dna/lng` 依然看不到；Rime 的派生拼写本就与标准拼写同层，
+改用 EXACT 分数带后全部命中。
+
+### 3. 延迟标准与实测
+
+标准取自 PRD：普通候选查询 P95 ≤ 50ms、本地模糊召回 P95 ≤ 100ms。
+`scripts/test-perf.sh`（`test-all.sh` 第 21 步）按此断言，且禁止报告里
+出现任何 `rime_*` 场景。
+
+| 场景 | P95 | 上限 | 判定 |
+|---|---:|---:|---|
+| `ime_candidate_refresh_per_key`（按键→候选） | 15.29ms | 50ms | PASS |
+| `ime_text_commit`（选中→提交，只计 space） | 0.026ms | 50ms | PASS |
+| `durn_native_engine_query_nihao` | 0.027ms | 50ms | PASS |
+| `durn_native_engine_query_typo_dna` | 0.025ms | 100ms | PASS |
+
+热路径无回归：`nihao` C ABI 查询 4.65µs → 4.61µs（噪声内）。
+冷启动 mmap+建索引约 1.08s → 1.13s（+约 50ms，一次性进程启动成本，
+algebra 索引构建块实测 51.7ms）。重放 20/20、191 events、P95 4.91ms。
+
+### 4. Rime 实例清理
+
+删除 `Sources/DurnEngines/RimeAdapter.swift` 与 `Sources/DurnRimeC/`，
+同步清理 `Package.swift`、`scripts/lib.sh`、bench 与三个引用 Rime 类型的
+单测；生产路径本来就是 `DurnNativeEngine`，本次把兼容路径也清零。
+
+### 5. 边界（如实记录）
+
+- 多音节词条的 algebra 派生未全量建索引；只覆盖单音节词条与 tier0 自建词条，
+  长串误拼仍由内核既有 DP 组合通道逐音节召回。
+- 规则文本来自 GPL-3.0 的 rime-ice 配置；`reports/LEXICON_SOURCES.md` 里
+  关于词库 GPL 义务的说明同样适用于这些规则数据。
+- 真机 IMK 端到端延迟仍未测；这里的选词/上屏是 `InputSession` + 真实词库
+  的仿真口径，不是物理按键到屏幕的墙钟时间。

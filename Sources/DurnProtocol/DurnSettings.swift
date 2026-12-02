@@ -89,7 +89,8 @@ public enum DurnGlossStyle: String, Codable, CaseIterable, Equatable {
 /// 不依赖 DurnCore；DurnCore 的 FuzzyPinyinRules 读取同一份常量。
 public enum DurnFuzzyPinyin {
     public static let defaultEnabledRules: Set<String> = [
-        "retroflex", "nasal", "umlaut", "vowel", "adjacent-key", "typo"
+        "retroflex", "nasal", "umlaut", "umlaut-context", "zero-initial",
+        "contraction", "vowel", "adjacent-key", "typo"
     ]
 }
 

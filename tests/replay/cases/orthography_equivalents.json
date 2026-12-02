@@ -1,0 +1,37 @@
+{
+  "case_id": "orthography_equivalents",
+  "description": "拼音正字法等价：条件 ü（jvece≡juece）、韵母缩写（liou≡liu、guei≡gui、luen≡lun）应与标准拼写同层出候选",
+  "mode": "chinese",
+  "dictionary": [
+    { "word": "决策", "reading": "juece", "weight": 1.0 },
+    { "word": "流", "reading": "liu", "weight": 1.0 },
+    { "word": "归", "reading": "gui", "weight": 1.0 },
+    { "word": "论", "reading": "lun", "weight": 1.0 }
+  ],
+  "events": [
+    { "event_id": "o1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "j", "modifiers": [], "input_mode": "chinese", "composition_after": "j" },
+    { "event_id": "o2", "sequence": 2, "timestamp_ms": 60, "event_type": "key_down", "key": "v", "modifiers": [], "input_mode": "chinese", "composition_after": "jv" },
+    { "event_id": "o3", "sequence": 3, "timestamp_ms": 110, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "jve" },
+    { "event_id": "o4", "sequence": 4, "timestamp_ms": 160, "event_type": "key_down", "key": "c", "modifiers": [], "input_mode": "chinese", "composition_after": "jvec" },
+    { "event_id": "o5", "sequence": 5, "timestamp_ms": 210, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "jvece", "expected_candidates": ["决策"], "note": "j/q/x/y 后 ü 写作 u：jvece ≡ juece" },
+    { "event_id": "o6", "sequence": 6, "timestamp_ms": 260, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "决策" },
+
+    { "event_id": "o7", "sequence": 7, "timestamp_ms": 310, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "chinese", "composition_after": "l" },
+    { "event_id": "o8", "sequence": 8, "timestamp_ms": 360, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "li" },
+    { "event_id": "o9", "sequence": 9, "timestamp_ms": 410, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese", "composition_after": "lio" },
+    { "event_id": "o10", "sequence": 10, "timestamp_ms": 460, "event_type": "key_down", "key": "u", "modifiers": [], "input_mode": "chinese", "composition_after": "liou", "expected_candidates": ["流"], "note": "完整韵母 iou 缩写为 iu：liou ≡ liu" },
+    { "event_id": "o11", "sequence": 11, "timestamp_ms": 510, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "流" },
+
+    { "event_id": "o12", "sequence": 12, "timestamp_ms": 560, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "g" },
+    { "event_id": "o13", "sequence": 13, "timestamp_ms": 610, "event_type": "key_down", "key": "u", "modifiers": [], "input_mode": "chinese", "composition_after": "gu" },
+    { "event_id": "o14", "sequence": 14, "timestamp_ms": 660, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "gue" },
+    { "event_id": "o15", "sequence": 15, "timestamp_ms": 710, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "guei", "expected_candidates": ["归"], "note": "完整韵母 uei 缩写为 ui：guei ≡ gui" },
+    { "event_id": "o16", "sequence": 16, "timestamp_ms": 760, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "归" },
+
+    { "event_id": "o17", "sequence": 17, "timestamp_ms": 810, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "chinese", "composition_after": "l" },
+    { "event_id": "o18", "sequence": 18, "timestamp_ms": 860, "event_type": "key_down", "key": "u", "modifiers": [], "input_mode": "chinese", "composition_after": "lu" },
+    { "event_id": "o19", "sequence": 19, "timestamp_ms": 910, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "lue" },
+    { "event_id": "o20", "sequence": 20, "timestamp_ms": 960, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "luen", "expected_candidates": ["论"], "note": "完整韵母 uen 缩写为 un：luen ≡ lun" },
+    { "event_id": "o21", "sequence": 21, "timestamp_ms": 1010, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "论" }
+  ]
+}

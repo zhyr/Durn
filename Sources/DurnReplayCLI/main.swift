@@ -217,10 +217,47 @@ if let benchRaw = argumentValue("--bench") {
         _ = session.handle(KeyInput(key: "space"))
     }
 
-    if let rime = rimeBenchmark(iterations: iterations) {
-        scenarios.append(contentsOf: rime)
-    } else {
-        print("rime_engine_bench skipped: librime unavailable")
+    // 输入法实时口径：选词（每键刷新候选）与数据上屏（选中并提交）分开计时，
+    // 对齐 PRD「普通候选查询 P95 ≤ 50ms / 本地模糊召回 P95 ≤ 100ms」。
+    // Durn 不再实例化 librime，所有场景都走自有 C++17 内核。
+    let imeSession = runtime.makeSession(mode: .chinese)
+    let phrase = "zhongguo"
+    measure("ime_candidate_refresh_per_key", iterations) {
+        imeSession.reset()
+        for character in phrase {
+            _ = imeSession.handle(KeyInput(key: String(character)))
+        }
+    }
+    // 上屏只计 space 这一步：组合串准备放在计时窗口之外。
+    do {
+        let count = max(iterations / 5, 20)
+        var durations: [Double] = []
+        durations.reserveCapacity(count)
+        let commitKey = KeyInput(key: "space")
+        for _ in 0..<count {
+            imeSession.reset()
+            for character in phrase {
+                _ = imeSession.handle(KeyInput(key: String(character)))
+            }
+            let start = DispatchTime.now().uptimeNanoseconds
+            let result = imeSession.handle(commitKey)
+            durations.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            if (result.committedText ?? "").isEmpty {
+                fail("ime commit benchmark produced empty text")
+            }
+        }
+        let stats = statistics(durations)
+        scenarios.append(BenchScenario(
+            name: "ime_text_commit", iterations: count,
+            p50Ms: stats.p50, p95Ms: stats.p95, p99Ms: stats.p99,
+            maxMs: stats.max, averageMs: stats.avg
+        ))
+    }
+    if nativeEngine.isAvailable {
+        let typoRequest = MatchRequest(sessionID: "bench", input: "dna", mode: .chinese)
+        measure("durn_native_engine_query_typo_dna", iterations) {
+            _ = nativeEngine.candidates(for: typoRequest, limit: 9)
+        }
     }
 
     let report = BenchReport(scenarios: scenarios, generatedAt: DurnClock.now())
@@ -231,55 +268,6 @@ if let benchRaw = argumentValue("--bench") {
     writeJSON(report, to: argumentValue("--json"))
     runtime.close()
     exit(0)
-}
-
-/// 真实 librime 基准：单独进程内建立会话后测量查询与整句上屏。
-/// 返回 nil 表示本机没有可用的 librime。
-func rimeBenchmark(iterations: Int) -> [BenchScenario]? {
-    let engine = RimeInputEngine(fallback: nil)
-    guard engine.isAvailable else { return nil }
-    defer { engine.deactivate() }
-
-    var scenarios: [BenchScenario] = []
-    func measure(_ name: String, _ count: Int, _ body: () -> Void) {
-        var durations: [Double] = []
-        durations.reserveCapacity(count)
-        for _ in 0..<count {
-            let start = DispatchTime.now().uptimeNanoseconds
-            body()
-            durations.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
-        }
-        let stats = statistics(durations)
-        scenarios.append(BenchScenario(
-            name: name,
-            iterations: count,
-            p50Ms: stats.p50,
-            p95Ms: stats.p95,
-            p99Ms: stats.p99,
-            maxMs: stats.max,
-            averageMs: stats.avg
-        ))
-    }
-
-    let request = MatchRequest(sessionID: "bench-rime", input: "ceshi")
-    measure("rime_engine_query_ceshi", iterations) {
-        _ = engine.candidates(for: request, limit: 9)
-    }
-
-    let session = InputSession(
-        configuration: SessionConfiguration(sessionID: "bench-rime-session", mode: .chinese),
-        chineseEngine: engine,
-        englishEngine: EnglishEngine()
-    )
-    let typing = "rengongzhineng"
-    measure("rime_session_full_pinyin_11_chars_commit", max(iterations / 5, 20)) {
-        session.reset()
-        for character in typing {
-            _ = session.handle(KeyInput(key: String(character)))
-        }
-        _ = session.handle(KeyInput(key: "space"))
-    }
-    return scenarios
 }
 
 // MARK: - Replay

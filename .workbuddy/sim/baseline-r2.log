@@ -1,0 +1,1509 @@
+== 1/21 build-dev ==
+[durn] modules up to date, skip rebuild
+[durn] executable durn-imk [arm64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[3](rime_algebra.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] executable durn-imk [x86_64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/x86_64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/x86_64/libDurnEngineC.a[3](rime_algebra.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] lipo create durn-imk (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-imk /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-imk)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-imk are: x86_64 arm64 
+[durn] executable durn-core-service [arm64]
+[durn] executable durn-core-service [x86_64]
+[durn] lipo create durn-core-service (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-core-service /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-core-service)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-core-service are: x86_64 arm64 
+[durn] executable durn-replay [arm64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[3](rime_algebra.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] executable durn-replay [x86_64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/x86_64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/x86_64/libDurnEngineC.a[3](rime_algebra.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] lipo create durn-replay (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-replay /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-replay)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
+[durn] executable durn-data [arm64]
+[durn] executable durn-data [x86_64]
+[durn] lipo create durn-data (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-data /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-data)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-data are: x86_64 arm64 
+[durn] build complete: /Users/yr.z/work/Durn/.build/manual/bin
+== 2/21 unit tests ==
+[durn-dictc] 语料未变化，复用 /Users/yr.z/work/Durn/dist/durn-base.ddb
+[durn] modules up to date, skip rebuild
+[durn] tests durn-tests-unit [arm64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[3](rime_algebra.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+== Protocol ==
+PASS  Protocol.candidate_roundtrip_uses_schema_field_names
+PASS  Protocol.validator_accepts_protocol_compliant_candidate
+PASS  Protocol.validator_rejects_empty_primary_and_bad_score
+PASS  Protocol.validator_requires_confirmation_for_agent_action
+PASS  Protocol.json_value_roundtrip_preserves_numbers
+PASS  Protocol.ipc_frame_roundtrip_preserves_envelope
+PASS  Protocol.ipc_decode_rejects_invalid_payload
+PASS  Protocol.key_input_classifies_letters_and_digits
+PASS  Protocol.replay_event_encodes_snake_case_keys
+== Engines ==
+PASS  Engines.pinyin_exact_reading_ranks_word_first
+PASS  Engines.pinyin_prefix_returns_longer_words
+PASS  Engines.pinyin_abbreviation_shortcut
+PASS  Engines.pinyin_rejects_non_ascii_and_empty_input
+PASS  Engines.english_prefix_completion_is_deterministic
+PASS  Engines.english_lexicon_prefix_correction_and_gloss
+PASS  Engines.english_frequency_ranking_and_phonetic_fuzzy
+PASS  Engines.english_single_letter_fast_path_keeps_frequency_order
+[evidence] native engine: available=true DurnNative/1.0 · C++17 · entries=973622 · abbrev=933929 · fuzzy=357854 · dict=/Users/yr.z/work/Durn/dist/durn-base.ddb · mmap=yes · load=1507013us
+PASS  Engines.native_kernel_probe_reports_actionable_status
+[evidence] algebra hzi -> ["之", "只", "知"]
+[evidence] algebra wia -> ["外", "歪", "舀"]
+[evidence] algebra qni -> ["亲", "親", "秦"]
+[evidence] algebra qnig -> ["请", "清", "情"]
+[evidence] algebra dnog -> ["动", "东", "動"]
+[evidence] algebra lui -> ["流", "留", "劉"]
+[evidence] algebra lng -> ["狼", "浪", "廊"]
+[evidence] algebra dna -> ["但", "单", "單"]
+PASS  Engines.native_engine_rime_algebra_rules_in_kernel
+[evidence] native nihao -> ["你好", "拟好", "你好啊", "你好吗", "你好呀"]
+[evidence] native after reset zhongguo -> ["中国", "种过", "中过", "中果", "种果"]
+PASS  Engines.native_engine_creates_real_session_and_queries_candidates
+== Core ==
+PASS  Core.ranking_engine_prefers_higher_priority
+PASS  Core.candidate_manager_dedupes_filters_and_expands
+PASS  Core.intent_matcher_supports_exact_prefix_and_fuzzy
+PASS  Core.action_dispatcher_commits_but_requires_confirmation_for_agent
+== Session ==
+PASS  Session.full_pinyin_composition_and_space_commit
+PASS  Session.prefix_candidate_commits_partially_and_refreshes
+PASS  Session.full_reading_match_outranks_longer_extension
+PASS  Session.backoff_chain_lists_prefixes_and_recombines
+PASS  Session.backoff_raw_prefix_commits_partially
+PASS  Session.left_column_prefers_the_longest_prefix
+PASS  Session.continuous_commit_is_bounded_by_natural_sentence
+PASS  Session.short_partial_commit_keeps_remainder_without_auto_flush
+PASS  Session.digit_key_commits_candidate_in_focused_column
+PASS  Session.tab_moves_focus_across_columns_and_digits_follow_focus
+PASS  Session.tab_returns_from_related_column_to_first_column
+PASS  Session.digit_key_selects_candidate
+PASS  Session.backspace_shrinks_composition_then_ignores
+PASS  Session.escape_cancels_composition
+PASS  Session.up_down_tab_moves_selection
+PASS  Session.mode_switch_uses_english_engine
+PASS  Session.stale_async_result_is_rejected_and_fresh_is_accepted
+PASS  Session.duplicate_commit_of_same_candidate_is_suppressed
+PASS  Session.return_commits_raw_composition
+PASS  Session.tab_toggles_horizontal_candidate_detail
+PASS  Session.option_space_toggles_chinese_english
+[evidence] native session commit nihao -> 你好
+PASS  Session.native_engine_session_commits_nihao
+== KeyEvents ==
+PASS  KeyEvents.maps_letters_to_lowercase_key_input
+PASS  KeyEvents.maps_digits_and_punctuation_for_url_and_filename_input
+PASS  KeyEvents.maps_all_special_keys_used_by_session
+PASS  KeyEvents.propagates_modifier_flags
+PASS  KeyEvents.option_space_maps_to_session_mode_toggle
+PASS  KeyEvents.bare_digit_reaches_session_while_candidates_visible
+== Storage ==
+PASS  Storage.schema_migration_enables_fts5_search
+PASS  Storage.repositories_upsert_lookup_and_increment
+PASS  Storage.json_import_normalizes_and_deduplicates
+PASS  Storage.json_import_rejects_missing_required_fields
+PASS  Storage.csv_import_parses_dictiona2026-12-02 13:06:23.530 durn-tests-unit[44527:4649015] [durn] settings save failed: The file “not-a-directory” couldn’t be saved in the folder “durn-settings-write-FF227558-0273-471D-AFE4-8D1CF4BCCB3B” because a file with the same name already exists.
+ry_rows
+PASS  Storage.rime_dict_yaml_import_parses_upstream_lexicons
+PASS  Storage.rime_dict_yaml_import_rejects_non_dictionary_and_empty_files
+PASS  Storage.snapshot_is_consistent_and_readable
+PASS  Storage.preferences_and_feedback_persist
+PASS  Storage.corrupt_database_is_rejected_at_open
+== Settings ==
+PASS  Settings.default_settings_are_normalized_and_clamped
+PASS  Settings.settings_store_roundtrip_and_notification
+PASS  Settings.english_glossary_formats_parenthesized_brief
+PASS  Settings.candidate_paging_keeps_selection_and_commit_consistent
+PASS  Settings.commit_policies_change_space_return_and_digits
+PASS  Settings.disabled_providers_are_excluded_from_recall
+PASS  Settings.exact_shortcut_can_autocommit_when_enabled
+PASS  Settings.plugin_authorization_targets_only_real_permissions
+PASS  Settings.apply_notice_merges_output_script_change
+PASS  Settings.password_prompt_detection_covers_terminals
+PASS  Settings.cli_english_passthrough_is_conservative
+== DesignSystem ==
+PASS  DesignSystem.appearance_three_states_resolve_expected_theme
+PASS  DesignSystem.wcag_contrast_pairs_pass_in_both_themes
+PASS  DesignSystem.legacy_settings_json_without_appearance_key_preserves_preferences
+PASS  DesignSystem.invalid_enum_raw_values_fall_back_without_discarding_settings
+PASS  DesignSystem.appearance_setting_roundtrips_through_store_encoding
+PASS  DesignSystem.settings_store_reports_write_failure_without_broadcasting_success
+PASS  DesignSystem.pointer_selection_expands_detail_without_committing
+PASS  DesignSystem.english_mode_preserves_case_while_chinese_normalizes
+PASS  DesignSystem.key_mapper_keeps_shifted_characters_when_supplied
+PASS  DesignSystem.appearance_settings_clamp_and_feed_panel
+== LocalSync ==
+PASS  LocalSync.device_code_has_stable_format_and_digest
+PASS  LocalSync.device_identity_persists_until_regenerated
+PASS  LocalSync.envelope_checksum_detects_tampering
+PASS  LocalSync.merge_applies_clearly_newer_remote_record
+PASS  LocalSync.merge_keeps_both_sides_on_concurrent_edit
+PASS  LocalSync.merge_respects_newer_tombstone
+PASS  LocalSync.sync_store_state_records_and_audit_persist
+PASS  LocalSync.plugin_registry_reflects_delivered_plugins
+PASS  LocalSync.disabled_plugin_removes_only_its_providers
+PASS  LocalSync.every_plugin_declares_permission_and_entry
+PASS  LocalSync.candidate_panel_window_configuration_is_safe
+PASS  LocalSync.sync_health_flags_disconnect_only_on_real_edge
+PASS  LocalSync.sync_notice_policy_maps_failure_to_error
+== NativeEngine ==
+PASS  NativeEngine.ddb_dictionary_loads_without_librime
+PASS  NativeEngine.syllable_split_handles_ambiguous_xian
+PASS  NativeEngine.full_pinyin_exact_match
+PASS  NativeEngine.raw_pinyin_candidate_is_low_priority_and_pinyin_only
+PASS  NativeEngine.prefix_recall_prefers_frequent_words
+PASS  NativeEngine.generated_initials_recall
+PASS  NativeEngine.custom_shortcut_recalls_phrase
+PASS  NativeEngine.prompt_shortcut_is_not_executed
+PASS  NativeEngine.fuzzy_zh_z_recall
+PASS  NativeEngine.native_engine_orthographic_equivalents_in_kernel
+PASS  NativeEngine.native_engine_orthography_preserves_distinctions
+PASS  NativeEngine.composition_does_not_pollute_exact_hits
+PASS  NativeEngine.long_pinyin_without_exact_word_still_yields_chinese
+PASS  NativeEngine.leading_candidates_do_not_displace_full_match
+PASS  NativeEngine.user_dictionary_injection_and_clear
+PASS  NativeEngine.learning_boosts_selected_word
+PASS  NativeEngine.literary_entries_require_complete_exact_pinyin
+PASS  NativeEngine.query_latency_is_sub_millisecond
+PASS  NativeEngine.default_chinese_engine_is_native
+PASS  NativeEngine.legacy_settings_json_defaults_to_native
+== VersionUpdate ==
+PASS  VersionUpdate.semantic_version_ordering
+PASS  VersionUpdate.feed_url_requires_https
+PASS  VersionUpdate.appcast_json_round_trip_and_forward_compatibility
+PASS  VersionUpdate.best_release_filters_channel_and_system_version
+PASS  VersionUpdate.release_config_defaults_are_usable
+PASS  VersionUpdate.old_settings_json_keeps_update_check_off
+PASS  VersionUpdate.feishu_version_rows_parse_and_filter
+PASS  VersionUpdate.feishu_select_update_by_semver_and_hash
+PASS  VersionUpdate.feishu_row_maps_to_update_release
+PASS  VersionUpdate.update_check_fails_closed_without_network
+PASS  VersionUpdate.update_decision_uses_version_or_hashcode
+== InputBehavior ==
+PASS  InputBehavior.punctuation_commits_raw_composition_for_url
+PASS  InputBehavior.punctuation_splits_segments_into_full_url
+PASS  InputBehavior.punctuation_uses_explicitly_selected_candidate
+PASS  InputBehavior.punctuation_selected_candidate_and_fullwidth_policies
+PASS  InputBehavior.punctuation_passes_through_when_composition_is_empty
+PASS  InputBehavior.punctuation_follows_input_state_by_default
+PASS  InputBehavior.chinese_literal_digits_are_full_width_and_keep_numeric_dot
+PASS  InputBehavior.chinese_digit_selects_candidate_before_literal_conversion
+PASS  InputBehavior.chinese_digits_stay_half_width_in_url_port_context
+PASS  InputBehavior.half_width_policy_keeps_chinese_literal_digits_ascii
+PASS  InputBehavior.shift_punctuation_override_covers_chinese_english_and_traditional
+PASS  InputBehavior.punctuation_width_survives_mode_switch_and_settings_apply
+PASS  InputBehavior.punctuation_maps_symbols_and_hyphen_in_url
+PASS  InputBehavior.script_normalizer_converts_both_directions
+PASS  InputBehavior.traditional_mode_only_outputs_traditional_characters
+PASS  InputBehavior.english_space_appends_space_and_return_does_not
+PASS  InputBehavior.english_return_commits_candidate_with_default_policy
+PASS  InputBehavior.english_symbol_input_skips_dictionary_correction
+PASS  InputBehavior.full_width_symbol_keys_map_to_chinese_punctuation
+PASS  InputBehavior.english_digits_are_literal_not_candidate_selection
+PASS  InputBehavior.english_mode_filters_cjk_and_commits_ascii
+PASS  InputBehavior.switching_output_script_normalizes_current_candidates
+PASS  InputBehavior.legacy_settings_defaults_to_simplified_and_follow_input_state
+PASS  InputBehavior.selection_policy_records_confidence_and_decay
+PASS  InputBehavior.selection_policy_promotes_with_position_cap
+PASS  InputBehavior.session_commit_feedback_changes_next_query_order
+PASS  InputBehavior.selection_policy_json_roundtrip
+PASS  InputBehavior.related_selector_prefers_same_reading_and_excludes_anchor
+PASS  InputBehavior.related_column_prefers_homophones_over_prefix_extensions
+PASS  InputBehavior.right_key_and_shift_d_focus_first_related_candidate
+PASS  InputBehavior.related_focus_moves_returns_and_commits
+PASS  InputBehavior.left_or_escape_returns_to_list_without_cancelling
+PASS  InputBehavior.digit_key_commits_related_candidate_by_number
+== MenuLayout ==
+PASS  MenuLayout.menu_has_five_category_entries_and_no_duplicates
+PASS  MenuLayout.independent_windows_are_direct_top_level_entries
+PASS  MenuLayout.data_and_plugin_entries_are_direct
+PASS  MenuLayout.legacy_settings_decode_keeps_ai_column_off
+PASS  MenuLayout.ai_prompt_roundtrip_and_length_clamp
+PASS  MenuLayout.candidate_appearance_carries_third_column
+PASS  MenuLayout.ai_column_title_shows_real_local_or_cloud_target
+PASS  MenuLayout.update_hint_codable_roundtrip
+PASS  MenuLayout.plugin_descriptors_for_menu_are_honest
+PASS  MenuLayout.event_log_is_local_and_content_free
+== BehaviorLearning ==
+PASS  BehaviorLearning.celue_corrects_to_celve_by_u_v_habit
+PASS  BehaviorLearning.pinyin_syllable_validation
+PASS  BehaviorLearning.reading_key_collapses_homophones
+PASS  BehaviorLearning.orthography_contextual_umlaut_maps_jqx_to_standard
+PASS  BehaviorLearning.orthography_zero_initial_expands_bare_finals
+PASS  BehaviorLearning.orthography_contraction_expands_iou_uei_uen
+PASS  BehaviorLearning.orthography_are_equivalent_uses_phonemic_key
+PASS  BehaviorLearning.orthography_preserves_phonetic_distinctions
+PASS  BehaviorLearning.orthography_groups_independently_switchable
+PASS  BehaviorLearning.correction_rules_cover_retroflex_and_nasal
+PASS  BehaviorLearning.habit_counts_raise_correction_confidence
+PASS  BehaviorLearning.two_consecutive_single_chars_bond_into_new_word
+PASS  BehaviorLearning.bond_includes_preceding_phrase
+PASS  BehaviorLearning.punctuation_boundary_breaks_bond_chain
+PASS  BehaviorLearning.long_gap_offset_breaks_bond_chain
+PASS  BehaviorLearning.boundary_threshold_adapts_to_typing_rhythm
+PASS  BehaviorLearning.delete_then_reinput_raises_confidence
+PASS  BehaviorLearning.habit_words_are_suggested_from_prefix
+PASS  BehaviorLearning.new_word_injection_requires_second_confirmation
+PASS  BehaviorLearning.ascii_and_punctuation_are_not_recorded_as_words
+PASS  BehaviorLearning.negative_feedback_demotes_with_cap
+PASS  BehaviorLearning.homophone_generalization_shares_partial_boost
+PASS  BehaviorLearning.threshold_parameters_are_persisted_and_old_json_is_upgradable
+PASS  BehaviorLearning.global_learn_defaults_to_downgraded_prior
+PASS  BehaviorLearning.session_celue_shows_corrected_celve_candidate
+PASS  BehaviorLearning.session_liou_shows_contracted_liu_candidate
+PASS  BehaviorLearning.session_jvece_shows_contextual_juece_candidate
+PASS  BehaviorLearning.session_short_zero_initial_shows_yue_candidate
+PASS  BehaviorLearning.native_engine_celue_maps_to_celve
+PASS  BehaviorLearning.session_bonded_phrase_appears_on_next_input
+PASS  BehaviorLearning.session_bonded_phrase_from_multi_char_words
+PASS  BehaviorLearning.session_skip_records_negative_feedback
+PASS  BehaviorLearning.menu_exposes_input_habit_toggles
+PASS  BehaviorLearning.legacy_settings_keep_new_switches_enabled
+PASS  BehaviorLearning.junk_habit_extension_never_outranks_exact_word
+== FeatureParity ==
+PASS  FeatureParity.panel_defaults_to_fixed_bottom_center_with_123px_inset
+PASS  FeatureParity.mixed_input_recognizes_english_tokens_but_not_valid_pinyin
+PASS  FeatureParity.mixed_raw_candidate_is_low_priority_fallback
+PASS  FeatureParity.english_mode_completion_is_not_overshadowed_by_mixed_fallback
+PASS  FeatureParity.shift_letter_commits_uppercase_when_composition_is_empty
+PASS  FeatureParity.shift_d_focuses_related_candidates_while_composing
+PASS  FeatureParity.personal_frequency_table_contains_requested_phrases
+PASS  FeatureParity.fuzzy_pinyin_groups_are_independently_switchable
+PASS  FeatureParity.english_glossary_returns_word_meaning_and_example
+PASS  FeatureParity.composition_length_limits_share_one_constant
+PASS  FeatureParity.selection_ranking_parameters_match_product_proposal
+== Recorder ==
+PASS  Recorder.notes_are_really_persisted_and_editable
+PASS  Recorder.note_subtitle_and_summary_are_honest
+PASS  Recorder.capability_gates_recording_and_transcription
+PASS  Recorder.environment_probe_reports_real_system_state
+PASS  Recorder.panel_position_remembers_drag_and_resets
+PASS  Recorder.recorder_send_notification_is_text_only
+== VoiceInput ==
+PASS  VoiceInput.parameters_keep_10_15_20_hard_cap_order
+PASS  VoiceInput.sanitize_collapses_exact_repeats_and_noise_bigrams
+PASS  VoiceInput.stream_merger_folds_stutter_and_commits_only_on_final
+PASS  VoiceInput.flush_decision_respects_10_15_20_budget
+PASS  VoiceInput.punctuator_inserts_comma_period_and_segments_long_offline_text
+PASS  VoiceInput.transcript_buffer_dedups_paragraphs_and_edits
+PASS  VoiceInput.backend_router_is_honest_about_system_first_and_local_fallback
+PASS  VoiceInput.voice_session_scopes_transcript_to_one_open_session
+PASS  VoiceInput.menu_has_one_voice_input_entry_with_real_action
+== DirectionalKeys ==
+PASS  DirectionalKeys.minus_equals_equal_up_down_only_in_candidate_selection
+PASS  DirectionalKeys.full_controller_route_maps_minus_equals_without_swallowing_literal_punctuation
+PASS  DirectionalKeys.selection_predicate_requires_candidates_and_visible_panel
+PASS  DirectionalKeys.session_layer_keeps_hyphen_as_punctuation
+PASS  DirectionalKeys.move_selection_up_and_down_is_still_the_real_target
+== InputChord ==
+PASS  InputChord.chords_require_exactly_shift_and_control
+PASS  InputChord.chords_match_physical_key_even_when_shift_changes_character
+PASS  InputChord.delete_selected_candidate_bans_word_for_same_code
+PASS  InputChord.delete_without_candidates_is_ignored
+PASS  InputChord.ban_store_round_trip_and_remove
+== AirTransfer ==
+PASS  AirTransfer.code_is_six_ascii_digits_with_five_minute_ttl
+PASS  AirTransfer.code_is_single_use_and_wrong_digest_does_not_burn_it
+PASS  AirTransfer.code_input_validation_accepts_only_six_digits
+PASS  AirTransfer.connect_result_reflects_real_state_not_a_placeholder
+PASS  AirTransfer.pair_request_accepts_ephemeral_code_then_consumes_it
+PASS  AirTransfer.pairing_completion_is_announced_on_both_sides
+PASS  AirTransfer.persistent_pair_code_still_works_after_adding_ephemeral_code
+PASS  AirTransfer.plugin_switches_write_real_sync_state
+PASS  AirTransfer.menu_has_exactly_one_air_transfer_entry_with_real_action
+PASS  AirTransfer.device_feature_rows_only_list_real_capabilities
+PASS  AirTransfer.hardware_model_year_matches_2021_and_2022_macs
+PASS  AirTransfer.local_identity_carries_real_hw_model_and_migrates_old_json
+PASS  AirTransfer.peer_and_paired_device_display_model_to_disambiguate
+PASS  AirTransfer.sync_state_migrates_legacy_json_with_defaults
+PASS  AirTransfer.sync_state_new_fields_round_trip
+PASS  AirTransfer.clipboard_autosync_bypasses_confirmation_when_enabled
+PASS  AirTransfer.clipboard_autosync_still_requires_confirmation_when_disabled
+PASS  AirTransfer.unauthenticated_or_tampered_transfer_is_rejected
+PASS  AirTransfer.pairing_derives_identical_security_key_on_both_sides
+PASS  AirTransfer.duplicate_pair_request_for_paired_device_is_idempotent
+PASS  AirTransfer.send_file_to_offline_peer_reports_failure
+== ClipboardHistory ==
+PASS  ClipboardHistory.perch_algorithm_constants_are_preserved
+PASS  ClipboardHistory.capture_filter_and_preview_match_perch
+PASS  ClipboardHistory.search_query_escapes_like_wildcards_in_the_right_order
+PASS  ClipboardHistory.sensitive_clipboard_types_and_capture_decision
+PASS  ClipboardHistory.day_range_contains_timestamp_and_is_one_day_long
+PASS  ClipboardHistory.pager_page_boundaries_9_10_11_15_and_gap_days
+PASS  ClipboardHistory.pager_99_items_reproduce_reference_10_of_10_screens
+PASS  ClipboardHistory.pager_cursor_four_level_fallback
+PASS  ClipboardHistory.store_60s_merge_and_new_tree_after_window
+PASS  ClipboardHistory.store_self_copy_updates_timestamp_without_adding_a_row
+PASS  ClipboardHistory.center_cleans_up_too_short_copies_like_perch
+PASS  ClipboardHistory.store_recent_unique_dedupes_but_total_counts_every_row
+PASS  ClipboardHistory.store_search_escapes_wildcards_and_is_case_insensitive
+PASS  ClipboardHistory.store_search_has_hard_200_limit
+PASS  ClipboardHistory.store_clear_all_and_delete_last_chunk_removes_tree
+PASS  ClipboardHistory.image_attachment_path_and_path_traversal_guard
+PASS  ClipboardHistory.center_stats_pagination_and_search_are_real
+PASS  ClipboardHistory.center_copy_commit_and_send_use_real_channels
+PASS  ClipboardHistory.center_capture_config_persists_and_manual_pause_is_respected
+PASS  ClipboardHistory.clipboard_session_self_copy_window_and_pending
+PASS  ClipboardHistory.menu_has_one_clipboard_history_entry_with_real_action
+== SnippetLibrary ==
+PASS  SnippetLibrary.builtin_manifest_is_derived_from_durn_base_tsv
+PASS  SnippetLibrary.commit_text_resolves_prompt_template_and_never_uses_native_raw
+PASS  SnippetLibrary.action_dispatcher_and_session_commit_the_template
+PASS  SnippetLibrary.library_add_edit_delete_restore_and_duplicate_are_real_writes
+PASS  SnippetLibrary.library_rejects_invalid_and_duplicate_codes
+PASS  SnippetLibrary.title_and_code_recall_goes_through_production_candidate_manager
+PASS  SnippetLibrary.search_filters_code_title_and_body
+PASS  SnippetLibrary.menu_has_one_snippet_entry_with_real_action
+PASS  SnippetLibrary.intent_matcher_name_recall_does_not_break_existing_strategies
+== Capture ==
+PASS  Capture.paths_create_real_local_directories
+PASS  Capture.install_issue_detects_translocation_and_disk_image
+PASS  Capture.appkit_to_pixel_rect_conversion_is_exact
+PASS  Capture.region_normalization_handles_reverse_drag
+PASS  Capture.crop_and_png_write_are_real_io
+PASS  Capture.vision_ocr_reads_generated_text_and_returns_empty_for_blank
+PASS  Capture.annotations_really_burn_into_pixels
+PASS  Capture.recording_arguments_match_system_screencapture
+PASS  Capture.language_pair_and_outcome_never_fake_success
+PASS  Capture.llm_config_never_exposes_key_and_is_0600
+PASS  Capture.center_ocr_annotations_and_export_are_real
+PASS  Capture.region_recording_coordinates_and_cancel_guard_are_real
+PASS  Capture.capture_menu_entries_are_independent_and_plugins_are_honest
+== QuickTranslate ==
+PASS  QuickTranslate.router_matches_the_k039_requirement_text
+PASS  QuickTranslate.router_rejects_extra_modifiers_and_plain_keys
+PASS  QuickTranslate.ctrl_a_passes_through_without_explicit_translation_intent
+PASS  QuickTranslate.ctrl_a_consumes_real_selection_or_fresh_copy
+PASS  QuickTranslate.screenshot_hotkey_consumes_even_without_reading
+PASS  QuickTranslate.settings_really_disable_actions
+PASS  QuickTranslate.settings_store_roundtrips_in_isolated_root
+PASS  QuickTranslate.corrupt_or_missing_settings_fall_back_to_safe_defaults
+PASS  QuickTranslate.throttle_dedupes_imk_and_carbon_same_keypress
+PASS  QuickTranslate.selected_text_reader_prefers_ax_then_clipboard
+PASS  QuickTranslate.llm_fallback_only_after_real_system_translation_failure
+PASS  QuickTranslate.final_translation_never_falls_back_to_original_text
+PASS  QuickTranslate.chain_steps_record_every_stage_honestly
+PASS  QuickTranslate.llm_safe_summary_never_exposes_api_key
+PASS  QuickTranslate.global_hotkey_default_does_not_hijack_save_or_line_start
+PASS  QuickTranslate.legacy_six_key_settings_migrate_without_losing_preferences
+== AIConfig ==
+PASS  AIConfig.vendor_catalog_matches_doccraft_32_presets
+PASS  AIConfig.vendor_aliases_resolve_to_canonical_ids
+PASS  AIConfig.vendor_search_local_remote_and_keyword
+PASS  AIConfig.chat_url_rules_match_doccraft
+PASS  AIConfig.models_url_rules_match_doccraft
+PASS  AIConfig.custom_url_and_local_detection
+PASS  AIConfig.local_ollama_uses_native_api_not_v1
+PASS  AIConfig.anthropic_incompatibility_is_reported_honestly
+PASS  AIConfig.default_config_and_endpoints
+PASS  AIConfig.config_store_roundtrips_in_isolated_root_and_is_0600
+PASS  AIConfig.corrupt_config_falls_back_to_safe_default
+PASS  AIConfig.safe_summary_and_stored_key_never_leak
+PASS  AIConfig.chat_payload_openai_and_ollama_native
+PASS  AIConfig.chat_text_parsing_never_returns_reasoning_as_answer
+PASS  AIConfig.models_parsing_supports_ollama_and_openai_shapes
+PASS  AIConfig.legacy_endpoint_to_base_and_projection
+PASS  AIConfig.legacy_store_isolated_root_does_not_touch_unified_config
+== CapsLock ==
+PASS  CapsLock.both_caps_lock_edges_trigger_a_switch
+PASS  CapsLock.duplicate_flags_changed_delivery_is_ignored
+PASS  CapsLock.shift_shortcut_requires_explicit_setting_and_clean_modifiers
+PASS  CapsLock.shift_shortcut_still_works_while_caps_lock_is_lit
+PASS  CapsLock.caps_lock_edge_wins_over_simultaneous_shift
+PASS  CapsLock.shift_release_no_longer_toggles_punctuation
+PASS  CapsLock.target_mode_toggles_both_ways
+PASS  CapsLock.caps_lock_characters_are_normalized_to_lowercase
+PASS  CapsLock.controller_event_layer_ignores_caps_lock_case
+PASS  CapsLock.punctuation_survives_caps_lock_normalization
+PASS  CapsLock.fresh_mode_clears_dirty_composition_and_candidates
+PASS  CapsLock.second_switch_returns_to_chinese_and_restores_user_script
+PASS  CapsLock.english_mode_filters_all_chinese_candidates
+PASS  CapsLock.host_sync_really_clears_marked_text
+PASS  CapsLock.host_sync_still_commits_real_text_on_normal_path
+PASS  CapsLock.k039_four_hot_keys_survive_caps_lock_lit
+PASS  CapsLock.imk_recognized_events_include_flags_changed
+PASS  CapsLock.settings_apply_does_not_reset_runtime_english_mode
+PASS  CapsLock.caps_lock_shortcut_option_removed_from_settings
+PASS  CapsLock.legacy_settings_json_with_caps_lock_falls_back_safely
+== HotKeyCatalog ==
+PASS  HotKeyCatalog.four_bindings_match_requirement_text_exactly
+PASS  HotKeyCatalog.resolve_covers_all_four_actions_and_nothing_else
+PASS  HotKeyCatalog.strict_matching_rejects_extra_modifiers_but_ignores_caps_lock
+PASS  HotKeyCatalog.eight_switches_really_gate_each_action
+PASS  HotKeyCatalog.global_registration_defaults_protect_save_and_line_start
+PASS  HotKeyCatalog.carbon_modifier_bits_are_correct
+PASS  HotKeyCatalog.action_projection_and_conflict_notes_are_complete
+== CaptureSave ==
+PASS  CaptureSave.save_directory_settings_roundtrip_and_bad_file_fallback
+PASS  CaptureSave.set_save_root_creates_real_directory_without_moving_old_files
+PASS  CaptureSave.screenshot_writes_real_png_and_an_honest_output_record
+PASS  CaptureSave.export_file_is_a_real_byte_identical_copy
+PASS  CaptureSave.recording_save_as_requires_a_real_local_mov
+PASS  CaptureSave.output_ledger_caps_history_and_records_failures
+== TextAssist ==
+PASS  TextAssist.catalog_loads_base_agus_industry_three_sources
+PASS  TextAssist.plugin_descriptor_single_source_and_default_off
+PASS  TextAssist.old_settings_file_gets_new_provider_keys_on_normalize
+PASS  TextAssist.plugin_registry_gate_really_adds_and_removes_providers
+PASS  TextAssist.context_classification_email_url_command
+PASS  TextAssist.literal_at_dot_and_command_space_rules
+PASS  TextAssist.pinyin_single_char_space_commit_is_not_hijacked_by_command
+PASS  TextAssist.native_engine_he_space_commits_with_programming_assist_on
+PASS  TextAssist.session_keeps_email_and_url_characters_literal
+PASS  TextAssist.session_command_space_is_literal_only_when_enabled
+PASS  TextAssist.command_provider_recalls_curated_base_command_first
+PASS  TextAssist.alias_scene_and_industry_recall
+PASS  TextAssist.email_provider_completes_domains_and_validates
+PASS  TextAssist.url_provider_and_address_bar_weighting
+PASS  TextAssist.candidate_manager_gate_filters_when_plugin_disabled
+PASS  TextAssist.personalization_records_email_domain_with_0600
+PASS  TextAssist.personalized_domain_takes_priority_on_next_query
+PASS  TextAssist.personalization_records_commands_and_urls
+PASS  TextAssist.digits_are_literal_in_url_context
+PASS  TextAssist.user_tsv_really_extends_builtin_dataset
+== WubiSingleKey ==
+PASS  WubiSingleKey.wubi98_wins_when_both_schemes_define_a_key
+PASS  WubiSingleKey.all_first_level_keys_resolve_to_one_character
+PASS  WubiSingleKey.wubi86_codes_expand_single_key_candidates
+PASS  WubiSingleKey.provider_emits_only_for_single_letter_input
+PASS  WubiSingleKey.single_key_candidate_stays_visible_on_first_page
+PASS  WubiSingleKey.native_engine_single_key_wubi_candidate_stays_visible
+PASS  WubiSingleKey.clicked_wubi_candidate_takes_priority
+PASS  WubiSingleKey.plugin_is_enabled_by_default_and_owns_the_provider
+== DeliveredPlugins ==
+PASS  DeliveredPlugins.semantic_recall_ranks_related_documents_first
+PASS  DeliveredPlugins.semantic_recall_is_offline_pure_function
+PASS  DeliveredPlugins.inline_translation_appends_real_local_english_candidate
+PASS  DeliveredPlugins.third_party_prompt_pack_installs_from_folder
+PASS  DeliveredPlugins.third_party_rejects_unsafe_id_and_code_execution
+PASS  DeliveredPlugins.sync_state_decode_keeps_legacy_paired_devices
+PASS  DeliveredPlugins.pairing_status_matches_by_digest_when_device_id_changed
+PASS  DeliveredPlugins.chinese_literal_digits_do_not_break_email_url_command
+PASS  DeliveredPlugins.prompt_assist_builds_multidimensional_context_and_tags
+PASS  DeliveredPlugins.prompt_assist_parses_ai_json_and_falls_back_per_kind
+PASS  DeliveredPlugins.tab_reaches_ai_column_and_space_commits_selected_prompt
+PASS  DeliveredPlugins.ai_prompt_item_scrolls_with_page_keys_without_breaking_navigation
+== K040 ==
+PASS  K040.settings_path_single_source_is_real_json_not_plist
+PASS  K040.page_size_and_output_script_roundtrip_reaches_session
+PASS  K040.menu_has_no_configuration_toggles_only_navigation_and_windows
+PASS  K040.light_and_dark_brand_icons_are_two_distinct_real_resources
+== K041 ==
+PASS  K041.menu_sections_group_entries_under_parents
+PASS  K041.every_function_shortcut_resolves_and_matches_its_menu_item
+PASS  K041.function_shortcuts_never_shadow_k039_action_hotkeys
+PASS  K041.global_notice_model_has_kind_duration_and_honest_inference
+PASS  K041.global_notice_panel_renders_detail_and_uses_composer_anchor
+PASS  K041.composer_literal_symbol_run_commits_whole_string_on_return
+PASS  K041.composer_literal_run_keeps_following_symbols_and_digits
+PASS  K041.composer_literal_run_beats_first_candidate_return_policy
+PASS  K041.technical_symbol_starts_composer_only_in_chinese_mode
+PASS  K041.composer_literal_run_does_not_change_chinese_punctuation
+PASS  K041.zhehang_reaches_zhe_character_with_generous_page
+PASS  K041.settings_windows_center_and_shift_hint_uses_composer_anchor
+PASS  K041.window_presentation_really_disables_hides_on_deactivate
+== K042 ==
+PASS  K042.imk_router_finds_preferences_menu_item
+PASS  K042.imk_router_rejects_unknown_selector
+PASS  K042.imk_router_carries_menu_item_payload_to_action
+== MenuClickRegression ==
+PASS  MenuClickRegression.category_parents_expand_to_real_child_actions
+PASS  MenuClickRegression.production_and_diagnostics_share_one_command_endpoint
+PASS  MenuClickRegression.inactive_context_does_not_consume_settings_token
+PASS  MenuClickRegression.ambiguous_selector_never_guesses_first_fuzzy_rule
+PASS  MenuClickRegression.menu_delivery_reaches_action_exactly_once
+== MenuContract ==
+PASS  MenuContract.menu_tree_has_no_duplicate_titles
+PASS  MenuContract.every_enabled_menu_item_has_a_real_action
+PASS  MenuContract.preferences_only_settings_are_not_repeated_in_the_menu
+PASS  MenuContract.page_size_really_changes_the_number_of_visible_rows
+PASS  MenuContract.menu_refresh_keeps_sectioned_tree_and_delegate
+PASS  MenuContract.configuration_toggles_are_only_in_preferences
+PASS  MenuContract.change_token_tracks_out_of_band_edits
+PASS  MenuContract.settings_window_never_overwrites_a_concurrent_page_size_change
+summary: 444 passed, 0 failed, 64.672s
+== 3/21 integration tests ==
+[durn] modules up to date, skip rebuild
+[durn] executable durn-core-service [arm64]
+[durn] executable durn-core-service [x86_64]
+[durn] lipo create durn-core-service (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-core-service /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-core-service)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-core-service are: x86_64 arm64 
+[durn] tests durn-tests-integration [arm64]
+== Integration.Deployment ==
+PASS  Integration.Deployment.stage_activate_rollback_restores_previous_dataset
+PASS  Integration.Deployment.failed_import_and_corrupt_staging_leave_active_data_intact
+== Integration.IPC ==
+PASS  Integration.IPC.uds_roundtrip_protocol_mismatch_timeout_and_connect_failure
+PASS  Integration.IPC.core_service_process_serves_health_query_and_commit
+summary: 4 passed, 0 failed, 1.179s
+== 4/21 replay ==
+[durn] modules up to date, skip rebuild
+[durn] executable durn-replay [arm64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/arm64/libDurnEngineC.a[3](rime_algebra.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] executable durn-replay [x86_64]
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/x86_64/libDurnEngineC.a[2](durn_engine.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+ld: warning: object file (/Users/yr.z/work/Durn/.build/manual/lib/x86_64/libDurnEngineC.a[3](rime_algebra.o)) was built for newer 'macOS' version (26.0) than being linked (12.0)
+[durn] lipo create durn-replay (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-replay /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-replay)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
+== durn-replay ==
+PASS  behavior_learning_bond - 连续单字上屏自动粘接：点击 + 调 + 权 → 点击调权；下次输入 dianji 时词库词 点击 仍排第一，习惯扩展词排在其后
+PASS  behavior_learning_celue - u/v（ü）等价：词库以 v 表示 ü（celve→策略），celue 与 celve 等价，策略作为完全匹配上屏
+PASS  chinese_abbreviation - 快捷码 aif 命中「人工智能转型」
+PASS  chinese_backspace_cancel - 退格缩短组合、Esc 放弃、随后重新输入「好」并上屏
+PASS  chinese_custom_dictionary - 个人词库注入后，qidu 精确命中「启椟」并上屏
+PASS  chinese_digit_selection - 数字键选择第 2 候选：ni → 2 → 你好
+PASS  chinese_halfwidth_digits - 中文模式字面数字保持半角：0.1.4 不再变成 ０．１．４
+PASS  chinese_long_rapid - 14 字符连续长拼音：组合串完整增长、候选不丢失、空格可上屏
+PASS  chinese_pinyin_basic - 中文全拼组合文本 nihao → 你好 → 空格上屏
+PASS  chinese_prefix_growth - 前缀增长 zhong → zhongguo，候选收敛后上屏
+PASS  english_completion - 英文模式前缀补全按生产词频排序：hel → help（词频 6.1 亿）优先，空格上屏并补空格
+PASS  english_digit_literal - 英文模式数字必须进入组合串，不能当候选序号；空格原样上屏
+PASS  english_email_completion - 编程优化开启时 hello@ 由邮箱 Provider 补全域名，空格接受补全（生产行为基线）
+PASS  english_escape_backspace - 英文模式退格缩短组合、Esc 放弃组合，随后重新补全并上屏
+PASS  english_return_commit - 英文模式默认策略下回车上屏当前候选（按生产词频 hel → help，不自动补空格）
+PASS  english_symbol_commit - 英文 + 符号：hello@ 不进入词表纠错，空格原样上屏且不得卡顿
+PASS  mode_switch - 中文组合中切换到英文模式，组合文本重置后继续补全
+PASS  orthography_equivalents - 拼音正字法等价：条件 ü（jvece≡juece）、韵母缩写（liou≡liu、guei≡gui、luen≡lun）应与标准拼写同层出候选
+PASS  page_navigation - 候选翻页：sh 在 page_size=3 下真正切换候选页，PageUp 回到上一页且组合串保持
+PASS  punctuation_segments_url - 组合串中间标点分段提交：www → . → baidu → . → com，并验证右侧相关候选焦点不破坏组合
+cases: 20/20 passed, events: 191, failed: 0
+latency: p50=0.607ms p95=5.471ms p99=9.067ms max=17.552ms
+[durn-replay] report written to /Users/yr.z/work/Durn/dist/replay-report.json
+== 5/21 candidate panel window regression ==
+{
+  "aiPanelWidth" : 654,
+  "aiPromptLineCounts" : [
+
+  ],
+  "aiPromptMaxScrollLine" : 0,
+  "aiPromptScrollLine" : 0,
+  "aiPromptWheelDelta" : 0,
+  "aiScreenshotSource" : "window-server",
+  "aiWindowMapped" : true,
+  "basePanelWidth" : 438,
+  "candidatePoolCount" : 36,
+  "candidateSummaries" : [
+    "你|ni|durn.native",
+    "你好|nihao|durn.native",
+    "拟好|nihao|durn.native",
+    "呢|ni|durn.native",
+    "儿|ni|durn.native",
+    "泥|ni|durn.native",
+    "拟|ni|durn.native",
+    "尼|ni|durn.native",
+    "妳|ni|durn.native",
+    "妮|ni|durn.native",
+    "腻|ni|durn.native",
+    "逆|ni|durn.native"
+  ],
+  "candidatesGenerated" : 7,
+  "compositionText" : "nihao",
+  "conclusion" : "PASS: 候选已生成且窗口可见",
+  "dictionaryEntries" : 973622,
+  "engineIdentifier" : "durn.native",
+  "frame" : "645,123,438,294",
+  "hidesOnDeactivate" : false,
+  "pageSize" : 7,
+  "panelIsVisible" : true,
+  "relatedSummaries" : [
+    "尼|ni|durn.native",
+    "妳|ni|durn.native",
+    "妮|ni|durn.native"
+  ],
+  "renderedCandidateCount" : 7,
+  "screenshotSource" : "window-server",
+  "usesCustomPosition" : false,
+  "windowMapped" : true
+}
+PASS: 候选窗视觉证据来自真实窗口渲染，非全透明白图（80919B）
+PASS: 候选已生成，两列 / 三列窗口在屏幕上均真实可见（438 → 654 pt）
+PASS: 第三列长提示词每条最多 3 行，PageUp/PageDown 与鼠标滚轮均可滚动查看
+PASS: 每页候选数真实生效（5 → 5 行，7 → 7 行）
+== 6/21 composer voice input regression ==
+{
+  "actionButtons" : [
+    "",
+    "申请权限…",
+    "安装本地兜底",
+    "编辑",
+    "复制",
+    "发送",
+    "清空",
+    "返回键盘输入"
+  ],
+  "algorithm" : {
+    "flushAt15" : "target_15_chars",
+    "flushAt20" : "max_20_chars",
+    "hasPunctuation" : true,
+    "sanitizeInput" : "今天天气今天天气今天天气很好",
+    "sanitizeOutput" : "今天天气很好",
+    "sanitizeReasons" : [
+      "exact_repeat"
+    ],
+    "segments" : [
+      "今天天气很好我们去公园散步，",
+      "然后顺便买点水果回来，"
+    ]
+  },
+  "clearWorked" : true,
+  "copyWorked" : true,
+  "expectedTranscript" : "今天天气很好我们去公园散步，然后顺便买点水果回来，",
+  "firstResponderIsTextView" : true,
+  "healthy" : true,
+  "leftStatus" : "本地兜底未安装 · 点「安装本地兜底」查看安装方式",
+  "localAvailable" : false,
+  "localDetail" : "本地兜底未安装：缺少 whisper.cpp CLI 与 ggml 中文模型。运行 scripts\/install-local-asr.sh 后可启用",
+  "page" : "voice",
+  "recordingStarted" : false,
+  "renderedTranscript" : "今天天气很好我们去公园散步，然后顺便买点水果回来，",
+  "route" : "unavailable",
+  "screenshotSource" : "window-server",
+  "screenshotUsable" : true,
+  "sessionTextAtRender" : "今天天气很好我们去公园散步，然后顺便买点水果回来，",
+  "systemAvailable" : false,
+  "voiceModeActive" : true,
+  "windowMapped" : true
+}
+PASS: composer 语音输入两栏 / 四动作 / 10-15-20 字断句标点 / 截图均真实 (166361B, "route" : "unavailable")
+== 7/21 air transfer window and pairing code regression ==
+{
+  "actionButtons" : [
+    "作废",
+    "关闭",
+    "刷新",
+    "发送剪贴板文本",
+    "启用局域网 \/ 蓝牙发现",
+    "复制",
+    "生成本机连接码…",
+    "设置…",
+    "读取 Wi-Fi 名称",
+    "连接",
+    "重新生成"
+  ],
+  "codeDigitLabels" : [
+    "1",
+    "5",
+    "4",
+    "8",
+    "0",
+    "6"
+  ],
+  "codeIsSixDigits" : true,
+  "codeRemainingSeconds" : 300,
+  "codeTTLSeconds" : 300,
+  "connectionCode" : "154806",
+  "consumeOnceWorked" : true,
+  "copyWorked" : true,
+  "deviceRowsAreFromCoordinator" : true,
+  "devicesPage" : "devices",
+  "devicesScreenshotSource" : "window-server",
+  "devicesScreenshotUsable" : true,
+  "discoveredDeviceModels" : [
+
+  ],
+  "discoveredDeviceNames" : [
+
+  ],
+  "environment" : {
+    "bluetoothAuthorization" : "尚未授权",
+    "bluetoothChannelRunning" : false,
+    "discoveredCount" : 0,
+    "lanRunning" : false,
+    "locationAuthorization" : "尚未授权，Durn 不主动申请",
+    "note" : "协作设备仅由蓝牙 \/ 局域网 Bonjour 实际发现；地理位置只显示授权状态，不获取坐标、不用于识别设备、不上传。",
+    "pairedCount" : 0,
+    "wifiInterfaceName" : "en0"
+  },
+  "expiredCodeRejected" : true,
+  "featureRows" : [
+
+  ],
+  "healthy" : true,
+  "invalidInputRejected" : true,
+  "invalidateWorked" : true,
+  "localDeviceModelIdentifier" : "MacBookPro18,1",
+  "localDeviceModelName" : "MacBook Pro (16-inch, 2021)",
+  "localDeviceModelYear" : 2021,
+  "localDeviceName" : "ZYR’s 2022",
+  "localModelRecognized" : true,
+  "localNetworkUsageDeclared" : true,
+  "menuHasSingleEntry" : true,
+  "page" : "code",
+  "pairedDeviceModels" : [
+
+  ],
+  "pairedDeviceNames" : [
+
+  ],
+  "processBundleIdentifier" : "com.durn.inputmethod.durn",
+  "processBundleName" : "启椟 Durn",
+  "processIdentityResolved" : true,
+  "screenshotSource" : "window-server",
+  "screenshotUsable" : true,
+  "ssidNotRead" : true,
+  "windowMapped" : true
+}
+PASS: 隔空传送设备列表 / 6 位 5 分钟连接码 / 四动作 / 菜单去重 / 截图均真实 (设备页 503738B, 连接码页 531071B, "screenshotSource" : "window-server")
+== 8/21 clipboard history window regression ==
+{
+  "actionButtons" : [
+    "上屏",
+    "刷新",
+    "发送",
+    "复制",
+    "开始记录",
+    "搜索",
+    "清空",
+    "较新",
+    "较旧",
+    "返回"
+  ],
+  "afterClearTotal" : 0,
+  "captureToggleWorks" : true,
+  "caseInsensitive" : true,
+  "clearRemoved" : 20,
+  "clearRequiresConfirmation" : true,
+  "commitNotificationWorked" : true,
+  "copyWorked" : true,
+  "dayJumpCount" : 2,
+  "emptyKeywordIsEmpty" : true,
+  "firstPageMeta" : "共 14 条 · 第 1\/2 屏",
+  "firstPageRows" : 10,
+  "healthy" : true,
+  "lastPageRows" : 3,
+  "listedCount" : 17,
+  "menuHasSingleEntry" : true,
+  "page" : "history",
+  "screenshotSource" : "window-server",
+  "screenshotUsable" : true,
+  "searchCounts" : {
+    "50%" : 2,
+    "HELLO" : 1,
+    "blank" : 0,
+    "user_" : 2
+  },
+  "searchPage" : "search",
+  "searchScreenshotSource" : "window-server",
+  "searchScreenshotUsable" : true,
+  "secondPageMeta" : "共 14 条 · 第 2\/2 屏",
+  "secondPageRows" : 4,
+  "selfCopyDoesNotAddRow" : true,
+  "selfCopyMarkerPresent" : true,
+  "sendResult" : "没有在线的已配对设备",
+  "sendResultHonest" : true,
+  "statsText" : "共 20 条 · 显示最近 17 条",
+  "totalCount" : 20,
+  "underscoreEscaped" : true,
+  "wildcardEscaped" : true,
+  "windowMapped" : true
+}
+PASS: 剪贴板历史列表 / 搜索 / 按天分页 / 去重 / 通配符转义 / 四动作 / 菜单去重 / 两页截图均真实 (列表页 510715B, 搜索页 353702B, "screenshotSource" : "window-server")
+== 9/21 snippet library window regression ==
+PASS: 13 builtin snippets match assets/durn-base.tsv
+{
+  "actionButtons" : [
+    "上屏选中",
+    "保存",
+    "关闭",
+    "删除",
+    "刷新",
+    "取消",
+    "恢复内置",
+    "新增…",
+    "添加",
+    "编辑"
+  ],
+  "addedCode" : "review_fix",
+  "afterAddCount" : 14,
+  "afterDeleteCount" : 15,
+  "builtinCodes" : [
+    "aif",
+    "code",
+    "ctx",
+    "durn",
+    "eg",
+    "fy",
+    "jgf",
+    "local",
+    "localfirst",
+    "qai",
+    "rewrite",
+    "sj",
+    "sum"
+  ],
+  "builtinCount" : 13,
+  "builtinSource" : "assets\/durn-base.tsv",
+  "commitNotificationText" : "请审查以下代码并给出改进建议",
+  "detailFullText" : "请对以下代码做一次完整审查：\n1. 找出潜在缺陷\n2. 给出最小修改建议\n3. 补充回归用例",
+  "detailMatchesCommitText" : true,
+  "dispatcherCommitText" : "请对以下代码做一次完整审查：\n1. 找出潜在缺陷\n2. 给出最小修改建议\n3. 补充回归用例",
+  "duplicateCode" : "aif",
+  "editKeepsSameID" : true,
+  "editedContent" : "请对以下代码做一次完整审查：\n1. 找出潜在缺陷\n2. 给出最小修改建议\n3. 补充回归用例",
+  "editorCode" : "review_fix",
+  "editorContent" : "请对以下代码做一次完整审查：\n1. 找出潜在缺陷\n2. 给出最小修改建议",
+  "editorPage" : "editor",
+  "editorScreenshotSource" : "window-server",
+  "editorScreenshotUsable" : true,
+  "editorTitleText" : "审查并修复",
+  "healthy" : true,
+  "listScreenshotSource" : "window-server",
+  "listScreenshotUsable" : true,
+  "menuActionIsReal" : true,
+  "menuHasSingleEntry" : true,
+  "nativeDetailFullText" : "请审查以下代码并给出改进建议",
+  "page" : "list",
+  "recallByCode" : true,
+  "recallByTitle" : true,
+  "recallPhraseByCode" : true,
+  "recalledCommitText" : "请对以下代码做一次完整审查：\n1. 找出潜在缺陷\n2. 给出最小修改建议\n3. 补充回归用例",
+  "recalledPrimary" : "审查并修复",
+  "restoredCount" : 1,
+  "searchHits" : 1,
+  "sessionCommitText" : "请对以下代码做一次完整审查：\n1. 找出潜在缺陷\n2. 给出最小修改建议\n3. 补充回归用例",
+  "statsText" : "内置 13 条 · 自定义 0 条 · 当前显示 13 条",
+  "windowMapped" : true
+}
+PASS: 提示词 / 常用语内置清单 / 新增编辑删除恢复 / 标题编码召回 / 右侧全文 / 正文上屏 / 菜单去重 / 两页截图均真实 (列表页 512696B, 表单页 342935B, "listScreenshotSource" : "window-server")
+== 10/21 capture, annotation and translation window regression ==
+{
+  "actionButtons" : [
+    "三通道翻译",
+    "上屏 OCR 文字",
+    "上屏译文",
+    "保存录屏为…",
+    "保存截图为…",
+    "保存标注 PNG",
+    "保存配置",
+    "停止录屏",
+    "全屏截图",
+    "刷新检测",
+    "区域录屏…",
+    "区域截图…",
+    "取消录屏",
+    "在 Finder 显示",
+    "复制原文",
+    "复制图片",
+    "复制译文",
+    "开始录屏",
+    "录屏包含麦克风",
+    "截图 \/ 录屏",
+    "截图翻译",
+    "打开保存目录",
+    "打码",
+    "撤销",
+    "文字",
+    "标注",
+    "椭圆",
+    "清空",
+    "清空当前",
+    "清空标注",
+    "申请权限…",
+    "画笔",
+    "直线",
+    "矩形",
+    "箭头",
+    "编号",
+    "识别图中文字",
+    "选择保存目录…",
+    "重做",
+    "高亮"
+  ],
+  "annotatedPNGBytes" : 13340,
+  "annotatedPNGExists" : true,
+  "annotatedPixelsChanged" : true,
+  "annotationCount" : 3,
+  "annotationKinds" : [
+    "highlight",
+    "rectangle",
+    "text"
+  ],
+  "appleHonest" : true,
+  "canRecord" : true,
+  "canScreenshot" : true,
+  "captureScreenshotSource" : "window-server",
+  "captureScreenshotUsable" : true,
+  "channels" : [
+    "apple",
+    "llm",
+    "foundation"
+  ],
+  "commitNotificationText" : "截图翻译诊断 · 上屏文本",
+  "details" : [
+    "系统翻译语言包未下载，当前状态 supported。到「系统设置 → 通用 → 语言与地区 → 翻译语言」下载，或改用 LLM API。",
+    "127.0.0.1 · qwen3.5 · 已配置密钥 · Ollama 原生 \/api\/chat，think 关闭，本机推理 · 真实 HTTP 响应",
+    "本机 Apple Intelligence 不可用，原因：deviceNotEligible；此通道在当前设备上无法使用。"
+  ],
+  "displayCount" : 1,
+  "foundationHonest" : true,
+  "healthy" : true,
+  "installIssue" : "",
+  "lastError" : "",
+  "llmConfigLoaded" : true,
+  "llmConfigSaved" : true,
+  "llmFileMode" : "600",
+  "llmHonest" : true,
+  "llmKeyNotInReport" : true,
+  "llmSummary" : "127.0.0.1 · qwen3.5 · 已配置密钥",
+  "menuActionIsReal" : true,
+  "menuCount" : 3,
+  "ocrRecognized" : true,
+  "ocrText" : "Hello World 你好世界",
+  "page" : "translate",
+  "pixelRectConversion" : "200,0,400,200",
+  "realCaptureHeight" : 2234,
+  "realCaptureWidth" : 3456,
+  "recordingArgsValid" : true,
+  "recordingArguments" : [
+    "-v",
+    "-R10,20,300,200",
+    "-g",
+    "\/tmp\/durn-diag-record.mov"
+  ],
+  "recordingControlProbeDetail" : "本次真录屏已产出 MOV，无需独立对照",
+  "recordingControlProbeOK" : true,
+  "recordingEnvironmentBlocked" : false,
+  "recordingEnvironmentReason" : "",
+  "recordingFinalSaved" : true,
+  "recordingLiveBytes" : 583885,
+  "recordingLiveDiagnostic" : "type any character (or ctrl-c) to stop screen recording | screencapture: Failed to save to final location \/var\/folders\/vb\/92htbdn97mzff2vgb215_4km0000gn\/T\/durn-capture-diag-D9B31C56-E50B-4C66-BEC4-5AFA3FE2836A\/capture\/recordings\/record-20261202-130822-F6AA5C.mov | SIGINT 后进程已退出；type any character (or ctrl-c) to stop screen recording | screencapture: Failed to save to final location \/var\/folders\/vb\/92htbdn97mzff2vgb215_4km0000gn\/T\/durn-capture-diag-D9B31C56-E50B-4C66-BEC4-5AFA3FE2836A\/capture\/recordings\/record-20261202-130822-F6AA5C.mov；最终 MOV 583885 字节",
+  "recordingLiveOK" : true,
+  "recordingLiveStatus" : "mov-written",
+  "recordingSystemTempBytes" : 0,
+  "recordingVerified" : true,
+  "savedPNGBytes" : 12759,
+  "savedPNGExists" : true,
+  "screenCaptureAuthorized" : true,
+  "statusText" : "三通道翻译完成：1\/3 成功，其余为真实失败原因",
+  "statuses" : [
+    "languagePackMissing",
+    "ok",
+    "deviceNotEligible"
+  ],
+  "storageWritable" : true,
+  "translateScreenshotSource" : "window-server",
+  "translateScreenshotUsable" : true,
+  "translatedTexts" : [
+    "",
+    "你好，世界",
+    ""
+  ],
+  "undoRedoOK" : true,
+  "windowMapped" : true
+}
+PASS: 截图 / 标注烧像素 / Vision OCR / 三通道真实状态 / 录屏参数 / LLM 0600 / 菜单去重 / 两页截图均真实 (截图页 510912B, 翻译页 509084B)
+== 11/21 quick translate hotkeys and fallback chain regression ==
+{
+  "actionButtons" : [
+    "上屏译文",
+    "关闭",
+    "复制译文",
+    "打开系统翻译设置…",
+    "清空",
+    "申请辅助功能授权…",
+    "试跑 Command+S 链路",
+    "重新注册全局热键",
+    "重新翻译当前原文"
+  ],
+  "appleHonest" : true,
+  "appleStatusSelection" : "languagePackMissing",
+  "axReadChannel" : "axSelection",
+  "axTrusted" : true,
+  "capsLockIgnored" : true,
+  "carbonCallbackVerified" : false,
+  "carbonFailures" : [
+
+  ],
+  "carbonHandlerInstalled" : true,
+  "carbonLimitation" : "注册 status=0 只证明系统接受了热键；回调需实机物理按键验收（自动化合成事件投递给前台应用，本进程收不到）",
+  "carbonRegistered" : [
+    "Ctrl+1:screenshot",
+    "Ctrl+Command+S:screenRecording"
+  ],
+  "carbonSelectionNotGloballyRegistered" : true,
+  "chainStages" : [
+    "capture",
+    "ocr",
+    "apple",
+    "llm"
+  ],
+  "clipboardFallbackWorks" : true,
+  "consumeAXSelection" : true,
+  "consumeFreshClipboard" : true,
+  "consumeScreenshot" : true,
+  "editedTranslationCopied" : true,
+  "healthy" : true,
+  "hotKeyCopyTranslate" : "copyTranslate",
+  "hotKeyScreenRecording" : "screenRecording",
+  "hotKeyScreenshot" : "screenshot",
+  "hotKeyScreenshotTranslate" : "screenshotTranslate",
+  "lastError" : "",
+  "llmDetail" : "localhost · qwen3.5 · 无密钥 · Ollama 原生 \/api\/chat，think 关闭，本机推理 · 真实 HTTP 响应",
+  "llmHonest" : true,
+  "llmReached" : true,
+  "llmStatus" : "ok",
+  "menuActionIsReal" : true,
+  "menuCount" : 1,
+  "ocrRecognized" : true,
+  "ocrText" : "Good morning, have a nice day",
+  "oldBindingsRetired" : true,
+  "page" : "quick-translate",
+  "passThroughStaleClipboard" : true,
+  "passThroughWithoutText" : true,
+  "routerStrict" : true,
+  "screenshotChannel" : "LLM API",
+  "screenshotSavedBytes" : 12448,
+  "screenshotSavedPath" : "\/var\/folders\/vb\/92htbdn97mzff2vgb215_4km0000gn\/T\/durn-quick-translate-B002626A-1003-494A-AA4D-09005EB116AA\/capture\/screenshots\/quick-translate-20261202-130831-E062CA.png",
+  "screenshotSource" : "window-server",
+  "screenshotTranslatedText" : "早上好，祝您今天愉快！",
+  "screenshotUsable" : true,
+  "selectionNeverUsedLLM" : true,
+  "selectionTranslatedText" : "",
+  "sendTextNotificationText" : "诊断编辑后的译文 ABC",
+  "settingStates" : [
+    true,
+    true,
+    true,
+    true,
+    true,
+    false,
+    false,
+    true
+  ],
+  "settingTitles" : [
+    "Ctrl+A 系统翻译失败时允许 LLM API 兜底",
+    "全局注册 Ctrl+1 和 Ctrl+Command+S",
+    "全局注册 Ctrl+A 和 Command+S，会占用宿主快捷键",
+    "启用 Command+S 截图翻译",
+    "启用 Ctrl+1 截图并存到本地",
+    "启用 Ctrl+A 复制翻译",
+    "启用 Ctrl+Command+S 录屏并存到本地",
+    "没读到文本时放行 Ctrl+A，保护行首"
+  ],
+  "settingsAffectDecision" : true,
+  "settingsPersisted" : true,
+  "statusText" : "翻译完成 · LLM API",
+  "systemServicesHaveTranslation" : false,
+  "throttleDedupes" : true,
+  "translationDiffersFromOriginal" : true,
+  "translationFrameworkPresent" : true,
+  "windowMapped" : true
+}
+PASS: Ctrl+A / Command+S 快速翻译全链路真实有效（窗口截图 682660B，Carbon 回调需实机物理按键验收）
+== 12/21 AI API config and service connectivity regression ==
+{
+  "actionButtons" : [
+    "保存配置",
+    "关闭",
+    "发送测试对话",
+    "在截图翻译里试跑",
+    "恢复默认",
+    "打开配置文件…",
+    "拉取模型",
+    "测试连接"
+  ],
+  "aliasResolves" : true,
+  "anthropicNoteHonest" : true,
+  "chatAnswer" : "正常",
+  "chatDetail" : "真实对话成功 · ollamaNative · 127.0.0.1 · qwen3.5 · 已配置密钥",
+  "chatElapsedMS" : 356,
+  "chatHTTP" : 200,
+  "chatOK" : true,
+  "chatStatus" : "ok",
+  "chatURLRules" : [
+    "http:\/\/127.0.0.1:58691\/v1\/chat\/completions",
+    "https:\/\/api.deepseek.com\/v1\/chat\/completions",
+    "https:\/\/yueli.com\/api\/yueliai\/v1\/completions",
+    "https:\/\/api.deepseek.com\/v1\/chat\/completions"
+  ],
+  "configFileMode" : "600",
+  "configLoaded" : true,
+  "configSaved" : true,
+  "connectionDetail" : "服务可达，发现 2 个模型",
+  "connectionElapsedMS" : 23,
+  "connectionHTTP" : 200,
+  "connectionModels" : [
+    "embeddinggemma:300m",
+    "qwen3.5:latest"
+  ],
+  "connectionOK" : true,
+  "connectionStatus" : "ok",
+  "healthy" : true,
+  "keyNotInReport" : true,
+  "lastError" : "",
+  "legacyProjectionWorks" : true,
+  "localVendorCount" : 5,
+  "menuActionIsReal" : true,
+  "menuCount" : 1,
+  "modelChoicesAfterFetch" : [
+    "embeddinggemma:300m",
+    "qwen3.5:latest"
+  ],
+  "modelsURLRules" : [
+    "https:\/\/api.deepseek.com\/v1\/models",
+    "https:\/\/api.deepseek.com\/v1\/models",
+    "https:\/\/yueli.com\/api\/yueliai\/v1\/models"
+  ],
+  "ollamaChatURL" : "http:\/\/127.0.0.1:11434\/api\/chat",
+  "ollamaModelsURL" : "http:\/\/127.0.0.1:11434\/api\/tags",
+  "ollamaNativeStyle" : true,
+  "page" : "ai-config",
+  "reasoningNeverAnAnswer" : true,
+  "remoteVendorCount" : 27,
+  "safeSummaryNoKey" : true,
+  "screenshotSource" : "window-server",
+  "screenshotUsable" : true,
+  "searchLocalCount" : 5,
+  "searchRemoteCount" : 27,
+  "statusText" : "对话成功 · HTTP 200 · 356ms · 回复：正常",
+  "urlRulesCorrect" : true,
+  "vendorCatalogCount" : 32,
+  "windowMapped" : true,
+  "windowState" : {
+    "actionButtons" : [
+      "保存配置",
+      "关闭",
+      "发送测试对话",
+      "在截图翻译里试跑",
+      "恢复默认",
+      "打开配置文件…",
+      "拉取模型",
+      "测试连接"
+    ],
+    "chatURL" : "http:\/\/127.0.0.1:11434\/api\/chat",
+    "compatibilityNote" : "",
+    "isLocal" : true,
+    "model" : "qwen3.5",
+    "modelChoices" : [
+      "embeddinggemma:300m",
+      "qwen3.5:latest"
+    ],
+    "modelsURL" : "http:\/\/127.0.0.1:11434\/api\/tags",
+    "requestStyle" : "ollamaNative",
+    "safeSummary" : "127.0.0.1 · qwen3.5 · 已配置密钥",
+    "selectedVendor" : "ollama",
+    "statusText" : "对话成功 · HTTP 200 · 356ms · 回复：正常",
+    "vendorCount" : 32,
+    "windowTitle" : "启椟 Durn · AI API 配置"
+  }
+}
+PASS: AI API 配置与服务联通真实有效（32 预设 / 本机 Ollama HTTP 200 / 窗口截图 509631B）
+== 13/21 sync config, clipboard, AI config, personalization and file transfer ==
+{
+  "aiChatAnswerPreview" : "正常",
+  "aiChatOK" : true,
+  "aiConfigFileMode" : "600",
+  "aiConfigPath" : "\/var\/folders\/vb\/92htbdn97mzff2vgb215_4km0000gn\/T\/durn-sync-diag-24FAB1C0-916F-463A-9C13-9888A6A9DE64\/ai\/ai-config.json",
+  "aiEndpoint" : "http:\/\/127.0.0.1:11434\/api\/chat",
+  "aiKeyRoundTrip" : true,
+  "aiModelsFound" : [
+    "embeddinggemma:300m",
+    "qwen3.5:latest"
+  ],
+  "aiModelsReachable" : true,
+  "auditEntriesOnReceiver" : 2,
+  "autoSyncAutoAccepted" : true,
+  "autoSyncReceivedText" : "durn-auto-070BC9",
+  "clipboardPasteboardRoundTrip" : true,
+  "clipboardReceived" : "durn-clip-B852813F",
+  "clipboardToken" : "durn-clip-B852813F",
+  "discoveredPeerCountA" : 2,
+  "discoveredPeerCountB" : 2,
+  "discoveryMode" : "bonjour",
+  "fileBytesSent" : 4096,
+  "fileLargeBytesSent" : 5242880,
+  "fileLargeChunkCount" : 10,
+  "fileLargeReceivedIdentical" : true,
+  "fileLargeSavedPath" : "\/var\/folders\/vb\/92htbdn97mzff2vgb215_4km0000gn\/T\/durn-sync-diag-24FAB1C0-916F-463A-9C13-9888A6A9DE64\/recv-dir\/large-5mb.bin",
+  "filePendingKind" : "nil",
+  "fileReceivedByteCount" : 4096,
+  "fileReceivedIdentical" : true,
+  "forgedEnvelopeRejected" : true,
+  "healthy" : true,
+  "initiatorPaired" : true,
+  "lanAcceptedConnectionsB" : 15,
+  "lanDecodeFailuresB" : 0,
+  "lanFramesReceivedB" : 15,
+  "lanPeerCountA" : 2,
+  "lanPeerCountB" : 2,
+  "lanReadFailuresB" : 0,
+  "lanRunning" : true,
+  "notes" : [
+
+  ],
+  "pairNotifiedBothSides" : true,
+  "pairRequestArrived" : true,
+  "pairRetryTimedOutOnUnreachable" : true,
+  "pairSecurityKeyEstablished" : true,
+  "personalizationFrequencyEntries" : 0,
+  "personalizationModelFile" : "\/Users\/yr.z\/Library\/Application Support\/Durn\/continuous-input.json",
+  "personalizationModelPresent" : true,
+  "personalizationRoundTrip" : true,
+  "receiverLastMessage" : "已自动接收 ZYR’s 2022 的剪贴板内容",
+  "receiverPaired" : true,
+  "snapshotAppliedOnReceiver" : true,
+  "snapshotExportedRecords" : 3,
+  "snapshotPendingSeen" : true,
+  "snapshotRecordCountReceiver" : 3,
+  "snapshotRecordsSent" : 3,
+  "snapshotSendMessage" : "已向 1 台设备发送 3 条记录"
+}
+PASS: AI 配置 + 本机 Ollama 真实对话验证通过
+PASS: 同步配置 / 剪贴板 / AI 配置 / 个性化 / 文件传输均走真实接口并通过端到端验证
+== 14/21 caps lock mode switch regression ==
+{
+  "candidatesAfter" : 0,
+  "candidatesBefore" : 8,
+  "capsLockLetter" : "a",
+  "capsLockLetterIsLowercase" : true,
+  "capsLockModifierRemoved" : true,
+  "capsOffEdgeFires" : true,
+  "capsOnEdgeFires" : true,
+  "chineseCandidateFiltered" : true,
+  "compositionAfter" : "",
+  "compositionBefore" : "nihao",
+  "controlBlocksShiftShortcut" : true,
+  "duplicateFlagsIgnored" : true,
+  "engineStubUsed" : true,
+  "englishCandidateTexts" : [
+    "hello",
+    "help"
+  ],
+  "englishCandidatesAllASCII" : true,
+  "englishCommittedText" : "hello",
+  "flagSequence" : [
+    "caps off→on|capsLock",
+    "same caps level re-delivered|none",
+    "shift down while caps lit|shiftShortcut",
+    "caps on→off|capsLock",
+    "shift down (caps off)|shiftShortcut",
+    "shift up|none",
+    "shift but shortcut disabled|none",
+    "control+shift held|none"
+  ],
+  "flagsChangedEventsRecognized" : true,
+  "healthy" : true,
+  "lastError" : "",
+  "legacyJSONFallback" : "optionSpace",
+  "legacyShortcutOptionRemoved" : true,
+  "markedTextAfterSwitch" : "",
+  "markedTextWasCleared" : true,
+  "modeAfter" : "english",
+  "outputScriptAfter" : "english",
+  "quickTranslateHotKeyWithCapsOn" : true,
+  "rawCompositionAfter" : "",
+  "secondSwitchMode" : "chinese",
+  "secondSwitchOutputScript" : "traditional",
+  "shiftDisabledByDefault" : true,
+  "shiftEdgeSwitchesWhenEnabled" : true,
+  "shiftLetter" : "A",
+  "shiftLetterIsUppercase" : true,
+  "shiftReleaseDoesNotSwitch" : true,
+  "shiftWithCapsOnStillWorks" : true,
+  "stateAfter" : "idle",
+  "systemCapabilityChecks" : [
+    "packaging\/Info.plist=false",
+    "dist\/Durn.app\/Contents\/Info.plist=false"
+  ],
+  "systemCapabilityDisabled" : true,
+  "toggleRoundTrip" : true
+}
+PASS: 最终打包 app 内 Bundle.main 也已关闭系统级 Caps Lock 抢占
+PASS: Caps Lock 中英互切全链路真实有效（双向边沿 / 干净会话 / 纯英文 / 忽略大写锁定）
+== 15/21 four hotkeys and local file saving regression ==
+{
+  "actionButtons" : [
+    "上屏译文",
+    "关闭",
+    "复制译文",
+    "打开系统翻译设置…",
+    "清空",
+    "申请辅助功能授权…",
+    "试跑 Command+S 链路",
+    "重新注册全局热键",
+    "重新翻译当前原文"
+  ],
+  "bindings" : [
+    "copyTranslate|Ctrl+A|0|2",
+    "screenshotTranslate|Command+S|1|8",
+    "screenshot|Ctrl+1|18|2",
+    "screenRecording|Ctrl+Command+S|1|10"
+  ],
+  "capsLockIgnored" : true,
+  "carbonCallbackVerified" : false,
+  "carbonConflictsNotGlobal" : true,
+  "carbonFailures" : [
+
+  ],
+  "carbonHandlerInstalled" : true,
+  "carbonRegistered" : [
+    "Ctrl+1:screenshot",
+    "Ctrl+Command+S:screenRecording"
+  ],
+  "healthy" : true,
+  "lastError" : "",
+  "menuCarriesKeys" : true,
+  "oldBindingsRetired" : true,
+  "page" : "hotkeys",
+  "recordingBytesAreFixture" : true,
+  "recordingExportBytes" : 8192,
+  "recordingFixtureNote" : "本诊断不启动系统 screencapture；用真实字节文件验证「最近录屏 → 另存为 → 输出账本」的文件链路。真录屏落盘由 --diagnose-capture 覆盖。",
+  "recordingOutputRecordOK" : true,
+  "recordingSourceBytes" : 8192,
+  "requirementText" : "复制翻译(Ctrl+A) · 截图翻译(Command+S) · 截图(Ctrl+1) · 录屏(Ctrl+Command+S)",
+  "resolved" : [
+    "copyTranslate:copyTranslate",
+    "screenshotTranslate:screenshotTranslate",
+    "screenshot:screenshot",
+    "screenRecording:screenRecording"
+  ],
+  "saveDirectoryCreated" : true,
+  "saveDirectoryPath" : "\/var\/folders\/vb\/92htbdn97mzff2vgb215_4km0000gn\/T\/durn-hotkeys-4FD8C408-18F6-4331-9384-465AD707319F\/My Local Shots",
+  "saveSettingsPersisted" : true,
+  "screenshotExportBytes" : 12759,
+  "screenshotExportMatches" : true,
+  "screenshotOutputRecordOK" : true,
+  "screenshotSavedBytes" : 12759,
+  "screenshotSource" : "window-server",
+  "screenshotUsable" : true,
+  "settingTitles" : [
+    "Ctrl+A 系统翻译失败时允许 LLM API 兜底",
+    "全局注册 Ctrl+1 和 Ctrl+Command+S",
+    "全局注册 Ctrl+A 和 Command+S，会占用宿主快捷键",
+    "启用 Command+S 截图翻译",
+    "启用 Ctrl+1 截图并存到本地",
+    "启用 Ctrl+A 复制翻译",
+    "启用 Ctrl+Command+S 录屏并存到本地",
+    "没读到文本时放行 Ctrl+A，保护行首"
+  ],
+  "settingsCount" : 8,
+  "statusText" : "尚未翻译 · 选中文字后按 Ctrl+A，或按 Command+S 截屏翻译",
+  "strict" : true,
+  "switchesEffective" : true,
+  "windowCarriesKeys" : true,
+  "windowMapped" : true
+}
+PASS: 四动作快捷键 / 旧键作废 / 保存目录与另存为真 IO / 输出账本 / 菜单与窗口文案（窗口截图 479714B；Carbon 回调与系统录屏需实机验收）
+== 16/21 preference settings persistence regression ==
+{
+  "aboutCarriesRealPath" : true,
+  "aboutPreferenceText" : "偏好：~\/Library\/Application Support\/Durn\/settings.json\n数据：~\/Library\/Application Support\/Durn\/",
+  "aiConfigEntryPresent" : true,
+  "appearancePopupOptions" : [
+    "跟随系统",
+    "浅色",
+    "深色"
+  ],
+  "applyButtonTitle" : "应用设置",
+  "applyButtonWired" : true,
+  "distExecutableModified" : "2026-12-01T22:26:58Z",
+  "healthy" : true,
+  "imkMenuActionBound" : true,
+  "imkMenuCommandRouted" : true,
+  "imkMenuEventLogged" : true,
+  "imkMenuOpenSettingsSent" : true,
+  "imkMenuOpensWindow" : true,
+  "installedExecutableModified" : "2026-12-01T22:26:58Z",
+  "installedExecutablePath" : "\/Library\/Input Methods\/Durn.app\/Contents\/MacOS\/Durn",
+  "installedIsOlderThanDist" : true,
+  "isolatedReadBackAppearance" : "dark",
+  "isolatedReadBackPageSize" : 7,
+  "isolatedReadBackScript" : "traditional",
+  "isolatedWriteOK" : true,
+  "menuPageSizeOK" : true,
+  "menuScriptOK" : true,
+  "menuStoreRestored" : true,
+  "pageSizePopupOptions" : 10,
+  "pluginAuthorizationBadges" : [
+    "已启用 · 本地网络：按需授权",
+    "已启用 · 读取剪贴板：按需授权",
+    "已启用 · 本地网络：按需授权",
+    "已启用 · 麦克风：已授权",
+    "未启用 · 麦克风：已授权",
+    "未启用 · 联网模型：按需授权",
+    "未启用 · 屏幕录制：已授权",
+    "未启用 · 屏幕录制：已授权"
+  ],
+  "pluginAuthorizationButtons" : 8,
+  "productionAppearanceMode" : "system",
+  "productionFileBytes" : 1802,
+  "productionFileExists" : true,
+  "productionOutputScript" : "simplified",
+  "productionPageSize" : 7,
+  "runningExecutableModified" : "2026-12-02T05:05:34Z",
+  "runningExecutablePath" : "\/Users\/yr.z\/work\/Durn\/.build\/manual\/bin\/durn-imk",
+  "screenshotBytes" : 490340,
+  "screenshotSource" : "window-server",
+  "screenshotUsable" : true,
+  "scriptPopupHasTraditional" : true,
+  "sessionConsumesSettings" : true,
+  "sessionOutputScript" : "traditional",
+  "sessionPageSize" : 7,
+  "settingsFileDisplayPath" : "~\/Library\/Application Support\/Durn\/settings.json",
+  "statusCarriesRealPath" : true,
+  "statusCarriesStalePlistPath" : false,
+  "statusText" : "设置保存在 ~\/Library\/Application Support\/Durn\/settings.json",
+  "textFieldsCommitOnEndEditing" : true,
+  "versionLabel" : "启椟 Durn 0.1.8 · build 1 · unknown · stable",
+  "windowMapped" : true
+}
+WARN: /Library/Input Methods/Durn.app 的二进制比仓库 dist/Durn.app 旧；当前系统里运行的仍是旧版，改好代码不会自动生效。需重新打包安装并注销重登。
+PASS: 偏好设置写入→回读→菜单 action→会话消费全链路真实有效；界面路径与窗口截图均可查（截图 490340B）
+== 17/21 light / dark brand icons regression ==
+{
+  "aboutBrandFollowsTheme" : true,
+  "aboutBrandSwitchesWithTheme" : true,
+  "aboutBrandVisible" : true,
+  "aboutMentionsBothSources" : true,
+  "brandDarkBytes" : 84313,
+  "brandDarkFingerprint" : "0000000000000000000000000000000000000000000000000000000000000000000000000c0c0c0c212121210202020200000000000000000000000000000000070707075c5c5c5c2626262603030303000000000000000000000000000000000101010198989898ecececec151515150000000000000000000000000000000000000000c2c2c2c29393939380808080767676766a6a6a6a616161616f6f6f6f7a7a7a7a90909090d1d1d1d10b0b0b0b0000000000000000000000000000000000000000afafafaf303030300707070717171717292929296d6d6d6d1a1a1a1a010101011f1f1f1fbbbbbbbb020202020000000000000000000000000000000000000000acacacac40404040000000000d0d0d0d24242424717171714b4b4b4b7474747433333333b5b5b5b5000000000000000000000000000000000000000000000000aaaaaaaa44444444000000003c3c3c3c474747474a4a4a4a8b8b8b8b6060606035353535b1b1b1b1000000000000000000000000000000000000000000000000abababab42424242020202028c8c8c8c414141414f4f4f4f54545454333333333b3b3b3bb0b0b0b0000000000000000000000000000000000000000000000000b0b0b0b03333333336363636969696966f6f6f6f37373737909090909d9d9d9d35353535b1b1b1b1000000000000000000000000000000000000000000000000b5b5b5b53c3c3c3c585858583232323257575757484848488b8b8b8b1212121229292929b8b8b8b80000000000000000000000000000000000000000",
+  "brandDarkMeanLuma" : 254,
+  "brandImagesDiffer" : true,
+  "brandLightBytes" : 119744,
+  "brandLightFingerprint" : "0000000000000000000000000000000000000000000000000000000000000000000000000000000d0000001c0000000100000000000000000000000000000000000000060000005c0000001e0000000000000000000000000000000000000000000000000000009a000000e10000000f0000000000000000000000000000000000000000000000c5000000ee000000b90000008f000000780000007e0000008b000000b2000000f4000000d8000000060000000000000000000000000000000000000000000000ad000000ff000000ff000000ff000000fb0000009f000000ff000000ff000000ff000000c3000000000000000000000000000000000000000000000000000000a5000000ff000000fc000000d9000000c8000000660000009e00000081000000fe000000b5000000000000000000000000000000000000000000000000000000a3000000ff000000ff0000005a0000009f000000be0000008d00000060000000fe000000ac000000000000000000000000000000000000000000000000000000a5000000ff000000f500000049000000a7000000a100000089000000b6000000ff000000ab000000000000000000000000000000000000000000000000000000ad000000ff000000b70000004c00000071000000bf0000009200000046000000ff000000af000000000000000000000000000000000000000000000000000000be000000e60000007c000000b700000082000000b60000006b000000ae000000ff000000ba0000000000000000000000000000000000000000",
+  "brandLightMeanLuma" : 0,
+  "darkBrandIsLighter" : true,
+  "darkSourceBytes" : 948715,
+  "darkSourcePath" : "\/Users\/yr.z\/work\/Durn\/docs\/白色图标.png",
+  "darkSourceSize" : "1536x1536",
+  "healthy" : true,
+  "icnsBytes" : 696696,
+  "lightSourceBytes" : 1234694,
+  "lightSourcePath" : "\/Users\/yr.z\/work\/Durn\/docs\/黑色图标.png",
+  "lightSourceSize" : "1536x1536",
+  "menuIconBytes" : 14780,
+  "menuIconDarkBytes" : 12325,
+  "menuIconPointSize" : "18x18pt",
+  "menuIconsDiffer" : true,
+  "pngPreviewBytes" : 1265,
+  "screenshotBytes" : 432929,
+  "screenshotSource" : "window-server",
+  "screenshotUsable" : true,
+  "windowMapped" : true
+}
+PASS: 黑色图标(浅)/白色图标(深) 两套资源真进包、真不同、关于页真随主题换图（截图 432929B）；菜单栏模板由 macOS 按明暗自动着色
+== 18/21 menu hierarchy, function shortcuts and real window visibility ==
+PASS: 一级 5 类入口 + 关于 / 功能项正确归入二级子菜单 / 14 条直达快捷键 / 每个 action 真执行 / 9 个窗口真实可见 / 偏好设置真实切 tab（偏好设置…→常规、输入习惯…→常规、偏好设置 → 候选与扩展→候选与扩展、偏好设置 → 插件→插件、偏好设置 → 数据管理→数据管理，截图 252963B；外部打开与破坏性动作已如实标注未执行）
+== 19/21 design system palette, contrast, copy and icon discipline ==
+OK: 基准色 8/8；Palette 外泄 0；contrastPairs 27 对；light min 1.37:1 / dark min 1.80:1；文案与图标纪律通过
+PASS: 设计系统色板 / 双主题对比度 / 三态菜单 / 文案与图标纪律门禁
+== 20/21 universal binary architecture gate ==
+OK  : durn-imk → arm64 + x86_64
+OK  : durn-core-service → arm64 + x86_64
+OK  : durn-replay → arm64 + x86_64
+OK  : durn-data → arm64 + x86_64
+PASS: 4 个可执行文件均为 universal binary
+== 21/21 selection and commit latency gate ==
+== perf gate (P95) ==
+PASS ime_candidate_refresh_per_key          p95=  20.715ms <=   50.0ms  普通候选查询 / 选词刷新
+PASS ime_text_commit                        p95=   0.037ms <=   50.0ms  数据上屏提交
+PASS durn_native_engine_query_nihao         p95=   0.029ms <=   50.0ms  普通候选查询
+PASS durn_native_engine_query_typo_dna      p95=   0.026ms <=  100.0ms  本地模糊召回 / 误拼派生
+PASS no Rime instance scenario in bench report
+perf gate passed
+== all checks passed ==
+EXIT=0

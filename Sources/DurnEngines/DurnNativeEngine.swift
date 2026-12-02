@@ -8,8 +8,9 @@ import DurnProtocol
 /// 词库由 Rust 工具 `durn-dictc` 预编译成 DDB 二进制并 mmap 加载。
 /// 这里只负责：C ABI 生命周期、Candidate Object 映射、个人词库注入与持久化。
 ///
-/// 与 `RimeInputEngine` 的关系：Rime 现在只是可选的兼容引擎（默认关闭），
-/// Durn 不再依赖任何第三方输入法运行时或词库才能输入中文。
+/// Rime 的 speller algebra 策略与词库数据已迁入 C++ 内核
+/// （`Sources/DurnEngineC/rime_algebra.cpp` 与 `durn-base.ddb`），
+/// 运行期不再创建 Rime 实例、不再读取用户 Rime 目录。
 public final class DurnNativeEngine: InputEngine {
     /// 进程内共享实例。InputMethodKit 会为每个客户端创建控制器；若每个控制器
     /// 都新建引擎，957k 词库会被反复 mmap/解析，实测每次约 320ms，
