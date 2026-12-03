@@ -242,6 +242,34 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expect(ScriptNormalizer.isASCII("www.baidu.com"), "URL must be ASCII")
     },
 
+    TestCase(name: "script_normalizer_dedupes_by_display_and_reading") {
+        let simplified = fixedCandidate("点击", id: "simplified", score: 0.9, reading: "dianji")
+        var traditional = fixedCandidate("點擊", id: "traditional", score: 0.8, reading: "dianji")
+        traditional.type = .phrase
+        let zhong = fixedCandidate("重", id: "zhong", score: 0.7, reading: "zhong")
+        let chong = fixedCandidate("重", id: "chong", score: 0.6, reading: "chong")
+
+        let normalized = ScriptNormalizer.normalize(
+            [simplified, traditional, zhong, chong], script: .simplified
+        )
+        try expectEqual(normalized.count, 3, "简繁与类型重复应合并，多音字必须保留")
+        try expectEqual(normalized.filter { $0.content.primary == "点击" }.count, 1)
+        try expectEqual(Set(normalized.filter { $0.content.primary == "重" }
+            .compactMap(\.content.secondary)), Set(["zhong", "chong"]))
+    },
+
+    TestCase(name: "candidate_policy_keeps_abbreviation_and_orthography_exact") {
+        var abbreviation = fixedCandidate(
+            "人工智能转型", id: "abbreviation", score: 0.9,
+            reading: "rengongzhinengzhuanxing"
+        )
+        abbreviation.match.strategy = .abbreviation
+        var equivalent = fixedCandidate("策略", id: "equivalent", score: 0.9, reading: "celve")
+        equivalent.metadata.tags = ["pinyin-equivalent"]
+        try expectEqual(CandidatePolicy.tier(for: abbreviation, input: "aif"), .exact)
+        try expectEqual(CandidatePolicy.tier(for: equivalent, input: "celue"), .exact)
+    },
+
     TestCase(name: "traditional_mode_only_outputs_traditional_characters") {
         let engine = FixedEngine(["无尾无柄轮虫", "简体中文", "测试"])
         let session = InputSession(

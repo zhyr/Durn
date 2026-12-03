@@ -1,0 +1,17 @@
+input=zhong n=16
+ 1 word=中 reading=zhong strategy=0 type=0 score=0.9773 freq=9581021
+ 2 word=种 reading=zhong strategy=0 type=0 score=0.9772 freq=9260505
+ 3 word=重 reading=zhong strategy=0 type=0 score=0.9772 freq=9228391
+ 4 word=種 reading=zhong strategy=0 type=1 score=0.9629 freq=973463
+ 5 word=众 reading=zhong strategy=0 type=1 score=0.9629 freq=972811
+ 6 word=仲 reading=zhong strategy=0 type=1 score=0.9629 freq=964897
+ 7 word=衆 reading=zhong strategy=0 type=1 score=0.9629 freq=964589
+ 8 word=钟 reading=zhong strategy=0 type=1 score=0.9629 freq=963791
+ 9 word=鍾 reading=zhong strategy=0 type=1 score=0.9629 freq=963194
+10 word=忠 reading=zhong strategy=0 type=1 score=0.9629 freq=962168
+11 word=鐘 reading=zhong strategy=0 type=1 score=0.9629 freq=961830
+12 word=終 reading=zhong strategy=0 type=1 score=0.9629 freq=961728
+13 word=终 reading=zhong strategy=0 type=1 score=0.9629 freq=960555
+14 word=腫 reading=zhong strategy=0 type=1 score=0.9628 freq=957545
+15 word=中国 reading=zhongguo strategy=1 type=1 score=0.8977 freq=10595727
+16 word=中文 reading=zhongwen strategy=1 type=1 score=0.8976 freq=10276200

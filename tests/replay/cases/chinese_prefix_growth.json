@@ -74,7 +74,8 @@
       "modifiers": [],
       "input_mode": "chinese",
       "composition_after": "zhonggu",
-      "expected_candidates": ["中"]
+      "expected_candidates": ["忠告"],
+      "note": "zhonggu 是忠告的真实完整读音，完整词条优先于 zhong 的单字回退"
     },
     {
       "event_id": "e8",

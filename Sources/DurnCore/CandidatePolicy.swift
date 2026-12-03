@@ -5,7 +5,7 @@ import DurnProtocol
 ///
 /// 从高到低：
 ///   0. 用户自定义词典 / 个人 pattern / 个人短语 / 个人提示词（个人数据）
-///   1. 点击调权（SelectionRankingPolicy 的净正向反馈）
+///   1. 点击调权（完整读音匹配候选的净正向反馈）
 ///   2. 完全匹配（中文读音 == 输入；英文输入本身是词典词）
 ///      以及正字法等价读音：celue ≡ celve、jv ≡ ju、liou ≡ liu。
 ///   3. 最大子串匹配（读音是输入的前缀，用于连续部分上屏）
@@ -28,17 +28,15 @@ public enum CandidateTier: Int, CaseIterable {
 }
 
 public enum CandidatePolicy {
-    private static let personalSources: Set<String> = [
-        "personal_dictionary",
-        "phrase_library",
-        "personal_prompt_library"
-    ]
-
-    /// 个人数据来源；连续输入习惯只有读音完全匹配时才算个人 pattern，
-    /// 避免一次误上屏形成的拓展词长期霸占首位。
+    /// 个人数据来源；个人词典和连续输入习惯只有完整触发时才进入个人层，
+    /// 避免 weide 这类前缀扩展词在输入 wei 时压住完全匹配。
     public static func isPersonal(_ candidate: Candidate, input: String) -> Bool {
         let source = candidate.metadata.source
-        if personalSources.contains(source) { return true }
+        if source == "personal_dictionary" {
+            return normalizedReading(candidate) == input.lowercased()
+                || candidate.match.strategy == .abbreviation
+        }
+        if source == "phrase_library" || source == "personal_prompt_library" { return true }
         if source == "durn.habit" {
             return normalizedReading(candidate) == input.lowercased()
         }
@@ -74,16 +72,19 @@ public enum CandidatePolicy {
     public static func tier(
         for candidate: Candidate, input: String, selectionBoost: Double = 0
     ) -> CandidateTier {
-        if isPersonal(candidate, input: input) { return .personal }
-        if selectionBoost > 0 { return .clicked }
-        if isRawFallback(candidate, input: input) { return .rawFallback }
-        // 正字法等价读音不是「纠错」，与完全匹配同层：
-        // celue≡celve、jv≡ju、liou≡liu、ve≡yue（由 PinyinOrthography.areEquivalent 严格判定）。
-        if candidate.metadata.tags.contains("pinyin-equivalent") { return .exact }
+        let text = input.lowercased()
+        if isPersonal(candidate, input: text) { return .personal }
+        // 只有覆盖当前完整输入的候选才能进入点击层。短读音和扩展词即使
+        // 继承了正向反馈，也只能在各自匹配层内参与有界调权。
+        if selectionBoost > 0, normalizedReading(candidate) == text { return .clicked }
+        if isRawFallback(candidate, input: text) { return .rawFallback }
+        // 正字法等价读音与精确缩写都不是「猜测式纠错」，与完全匹配同层。
+        // 缩写已在引擎/Provider 中确认 trigger == input，不能因完整读音较长而降级。
+        if candidate.metadata.tags.contains("pinyin-equivalent")
+            || candidate.match.strategy == .abbreviation { return .exact }
         if isWubi(candidate) { return .wubi }
         if isFuzzy(candidate) { return .fuzzy }
 
-        let text = input.lowercased()
         let reading = normalizedReading(candidate)
 
         // Rime 兼容引擎不暴露拼音读音，候选顺序由引擎负责，保持其相对次序。

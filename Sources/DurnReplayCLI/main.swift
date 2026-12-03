@@ -122,6 +122,22 @@ func cleanup(_ root: String) {
     try? FileManager.default.removeItem(atPath: root)
 }
 
+/// 回放与 IME 基准必须显式使用生产同款中文引擎；DurnRuntime.makeSession 的
+/// PinyinEngine 默认值仍保留给只测数据层的诊断，不再悄悄替代原生内核。
+func makeSession(
+    runtime: DurnRuntime, mode: InputMode, sessionID: String, chineseEngine: InputEngine
+) -> InputSession {
+    InputSession(
+        configuration: SessionConfiguration(sessionID: sessionID, mode: mode),
+        chineseEngine: chineseEngine,
+        englishEngine: EnglishEngine(
+            lexicon: EnglishGlossary.sharedEnglishLexicon,
+            frequency: EnglishGlossary.sharedEnglishFrequency
+        ),
+        candidateManager: runtime.candidateManager
+    )
+}
+
 // MARK: - Bench
 
 if let benchRaw = argumentValue("--bench") {
@@ -207,7 +223,11 @@ if let benchRaw = argumentValue("--bench") {
         _ = try? runtime.searchIndex.search("测试词1", limit: 10)
     }
 
-    let session = runtime.makeSession(mode: .chinese)
+    let sessionEngine: InputEngine = nativeEngine.isAvailable ? nativeEngine : PinyinEngine()
+    print("IME_BENCH_ENGINE \(sessionEngine.identifier)")
+    let session = makeSession(
+        runtime: runtime, mode: .chinese, sessionID: "bench_session", chineseEngine: sessionEngine
+    )
     let typing = "rengongzhineng"
     measure("session_full_pinyin_11_chars_commit", max(iterations / 5, 20)) {
         session.reset()
@@ -220,7 +240,9 @@ if let benchRaw = argumentValue("--bench") {
     // 输入法实时口径：选词（每键刷新候选）与数据上屏（选中并提交）分开计时，
     // 对齐 PRD「普通候选查询 P95 ≤ 50ms / 本地模糊召回 P95 ≤ 100ms」。
     // Durn 不再实例化 librime，所有场景都走自有 C++17 内核。
-    let imeSession = runtime.makeSession(mode: .chinese)
+    let imeSession = makeSession(
+        runtime: runtime, mode: .chinese, sessionID: "bench_ime", chineseEngine: sessionEngine
+    )
     let phrase = "zhongguo"
     measure("ime_candidate_refresh_per_key", iterations) {
         imeSession.reset()
@@ -296,6 +318,9 @@ var caseResults: [CaseResult] = []
 var allDurations: [Double] = []
 var totalEvents = 0
 var failedEvents = 0
+let replayNativeEngine = DurnNativeEngine()
+let replayChineseEngine: InputEngine = replayNativeEngine.isAvailable ? replayNativeEngine : PinyinEngine()
+print("REPLAY_ENGINE \(replayChineseEngine.identifier)")
 
 for file in caseFiles {
     guard let data = fileManager.contents(atPath: casesDirectory + "/" + file) else {
@@ -333,7 +358,10 @@ for file in caseFiles {
         fail("cannot seed dictionary for \(replayCase.caseID): \(error)")
     }
 
-    let session = runtime.makeSession(mode: replayCase.mode, sessionID: "replay_" + replayCase.caseID)
+    let session = makeSession(
+        runtime: runtime, mode: replayCase.mode,
+        sessionID: "replay_" + replayCase.caseID, chineseEngine: replayChineseEngine
+    )
     // 生产环境由插件开关/设置下发 Provider 白名单；回放按用例声明隔离被测路径，
     // 避免所有 Provider 默认参与召回、把被测分支的真实行为盖住。
     var configuration = session.configuration

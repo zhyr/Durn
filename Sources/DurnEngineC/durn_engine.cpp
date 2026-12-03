@@ -151,13 +151,19 @@ std::string orthographicKey(std::string_view value) {
 
 constexpr size_t kMaxSyllableLength = 6;  // zhuang / chuang
 constexpr size_t kMaxSplitResults = 24;
-constexpr size_t kShortPrefixMaxLength = 3;  // 短前缀高频索引覆盖 1~3 字母输入
+constexpr size_t kShortPrefixMaxLength = 3;  // 任意短前缀覆盖 1~3 字母输入
 constexpr size_t kShortPrefixTopK = 24;
 // 组合串长度上限：必须与 Swift `ContinuousInputParameters.sharedMaxInputLength`
 // 以及 C ABI `DURN_MAX_READING` 保持同源。旧值 96 且散落在 Swift 侧的 16/64/96
 // 三档，长串输入时音节切分、模糊音、typo 纠错会「半截生效」（K-025）。
 constexpr size_t kMaxCompositionLength = 128;
 constexpr size_t kShortPrefixReservedSlots = 2;  // 为高频多字词保留的候选席位
+
+bool shouldIndexCompletionPrefix(std::string_view input) {
+    if (input.size() <= kShortPrefixMaxLength) return true;
+    if (input.size() > kMaxSyllableLength) return false;
+    return syllables().count(std::string(input)) != 0;
+}
 
 void splitDFS(const std::string &input,
               size_t position,
@@ -296,9 +302,9 @@ struct durn_engine {
     // 自动纠错拼写（dna→dan、wia→wai）分开，分别落在 EXACT / FUZZY 分数带。
     std::unordered_map<std::string, std::vector<uint32_t>> algebraEquivalentIndex;
     std::unordered_map<std::string, std::vector<uint32_t>> algebraTypoIndex;
-    // 1~3 字母短前缀的「全库高频 top-K」索引。按 reading 字典序做前缀范围扫描
-    // 时，ni 的 512 条预算会全耗在 nia* 组里，漏掉 nihao→你好。这里在加载期
-    // 为每个短前缀预选最高频的 24 条，使常用词不受字典序扫描预算影响。
+    // 短前缀 / 完整音节的「全库高频 top-K」补全索引。按 reading 字典序做
+    // 前缀范围扫描时，ni 的预算会全耗在 nia* 组里，zhong 会耗在 zhongguo*
+    // 组里，漏掉 nihao→你好、zhongwen→中文。加载期预选高频词消除该偏差。
     std::unordered_map<std::string, std::vector<uint32_t>> shortPrefixIndex;
     std::unordered_map<std::string, uint32_t> userFrequency;
     // 全局词频学习的缩放系数。条件化选词策略（input|word）是主要排序修正，
@@ -476,13 +482,14 @@ void rebuildIndexes(durn_engine *engine) {
                 }
             }
         }
-        // 短前缀高频索引：bucket 始终按 frequency 降序，只保留 top K。
-        // tier2/3 的词频永远低于 tier0/1，不可能进入 top K，跳过可省下
-        // 约 36 万条 × 3 次哈希查找（加载时间从 1.29s 回落到 ~0.8s）。
+        // 补全高频索引：覆盖任意 1~3 字母前缀，以及 zhong 这类完整音节。
+        // bucket 始终按 frequency 降序，只保留 top K；否则按 reading 字典序
+        // 扫描时，zhongguo* 的长区间会耗尽预算，zhongwen→中文永远不可见。
         if (entry.tier <= 1) {
-            const size_t maxLength = std::min(kShortPrefixMaxLength, entry.reading.size());
+            const size_t maxLength = std::min(kMaxSyllableLength, entry.reading.size());
             for (size_t length = 1; length <= maxLength; ++length) {
                 std::string key(entry.reading.substr(0, length));
+                if (!shouldIndexCompletionPrefix(key)) continue;
                 auto &bucket = engine->shortPrefixIndex[key];
                 const uint32_t frequency = entry.frequency;
                 if (bucket.size() < kShortPrefixTopK) {
@@ -734,7 +741,6 @@ static void queryPlain(durn_engine *engine, const std::string &input,
                                       return entry.reading < value;
                                   });
     size_t scanned = 0;
-    size_t prefixScanned = 0;
     size_t exactScanned = 0;
     bool hasExactMatch = false;
     for (auto it = lower; it != engine->entries.end(); ++it) {
@@ -746,17 +752,18 @@ static void queryPlain(durn_engine *engine, const std::string &input,
         if (exact) {
             hasExactMatch = true;
             if (it->tier != 0 && ++exactScanned > 16) continue;
-        } else if (++prefixScanned > 128) {
-            break;
         }
+        // 前缀区间按 reading 字典序排列，前 128 条并不等于最高频的 128 条；
+        // 过早 break 会让 zhong 永远扫不到 zhongguo/zhongwen。候选总量仍由
+        // 下面的 scanned <= 4096 硬上限约束，之后统一按词频分数排序。
         if (++scanned > 4096) break;
         appendCandidate(out, engine, *it, input,
                         exact ? DURN_STRATEGY_EXACT : DURN_STRATEGY_PREFIX,
                         userCountFor(engine, std::string(it->word)), 1);
     }
 
-    // 1b) 短前缀高频索引：1~3 字母输入时，补入全库该前缀下最高频的 24 条。
-    if (input.size() <= kShortPrefixMaxLength) {
+    // 1b) 补全高频索引：短前缀或完整音节输入时，补入全库最高频的 24 条。
+    if (shouldIndexCompletionPrefix(input)) {
         auto found = engine->shortPrefixIndex.find(input);
         if (found != engine->shortPrefixIndex.end()) {
             for (uint32_t index : found->second) {
@@ -959,20 +966,33 @@ int queryCandidates(durn_engine *engine,
     std::stable_sort(collected.begin(), collected.end(),
                      [](const Scored &a, const Scored &b) { return a.score > b.score; });
 
-    // 6a) 短前缀保底席位（K-025）：`ni` 这类 1~3 字母输入会命中几十个
-    //     同音单字，EXACT 分数 0.96 全部高于 PREFIX 的 0.78，纯分数排序
-    //     下 `nihao→你好` 永远进不了 limit=9。这里从高频前缀索引补入的
+    // 6a) 前缀保底席位（K-025）：`ni` 这类短前缀及 `zhong` 这类完整音节
+    //     会命中大量同音单字，EXACT 分数 0.96 全部高于 PREFIX 的 0.78，纯分数
+    //     排序下 `nihao→你好` 永远进不了 limit=9。这里从高频前缀索引补入的
     //     多字词里取分数最高的 2 条，强制占住列表尾部席位。
-    //     只影响短前缀，长串仍是纯分数排序；Durn 自有 tier0 前缀词优先。
-    if (input.size() <= kShortPrefixMaxLength && limit >= 4) {
+    //     只影响短前缀和完整音节，长串仍是纯分数排序；Durn 自有 tier0 前缀词优先。
+    if (shouldIndexCompletionPrefix(input) && limit >= 4) {
         std::vector<Scored> reserved;
         std::unordered_set<std::string> reservedWords;
+        bool hasSingleCharacterAnchor = false;
         for (const auto &item : collected) {
             if (item.strategy != DURN_STRATEGY_PREFIX) continue;
             if (item.reading.size() <= input.size()) continue;
             if (!reservedWords.insert(item.word).second) continue;
+            hasSingleCharacterAnchor = hasSingleCharacterAnchor || item.word.size() == 3;
             reserved.push_back(item);
             if (reserved.size() >= kShortPrefixReservedSlots) break;
+        }
+        // sh / zh 这类两字母未完成音节还要保留一个高频单字锚点；多字词分数
+        // 更高，若只按分数截断，「是」会在进入 Swift 策略前就被全部挤掉。
+        if (input.size() == 2 && !hasSingleCharacterAnchor) {
+            for (const auto &item : collected) {
+                if (item.strategy != DURN_STRATEGY_PREFIX || item.word.size() != 3) continue;
+                if (item.reading.size() <= input.size() || reservedWords.count(item.word)) continue;
+                reservedWords.insert(item.word);
+                reserved.push_back(item);
+                break;
+            }
         }
         if (!reserved.empty()) {
             const size_t head = static_cast<size_t>(

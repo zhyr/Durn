@@ -1,0 +1,73 @@
+[durn] architecture arm64 (arm64-apple-macos12.0)
+[durn] module DurnEngineC (c++) [arm64]
+[durn] module DurnProtocol [arm64]
+[durn] module DurnEngines [arm64]
+[durn] module DurnStorage [arm64]
+[durn] module DurnCore [arm64]
+[durn] module DurnIPC [arm64]
+[durn] module DurnSession [arm64]
+[durn] module DurnRuntime [arm64]
+[durn] module DurnPlugins [arm64]
+[durn] module DurnSync [arm64]
+sandbox-exec: execvp() of '/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/bin/swift-plugin-server' failed: Operation not permitted
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/include/sys/sysctl.h:810:9: warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+808 | int     sysctl(int *, u_int, void *__sized_by(*oldlenp), size_t *oldlenp,
+809 |     void *__sized_by(newlen), size_t newlen);
+810 | int     sysctlbyname(const char *, void *__sized_by(*oldlenp), size_t *oldlenp,
+    |         `- warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+811 |     void *__sized_by(newlen), size_t newlen);
+812 | int     sysctlnametomib(const char *, int *__counted_by(*sizep), size_t *sizep);
+sandbox-exec: execvp() of '/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/bin/swift-plugin-server' failed: Operation not permitted
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/include/sys/sysctl.h:810:9: warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+808 | int     sysctl(int *, u_int, void *__sized_by(*oldlenp), size_t *oldlenp,
+809 |     void *__sized_by(newlen), size_t newlen);
+810 | int     sysctlbyname(const char *, void *__sized_by(*oldlenp), size_t *oldlenp,
+    |         `- warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+811 |     void *__sized_by(newlen), size_t newlen);
+812 | int     sysctlnametomib(const char *, int *__counted_by(*sizep), size_t *sizep);
+[durn] module DurnInputService [arm64]
+[durn] architecture x86_64 (x86_64-apple-macos12.0)
+[durn] module DurnEngineC (c++) [x86_64]
+[durn] module DurnProtocol [x86_64]
+[durn] module DurnEngines [x86_64]
+[durn] module DurnStorage [x86_64]
+[durn] module DurnCore [x86_64]
+[durn] module DurnIPC [x86_64]
+[durn] module DurnSession [x86_64]
+[durn] module DurnRuntime [x86_64]
+[durn] module DurnPlugins [x86_64]
+[durn] module DurnSync [x86_64]
+sandbox-exec: execvp() of '/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/bin/swift-plugin-server' failed: Operation not permitted
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/include/sys/sysctl.h:810:9: warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+808 | int     sysctl(int *, u_int, void *__sized_by(*oldlenp), size_t *oldlenp,
+809 |     void *__sized_by(newlen), size_t newlen);
+810 | int     sysctlbyname(const char *, void *__sized_by(*oldlenp), size_t *oldlenp,
+    |         `- warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+811 |     void *__sized_by(newlen), size_t newlen);
+812 | int     sysctlnametomib(const char *, int *__counted_by(*sizep), size_t *sizep);
+sandbox-exec: execvp() of '/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/bin/swift-plugin-server' failed: Operation not permitted
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/include/sys/sysctl.h:810:9: warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+808 | int     sysctl(int *, u_int, void *__sized_by(*oldlenp), size_t *oldlenp,
+809 |     void *__sized_by(newlen), size_t newlen);
+810 | int     sysctlbyname(const char *, void *__sized_by(*oldlenp), size_t *oldlenp,
+    |         `- warning: could not load macro '_SwiftifyImport'; this may cause errors down the line
+811 |     void *__sized_by(newlen), size_t newlen);
+812 | int     sysctlnametomib(const char *, int *__counted_by(*sizep), size_t *sizep);
+[durn] module DurnInputService [x86_64]
+[durn] executable durn-imk [arm64]
+[durn] executable durn-imk [x86_64]
+[durn] lipo create durn-imk (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-imk /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-imk)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-imk are: x86_64 arm64 
+[durn] executable durn-core-service [arm64]
+[durn] executable durn-core-service [x86_64]
+[durn] lipo create durn-core-service (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-core-service /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-core-service)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-core-service are: x86_64 arm64 
+[durn] executable durn-replay [arm64]
+[durn] executable durn-replay [x86_64]
+[durn] lipo create durn-replay (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-replay /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-replay)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
+[durn] executable durn-data [arm64]
+[durn] executable durn-data [x86_64]
+[durn] lipo create durn-data (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-data /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-data)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-data are: x86_64 arm64 
+[durn] build complete: /Users/yr.z/work/Durn/.build/manual/bin

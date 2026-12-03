@@ -86,13 +86,16 @@ public enum ScriptNormalizer {
             let primary = normalizedText(candidate.content.primary, script: script)
             if script == .english, !isASCII(primary) { continue }
             if primary.isEmpty { continue }
-            let dedupeKey = "\(candidate.type.rawValue)|\(primary)"
+            let secondary = candidate.content.secondary.map {
+                normalizedText($0, script: script)
+            }
+            // 同一显示词、同一读音不能因 CandidateType 不同而出现两次；
+            // 保留读音维度是为了不误伤「重 zhong/chong」这类多音候选。
+            let dedupeKey = "\(primary)|\(secondary ?? "")"
             guard seen.insert(dedupeKey).inserted else { continue }
             var next = candidate
             next.content.primary = primary
-            if let secondary = candidate.content.secondary {
-                next.content.secondary = normalizedText(secondary, script: script)
-            }
+            next.content.secondary = secondary
             if next.metadata.title == candidate.content.primary {
                 next.metadata.title = primary
             }
@@ -361,15 +364,22 @@ public struct SelectionRankingPolicy: Codable, Equatable {
 
     /// 在既有排序结果上应用用户反馈：正向提权最多前移 maxPromotion 位，
     /// 负向反馈最多后移 maxDemotion 位；两侧都不会跨越分数更优的候选。
-    public func reorder(_ candidates: [Candidate], input: String, now: Date = Date()) -> [Candidate] {
+    public func reorder(
+        _ candidates: [Candidate],
+        input: String,
+        precomputedBoosts: [String: Double]? = nil,
+        now: Date = Date()
+    ) -> [Candidate] {
         guard !candidates.isEmpty else { return [] }
         let ranking = RankingEngine()
         var finalScores: [String: Double] = [:]
         var boosts: [String: Double] = [:]
         var originalIndex: [String: Int] = [:]
         for (index, candidate) in candidates.enumerated() {
-            let value = boost(input: input, word: candidate.content.primary,
-                              reading: candidate.content.secondary, now: now)
+            let value = precomputedBoosts?[candidate.candidateID] ?? boost(
+                input: input, word: candidate.content.primary,
+                reading: candidate.content.secondary, now: now
+            )
             boosts[candidate.candidateID] = value
             finalScores[candidate.candidateID] = ranking.score(candidate) + value
             originalIndex[candidate.candidateID] = index

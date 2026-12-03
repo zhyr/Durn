@@ -1,0 +1,7 @@
+== perf gate (P95) ==
+PASS ime_candidate_refresh_per_key          p95=  37.322ms <=   50.0ms  普通候选查询 / 选词刷新
+PASS ime_text_commit                        p95=   0.028ms <=   50.0ms  数据上屏提交
+PASS durn_native_engine_query_nihao         p95=   0.030ms <=   50.0ms  普通候选查询
+PASS durn_native_engine_query_typo_dna      p95=   0.027ms <=  100.0ms  本地模糊召回 / 误拼派生
+PASS no Rime instance scenario in bench report
+perf gate passed

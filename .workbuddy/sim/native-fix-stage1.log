@@ -1,0 +1,66 @@
+[durn] architecture arm64 (arm64-apple-macos12.0)
+[durn] module DurnEngineC (c++) [arm64]
+[durn] module DurnProtocol [arm64]
+[durn] module DurnEngines [arm64]
+[durn] module DurnStorage [arm64]
+[durn] module DurnCore [arm64]
+[durn] module DurnIPC [arm64]
+[durn] module DurnSession [arm64]
+[durn] module DurnRuntime [arm64]
+[durn] module DurnPlugins [arm64]
+[durn] module DurnSync [arm64]
+[durn] module DurnInputService [arm64]
+[durn] architecture x86_64 (x86_64-apple-macos12.0)
+[durn] module DurnEngineC (c++) [x86_64]
+[durn] module DurnProtocol [x86_64]
+[durn] module DurnEngines [x86_64]
+[durn] module DurnStorage [x86_64]
+[durn] module DurnCore [x86_64]
+[durn] module DurnIPC [x86_64]
+[durn] module DurnSession [x86_64]
+[durn] module DurnRuntime [x86_64]
+[durn] module DurnPlugins [x86_64]
+[durn] module DurnSync [x86_64]
+[durn] module DurnInputService [x86_64]
+[durn] executable durn-replay [arm64]
+[durn] executable durn-replay [x86_64]
+[durn] lipo create durn-replay (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-replay /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-replay)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
+REPLAY_ENGINE durn.native
+== durn-replay ==
+FAIL  behavior_learning_bond - 连续单字上屏自动粘接：点击 + 调 + 权 → 点击调权；下次输入 dianji 时词库词 点击 仍排第一，习惯扩展词排在其后
+      event b23: candidates expected ["点击", "点击调权"] got ["点击", "点击"]
+PASS  behavior_learning_celue - u/v（ü）等价：词库以 v 表示 ü（celve→策略），celue 与 celve 等价，策略作为完全匹配上屏
+PASS  chinese_abbreviation - 快捷码 aif 命中「人工智能转型」
+PASS  chinese_backspace_cancel - 退格缩短组合、Esc 放弃、随后重新输入「好」并上屏
+PASS  chinese_custom_dictionary - 个人词库注入后，qidu 精确命中「启椟」并上屏
+FAIL  chinese_digit_selection - 数字键选择第 2 候选：ni → 2 → 你好
+      event e2: candidates expected ["你", "你好"] got ["你", "呢"]
+      event e3: commit expected "你好" got "呢"
+PASS  chinese_halfwidth_digits - 中文模式字面数字保持半角：0.1.4 不再变成 ０．１．４
+PASS  chinese_long_rapid - 14 字符连续长拼音：组合串完整增长、候选不丢失、空格可上屏
+FAIL  chinese_pinyin_basic - 中文全拼组合文本 nihao → 你好 → 空格上屏
+      event e2: candidates expected ["你", "你好"] got ["你", "呢"]
+FAIL  chinese_prefix_growth - 前缀增长 zhong → zhongguo，候选收敛后上屏
+      event e5: candidates expected ["中", "中国", "中文"] got ["中", "种", "重"]
+      event e7: candidates expected ["中"] got ["忠告"]
+PASS  english_completion - 英文模式前缀补全按生产词频排序：hel → help（词频 6.1 亿）优先，空格上屏并补空格
+PASS  english_digit_literal - 英文模式数字必须进入组合串，不能当候选序号；空格原样上屏
+PASS  english_email_completion - 编程优化开启时 hello@ 由邮箱 Provider 补全域名，空格接受补全（生产行为基线）
+PASS  english_escape_backspace - 英文模式退格缩短组合、Esc 放弃组合，随后重新补全并上屏
+PASS  english_return_commit - 英文模式默认策略下回车上屏当前候选（按生产词频 hel → help，不自动补空格）
+PASS  english_symbol_commit - 英文 + 符号：hello@ 不进入词表纠错，空格原样上屏且不得卡顿
+PASS  mode_switch - 中文组合中切换到英文模式，组合文本重置后继续补全
+FAIL  orthography_equivalents - 拼音正字法等价：条件 ü（jvece≡juece）、韵母缩写（liou≡liu、guei≡gui、luen≡lun）应与标准拼写同层出候选
+      event o10: candidates expected ["流"] got ["力偶"]
+      event o11: commit expected "流" got "力偶"
+FAIL  page_navigation - 候选翻页：sh 在 page_size=3 下真正切换候选页，PageUp 回到上一页且组合串保持
+      event e1: candidates expected ["是", "输", "要"] got ["是", "上", "要"]
+      event e2: candidates expected ["是", "输", "试"] got ["世界", "时间", "设计"]
+      event e3: candidates expected ["输入", "数据", "世界"] got ["数据", "输入", "设置"]
+      event e4: candidates expected ["输入法", "上屏", "sh"] got ["设备", "输出", "审查"]
+      event e5: candidates expected ["输入", "数据", "世界"] got ["数据", "输入", "设置"]
+PASS  punctuation_segments_url - 组合串中间标点分段提交：www → . → baidu → . → com，并验证右侧相关候选焦点不破坏组合
+cases: 14/20 passed, events: 191, failed: 13
+latency: p50=0.825ms p95=5.570ms p99=8.001ms max=8.747ms
+[durn-replay] report written to /Users/yr.z/work/Durn/dist/replay-report.json

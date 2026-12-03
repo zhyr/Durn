@@ -1,14 +1,14 @@
 {
   "case_id": "page_navigation",
-  "description": "候选翻页：sh 在 page_size=3 下真正切换候选页，PageUp 回到上一页且组合串保持",
+  "description": "候选翻页：sh 以单字为锚、两条高频补全随后；page_size=3 下翻页且 PageUp 回到同页",
   "mode": "chinese",
   "page_size": 3,
   "events": [
-    {"event_id": "e1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "s", "modifiers": [], "input_mode": "chinese", "composition_after": "s", "expected_candidates": ["是", "输", "要"]},
-    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "sh", "expected_candidates": ["是", "输", "试"]},
-    {"event_id": "e3", "sequence": 3, "timestamp_ms": 70, "event_type": "key_down", "key": "pagedown", "modifiers": [], "input_mode": "chinese", "composition_after": "sh", "expected_candidates": ["输入", "数据", "世界"], "expected_handled": true},
-    {"event_id": "e4", "sequence": 4, "timestamp_ms": 100, "event_type": "key_down", "key": "pagedown", "modifiers": [], "input_mode": "chinese", "composition_after": "sh", "expected_candidates": ["输入法", "上屏", "sh"], "expected_handled": true},
-    {"event_id": "e5", "sequence": 5, "timestamp_ms": 130, "event_type": "key_down", "key": "pageup", "modifiers": [], "input_mode": "chinese", "composition_after": "sh", "expected_candidates": ["输入", "数据", "世界"], "expected_handled": true},
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "s", "modifiers": [], "input_mode": "chinese", "composition_after": "s", "expected_candidates": ["是", "上", "要"]},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "sh", "expected_candidates": ["是", "世界", "时间"], "note": "sh 不是完整音节：单字锚点优先，高频多字补全紧随其后"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 70, "event_type": "key_down", "key": "pagedown", "modifiers": [], "input_mode": "chinese", "composition_after": "sh", "expected_candidates": ["设计", "数据", "输入"], "expected_handled": true},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 100, "event_type": "key_down", "key": "pagedown", "modifiers": [], "input_mode": "chinese", "composition_after": "sh", "expected_candidates": ["设置", "设备", "输出"], "expected_handled": true, "note": "原生候选充足时不伪造旧 fallback 的 sh 原样位"},
+    {"event_id": "e5", "sequence": 5, "timestamp_ms": 130, "event_type": "key_down", "key": "pageup", "modifiers": [], "input_mode": "chinese", "composition_after": "sh", "expected_candidates": ["设计", "数据", "输入"], "expected_handled": true},
     {"event_id": "e6", "sequence": 6, "timestamp_ms": 160, "event_type": "key_down", "key": "escape", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_handled": true}
   ]
 }

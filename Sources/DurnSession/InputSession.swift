@@ -465,7 +465,94 @@ public final class InputSession {
         let boosts = Dictionary(uniqueKeysWithValues: candidates.map {
             ($0.candidateID, selectionPolicy.selectionBoost(for: $0, input: composition))
         })
-        return CandidatePolicy.order(candidates, input: composition, boosts: boosts)
+        let ordered = CandidatePolicy.order(candidates, input: composition, boosts: boosts)
+        guard ordered.count > 1 else { return ordered }
+
+        // 学习反馈只在相同匹配层内微调；最大子串还必须保持相同覆盖率，
+        // 避免短读音的历史偏好跨越完整匹配，或有界重排重新变成跨层提权。
+        var result: [Candidate] = []
+        var start = 0
+        while start < ordered.count {
+            let tier = CandidatePolicy.tier(
+                for: ordered[start], input: composition,
+                selectionBoost: boosts[ordered[start].candidateID] ?? 0
+            )
+            let coverage = tier == .substring
+                ? Self.prefixCoverage(of: ordered[start], input: composition) : 0
+            var end = start + 1
+            while end < ordered.count {
+                let nextTier = CandidatePolicy.tier(
+                    for: ordered[end], input: composition,
+                    selectionBoost: boosts[ordered[end].candidateID] ?? 0
+                )
+                let nextCoverage = nextTier == .substring
+                    ? Self.prefixCoverage(of: ordered[end], input: composition) : 0
+                guard nextTier == tier, nextCoverage == coverage else { break }
+                end += 1
+            }
+            result.append(contentsOf: selectionPolicy.reorder(
+                Array(ordered[start..<end]), input: composition, precomputedBoosts: boosts
+            ))
+            start = end
+        }
+
+        let input = composition.lowercased()
+        // sh / zh 不是完整音节。没有完整匹配时，先给一个单字锚点，再放多字补全，
+        // 避免世界 / 时间这类扩展词把「是」等常用单字彻底挤出首页。
+        if input.count == 2, let first = result.first,
+           CandidatePolicy.tier(for: first, input: input) == .extended,
+           let anchorIndex = result.firstIndex(where: { candidate in
+               guard candidate.metadata.source == "durn.native",
+                     candidate.match.strategy == .prefix,
+                     candidate.content.primary.count == 1,
+                     let reading = candidate.content.secondary?.lowercased() else { return false }
+               return reading.count > input.count && reading.hasPrefix(input)
+           }) {
+            let anchor = result.remove(at: anchorIndex)
+            result.insert(anchor, at: 0)
+        }
+
+        // 完整匹配仍占首位；最多两条更长的原生 / 习惯补全紧随其后。
+        // 只允许这两类来源，避免个人扩展词或其它 Provider 借补全重新跨层。
+        if let first = result.first {
+            let firstTier = CandidatePolicy.tier(
+                for: first, input: composition,
+                selectionBoost: boosts[first.candidateID] ?? 0
+            )
+            let clickedCount = result.filter {
+                CandidatePolicy.tier(
+                    for: $0, input: composition,
+                    selectionBoost: boosts[$0.candidateID] ?? 0
+                ) == .clicked
+            }.count
+            let isShortPrefixAnchor = input.count == 2
+                && first.metadata.source == "durn.native"
+                && first.match.strategy == .prefix
+                && first.content.primary.count == 1
+            // 多条 clicked 是用户显式调权后的连续序列，自动补全不能插进其中；
+            // 否则下一次按位置选词会选中别的词，并继续污染学习记录。
+            if clickedCount <= 1,
+               firstTier == .personal || firstTier == .clicked || firstTier == .exact
+                || isShortPrefixAnchor {
+                let completions = result.dropFirst().filter { candidate in
+                    let source = candidate.metadata.source
+                    guard source == "durn.native" || source == "durn.habit",
+                          let reading = candidate.content.secondary?.lowercased(),
+                          reading.count > input.count,
+                          reading.hasPrefix(input) else { return false }
+                    return true
+                }
+                let habits = completions.filter { $0.metadata.source == "durn.habit" }
+                let native = completions.filter { $0.metadata.source == "durn.native" }
+                let promoted = Array((habits + native).prefix(2))
+                if !promoted.isEmpty {
+                    let ids = Set(promoted.map(\.candidateID))
+                    result.removeAll { ids.contains($0.candidateID) }
+                    result.insert(contentsOf: promoted, at: 1)
+                }
+            }
+        }
+        return result
     }
 
     /// 右侧相关候选：单击只选中，双击 / 空格 / 回车上屏。
@@ -1426,30 +1513,34 @@ public final class InputSession {
               // 零声母等价允许 1~2 字符（ve→yue、in→yin、u→wu）；
               // 短串只走正字法等价，不跑 typo/相邻键等纠错规则。
               input.count >= 1, input.count <= max(16, configuration.maxCompositionLength),
-              input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }),
-              !existing.contains(where: {
-                  guard $0.match.strategy == .exact, $0.match.score >= 0.85 else { return false }
-                  // 前导音节段候选（reading 短于整串）不是「原串已精确命中」，
-                  // 不能据此跳过纠错；否则 celue 的 ce* 前导候选会吞掉
-                  // celve→策略 的修正召回。
-                  return ($0.content.secondary?.count ?? 0) >= input.count
-              }) else {
+              input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }) else {
             return ([], nil)
         }
+        // 原串已有完整词或精确缩写时，只允许严格正字法等价继续召回。
+        // liou 可组成「力偶」，但不能因此阻断 liu→「流」；相反，nengguanxitong
+        // 已完整命中「能管系统」时，不应再生成 nengguangxitong 的猜测式纠错。
+        let hasCompleteOriginal = existing.contains { candidate in
+            if candidate.match.strategy == .abbreviation { return true }
+            guard candidate.match.score >= 0.50,
+                  candidate.match.strategy == .exact || candidate.match.strategy == .engine,
+                  !CandidatePolicy.isRawFallback(candidate, input: input),
+                  let reading = candidate.content.secondary?.lowercased() else { return false }
+            return reading == input.lowercased()
+        }
+        let active = FuzzyPinyinRules.resolved(configuration.enabledFuzzyPinyinRules)
         let corrections: [PinyinCorrection]
-        if input.count >= 3 {
-            corrections = PinyinHabitCorrector.corrections(
-                for: input, limit: 4, habitCounts: PinyinHabitStore.snapshot(),
-                enabled: configuration.enabledFuzzyPinyinRules
-            )
-        } else {
-            let active = FuzzyPinyinRules.resolved(configuration.enabledFuzzyPinyinRules)
+        if hasCompleteOriginal || input.count < 3 {
             corrections = PinyinOrthography.variants(for: input, enabled: active).map {
                 PinyinCorrection(input: $0.standard, rule: $0.rule,
                                  confidence: $0.confidence, note: $0.note)
             }
-            if corrections.isEmpty { return ([], nil) }
+        } else {
+            corrections = PinyinHabitCorrector.corrections(
+                for: input, limit: 4, habitCounts: PinyinHabitStore.snapshot(),
+                enabled: configuration.enabledFuzzyPinyinRules
+            )
         }
+        if corrections.isEmpty { return ([], nil) }
         for correction in corrections {
             let request = MatchRequest(sessionID: configuration.sessionID,
                                        input: correction.input, mode: configuration.mode)
@@ -1459,8 +1550,16 @@ public final class InputSession {
             hits.append(contentsOf: cachedProviderCandidates(request, limit: 6))
             var mapped: [Candidate] = []
             var hasEquivalent = false
-            for hit in hits where hit.match.score >= 0.80
-                        && (hit.match.strategy == .exact || hit.match.strategy == .abbreviation) {
+            for hit in hits {
+                let hitReading = hit.content.secondary?.lowercased()
+                let fullReadingHit = hitReading == correction.input.lowercased()
+                let exactAbbreviation = hit.match.strategy == .abbreviation
+                guard fullReadingHit || exactAbbreviation else { continue }
+                guard hit.match.strategy == .exact || hit.match.strategy == .engine
+                        || exactAbbreviation else { continue }
+                // 原生 DP 组句的完整命中分通常只有 0.55~0.65；覆盖率已经由
+                // fullReadingHit 保证，不能再沿用短词 exact 的 0.80 门槛。
+                guard hit.match.score >= (fullReadingHit ? 0.50 : 0.80) else { continue }
                 // 正字法等价：只有底层音韵键完全相同才算，例如 celue≡celve、
                 // jv≡ju、liou≡liu；celvexing→策略性 只是前缀扩展，不算等价。
                 // 音韵键刻意不折叠 zh/z、n/l 等近似音，避免把纠错冒充等价。
@@ -1484,10 +1583,14 @@ public final class InputSession {
                     confidence: equivalent ? "high" : "medium",
                     matchedTerms: [correction.input]
                 )
-                // 等价读音与完全匹配同层；其他纠错低于精确词条、高于扩展词。
-                candidate.ranking = CandidateRanking(
-                    priority: equivalent ? 88 : 66,
-                    personalWeight: 0.2, usageWeight: 0)
+                // 等价读音就是同一个完整词，保留原词频与个人权重；guess 式纠错
+                // 才使用固定的低优先级，避免把词库原始权重清零后反而排不过原串。
+                candidate.ranking = equivalent
+                    ? CandidateRanking(
+                        priority: max(88, hit.ranking.priority),
+                        personalWeight: hit.ranking.personalWeight,
+                        usageWeight: hit.ranking.usageWeight)
+                    : CandidateRanking(priority: 66, personalWeight: 0.2, usageWeight: 0)
                 hasEquivalent = hasEquivalent || equivalent
                 mapped.append(candidate)
             }
@@ -1505,7 +1608,7 @@ public final class InputSession {
     ///
     /// 排序原则（2026-11-28 用户反馈）：第一列是「以输入拼音开头」的候选按先后扩展，
     /// 读音精确等于输入串的习惯词才配排在词库词之前；读音只是把输入串当**前缀**的
-    /// 扩展词（he → 和子 / zi → 字子 / disan → 第三类列从）只能作为尾部扩展位，
+    /// 扩展词（he → 和子 / zi → 字子 / disan → 第三类列从）只能作为首位后的补全位，
     /// 绝不能因为「学过一次」就把 `he` 的第一位顶成 `和子`、`zi` 的第一位顶成 `字子`。
     private func habitCandidates(for input: String) -> [Candidate] {
         guard configuration.continuousBondingEnabled,
@@ -1726,8 +1829,20 @@ public final class InputSession {
         for candidate in results {
             let key = "\(candidate.type.rawValue)|\(candidate.content.primary)"
             if let index = indexByKey[key] {
-                if candidate.metadata.source.hasPrefix("wubi."),
-                   !merged[index].metadata.source.hasPrefix("wubi.") {
+                let existing = merged[index]
+                let existingEquivalent = existing.metadata.tags.contains("pinyin-equivalent")
+                let newEquivalent = candidate.metadata.tags.contains("pinyin-equivalent")
+                // 原生内核可能先把 liu→流 标成 fuzzy；随后严格正字法召回的
+                // 同词必须替换它，否则去重会把 equivalence 标签和高置信分丢掉。
+                if newEquivalent && !existingEquivalent {
+                    merged[index] = candidate
+                } else if candidate.metadata.source == "durn.habit",
+                          existing.metadata.source != "durn.habit" {
+                    // 同词的原生召回先到时，不能吞掉习惯来源；否则扩展位会退化为
+                    // 普通词频排序，用户刚确认的「点击调权」被「点击调」插队。
+                    merged[index] = candidate
+                } else if candidate.metadata.source.hasPrefix("wubi."),
+                          !existing.metadata.source.hasPrefix("wubi.") {
                     merged[index] = candidate
                 }
                 continue

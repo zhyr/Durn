@@ -69,6 +69,47 @@ private final class ExtensionFirstEngine: InputEngine {
     func reset() {}
 }
 
+/// 混合完整匹配与短读音候选，用于验证学习反馈不会破坏匹配层级。
+private final class RankingFixtureEngine: InputEngine {
+    let identifier = "test.ranking-fixture"
+    let isAvailable = true
+    var statusMessage: String { "ranking fixture engine" }
+    private let input: String
+    private let entries: [(word: String, reading: String, score: Double)]
+
+    init(input: String, entries: [(word: String, reading: String, score: Double)]) {
+        self.input = input
+        self.entries = entries
+    }
+
+    func candidates(for request: MatchRequest, limit: Int) -> [Candidate] {
+        guard request.input.lowercased() == input else { return [] }
+        return entries.prefix(limit).enumerated().map { index, entry in
+            Candidate(
+                candidateID: "cand_ranking_\(index)_\(entry.word)",
+                sessionID: request.sessionID,
+                type: .word,
+                content: CandidateContent(primary: entry.word, secondary: entry.reading),
+                metadata: CandidateMetadata(source: "test.ranking-fixture", languages: ["zh-CN"]),
+                match: CandidateMatch(strategy: .exact, trigger: entry.reading, score: entry.score),
+                ranking: CandidateRanking(priority: 50)
+            )
+        }
+    }
+
+    func reset() {}
+}
+
+private struct FixedDictionaryLookup: DictionaryLookup {
+    let records: [DictionaryRecord]
+
+    func lookupDictionary(input: String, limit: Int) -> [DictionaryRecord] {
+        records.filter {
+            $0.reading.hasPrefix(input) || $0.abbreviation?.hasPrefix(input) == true
+        }.prefix(limit).map { $0 }
+    }
+}
+
 private func asyncCandidate(sessionID: String, primary: String) -> Candidate {
     Candidate(
         candidateID: "cand_async_" + primary,
@@ -160,6 +201,115 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         _ = typeText(session, "shifou")
         try expectEqual(session.candidates.first?.content.primary, "是否")
         try expectEqual(session.candidates.first?.content.secondary, "shifou")
+    },
+
+    TestCase(name: "native_prefix_recall_preserves_anchor_and_completion_order") {
+        let engine = DurnNativeEngine()
+        try expect(engine.isAvailable, "真实 DDB 必须可用于原生候选回归")
+        for (input, expected) in [
+            ("ni", ["你", "你好"]),
+            ("zhong", ["中", "中国", "中文"]),
+            ("sh", ["是", "世界", "时间"]),
+            ("zhonggu", ["忠告"]),
+        ] {
+            let session = InputSession(chineseEngine: engine)
+            _ = typeText(session, input)
+            let actual = session.candidates.prefix(expected.count).map(\.content.primary)
+            try expectEqual(Array(actual), expected, "原生输入 \(input) 的首屏候选顺序")
+        }
+    },
+
+    TestCase(name: "habit_completion_survives_native_deduplication") {
+        let engine = DurnNativeEngine()
+        try expect(engine.isAvailable, "真实 DDB 必须可用于习惯候选回归")
+        var model = ContinuousInputModel()
+        let record = BondRecord(
+            word: "点击调权", reading: "dianjitiaoquan", confirmations: 2,
+            score: 0.9, lastUpdated: Date().timeIntervalSinceReferenceDate
+        )
+        model.bonds[ContinuousInputModel.bondKey(
+            reading: record.reading, word: record.word
+        )] = record
+        let session = InputSession(chineseEngine: engine, continuousInput: model)
+        _ = typeText(session, "dianji")
+
+        try expectEqual(session.candidates.prefix(2).map(\.content.primary), ["点击", "点击调权"])
+        let habit = session.allCandidates.first { $0.content.primary == "点击调权" }
+        try expectEqual(habit?.metadata.source, "durn.habit", "同词去重不得吞掉习惯来源")
+    },
+
+    TestCase(name: "short_reading_click_boosts_never_outrank_full_match") {
+        let input = "nengguanxitong"
+        let engine = RankingFixtureEngine(input: input, entries: [
+            ("呢", "ne", 0.99), ("能", "neng", 0.99), ("那", "ne", 0.99),
+            ("能管系统", input, 0.95), ("能管希同", input, 0.94),
+        ])
+        let now = Date().timeIntervalSinceReferenceDate
+        let policy = SelectionRankingPolicy(records: [
+            "ne|呢": SelectionRankingPolicy.Record(score: 8, hits: 15, lastUpdated: now),
+            "neng|能": SelectionRankingPolicy.Record(score: 8, hits: 15, lastUpdated: now),
+            "ne|那": SelectionRankingPolicy.Record(score: 8, hits: 15, lastUpdated: now),
+        ])
+        let session = InputSession(chineseEngine: engine, selectionPolicy: policy)
+        _ = typeText(session, input)
+
+        try expectEqual(session.candidates.first?.content.primary, "能管系统")
+        let primaries = session.allCandidates.map(\.content.primary)
+        guard let full = primaries.firstIndex(of: "能管系统") else {
+            try expect(false, "缺少完整匹配候选")
+            return
+        }
+        for word in ["呢", "能", "那"] {
+            guard let index = primaries.firstIndex(of: word) else {
+                try expect(false, "缺少短读音候选 \(word)")
+                continue
+            }
+            try expect(full < index, "短读音点击调权不得压住完整匹配：\(word)")
+        }
+    },
+
+    TestCase(name: "personal_dictionary_extension_never_outranks_exact_reading") {
+        let engine = RankingFixtureEngine(input: "wei", entries: [
+            ("未", "wei", 0.96), ("为", "wei", 0.95), ("位", "wei", 0.94),
+        ])
+        let lookup = FixedDictionaryLookup(records: [
+            DictionaryRecord(id: "personal_weide", word: "为的", reading: "weide", frequency: 900),
+        ])
+        let manager = CandidateManager(providers: [DictionaryCandidateProvider(lookup: lookup)])
+        let now = Date().timeIntervalSinceReferenceDate
+        let policy = SelectionRankingPolicy(records: [
+            // 即使这个扩展词在 wei 下有强正向记录，也不能跨越完整读音层。
+            "wei|为的": SelectionRankingPolicy.Record(score: 8, hits: 15, lastUpdated: now),
+        ])
+        let session = InputSession(
+            chineseEngine: engine, candidateManager: manager, selectionPolicy: policy
+        )
+        _ = typeText(session, "wei")
+
+        try expectEqual(session.candidates.first?.content.primary, "未")
+        let primaries = session.allCandidates.map(\.content.primary)
+        guard let exact = primaries.firstIndex(of: "未"),
+              let extensionIndex = primaries.firstIndex(of: "为的") else {
+            try expect(false, "缺少精确候选或个人词典扩展候选")
+            return
+        }
+        try expect(exact < extensionIndex, "个人词典扩展词不得压住 wei 的完整匹配")
+    },
+
+    TestCase(name: "production_candidate_policy_applies_bounded_negative_feedback") {
+        let engine = RankingFixtureEngine(input: "wei", entries: [
+            ("未", "wei", 0.96), ("为", "wei", 0.95), ("位", "wei", 0.94),
+        ])
+        let now = Date().timeIntervalSinceReferenceDate
+        let policy = SelectionRankingPolicy(records: [
+            "wei|未": SelectionRankingPolicy.Record(score: -8, hits: 15, lastUpdated: now),
+        ])
+        let session = InputSession(chineseEngine: engine, selectionPolicy: policy)
+        _ = typeText(session, "wei")
+
+        let primaries = session.candidates.map(\.content.primary)
+        try expectEqual(primaries.first, "为")
+        try expectEqual(primaries.firstIndex(of: "未"), 2, "负反馈最多后移两位")
     },
 
     TestCase(name: "backoff_chain_lists_prefixes_and_recombines") {
