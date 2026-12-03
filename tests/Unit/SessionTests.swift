@@ -18,8 +18,10 @@ private final class ExactMappingEngine: InputEngine {
     let isAvailable = true
     var statusMessage: String { "exact mapping test engine" }
     private let table: [String: [String]]
+    private(set) var requests: [(input: String, limit: Int)] = []
     init(_ table: [String: [String]]) { self.table = table }
     func candidates(for request: MatchRequest, limit: Int) -> [Candidate] {
+        requests.append((request.input, limit))
         guard let words = table[request.input.lowercased()] else { return [] }
         return words.enumerated().prefix(limit).map { index, word in
             Candidate(
@@ -346,6 +348,22 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         let second = session.commit(duban)
         try expectEqual(second.committedText, "读伴")
         try expectEqual(second.composition, "")
+    },
+
+    TestCase(name: "engine_query_cache_deduplicates_and_resets_without_changing_candidates") {
+        let engine = ExactMappingEngine(["yueli": ["阅粒"], "yue": ["阅"], "duban": ["读伴"]])
+        let session = InputSession(chineseEngine: engine)
+        _ = typeText(session, "yueliduban")
+        let expected = session.allCandidates.map(\.candidateID)
+        let keys = engine.requests.map { "\($0.input)|\($0.limit)" }
+        try expectEqual(Set(keys).count, keys.count, "同一组合内相同引擎查询只能执行一次")
+
+        let firstPassQueryCount = engine.requests.count
+        session.reset()
+        _ = typeText(session, "yueliduban")
+        try expectEqual(engine.requests.count, firstPassQueryCount * 2,
+                        "reset 后必须重新查询，不能复用上一轮候选")
+        try expectEqual(session.allCandidates.map(\.candidateID), expected)
     },
 
     TestCase(name: "backoff_raw_prefix_commits_partially") {

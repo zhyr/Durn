@@ -135,8 +135,8 @@ final class CandidateRowView: DSView {
     private let indexLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(labelWithString: "")
     private let selectionBar = DSView()
-    private let selected: Bool
-    private let candidateText: String
+    private var selected: Bool
+    private var candidateText: String
     private var downLocation: NSPoint?
 
     init(index: Int, candidate: Candidate, selected: Bool, appearance: CandidatePanelAppearance, width: CGFloat) {
@@ -147,8 +147,9 @@ final class CandidateRowView: DSView {
 
         selectionBar.frame = NSRect(x: 2, y: 5, width: 3, height: DS.Space.rowHeight - 10)
         let bar = selectionBar
-        bar.themeStyle = { [weak bar] theme in
-            bar?.layer?.backgroundColor = (selected ? theme.brand : NSColor.clear).cgColor
+        bar.themeStyle = { [weak self, weak bar] theme in
+            guard let self = self else { return }
+            bar?.layer?.backgroundColor = (self.selected ? theme.brand : NSColor.clear).cgColor
         }
         bar.applyTheme()
         bar.isHidden = !selected
@@ -184,6 +185,24 @@ final class CandidateRowView: DSView {
         setAccessibilityRole(.button)
         setAccessibilityLabel("第 \(index + 1) 个候选，\(candidateText)\(selected ? "，已选中" : "")")
         setAccessibilityHelp("单击选中并展开右侧详情，双击直接上屏")
+    }
+
+    /// 逐键刷新只更新现有行的内容，避免重复分配视图与注册主题观察者。
+    func update(index: Int, candidate: Candidate, selected: Bool,
+                appearance: CandidatePanelAppearance, width: CGFloat) {
+        self.selected = selected
+        self.candidateText = candidate.content.primary
+        isHidden = false
+        downLocation = nil
+        selectionBar.isHidden = !selected
+        indexLabel.stringValue = "\(index + 1)"
+        indexLabel.font = DS.Font.digits(11, weight: selected ? .semibold : .regular)
+        titleLabel.stringValue = candidateText
+        titleLabel.font = DS.Font.scaled(appearance.fontSize, weight: selected ? .medium : .regular)
+        titleLabel.frame = NSRect(x: 32, y: 4, width: max(40, width - 40), height: 22)
+        setAccessibilityLabel("第 \(index + 1) 个候选，\(candidateText)\(selected ? "，已选中" : "")")
+        selectionBar.applyTheme()
+        applyTheme()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1166,6 +1185,7 @@ final class CandidatePanel: NSPanel {
     var aiCorpusOptimizeState: AICorpusOptimizeUIState = .idle
 
     private let container = DSView()
+    private var candidateRowViews: [CandidateRowView] = []
     /// 输入法窗口透明度（0–30，百分比），由 Appearance 设置下发。
     private var panelTransparency: CGFloat = 0
     private let footerLabel = NSTextField(labelWithString: "")
@@ -1391,7 +1411,8 @@ final class CandidatePanel: NSPanel {
         claimExclusiveVisibility()
         for view in container.subviews where view !== footerLabel
             && view !== previousPageButton && view !== nextPageButton
-            && view !== preeditView && view !== settingsButton {
+            && view !== preeditView && view !== settingsButton
+            && !(view is CandidateRowView) {
             view.removeFromSuperview()
         }
         preeditLabel.stringValue = composition
@@ -1449,12 +1470,18 @@ final class CandidatePanel: NSPanel {
 
         let top = preeditY - DS.Space.xs
         for (index, candidate) in candidates.enumerated() {
-            let row = CandidateRowView(
-                index: index,
-                candidate: candidate,
+            if index == candidateRowViews.count {
+                candidateRowViews.append(CandidateRowView(
+                    index: index, candidate: candidate,
+                    selected: index == selectedIndex,
+                    appearance: appearance, width: listWidth
+                ))
+            }
+            let row = candidateRowViews[index]
+            row.update(
+                index: index, candidate: candidate,
                 selected: index == selectedIndex,
-                appearance: appearance,
-                width: listWidth
+                appearance: appearance, width: listWidth
             )
             row.frame = NSRect(
                 x: DS.Space.sm,
@@ -1464,7 +1491,12 @@ final class CandidatePanel: NSPanel {
             )
             row.onSelect = { [weak self] in self?.onSelect?(index) }
             row.onCommit = { [weak self] in self?.onCommit?(index) }
-            container.addSubview(row)
+            if row.superview !== container { container.addSubview(row) }
+        }
+        if candidateRowViews.count > candidates.count {
+            for index in candidates.count..<candidateRowViews.count {
+                candidateRowViews[index].isHidden = true
+            }
         }
 
         if wantsDetail, let detail = detail {

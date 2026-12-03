@@ -1144,6 +1144,11 @@ int durn_engine_add_entry(durn_engine_t *engine,
 
 void durn_engine_clear_user_entries(durn_engine_t *engine) {
     if (engine == nullptr) return;
+    // 多客户端控制器会在激活链路上同步个人词库。没有任何用户词条时，
+    // 清理是恒等操作，不能把近百万条静态索引标脏并让下一键全量重建。
+    const auto firstUser = std::find_if(engine->entries.begin(), engine->entries.end(),
+                                        [](const EntryView &entry) { return entry.userSupplied; });
+    if (firstUser == engine->entries.end()) return;
     // 只清用户注入项；静态词典的 string_view 指向 mmap，不能删。
     std::vector<EntryView> kept;
     kept.reserve(engine->entries.size());

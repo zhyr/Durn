@@ -1486,6 +1486,9 @@ public final class InputSession {
         rawComposition = String(rawComposition.dropFirst(dropCount))
         partialCommitHanzi += Self.hanziCount(of: word)
         compositionEdited = true
+        // 部分上屏已经产生学习反馈；残余组合必须重新召回，不能复用上屏前缓存。
+        engineQueryCache.removeAll(keepingCapacity: true)
+        providerQueryCache.removeAll(keepingCapacity: true)
         lastEditAt = now.timeIntervalSinceReferenceDate
         keyTimestamps.removeAll()
         return committed
@@ -1552,7 +1555,7 @@ public final class InputSession {
                                        input: correction.input, mode: configuration.mode)
             // 修正读音要和原串走同一批数据源：个人词库 / Provider 里的词条
             // 也必须能被纠错命中，不能只查内置引擎。
-            var hits = currentEngine.candidates(for: request, limit: 6)
+            var hits = cachedEngineCandidates(for: request, limit: 6)
             hits.append(contentsOf: cachedProviderCandidates(request, limit: 6))
             var mapped: [Candidate] = []
             var hasEquivalent = false
@@ -1720,7 +1723,7 @@ public final class InputSession {
         pageIndex = 0
         currentCorrectionHint = nil
 
-        var results = currentEngine.candidates(for: request, limit: configuration.maxCandidates)
+        var results = cachedEngineCandidates(for: request, limit: configuration.maxCandidates)
         results.append(contentsOf: cachedProviderCandidates(
             request, limit: configuration.maxCandidates))
         // 拼音习惯纠错与原串的离线习惯词：两者都只在中文模式下参与召回。
@@ -1753,7 +1756,7 @@ public final class InputSession {
                 let request = MatchRequest(
                     sessionID: configuration.sessionID, input: prefix,
                     mode: configuration.mode)
-                var hits = currentEngine.candidates(for: request, limit: 6)
+                var hits = cachedEngineCandidates(for: request, limit: 6)
                 hits.append(contentsOf: cachedProviderCandidates(request, limit: 6))
                 let matched = hits.filter {
                     InputSession.prefixCoverage(of: $0, input: composition) == length
@@ -1785,7 +1788,7 @@ public final class InputSession {
             let syllableRequest = MatchRequest(
                 sessionID: configuration.sessionID, input: firstSyllable,
                 mode: configuration.mode)
-            var syllableHits = currentEngine.candidates(for: syllableRequest, limit: 64)
+            var syllableHits = cachedEngineCandidates(for: syllableRequest, limit: 64)
             syllableHits.append(contentsOf: cachedProviderCandidates(
                 syllableRequest, limit: 64))
             var seen = Set(results.map { "\($0.type.rawValue)|\($0.content.primary)" })
@@ -1938,6 +1941,22 @@ public final class InputSession {
         refreshRelated()
     }
 
+    /// 同一次组合内，逐键回退链会反复查询已经算过的前缀与首音节。
+    /// 缓存键包含引擎、输入、limit 和模式；组合提交或重置时清空，
+    /// 因此不会跨上屏复用学习前的排序，也不会改变候选内容。
+    private var engineQueryCache: [String: [Candidate]] = [:]
+
+    private func cachedEngineCandidates(for request: MatchRequest, limit: Int) -> [Candidate] {
+        let key = "\(currentEngine.identifier)|\(request.mode.rawValue)|\(request.input)|\(limit)"
+        if let cached = engineQueryCache[key] { return cached }
+        let hits = currentEngine.candidates(for: request, limit: limit)
+        if engineQueryCache.count >= 128 {
+            engineQueryCache.removeAll(keepingCapacity: true)
+        }
+        engineQueryCache[key] = hits
+        return hits
+    }
+
     /// 同一次组合内，回退链与首音节池会反复查询相同前缀的 Provider。
     /// SQLite 单次很快，但长串每键 8–12 次叠加会把 p99 推到 15ms；
     /// 缓存键含输入 / limit / 模式 / Provider 白名单，提交或重置时清空，
@@ -1964,6 +1983,7 @@ public final class InputSession {
     private func resetComposition() {
         composition = ""
         rawComposition = ""
+        engineQueryCache.removeAll(keepingCapacity: true)
         providerQueryCache.removeAll(keepingCapacity: true)
         candidates = []
         allCandidates = []

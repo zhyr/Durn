@@ -31,6 +31,15 @@ public final class DurnNativeEngine: InputEngine {
     private let userFrequencyURL: URL
     private var sequence: UInt64 = 0
     private let lock = NSLock()
+    private struct UserEntrySnapshot: Equatable {
+        let word: String
+        let reading: String
+        let abbrev: String?
+        let frequency: UInt32
+        let type: Int32
+    }
+    /// 当前已注入共享引擎的个人词条快照；nil 表示被外部增删后需要重新对齐。
+    private var userEntrySnapshot: [UserEntrySnapshot]?
 
     // MARK: - 词典定位
 
@@ -136,9 +145,25 @@ public final class DurnNativeEngine: InputEngine {
 
     // MARK: - 个性化
 
+    /// 多客户端控制器共享同一引擎：个人词条快照没变化时，清除并重加是恒等操作。
+    /// 跳过它不仅省去几次字符串分配，更避免 C++ 在下一次查询时全量重建静态索引。
+    public func replaceUserEntries(
+        _ entries: [(word: String, reading: String, abbrev: String?, frequency: UInt32, type: Int32)]
+    ) {
+        let snapshot = entries.map {
+            UserEntrySnapshot(word: $0.word, reading: $0.reading, abbrev: $0.abbrev,
+                              frequency: $0.frequency, type: $0.type)
+        }
+        guard snapshot != userEntrySnapshot else { return }
+        clearUserEntries()
+        addUserEntries(entries)
+        userEntrySnapshot = snapshot
+    }
+
     /// 注入个人词库 / 短语 / 自定义快捷码。批量注入，索引只在下次查询时重建一次。
     public func addUserEntries(_ entries: [(word: String, reading: String, abbrev: String?, frequency: UInt32, type: Int32)]) {
         guard let engine = handle else { return }
+        if !entries.isEmpty { userEntrySnapshot = nil }
         for entry in entries {
             let abbrev = entry.abbrev
             _ = entry.word.withCString { word in
@@ -155,6 +180,7 @@ public final class DurnNativeEngine: InputEngine {
     }
 
     public func clearUserEntries() {
+        userEntrySnapshot = nil
         guard let engine = handle else { return }
         durn_engine_clear_user_entries(engine)
     }
@@ -171,6 +197,7 @@ public final class DurnNativeEngine: InputEngine {
     }
 
     public func reload(dictionaryURL: URL) {
+        userEntrySnapshot = nil
         guard let engine = handle else { return }
         // 词库重新部署：读新的 DDB 需要重建句柄，当前实现通过销毁并重建完成。
         _ = userFrequencyURL.path.withCString { durn_engine_save_user_freq(engine, $0) }

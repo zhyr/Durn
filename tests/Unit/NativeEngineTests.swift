@@ -203,6 +203,28 @@ let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
                    "清理用户词条不得破坏静态词典")
     },
 
+    TestCase(name: "user_entry_snapshot_replacement_updates_and_clears_correctly") {
+        let (engine, _) = isolatedEngine()
+        let first = [(word: "启椟测试", reading: "qiduceshi", abbrev: "qdc",
+                      frequency: UInt32(9000), type: Int32(1))]
+        engine.replaceUserEntries(first)
+        try expect(primary(engine.candidates(for: request("qdc"), limit: 9)).contains("启椟测试"),
+                   "首次注入后个人词必须命中")
+        engine.replaceUserEntries(first)
+        try expect(primary(engine.candidates(for: request("qdc"), limit: 9)).contains("启椟测试"),
+                   "相同快照重复对齐不得丢失个人词")
+
+        let changed = [(word: "启椟新词", reading: "qiduceshi", abbrev: "qdc",
+                        frequency: UInt32(9000), type: Int32(1))]
+        engine.replaceUserEntries(changed)
+        let updated = primary(engine.candidates(for: request("qdc"), limit: 9))
+        try expect(updated.contains("启椟新词"), "快照变化后必须注入新词")
+        try expect(!updated.contains("启椟测试"), "快照变化后必须移除旧词")
+        engine.replaceUserEntries([])
+        try expect(!primary(engine.candidates(for: request("qdc"), limit: 9)).contains("启椟新词"),
+                   "空快照必须移除全部个人词")
+    },
+
     TestCase(name: "learning_boosts_selected_word") {
         let (engine, temp) = isolatedEngine()
         defer { try? FileManager.default.removeItem(at: temp) }

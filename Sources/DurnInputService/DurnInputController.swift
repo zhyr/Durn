@@ -148,9 +148,9 @@ public final class DurnInputController: IMKInputController {
                 "[durn-startup] engine first-access=\(Int(engineMs))ms (cold load)\n".data(using: .utf8) ?? Data()
             )
         }
-        engine.clearUserEntries()
-        injectPersonalDictionary(into: engine, runtime: runtime, settings: settings)
-        injectPersonalFrequency(into: engine)
+        engine.replaceUserEntries(
+            personalDictionaryEntries(runtime: runtime, settings: settings) + personalFrequencyEntries()
+        )
         var native: DurnNativeEngine?
         let chinese: InputEngine
         if engine.isAvailable {
@@ -197,35 +197,31 @@ public final class DurnInputController: IMKInputController {
         return (session, native)
     }
 
-    /// 把本地 SQLite 里的个人词库 / 自定义缩写注入原生引擎，
+    /// 把本地 SQLite 里的个人词库 / 自定义缩写交给共享原生引擎，
     /// 这样「用户自己定义的词」与内置词库走同一套切分、排序和上屏链路。
-    private static func injectPersonalDictionary(
-        into engine: DurnNativeEngine,
+    private static func personalDictionaryEntries(
         runtime: DurnRuntime?,
         settings: DurnSettings
-    ) {
+    ) -> [(word: String, reading: String, abbrev: String?, frequency: UInt32, type: Int32)] {
         guard settings.isProviderEnabled("dictionary.personal"),
               let runtime = runtime,
               let rows = try? runtime.dictionaryRepository.all(),
-              !rows.isEmpty else { return }
-        let entries: [(word: String, reading: String, abbrev: String?, frequency: UInt32, type: Int32)] =
-            rows.map { row in
-                (row.word, row.reading, row.abbreviation,
-                 UInt32(max(1, min(row.frequency + 500, 100_000))), 1)
-            }
-        engine.addUserEntries(entries)
+              !rows.isEmpty else { return [] }
+        return rows.map { row in
+            (row.word, row.reading, row.abbreviation,
+             UInt32(max(1, min(row.frequency + 500, 100_000))), 1)
+        }
     }
 
     /// 个性化调频词表：随包副本 + 用户本机表，运行期直接注入原生引擎。
     /// 编译期同一份 TSV 已被 durn-dictc 合并为 tier0 词条，两条路径结果一致；
     /// 这里保证用户改了本机表之后无需重新编译 DDB 也能立刻生效。
-    private static func injectPersonalFrequency(into engine: DurnNativeEngine) {
-        let entries = PersonalFrequency.loadEntries()
-        guard !entries.isEmpty else { return }
-        engine.addUserEntries(entries.map { entry in
+    private static func personalFrequencyEntries()
+        -> [(word: String, reading: String, abbrev: String?, frequency: UInt32, type: Int32)] {
+        PersonalFrequency.loadEntries().map { entry in
             (word: entry.word, reading: entry.reading, abbrev: entry.abbreviation,
              frequency: entry.frequency, type: entry.type)
-        })
+        }
     }
 
     private func wirePanel() {
