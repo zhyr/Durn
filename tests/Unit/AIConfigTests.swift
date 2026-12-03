@@ -12,6 +12,106 @@ private func aiTempRoot() -> String {
     return root
 }
 
+// MARK: - Task 6：optimizeInput 端点守卫回归（mock HTTP，不真联网）
+
+/// 把任意 URL 请求截到本地，记录请求并返回预置响应，断言「请求是否发出 / 发往哪」。
+private final class AIOptimizationMockProtocol: URLProtocol {
+    private static let lock = NSLock()
+    static var capturedRequests: [URLRequest] = []
+    static var capturedBodies: [Data] = []
+    static var cannedResponse: (Data, Int)?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        // URLSession 启动任务后会把 request.httpBody 置空并改用内部流，
+        // 必须同时兼容 httpBody / httpBodyStream，否则请求体断言会静默空转。
+        let body = AIOptimizationMockProtocol.captureBody(request)
+        AIOptimizationMockProtocol.lock.lock()
+        AIOptimizationMockProtocol.capturedRequests.append(request)
+        AIOptimizationMockProtocol.capturedBodies.append(body)
+        let canned = AIOptimizationMockProtocol.cannedResponse
+        AIOptimizationMockProtocol.lock.unlock()
+        guard let client = self.client, let url = request.url else { return }
+        let (body2, code) = canned ?? (Data(), 200)
+        if let http = HTTPURLResponse(url: url, statusCode: code,
+                                      httpVersion: "HTTP/1.1",
+                                      headerFields: ["Content-Type": "application/json"]) {
+            client.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+        }
+        client.urlProtocol(self, didLoad: body2)
+        client.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+
+    private static func captureBody(_ request: URLRequest) -> Data {
+        if let body = request.httpBody, !body.isEmpty { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        let size = 4096
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: size)
+        defer { buffer.deallocate() }
+        while stream.hasBytesAvailable {
+            let read = stream.read(buffer, maxLength: size)
+            if read <= 0 { break }
+            data.append(buffer, count: read)
+        }
+        return data
+    }
+
+    static func reset(_ response: (Data, Int)?) {
+        lock.lock()
+        capturedRequests.removeAll()
+        capturedBodies.removeAll()
+        cannedResponse = response
+        lock.unlock()
+    }
+
+    static func snapshot() -> [URLRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedRequests
+    }
+
+    static func snapshotBodies() -> [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedBodies
+    }
+}
+
+private final class AIOptimizationBox<T> {
+    var value: T?
+}
+
+/// 测试运行器是同步的，这里用信号量桥接 async 结果，不改运行器、不真联网。
+private func runOptimizeInput(
+    config: DurnAIConfiguration,
+    response: (Data, Int),
+    word: String = "测试",
+    phrase: String = "测试"
+) -> DurnAIOptimizationState {
+    AIOptimizationMockProtocol.reset(response)
+    let sessionConfig = URLSessionConfiguration.ephemeral
+    sessionConfig.protocolClasses = [AIOptimizationMockProtocol.self]
+    let session = URLSession(configuration: sessionConfig)
+    let box = AIOptimizationBox<DurnAIOptimizationState>()
+    let semaphore = DispatchSemaphore(value: 0)
+    Task {
+        box.value = await DurnAIService.optimizeInput(
+            word: word, phrase: phrase,
+            promptTemplate: "请优化：{text}",
+            config: config, session: session)
+        semaphore.signal()
+    }
+    semaphore.wait()
+    return box.value ?? .idle
+}
+
 let aiConfigSuite = TestSuite(name: "AIConfig", cases: [
     TestCase(name: "vendor_catalog_matches_doccraft_32_presets") {
         let all = DurnAIVendorCatalog.all
@@ -210,5 +310,62 @@ let aiConfigSuite = TestSuite(name: "AIConfig", cases: [
         let attributes = try? FileManager.default.attributesOfItem(atPath: paths.llmConfig)
         let mode = (attributes?[.posixPermissions] as? NSNumber)?.uint16Value ?? 0
         try expectEqual(String(format: "%o", mode & 0o777), "600")
+    },
+
+    // Task 6：放开 optimizeInput 的 isLocal 限制，与 chat 通道对齐。
+    TestCase(name: "optimize_input_cloud_endpoint_is_reachable") {
+        var config = DurnAIConfiguration(vendor: "deepseek")
+        config.model = "deepseek-chat"
+        config.apiKey = "SUPER_SECRET_AI_KEY"
+        let body = "{\"choices\":[{\"message\":{\"content\":\"云端优化\"}}]}"
+        let state = runOptimizeInput(config: config, response: (Data(body.utf8), 200))
+        try expectEqual(state, .ready(text: "云端优化", model: "deepseek-chat"),
+                        "配置云端端点后不能再被 isLocal 守卫拒绝")
+        let requests = AIOptimizationMockProtocol.snapshot()
+        try expectEqual(requests.count, 1, "云端路径只发一次对话请求")
+        try expectEqual(requests.first?.url?.host ?? "", "api.deepseek.com",
+                        "请求必须发往配置的云端 host")
+        let bodies = AIOptimizationMockProtocol.snapshotBodies()
+        try expectEqual(bodies.count, 1, "必须捕获到唯一一次请求体")
+        guard let text = String(data: bodies.first ?? Data(), encoding: .utf8) else {
+            try expect(false, "请求体应为 UTF-8")
+            return
+        }
+        try expect(!text.isEmpty, "请求体不能为空")
+        try expect(!text.contains("SUPER_SECRET_AI_KEY"),
+                   "请求体不能明文携带 apiKey")
+        try expect(!config.safeSummary.contains("SUPER_SECRET_AI_KEY"),
+                   "安全摘要不能泄露 apiKey")
+    },
+
+    TestCase(name: "optimize_input_missing_endpoint_returns_unavailable") {
+        let config = DurnAIConfiguration(vendor: "", apiBase: "")
+        let state = runOptimizeInput(config: config, response: (Data(), 200))
+        guard case .unavailable = state else {
+            throw AssertionFailure(message: "未配置端点必须返回 .unavailable，实际 \(state)",
+                                   file: #file, line: #line)
+        }
+        try expect(AIOptimizationMockProtocol.snapshot().isEmpty,
+                   "未配置端点时不能发起请求")
+    },
+
+    TestCase(name: "optimize_input_invalid_endpoint_returns_unavailable") {
+        let config = DurnAIConfiguration(vendor: "custom", apiBase: "http://[坏地址")
+        let state = runOptimizeInput(config: config, response: (Data(), 200))
+        guard case .unavailable = state else {
+            throw AssertionFailure(message: "无效 URL 必须返回 .unavailable，实际 \(state)",
+                                   file: #file, line: #line)
+        }
+    },
+
+    TestCase(name: "optimize_input_local_endpoint_still_works") {
+        let config = DurnAIConfiguration(vendor: "custom",
+                                         apiBase: "http://127.0.0.1:8000/v1")
+        let body = "{\"choices\":[{\"message\":{\"content\":\"本地优化\"}}]}"
+        let state = runOptimizeInput(config: config, response: (Data(body.utf8), 200))
+        try expectEqual(state, .ready(text: "本地优化", model: "qwen3.5"),
+                        "本地端点路径行为不能回归")
+        try expectEqual(AIOptimizationMockProtocol.snapshot().first?.url?.host ?? "",
+                        "127.0.0.1", "本地请求必须发往 127.0.0.1")
     }
 ])

@@ -1,0 +1,31 @@
+RECALL_AB [BEFORE womenyiqichifan] page1=5/total=31/ai=0
+    1. 我们一起吃饭  [durn.native]
+    2. 我们一起吃反  [durn.native]
+    3. 我们一起吃法  [durn.native]
+    4. 我们一起迟发  [durn.native]
+    5. 我们一起吃  [durn.native]
+RECALL_AB [DIAG womenyiqichifan] stored=2 managerTotal=2 managerAI=2
+RECALL_AB [AFTER  womenyiqichifan] page1=5/total=33/ai=2
+    1. 我们一起吃饭  [durn.native]
+    2. 我们一起吃反  [durn.native]
+    3. 我们一起吃法  [durn.native]
+    4. 我们一起迟发  [durn.native]
+    5. 我们一起吃  [durn.native]
+    (AI @25) 我们一起吃饭吧  [ai.corpus]
+    (AI @26) 我们一起吃饭呀  [ai.corpus]
+RECALL_AB [BEFORE keyanchengguozhuanli] page1=5/total=38/ai=0
+    1. 科研成果专利  [durn.native]
+    2. 科研成果篆隶  [durn.native]
+    3. 科研成果主案里  [durn.native]
+    4. 科研成果主案  [durn.native]
+    5. 科研成骨啊主案  [durn.native]
+RECALL_AB [DIAG keyanchengguozhuanli] stored=2 managerTotal=2 managerAI=2
+RECALL_AB [AFTER  keyanchengguozhuanli] page1=5/total=40/ai=2
+    1. 科研成果专利  [durn.native]
+    2. 科研成果篆隶  [durn.native]
+    3. 科研成果主案里  [durn.native]
+    4. 科研成果主案  [durn.native]
+    5. 科研成骨啊主案  [durn.native]
+    (AI @34) 科研成果转化  [ai.corpus]
+    (AI @35) 科研成果奖励  [ai.corpus]
+== durn-replay bench ==

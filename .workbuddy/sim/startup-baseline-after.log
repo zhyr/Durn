@@ -1,0 +1,195 @@
+# Startup cold-start A/B (AFTER engine pre-warm optimization)
+# date: 2026-12-03T01:21:43Z
+# binary: .build/manual/bin/durn-imk --diagnose-startup-warmed <delayMs>
+# method: bg prewarmEngine() at t=0; main thread sleeps delayMs (simulates launch->first-key gap); then measures first-key blocking. 3 fresh processes per delay, median reported.
+# baseline (no prewarm, Task 1): perceived total = 1262.195 ms (engine cold ~1216ms + runtime/session/query ~46ms)
+
+=== per-delay samples ===
+
+--- delay=0ms ---
+[durn-startup-warmed] delay=0ms ready@=1371.428ms remainingBlock=1371.298ms perceived=1426.921ms available=true
+{
+  "delayMs" : 0,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1371.428,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 11.529,
+  "note" : "ok",
+  "perceivedTotalMs" : 1426.921,
+  "remainingEngineBlockMs" : 1371.298,
+  "runtimeInitMs" : 9.002,
+  "sessionBuildMs" : 35.092
+}
+
+[durn-startup-warmed] delay=0ms ready@=1218.586ms remainingBlock=1218.495ms perceived=1263.388ms available=true
+{
+  "delayMs" : 0,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1218.586,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 8.974,
+  "note" : "ok",
+  "perceivedTotalMs" : 1263.388,
+  "remainingEngineBlockMs" : 1218.495,
+  "runtimeInitMs" : 5.887,
+  "sessionBuildMs" : 30.032
+}
+
+[durn-startup-warmed] delay=0ms ready@=1254.616ms remainingBlock=1254.52ms perceived=1302.194ms available=true
+{
+  "delayMs" : 0,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1254.616,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 8.4,
+  "note" : "ok",
+  "perceivedTotalMs" : 1302.194,
+  "remainingEngineBlockMs" : 1254.52,
+  "runtimeInitMs" : 5.93,
+  "sessionBuildMs" : 33.344
+}
+
+
+--- delay=300ms ---
+[durn-startup-warmed] delay=300ms ready@=1223.027ms remainingBlock=918.846ms perceived=964.597ms available=true
+{
+  "delayMs" : 300,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1223.027,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 10.124,
+  "note" : "ok",
+  "perceivedTotalMs" : 964.597,
+  "remainingEngineBlockMs" : 918.846,
+  "runtimeInitMs" : 5.737,
+  "sessionBuildMs" : 29.89
+}
+
+[durn-startup-warmed] delay=300ms ready@=1258.412ms remainingBlock=957.997ms perceived=1004.494ms available=true
+{
+  "delayMs" : 300,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1258.412,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 9.084,
+  "note" : "ok",
+  "perceivedTotalMs" : 1004.494,
+  "remainingEngineBlockMs" : 957.997,
+  "runtimeInitMs" : 6.344,
+  "sessionBuildMs" : 31.069
+}
+
+[durn-startup-warmed] delay=300ms ready@=1216.975ms remainingBlock=912.671ms perceived=960.675ms available=true
+{
+  "delayMs" : 300,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1216.975,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 8.868,
+  "note" : "ok",
+  "perceivedTotalMs" : 960.675,
+  "remainingEngineBlockMs" : 912.671,
+  "runtimeInitMs" : 5.943,
+  "sessionBuildMs" : 33.193
+}
+
+
+--- delay=600ms ---
+[durn-startup-warmed] delay=600ms ready@=1244.645ms remainingBlock=639.594ms perceived=686.037ms available=true
+{
+  "delayMs" : 600,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1244.645,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 9.144,
+  "note" : "ok",
+  "perceivedTotalMs" : 686.037,
+  "remainingEngineBlockMs" : 639.594,
+  "runtimeInitMs" : 5.593,
+  "sessionBuildMs" : 31.706
+}
+
+[durn-startup-warmed] delay=600ms ready@=1257.954ms remainingBlock=653.676ms perceived=698.736ms available=true
+{
+  "delayMs" : 600,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1257.954,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 9.003,
+  "note" : "ok",
+  "perceivedTotalMs" : 698.736,
+  "remainingEngineBlockMs" : 653.676,
+  "runtimeInitMs" : 5.728,
+  "sessionBuildMs" : 30.329
+}
+
+[durn-startup-warmed] delay=600ms ready@=1231.052ms remainingBlock=626.006ms perceived=670.887ms available=true
+{
+  "delayMs" : 600,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1231.052,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 8.741,
+  "note" : "ok",
+  "perceivedTotalMs" : 670.887,
+  "remainingEngineBlockMs" : 626.006,
+  "runtimeInitMs" : 5.751,
+  "sessionBuildMs" : 30.389
+}
+
+
+--- delay=900ms ---
+[durn-startup-warmed] delay=900ms ready@=1217.129ms remainingBlock=312.017ms perceived=357.163ms available=true
+{
+  "delayMs" : 900,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1217.129,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 9.319,
+  "note" : "ok",
+  "perceivedTotalMs" : 357.163,
+  "remainingEngineBlockMs" : 312.017,
+  "runtimeInitMs" : 5.606,
+  "sessionBuildMs" : 30.221
+}
+
+[durn-startup-warmed] delay=900ms ready@=1205.03ms remainingBlock=301.97ms perceived=349.959ms available=true
+{
+  "delayMs" : 900,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1205.03,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 8.899,
+  "note" : "ok",
+  "perceivedTotalMs" : 349.959,
+  "remainingEngineBlockMs" : 301.97,
+  "runtimeInitMs" : 5.998,
+  "sessionBuildMs" : 33.092
+}
+
+[durn-startup-warmed] delay=900ms ready@=1257.372ms remainingBlock=354.47ms perceived=400.527ms available=true
+{
+  "delayMs" : 900,
+  "engineAvailable" : true,
+  "engineReadyAtMs" : 1257.372,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 8.61,
+  "note" : "ok",
+  "perceivedTotalMs" : 400.527,
+  "remainingEngineBlockMs" : 354.47,
+  "runtimeInitMs" : 6.036,
+  "sessionBuildMs" : 31.411
+}
+
+
+=== summary (median of 3) ===
+delayMs    readyAtMs(med)   remainingBlock(med) perceived(med)   reduction   
+delayMs   readyAtMs(med)    remainingBlock(med) perceived(med)  reduction   
+0         1254.6            1254.5              1302.2            -3.2%
+300       1223.0            918.8               964.6             23.6%
+600       1244.6            639.6               686.0             45.6%
+900       1217.1            312.0               357.2             71.7%
+
+baseline perceived (no prewarm): 1262.195 ms
+note: reduction approaches ~96% as delay reaches engine cold-load time (~1.2s);
+real-world first-key delay (IMKServer + app activation + user reaction) is typically 300-900ms.

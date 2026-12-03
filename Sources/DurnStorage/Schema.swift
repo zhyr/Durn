@@ -1,7 +1,7 @@
 import Foundation
 
 public enum SchemaMigrator {
-    public static let currentVersion = 1
+    public static let currentVersion = 2
 
     public static func migrate(_ database: DurnDatabase) throws {
         try database.execute("""
@@ -88,6 +88,22 @@ public enum SchemaMigrator {
                 value TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS ai_corpus (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                reading TEXT NOT NULL,
+                word TEXT NOT NULL,
+                confidence REAL DEFAULT 0,
+                source TEXT DEFAULT 'ai.corpus',
+                endpoint_host TEXT,
+                hit_count INTEGER DEFAULT 0,
+                status TEXT DEFAULT 'active',
+                created_at INTEGER NOT NULL,
+                last_hit INTEGER,
+                last_prompt TEXT,
+                UNIQUE(reading, word)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_corpus_reading ON ai_corpus(reading);
 
             CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
                 doc_kind UNINDEXED,

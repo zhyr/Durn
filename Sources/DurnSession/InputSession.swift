@@ -282,6 +282,10 @@ public final class InputSession {
         return max(1, (allCandidates.count + size - 1) / size)
     }
 
+    /// 候选上屏回调：面板点击、空格/数字/回车选词都经 `commit(_:signal:)` 单一出口，
+    /// 上层据此记录命中/学习（例如 ai_corpus 的 hit_count），避免只在鼠标路径计数。
+    public var onCandidateCommitted: ((Candidate) -> Void)?
+
     private let chineseEngine: InputEngine
     private let englishEngine: InputEngine
     private let candidateManager: CandidateManager
@@ -1287,6 +1291,8 @@ public final class InputSession {
             return output(handled: true)
         }
         committedCandidateIDs.insert(candidate.candidateID)
+        // 单一上屏出口回调：含整词与连续上屏（partial commit）两种路径。
+        onCandidateCommitted?(candidate)
         let rank = globalRank(of: candidate)
         // ③ 负反馈：用户越过排在前面的候选选了后面这项，说明前面的不是他要的。
         //    只惩罚最靠前的 3 项，并且用 skipWeight（比上屏信号弱得多）。

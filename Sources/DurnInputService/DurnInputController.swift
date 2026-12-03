@@ -61,6 +61,10 @@ public final class DurnInputController: IMKInputController {
     private var settingsToken: String = ""
     /// 第三列 AI 优化的真实状态；请求在后台进行，结果回来才重画面板。
     private var aiOptimizationState: DurnAIOptimizationState = .idle
+    /// 第三列「一键优化候选语料」的可观测状态；请求在后台进行，结果回来才重画面板。
+    private var aiCorpusOptimizeState: AICorpusOptimizeUIState = .idle
+    /// 一键优化请求代次：cancel 时自增，在途完成回调代次不匹配则丢弃。
+    private var aiCorpusOptimizeGeneration = 0
     /// 当前请求的键（选中词 | 同音短语）。键不变就不重复请求。
     private var aiRequestKey: String?
     private var aiTask: Task<Void, Never>?
@@ -72,12 +76,17 @@ public final class DurnInputController: IMKInputController {
     private var lastShownOutput: SessionOutput?
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
+        let initStart = CFAbsoluteTimeGetCurrent()
         let store = DurnSettingsStore()
         let loaded = store.load()
+        let runtimeStart = CFAbsoluteTimeGetCurrent()
         let runtime = try? DurnRuntime()
+        let runtimeMs = (CFAbsoluteTimeGetCurrent() - runtimeStart) * 1000
         let glossary = DurnInputController.makeGlossary(store: store, settings: loaded)
 
+        let sessionStart = CFAbsoluteTimeGetCurrent()
         let built = DurnInputController.makeSession(settings: loaded, runtime: runtime, plugins: pluginRegistry)
+        let sessionMs = (CFAbsoluteTimeGetCurrent() - sessionStart) * 1000
         self.settings = loaded
         self.runtime = runtime
         self.glossary = glossary
@@ -88,6 +97,10 @@ public final class DurnInputController: IMKInputController {
         super.init(server: server, delegate: delegate, client: inputClient)
         wirePanel()
         wireNotifications()
+        let totalMs = (CFAbsoluteTimeGetCurrent() - initStart) * 1000
+        FileHandle.standardError.write(
+            "[durn-startup] controller init runtime=\(Int(runtimeMs))ms session=\(Int(sessionMs))ms total=\(Int(totalMs))ms\n".data(using: .utf8) ?? Data()
+        )
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -127,7 +140,14 @@ public final class DurnInputController: IMKInputController {
         // 中文引擎由 Durn 自己调度：优先原生内核（共享句柄，避免每个客户端控制器
         // 重复加载词库），内核不可用时自动回落到内置极简全拼兜底。用户不再选择引擎。
         let fallback: InputEngine = PinyinEngine()
+        let engineStart = CFAbsoluteTimeGetCurrent()
         let engine = DurnNativeEngine.shared
+        let engineMs = (CFAbsoluteTimeGetCurrent() - engineStart) * 1000
+        if engineMs > 50 {
+            FileHandle.standardError.write(
+                "[durn-startup] engine first-access=\(Int(engineMs))ms (cold load)\n".data(using: .utf8) ?? Data()
+            )
+        }
         engine.clearUserEntries()
         injectPersonalDictionary(into: engine, runtime: runtime, settings: settings)
         injectPersonalFrequency(into: engine)
@@ -162,6 +182,18 @@ public final class DurnInputController: IMKInputController {
             selectionPolicy: policy,
             continuousInput: ContinuousInputStore.load()
         )
+        // AI 候选上屏即记命中（hit_count+1）：走会话单一上屏出口，键盘选词与面板点击都覆盖。
+        // reading 用候选自带的存储读音并小写，与 provider 查询口径一致；下次在 extended 层内有界上浮。
+        // 写库放到后台队列：避免 SQLite busy_timeout(3s) 在极端并发下卡住 IMK 主线程的上屏；
+        // DurnDatabase 内部有递归锁且 FULLMUTEX，跨线程写入安全。
+        session.onCandidateCommitted = { candidate in
+            guard candidate.metadata.source == "ai.corpus",
+                  let reading = candidate.content.secondary?.lowercased() else { return }
+            let word = candidate.content.primary
+            DispatchQueue.global(qos: .utility).async {
+                runtime?.aiCorpus.recordHit(reading: reading, word: word)
+            }
+        }
         return (session, native)
     }
 
@@ -208,6 +240,8 @@ public final class DurnInputController: IMKInputController {
         panel.onOpenSettings = {
             DurnSettingsWindowController.shared.show(tab: .candidates)
         }
+        // 第三列「一键优化候选语料」：点击触发，状态回写到第三列。
+        panel.onOptimizeCorpus = { [weak self] in self?.optimizeCorpusFromPanel() }
     }
 
     private func wireNotifications() {
@@ -1073,6 +1107,7 @@ public final class DurnInputController: IMKInputController {
         appearance.aiPromptSelectedIndex = output.aiPromptSelectedIndex
         appearance.aiPromptFocused = output.focus == .ai
         appearance.aiPromptScrollLine = output.aiPromptScrollLine
+        panel.aiCorpusOptimizeState = aiCorpusOptimizeState
         panel.show(
             candidates: output.candidates,
             selectedIndex: output.selectedIndex,
@@ -1151,6 +1186,43 @@ public final class DurnInputController: IMKInputController {
         aiTask = nil
         aiRequestKey = nil
         aiOptimizationState = .idle
+        // 输入清空 / 上下文失活时，一并清掉一键优化的残留状态，避免新输入还显示旧结果。
+        aiCorpusOptimizeState = .idle
+        // 使在途优化请求的完成回调失效，避免它在新一轮输入里写回过期的 ready 状态。
+        aiCorpusOptimizeGeneration &+= 1
+    }
+
+    // MARK: - 第三列：一键优化候选语料
+
+    /// 用户点第三列「优化语料」按钮：用当前组合串 + 最近失败记录触发 AI 生成分词候选，
+    /// 落盘 ai_corpus；状态机 idle → loading → ready/failed 回写到第三列。
+    private func optimizeCorpusFromPanel() {
+        let composition = session.composition
+        let generation = aiCorpusOptimizeGeneration
+        aiCorpusOptimizeState = .loading
+        if let latest = lastShownOutput { showPanel(for: latest) }
+        let model = ContinuousInputStore.load()
+        // 与面板、设置共用 AICorpusOptimizer.shared：60s 幂等窗口跨点击去重。
+        // shared 为 nil 表示本机存储不可用：如实提示，不崩溃。
+        guard let optimizer = AICorpusOptimizer.shared else {
+            aiCorpusOptimizeState = .failed("本机存储不可用，暂时无法优化")
+            if isInputContextActive, panel.isVisible, let latest = lastShownOutput {
+                showPanel(for: latest)
+            }
+            return
+        }
+        optimizer.optimize(
+            currentComposition: composition, recentFailuresFrom: model
+        ) { [weak self] result in
+            guard let self = self else { return }
+            // 代次不匹配说明期间输入已清空/取消，丢弃过期结果。
+            guard self.aiCorpusOptimizeGeneration == generation else { return }
+            self.aiCorpusOptimizeState = AICorpusOptimizeUIState.after(result)
+            // 上下文仍激活且面板可见时才重画，避免把已收起的面板又弹出来。
+            guard self.isInputContextActive, self.panel.isVisible,
+                  let latest = self.lastShownOutput else { return }
+            self.showPanel(for: latest)
+        }
     }
 
     // MARK: - 第三列：AI 辅助提示词（chatbot / copilot / agent workflow）
@@ -1230,6 +1302,7 @@ public final class DurnInputController: IMKInputController {
         let candidate = candidates[index]
         let output = session.commit(candidate)
         // 用户确认上屏即写回词频：原生引擎会提升该词在后续同音候选中的排序。
+        // （ai.corpus 的命中计数由会话 onCandidateCommitted 统一记录，此处不重复计数。）
         if candidate.metadata.source == "durn.native" {
             learnFromCommit(candidate)
         }

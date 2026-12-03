@@ -220,6 +220,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     private let tabView = NSTabView()
     private let statusLabel = NSTextField(labelWithString: "")
     private var runtime: DurnRuntime?
+    private var aiCorpusStatusLabel: NSTextField?
+    private var aiCorpusOptimizing = false
     private var tableRows: [[String]] = []
     private var rowIDs: [String] = []
     private var dataKind = "dictionary"
@@ -861,6 +863,61 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         translatePromptField = textField(page, "边写边译 Prompt",
                   placeholder: "使用 {text} 表示当前候选文本",
                   get: { $0.translatePrompt }, set: { $0.translatePrompt = $1 })
+
+        // 一键优化候选语料：状态可见、点击触发、可清空（与面板第三列共用优化器实例）。
+        let corpusStatus = NSTextField(labelWithString: "未优化")
+        corpusStatus.font = DS.Font.scaled(11)
+        corpusStatus.lineBreakMode = .byTruncatingTail
+        aiCorpusStatusLabel = corpusStatus
+        page.row("AI 语料", corpusStatus,
+                 note: "仅点击触发：把拼音串发给 AI 生成分词候选并保存到本机 ai_corpus。")
+        page.attach(actionRow([
+            ("一键优化候选语料", #selector(optimizeAICorpusClicked)),
+            ("清空 AI 语料", #selector(clearAICorpusClicked))
+        ]), height: 28)
+    }
+
+    // MARK: - 一键优化候选语料
+
+    /// 偏好设置入口：没有活跃组合串，只批处理最近 7 天的失败记录。
+    @objc private func optimizeAICorpusClicked(_ sender: Any) {
+        guard !aiCorpusOptimizing else { return }
+        aiCorpusOptimizing = true
+        aiCorpusStatusLabel?.stringValue = "优化中…"
+        let model = ContinuousInputStore.load()
+        guard let optimizer = AICorpusOptimizer.shared else {
+            aiCorpusOptimizing = false
+            aiCorpusStatusLabel?.stringValue = "失败 · 本机存储不可用"
+            return
+        }
+        optimizer.optimize(
+            currentComposition: "", recentFailuresFrom: model
+        ) { [weak self] result in
+            guard let self = self else { return }
+            self.aiCorpusOptimizing = false
+            switch result {
+            case .success(let outcome):
+                let detail: String
+                if outcome.requestedReadings > 0 {
+                    detail = "已生成 \(outcome.generated) 条候选（请求 \(outcome.requestedReadings) 条）"
+                } else {
+                    detail = "暂无可优化的失败记录（60s 内已优化过）"
+                }
+                self.aiCorpusStatusLabel?.stringValue = detail
+            case .failure(.unavailable(let reason)):
+                self.aiCorpusStatusLabel?.stringValue = "失败 · \(reason)"
+            case .failure(.allFailed(let failures)):
+                let reason = failures.first?.reason ?? "没有生成可用候选"
+                self.aiCorpusStatusLabel?.stringValue = "失败 · \(reason)"
+            }
+        }
+    }
+
+    /// 清空本机 ai_corpus：不影响原生词库与个人词典。
+    @objc private func clearAICorpusClicked(_ sender: Any) {
+        if runtime == nil { runtime = try? DurnRuntime() }
+        let removed = runtime?.aiCorpus.clear() ?? 0
+        aiCorpusStatusLabel?.stringValue = "已清空 AI 语料（删除 \(removed) 条）"
     }
 
     private func buildCommit(_ page: SettingsPage) {

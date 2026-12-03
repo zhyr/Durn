@@ -237,6 +237,7 @@ public enum DurnFeatureID {
         ("dictionary.personal", "个人词库", "个人添加的词与读音"),
         ("phrase.personal", "常用短语", "用快捷码展开短语"),
         ("prompt.library", "Prompt 与意图", "按触发词给出候选"),
+        ("ai.corpus", "AI 候选语料", "AI 一键优化生成的候选，默认低优先级叠加"),
     ]
 
     /// 已交付能力不再进入 roadmap：所有列出的插件都带真实实现与入口。
@@ -548,6 +549,12 @@ public struct DurnSettings: Codable, Equatable {
         // 挡在门外（插件开关看起来生效、实际一条候选都不出）。只补缺失键，不覆盖用户显式值。
         for id in DurnTextAssistProviderIDs.all where value.enabledProviders[id] == nil {
             value.enabledProviders[id] = true
+        }
+        // 老 settings.json 的 enabledProviders 快照可能不含新增的 ai.corpus 键；
+        // 补齐缺失键（默认启用），避免升级后 AI 候选被 allowedProviders 挡在门外。
+        // 只补缺失键，不覆盖用户显式置 false 的值。
+        if value.enabledProviders["ai.corpus"] == nil {
+            value.enabledProviders["ai.corpus"] = true
         }
         return value
     }

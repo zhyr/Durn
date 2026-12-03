@@ -910,15 +910,45 @@ final class FlippedDocumentView: NSView {
 /// 第三列：本机模型优化结果。
 /// 状态真实来自控制器：待机 / 生成中 / 已返回 / 失败，任何一种都会明确写出来，
 /// 不会把「开关打开」伪装成「AI 已经在工作」。
+/// 「一键优化候选语料」在面板第三列上的可观测状态：idle → loading → ready/failed。
+public enum AICorpusOptimizeUIState: Equatable {
+    case idle
+    case loading
+    case ready(String)
+    case failed(String)
+
+    /// 一键优化结果 → UI 状态。抽成纯函数便于单测覆盖 idle→loading→ready/failed 的终态映射。
+    public static func after(
+        _ result: Result<AICorpusOptimizeOutcome, AICorpusOptimizerError>
+    ) -> AICorpusOptimizeUIState {
+        switch result {
+        case .success(let outcome):
+            if outcome.generated > 0 {
+                return .ready("已生成 \(outcome.generated) 条候选")
+            }
+            // generated == 0 只会在「窗口内已优化过、本次全部跳过」时出现（有请求但全失败会抛错）。
+            return .ready("没有新增候选（60 秒内已优化过，稍后再试）")
+        case .failure(.unavailable(let reason)):
+            return .failed(reason)
+        case .failure(.allFailed(let failures)):
+            return .failed(failures.first?.reason ?? "没有生成可用候选")
+        }
+    }
+}
+
 final class AIOptimizationColumnView: DSView {
     private var textLabels: [NSTextField] = []
+    private var onOptimizeCorpus: (() -> Void)?
 
     init(
         appearance: CandidatePanelAppearance,
         width: CGFloat,
         height: CGFloat,
+        aiCorpusState: AICorpusOptimizeUIState,
+        onOptimizeCorpus: (() -> Void)?,
         onSettings: (() -> Void)?
     ) {
+        self.onOptimizeCorpus = onOptimizeCorpus
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
         layer?.cornerRadius = DS.Radius.medium
 
@@ -1023,6 +1053,39 @@ final class AIOptimizationColumnView: DSView {
             y -= 34
         }
 
+        // 「一键优化候选语料」：第三列底部的按钮 + 状态行，状态随优化进程变化。
+        if y - 44 > contentLimit {
+            let statusText: String
+            let isLoading: Bool
+            switch aiCorpusState {
+            case .idle:
+                statusText = "点此优化长句候选"
+                isLoading = false
+            case .loading:
+                statusText = "优化中…"
+                isLoading = true
+            case .ready(let text):
+                statusText = text
+                isLoading = false
+            case .failed(let text):
+                statusText = "失败 · \(text)"
+                isLoading = false
+            }
+            addLabel(statusText, y: y, size: 10, semantic: 2)
+            y -= 16
+            if y - 24 > contentLimit, onOptimizeCorpus != nil {
+                let button = NSButton(title: "优化语料", target: self,
+                                      action: #selector(optimizeCorpusTapped(_:)))
+                button.bezelStyle = .rounded
+                button.font = DS.Font.scaled(10)
+                button.frame = NSRect(x: DS.Space.md, y: y - 22,
+                                      width: min(width - DS.Space.md * 2, 110), height: 22)
+                button.isEnabled = !isLoading
+                button.setAccessibilityLabel("一键优化候选语料")
+                addSubview(button)
+            }
+        }
+
         themeStyle = { [weak self] theme in
             guard let self = self else { return }
             // 与 composer 同一层半透明底：不要再用不透明 window 色盖住容器。
@@ -1042,6 +1105,10 @@ final class AIOptimizationColumnView: DSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    @objc private func optimizeCorpusTapped(_ sender: NSButton) {
+        onOptimizeCorpus?()
+    }
 
     /// 中文结果按固定宽度折行，避免在 190pt 的窄列里被截断成一行。
     static func wrapped(_ text: String, perLine: Int) -> [String] {
@@ -1094,6 +1161,9 @@ final class CandidatePanel: NSPanel {
     var onRelatedCommit: ((Int) -> Void)?
     /// 齿轮入口：直接打开偏好设置里的 AI 提示词与边写边译配置。
     var onOpenSettings: (() -> Void)?
+    /// 第三列「一键优化候选语料」按钮的回调与可观测状态（状态由控制器持有并下发）。
+    var onOptimizeCorpus: (() -> Void)?
+    var aiCorpusOptimizeState: AICorpusOptimizeUIState = .idle
 
     private let container = DSView()
     /// 输入法窗口透明度（0–30，百分比），由 Appearance 设置下发。
@@ -1432,7 +1502,9 @@ final class CandidatePanel: NSPanel {
             let view = AIOptimizationColumnView(
                 appearance: appearance,
                 width: aiW,
-                height: bodyHeight
+                height: bodyHeight,
+                aiCorpusState: aiCorpusOptimizeState,
+                onOptimizeCorpus: onOptimizeCorpus
             ) { [weak self] in
                 self?.onOpenSettings?()
             }

@@ -424,6 +424,27 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
             print(text)
         }
         exit(report.healthy ? 0 : 1)
+    case "--diagnose-startup":
+        // 冷启动 / 切换到 Durn 的同步初始化耗时自检：在全新进程里测量原生引擎冷加载、
+        // SQLite Runtime 打开迁移、会话组装与首次候选查询。用于启动卡顿优化的 A/B 取证。
+        let report = DurnStartupDiagnostics.probe()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(report.engineAvailable ? 0 : 1)
+    case "--diagnose-startup-warmed":
+        // 预热效果 A/B 测量：模拟进程启动到首键的间隔（毫秒），后台预热并行，
+        // 测量首键按下后用户还需阻塞多久。每个 delay 必须用新进程运行（引擎冷态）。
+        let delay = Int(CommandLine.arguments.dropFirst(2).first ?? "300") ?? 300
+        let report = DurnStartupDiagnostics.probeWarmed(delayMs: delay)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(report.engineAvailable ? 0 : 1)
     case "--print-version":
         // 发布链路自检：确认 Info.plist 注入的版本 / build / 渠道 / URL 与真源一致。
         let info = DurnBuildInfo.current
@@ -523,7 +544,7 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         application.run()
         exit(1)
     default:
-        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--diagnose-recorder|--diagnose-voice|--diagnose-air-transfer|--diagnose-clipboard-history|--diagnose-snippets|--diagnose-capture|--diagnose-quick-translate|--diagnose-ai|--diagnose-sync|--diagnose-caps-lock|--diagnose-hotkeys|--diagnose-icons|--diagnose-settings|--diagnose-menu-actions|--diagnose-text-assist|--print-menu|--print-version|--print-behavior-config|--check-update|--open-update-page]")
+        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--diagnose-recorder|--diagnose-voice|--diagnose-air-transfer|--diagnose-clipboard-history|--diagnose-snippets|--diagnose-capture|--diagnose-quick-translate|--diagnose-ai|--diagnose-sync|--diagnose-caps-lock|--diagnose-startup|--diagnose-startup-warmed|--diagnose-hotkeys|--diagnose-icons|--diagnose-settings|--diagnose-menu-actions|--diagnose-text-assist|--print-menu|--print-version|--print-behavior-config|--check-update|--open-update-page]")
         exit(2)
     }
 }
@@ -531,6 +552,14 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
 // IMKServer 通过 Info.plist 的类名反射创建控制器；这里输出一次类名，
 // 同时保证控制器符号不被链接器丢弃。
 FileHandle.standardError.write("[durn-imk] controller=\(DurnInputController.self)\n".data(using: .utf8)!)
+
+// Task 2：尽早在后台预热原生引擎（static let 首次访问触发 ~1.2s 冷加载），
+// 与 IMKServer 创建 / 首帧渲染并行，首键不再同步阻塞等待引擎就绪。
+DurnStartupDiagnostics.prewarmEngine()
+
+// Task 7：后台预热 AICorpusOptimizer 共享实例（首次访问同步创建 DurnRuntime + 开库），
+// 避免用户首次点「一键优化」时在主线程阻塞（TR-7.4）。
+DispatchQueue.global(qos: .userInitiated).async { _ = AICorpusOptimizer.shared }
 
 guard let bundleIdentifier = bundle.bundleIdentifier else {
     FileHandle.standardError.write("[durn-imk] missing CFBundleIdentifier\n".data(using: .utf8)!)

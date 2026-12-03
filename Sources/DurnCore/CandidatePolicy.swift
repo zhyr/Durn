@@ -73,6 +73,9 @@ public enum CandidatePolicy {
         for candidate: Candidate, input: String, selectionBoost: Double = 0
     ) -> CandidateTier {
         let text = input.lowercased()
+        // AI 生成候选固定落在扩展层：即便读音恰好等于当前输入，也不得借「完全匹配」
+        // 进入 exact / clicked 抢首位；命中上浮只在扩展层内有界调权（AC-3 / AC-4）。
+        if candidate.metadata.source == "ai.corpus" { return .extended }
         if isPersonal(candidate, input: text) { return .personal }
         // 只有覆盖当前完整输入的候选才能进入点击层。短读音和扩展词即使
         // 继承了正向反馈，也只能在各自匹配层内参与有界调权。

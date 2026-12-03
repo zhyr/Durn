@@ -1,0 +1,73 @@
+# Startup cold-start baseline (BEFORE optimization)
+# date: 2026-12-03T01:05:57Z
+# binary: .build/manual/bin/durn-imk --diagnose-startup
+# method: 3 fresh-process samples, median reported; engine .shared is cold each process
+
+=== samples ===
+--- sample 1 ---
+[durn-startup] engine=1232.595ms runtime=11.829ms session=32.531ms firstQuery=11.075ms total=1288.031ms available=true
+{
+  "dictionaryPath" : "\/Users\/yr.z\/work\/Durn\/dist\/durn-base.ddb",
+  "engineAvailable" : true,
+  "engineColdInitMs" : 1232.595,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 11.075,
+  "note" : "ok",
+  "runtimeInitMs" : 11.829,
+  "sessionBuildMs" : 32.531,
+  "totalMs" : 1288.031
+}
+
+--- sample 2 ---
+[durn-startup] engine=1200.563ms runtime=6.774ms session=31.848ms firstQuery=8.736ms total=1247.921ms available=true
+{
+  "dictionaryPath" : "\/Users\/yr.z\/work\/Durn\/dist\/durn-base.ddb",
+  "engineAvailable" : true,
+  "engineColdInitMs" : 1200.563,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 8.736,
+  "note" : "ok",
+  "runtimeInitMs" : 6.774,
+  "sessionBuildMs" : 31.848,
+  "totalMs" : 1247.921
+}
+
+--- sample 3 ---
+[durn-startup] engine=1216.035ms runtime=5.459ms session=31.825ms firstQuery=8.875ms total=1262.195ms available=true
+{
+  "dictionaryPath" : "\/Users\/yr.z\/work\/Durn\/dist\/durn-base.ddb",
+  "engineAvailable" : true,
+  "engineColdInitMs" : 1216.035,
+  "firstCandidate" : "启椟 Durn 输入法",
+  "firstQueryMs" : 8.875,
+  "note" : "ok",
+  "runtimeInitMs" : 5.459,
+  "sessionBuildMs" : 31.825,
+  "totalMs" : 1262.195
+}
+
+=== raw totals (ms) ===
+1288.031
+1247.921
+1262.195
+
+=== raw engineColdInit (ms) ===
+1232.595
+1200.563
+1216.035
+
+=== median (3 samples) ===
+totalMs (median):       1262.195
+engineColdInitMs (med): 1216.035
+runtimeInitMs (sample): ~5-12
+sessionBuildMs (med):   ~32
+firstQueryMs (med):     ~9
+
+=== conclusion ===
+Engine cold load (DurnNativeEngine.shared static let -> createHandle ->
+durn_engine_create, mmap 54MB durn-base.ddb + build syllable/prefix index)
+dominates startup: ~1216ms of ~1262ms total (96%). Runtime SQLite open/migrate,
+session assembly, and first candidate query are all negligible (<50ms combined).
+Root cause confirmed: first controller init synchronously blocks on engine cold
+load because .shared is touched for the first time in makeSession. Pre-warming
+.shared on a background thread early in main.swift should hide most of this.

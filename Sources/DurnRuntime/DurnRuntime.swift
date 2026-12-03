@@ -39,6 +39,7 @@ public final class DurnRuntime {
     public let searchIndex: SearchIndex
     public let preferences: PreferenceRepository
     public let feedback: FeedbackRepository
+    public let aiCorpus: AICorpusRepository
     public let candidateManager: CandidateManager
     public let errorLog: StorageErrorLog
 
@@ -55,6 +56,7 @@ public final class DurnRuntime {
         self.searchIndex = SearchIndex(database: database)
         self.preferences = PreferenceRepository(database: database)
         self.feedback = FeedbackRepository(database: database)
+        self.aiCorpus = AICorpusRepository(database: database)
 
         let log = StorageErrorLog()
         self.errorLog = log
@@ -67,12 +69,19 @@ public final class DurnRuntime {
         let promptProvider = PromptCandidateProvider(
             matcher: IntentMatcher(lookup: PromptStorageLookup(repository: promptRepository, onError: { log.record($0) }))
         )
+        // AI 候选语料：低优先级叠加层（extended），默认开启，可被 enabledProviderIDs 关闭。
+        // 放在个人词库 / 短语 / Prompt 之后、文本辅助之前，保证同 primary 去重时
+        // 原生与个人召回先到先得，AI 不会挤掉既有候选。
+        let aiCorpusProvider = AICorpusCandidateProvider(
+            lookup: AICorpusStorageLookup(repository: aiCorpus)
+        )
         // K-038：编程优化插件的三个真实 Provider。插件开关通过
         // SessionConfiguration.enabledProviderIDs 控制它们是否参与召回，
         // 注册表本身不持有插件状态，避免两套配置真源。
         let textAssistCatalog = DurnTextAssistCatalog.load()
         self.candidateManager = CandidateManager(providers: [
             dictionaryProvider, phraseProvider, promptProvider,
+            aiCorpusProvider,
             DurnCommandCompletionProvider(catalog: textAssistCatalog),
             DurnURLCompletionProvider(catalog: textAssistCatalog),
             DurnEmailCompletionProvider(catalog: textAssistCatalog),

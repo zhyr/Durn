@@ -1,0 +1,18 @@
+[durn] modules up to date, skip rebuild
+[durn] executable durn-imk [arm64]
+[durn] executable durn-imk [x86_64]
+[durn] lipo create durn-imk (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-imk /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-imk)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-imk are: x86_64 arm64 
+[durn] executable durn-core-service [arm64]
+[durn] executable durn-core-service [x86_64]
+[durn] lipo create durn-core-service (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-core-service /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-core-service)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-core-service are: x86_64 arm64 
+[durn] executable durn-replay [arm64]
+[durn] executable durn-replay [x86_64]
+[durn] lipo create durn-replay (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-replay /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-replay)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
+[durn] executable durn-data [arm64]
+[durn] executable durn-data [x86_64]
+[durn] lipo create durn-data (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-data /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-data)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-data are: x86_64 arm64 
+[durn] build complete: /Users/yr.z/work/Durn/.build/manual/bin

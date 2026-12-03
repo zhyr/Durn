@@ -5,16 +5,16 @@
 Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
 IME_BENCH_ENGINE durn.native
 == durn-replay bench ==
-pinyin_engine_query_cold_path n=60 p50=0.012ms p95=0.015ms p99=0.021ms max=0.021ms
-durn_native_engine_query_nihao n=60 p50=0.029ms p95=0.033ms p99=0.033ms max=0.033ms
-candidate_manager_sqlite_lookup n=60 p50=0.675ms p95=0.698ms p99=0.716ms max=0.716ms
-english_engine_query_h n=60 p50=0.013ms p95=0.013ms p99=0.013ms max=0.013ms
-english_engine_query_he n=60 p50=0.315ms p95=0.331ms p99=0.348ms max=0.348ms
-english_engine_query_hel n=60 p50=0.051ms p95=0.053ms p99=0.055ms max=0.055ms
-english_engine_query_hello n=60 p50=0.019ms p95=0.019ms p99=0.056ms max=0.056ms
-fts5_search n=60 p50=0.036ms p95=0.038ms p99=0.040ms max=0.040ms
-session_full_pinyin_11_chars_commit n=20 p50=83.175ms p95=84.584ms p99=84.584ms max=84.584ms
-ime_candidate_refresh_per_key n=60 p50=36.116ms p95=37.712ms p99=72.722ms max=72.722ms
-ime_text_commit n=20 p50=0.020ms p95=0.025ms p99=0.025ms max=0.025ms
+pinyin_engine_query_cold_path n=60 p50=0.012ms p95=0.012ms p99=0.022ms max=0.022ms
+durn_native_engine_query_nihao n=60 p50=0.028ms p95=0.038ms p99=0.052ms max=0.052ms
+candidate_manager_sqlite_lookup n=60 p50=0.676ms p95=0.865ms p99=0.919ms max=0.919ms
+english_engine_query_h n=60 p50=0.012ms p95=0.012ms p99=0.016ms max=0.016ms
+english_engine_query_he n=60 p50=0.315ms p95=0.365ms p99=0.489ms max=0.489ms
+english_engine_query_hel n=60 p50=0.051ms p95=0.051ms p99=0.067ms max=0.067ms
+english_engine_query_hello n=60 p50=0.019ms p95=0.019ms p99=0.035ms max=0.035ms
+fts5_search n=60 p50=0.035ms p95=0.041ms p99=0.051ms max=0.051ms
+session_full_pinyin_11_chars_commit n=20 p50=89.774ms p95=107.059ms p99=107.059ms max=107.059ms
+ime_candidate_refresh_per_key n=60 p50=38.908ms p95=39.409ms p99=39.555ms max=39.555ms
+ime_text_commit n=20 p50=0.029ms p95=0.038ms p99=0.038ms max=0.038ms
 durn_native_engine_query_typo_dna n=60 p50=0.026ms p95=0.026ms p99=0.026ms max=0.026ms
 [durn-replay] report written to /Users/yr.z/work/Durn/dist/bench-report.json

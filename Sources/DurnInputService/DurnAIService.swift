@@ -28,11 +28,11 @@ public struct DurnAIChatResult: Codable, Equatable {
 /// 第三列「AI 优化」的状态。输入法只在用户停手后请求一次，
 /// 结果异步回填面板；任何失败都如实展示原因，不伪造成功。
 public enum DurnAIOptimizationState: Equatable {
-    /// 功能关闭 / 地址不支持（例如用户把模型地址指向了云端）。
+    /// 功能关闭 / 未配置有效服务地址。
     case unavailable(String)
     /// 还没有可优化的组合串。
     case idle
-    /// 正在请求本机模型。
+    /// 正在请求配置的模型（本地或云端）。
     case loading(model: String)
     /// 拿到可用结果。
     case ready(text: String, model: String)
@@ -311,17 +311,17 @@ public enum DurnAIService {
         }
     }
 
-    // MARK: - 候选面板第三列：本机模型优化
+    // MARK: - 候选面板第三列：AI 模型优化
 
     /// 候选优化的请求超时：用户正在打字，不能让面板等太久。
     public static let optimizationTimeoutSeconds: Double = 20
 
-    /// 用「第一列选中词 + 第二列同音短语」请求本机模型，返回面板可直接展示的状态。
+    /// 用「第一列选中词 + 第二列同音短语」请求模型，返回面板可直接展示的状态。
     ///
-    /// 硬约束：
-    /// 1. 只允许本机地址（127.0.0.1 / localhost / ::1），不把用户输入发到云端；
-    /// 2. prompt 来自用户偏好里的「AI 助手提示词」，`{text}` 会被替换成候选组合；
-    /// 3. 任何失败都返回 `.failed` 并带上可读原因，面板不会显示假的成功结果。
+    /// 端点策略与 `chat` 对齐：使用用户在 AI API 配置里填写的端点（本地或云端），
+    /// 不再只允许本机地址；只有未配置 / 地址无效时才提前返回 `.unavailable`。
+    /// prompt 来自用户偏好里的「AI 助手提示词」，`{text}` 会被替换成候选组合；
+    /// 任何失败都返回 `.failed` 并带上可读原因，面板不会显示假的成功结果。
     public static func optimizeInput(
         word: String,
         phrase: String,
@@ -330,14 +330,12 @@ public enum DurnAIService {
         session: URLSession = .shared
     ) async -> DurnAIOptimizationState {
         let endpoints = config.endpoints
+        // 与 chat 同口径：仅在没有可用端点时提前返回，不拒绝云端地址。
         guard let url = endpoints.chatURL, !endpoints.chatURLString.isEmpty else {
-            return .failed("模型地址无效")
-        }
-        guard endpoints.isLocal else {
-            return .failed("仅支持本机模型地址")
+            return .unavailable("模型地址无效，请先在 AI API 配置里填写服务地址")
         }
         let model = await resolveChatModel(config: config, session: session)
-        guard !model.isEmpty else { return .failed("本机没有可用对话模型") }
+        guard !model.isEmpty else { return .failed("没有可用对话模型") }
 
         let payload = phrase.isEmpty || phrase == word
             ? "选中词：\(word)"

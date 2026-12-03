@@ -1,0 +1,45 @@
+[durn] architecture arm64 (arm64-apple-macos12.0)
+[durn] module DurnEngineC (c++) [arm64]
+[durn] module DurnProtocol [arm64]
+[durn] module DurnEngines [arm64]
+[durn] module DurnStorage [arm64]
+[durn] module DurnCore [arm64]
+[durn] module DurnIPC [arm64]
+[durn] module DurnSession [arm64]
+[durn] module DurnRuntime [arm64]
+[durn] module DurnPlugins [arm64]
+[durn] module DurnSync [arm64]
+[durn] module DurnInputService [arm64]
+[durn] architecture x86_64 (x86_64-apple-macos12.0)
+[durn] module DurnEngineC (c++) [x86_64]
+[durn] module DurnProtocol [x86_64]
+[durn] module DurnEngines [x86_64]
+[durn] module DurnStorage [x86_64]
+[durn] module DurnCore [x86_64]
+[durn] module DurnIPC [x86_64]
+[durn] module DurnSession [x86_64]
+[durn] module DurnRuntime [x86_64]
+[durn] module DurnPlugins [x86_64]
+[durn] module DurnSync [x86_64]
+[durn] module DurnInputService [x86_64]
+[durn] executable durn-replay [arm64]
+[durn] executable durn-replay [x86_64]
+[durn] lipo create durn-replay (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-replay /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-replay)
+Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
+IME_BENCH_ENGINE durn.native
+== durn-replay bench ==
+pinyin_engine_query_cold_path n=200 p50=0.012ms p95=0.012ms p99=0.018ms max=0.048ms
+durn_native_engine_query_nihao n=200 p50=0.028ms p95=0.030ms p99=0.052ms max=0.142ms
+candidate_manager_sqlite_lookup n=200 p50=0.670ms p95=0.843ms p99=0.887ms max=0.917ms
+english_engine_query_h n=200 p50=0.013ms p95=0.013ms p99=0.017ms max=0.021ms
+english_engine_query_he n=200 p50=0.318ms p95=0.401ms p99=0.481ms max=0.488ms
+english_engine_query_hel n=200 p50=0.051ms p95=0.062ms p99=0.090ms max=0.150ms
+english_engine_query_hello n=200 p50=0.019ms p95=0.019ms p99=0.033ms max=0.070ms
+fts5_search n=200 p50=0.035ms p95=0.049ms p99=0.081ms max=0.086ms
+session_full_pinyin_11_chars_commit n=40 p50=89.746ms p95=92.223ms p99=93.035ms max=93.035ms
+ime_candidate_refresh_per_key n=200 p50=39.047ms p95=40.222ms p99=43.532ms max=74.653ms
+ime_text_commit n=40 p50=0.029ms p95=0.047ms p99=0.052ms max=0.052ms
+durn_native_engine_query_typo_dna n=200 p50=0.025ms p95=0.027ms p99=0.065ms max=0.069ms
+ime_candidate_refresh_per_key_no_ai n=200 p50=39.045ms p95=40.315ms p99=55.033ms max=57.507ms
+ime_candidate_refresh_per_key_ai_seeded n=200 p50=42.192ms p95=42.751ms p99=50.130ms max=63.838ms
+[durn-replay] report written to /Users/yr.z/work/Durn/dist/bench-report.json
