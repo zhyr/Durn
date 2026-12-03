@@ -434,7 +434,19 @@ public struct SelectionRankingPolicy: Codable, Equatable {
 }
 
 /// Local-first 持久化：只写本机 Application Support，不随同步上传、不联网。
+///
+/// 2026-12-03 实测：选词策略已增长到 202KB，一次 encode + 原子写盘约 5.6ms，
+/// 且每次上屏都会记录选词信号——旧实现在主线程同步写，和 1.1MB 连续输入模型
+/// 叠加后把上屏推迟近 30ms。这里与 `ContinuousInputStore` 采用同一策略：
+/// 进程内快照 + 后台串行队列合并写盘，`flush()` 供失活 / 关闭时同步落盘。
 public enum SelectionRankingStore {
+    private static let lock = NSLock()
+    private static var cached: SelectionRankingPolicy?
+    private static var pending: SelectionRankingPolicy?
+    private static var scheduled: DispatchWorkItem?
+    private static let writeQueue = DispatchQueue(
+        label: "durn.selection-rank.persist", qos: .utility)
+
     public static var fileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory())
@@ -442,14 +454,66 @@ public enum SelectionRankingStore {
     }
 
     public static func load() -> SelectionRankingPolicy {
-        guard let data = try? Data(contentsOf: fileURL),
-              let policy = try? JSONDecoder().decode(SelectionRankingPolicy.self, from: data) else {
-            return SelectionRankingPolicy()
+        lock.lock()
+        if let cached = cached {
+            lock.unlock()
+            return cached
         }
-        return policy
+        lock.unlock()
+        let loaded: SelectionRankingPolicy
+        if let data = try? Data(contentsOf: fileURL),
+           let policy = try? JSONDecoder().decode(SelectionRankingPolicy.self, from: data) {
+            loaded = policy
+        } else {
+            loaded = SelectionRankingPolicy()
+        }
+        lock.lock()
+        cached = loaded
+        lock.unlock()
+        return loaded
     }
 
     public static func save(_ policy: SelectionRankingPolicy) {
+        lock.lock()
+        cached = policy
+        pending = policy
+        let alreadyScheduled = scheduled != nil
+        lock.unlock()
+        guard !alreadyScheduled else { return }
+        scheduleWrite()
+    }
+
+    /// 同步写盘：失活 / 关闭 / 诊断退出前调用。
+    public static func flush() {
+        lock.lock()
+        let item = scheduled
+        scheduled = nil
+        lock.unlock()
+        item?.cancel()
+        writeQueue.sync { flushPending() }
+    }
+
+    public static func prewarm() {
+        DispatchQueue.global(qos: .utility).async { _ = load() }
+    }
+
+    private static func scheduleWrite() {
+        let item = DispatchWorkItem { flushPending() }
+        lock.lock()
+        scheduled = item
+        lock.unlock()
+        writeQueue.asyncAfter(deadline: .now() + 0.25, execute: item)
+    }
+
+    private static func flushPending() {
+        lock.lock()
+        scheduled = nil
+        guard let policy = pending else {
+            lock.unlock()
+            return
+        }
+        pending = nil
+        lock.unlock()
         guard let data = try? JSONEncoder().encode(policy) else { return }
         let url = fileURL
         try? FileManager.default.createDirectory(

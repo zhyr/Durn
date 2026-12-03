@@ -556,6 +556,10 @@ FileHandle.standardError.write("[durn-imk] controller=\(DurnInputController.self
 // Task 2：尽早在后台预热原生引擎（static let 首次访问触发 ~1.2s 冷加载），
 // 与 IMKServer 创建 / 首帧渲染并行，首键不再同步阻塞等待引擎就绪。
 DurnStartupDiagnostics.prewarmEngine()
+// 习惯模型（1.1MB）与选词策略（202KB）在后台预热进程内快照：
+// 第一个客户端控制器不再同步解码这两个文件（实测合计约 33ms）。
+ContinuousInputStore.prewarm()
+SelectionRankingStore.prewarm()
 
 // Task 7：后台预热 AICorpusOptimizer 共享实例（首次访问同步创建 DurnRuntime + 开库），
 // 避免用户首次点「一键优化」时在主线程阻塞（TR-7.4）。

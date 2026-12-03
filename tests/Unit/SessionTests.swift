@@ -480,6 +480,20 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         try expectEqual(committed.committedText, second, "第二列焦点下数字 1 应上屏第二列第一项")
     },
 
+    TestCase(name: "explanation_column_off_suppresses_related_and_tab_focus") {
+        var configuration = SessionConfiguration()
+        configuration.relatedCandidatesEnabled = false
+        let session = InputSession(configuration: configuration, chineseEngine: DurnNativeEngine())
+        _ = typeText(session, "he")
+        try expect(session.candidates.count >= 3, "he 应有多个候选")
+        try expect(session.relatedCandidates.isEmpty, "关闭解释扩展列后不得计算相关候选")
+        let tab = session.handle(KeyInput(key: "tab"))
+        try expectEqual(tab.focus, .list, "Tab 不得把焦点移入不可见的第二列")
+        let first = session.candidates[0].content.primary
+        let committed = session.handle(KeyInput(key: "1"))
+        try expectEqual(committed.committedText, first, "数字键仍作用于可见的第一列")
+    },
+
     TestCase(name: "tab_returns_from_related_column_to_first_column") {
         let session = InputSession(chineseEngine: DurnNativeEngine())
         _ = typeText(session, "he")

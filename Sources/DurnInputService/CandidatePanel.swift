@@ -14,6 +14,9 @@ public struct CandidatePanelAppearance: Equatable {
     public var showEnglishInDetail: Bool
     public var horizontalDetail: Bool
     public var showDetail: Bool
+    /// 第二列「解释扩展」：默认开启。关闭时 composer 只渲染第一列候选，
+    /// 第二列不参与宽度 / 高度布局（与第三列 AI 优化互相独立）。
+    public var showExplanationColumn: Bool
     /// 输入法窗口透明度（0–30，百分比），来自偏好设置「外观」。
     public var panelTransparency: CGFloat
     /// 当前输出模式：简体中文 / 繁体中文 / 英文。只用于底部状态栏展示，不改变任何切换方式。
@@ -50,6 +53,7 @@ public struct CandidatePanelAppearance: Equatable {
         showEnglishInDetail: Bool = true,
         horizontalDetail: Bool = true,
         showDetail: Bool = true,
+        showExplanationColumn: Bool = true,
         panelTransparency: CGFloat = 0,
         outputScript: DurnOutputScript = .simplified,
         showAIOptimizationColumn: Bool = false,
@@ -77,6 +81,7 @@ public struct CandidatePanelAppearance: Equatable {
         self.showEnglishInDetail = showEnglishInDetail
         self.horizontalDetail = horizontalDetail
         self.showDetail = showDetail
+        self.showExplanationColumn = showExplanationColumn
         self.panelTransparency = panelTransparency
         self.outputScript = outputScript
         self.showAIOptimizationColumn = showAIOptimizationColumn
@@ -108,6 +113,7 @@ public struct CandidatePanelAppearance: Equatable {
             showEnglishInDetail: normalized.showEnglishInDetail,
             horizontalDetail: normalized.horizontalDetail,
             showDetail: normalized.horizontalDetail || normalized.learningMode,
+            showExplanationColumn: normalized.showExplanationColumn,
             panelTransparency: CGFloat(normalized.panelTransparency),
             outputScript: normalized.outputScript,
             showAIOptimizationColumn: normalized.showAIOptimizationColumn,
@@ -1425,7 +1431,10 @@ final class CandidatePanel: NSPanel {
         // 产品要求：候选行只保留序号与正文，不再显示英文括注与类型标签，
         // 避免长英文候选被两列标签挤成省略号。
         let listWidth = measuredListWidth(candidates, appearance: appearance)
-        let wantsDetail = appearance.showDetail && detail != nil
+        // 第一列与第二列是两个独立布局：关闭解释扩展列时，第二列的宽度 / 高度 /
+        // 相关候选都不参与计算，面板自动收缩回单列。
+        let wantsDetail = appearance.showExplanationColumn
+            && appearance.showDetail && detail != nil
         let wantsAI = appearance.showAIOptimizationColumn
         let detailW = wantsDetail ? CandidatePanel.detailWidth : 0
         let aiW = wantsAI ? CandidatePanel.aiColumnWidth : 0

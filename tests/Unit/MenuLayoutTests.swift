@@ -146,6 +146,18 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
                         "third column hidden by default")
     },
 
+    TestCase(name: "explanation_column_defaults_on_and_maps_to_appearance") {
+        let legacy = """
+        {"schemaVersion":1,"pageSize":6}
+        """
+        let decoded = try JSONDecoder().decode(DurnSettings.self, from: Data(legacy.utf8))
+        try expectEqual(decoded.showExplanationColumn, true, "旧设置缺键时解释扩展列必须默认开启")
+        try expectEqual(CandidatePanelAppearance.applying(.default).showExplanationColumn, true)
+        let off = DurnSettings(showExplanationColumn: false)
+        try expectEqual(CandidatePanelAppearance.applying(off).showExplanationColumn, false,
+                       "关闭后第二列不得参与面板布局")
+    },
+
     TestCase(name: "ai_column_title_shows_real_local_or_cloud_target") {
         let local = DurnAIConfiguration(vendor: "ollama", model: "qwen3.5")
         try expectEqual(local.displayTarget, "AI localhost：qwen3.5",

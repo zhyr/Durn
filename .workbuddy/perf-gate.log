@@ -5,16 +5,16 @@
 Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
 IME_BENCH_ENGINE durn.native
 == durn-replay bench ==
-pinyin_engine_query_cold_path n=60 p50=0.011ms p95=0.012ms p99=0.024ms max=0.024ms
-durn_native_engine_query_nihao n=60 p50=0.028ms p95=0.035ms p99=0.042ms max=0.042ms
-candidate_manager_sqlite_lookup n=60 p50=0.681ms p95=0.913ms p99=1.075ms max=1.075ms
-english_engine_query_h n=60 p50=0.013ms p95=0.014ms p99=0.030ms max=0.030ms
-english_engine_query_he n=60 p50=0.315ms p95=0.377ms p99=0.382ms max=0.382ms
-english_engine_query_hel n=60 p50=0.051ms p95=0.057ms p99=0.063ms max=0.063ms
-english_engine_query_hello n=60 p50=0.019ms p95=0.019ms p99=0.019ms max=0.019ms
-fts5_search n=60 p50=0.038ms p95=0.068ms p99=0.085ms max=0.085ms
-session_full_pinyin_11_chars_commit n=20 p50=67.992ms p95=68.869ms p99=68.869ms max=68.869ms
-ime_candidate_refresh_per_key n=60 p50=25.891ms p95=26.575ms p99=26.818ms max=26.818ms
-ime_text_commit n=20 p50=0.054ms p95=0.081ms p99=0.081ms max=0.081ms
-durn_native_engine_query_typo_dna n=60 p50=0.026ms p95=0.031ms p99=0.069ms max=0.069ms
+pinyin_engine_query_cold_path n=60 p50=0.012ms p95=0.015ms p99=0.025ms max=0.025ms
+durn_native_engine_query_nihao n=60 p50=0.028ms p95=0.034ms p99=0.057ms max=0.057ms
+candidate_manager_sqlite_lookup n=60 p50=0.646ms p95=0.753ms p99=0.831ms max=0.831ms
+english_engine_query_h n=60 p50=0.013ms p95=0.014ms p99=0.019ms max=0.019ms
+english_engine_query_he n=60 p50=0.324ms p95=0.435ms p99=0.469ms max=0.469ms
+english_engine_query_hel n=60 p50=0.053ms p95=0.058ms p99=0.061ms max=0.061ms
+english_engine_query_hello n=60 p50=0.020ms p95=0.024ms p99=0.025ms max=0.025ms
+fts5_search n=60 p50=0.035ms p95=0.041ms p99=0.053ms max=0.053ms
+session_full_pinyin_11_chars_commit n=20 p50=63.007ms p95=71.352ms p99=71.352ms max=71.352ms
+ime_candidate_refresh_per_key n=60 p50=23.659ms p95=24.429ms p99=24.514ms max=24.514ms
+ime_text_commit n=20 p50=0.045ms p95=0.062ms p99=0.062ms max=0.062ms
+durn_native_engine_query_typo_dna n=60 p50=0.026ms p95=0.026ms p99=0.056ms max=0.056ms
 [durn-replay] report written to /Users/yr.z/work/Durn/dist/bench-report.json

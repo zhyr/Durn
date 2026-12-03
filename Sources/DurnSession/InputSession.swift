@@ -113,6 +113,9 @@ public struct SessionConfiguration {
     public var autoCommitExactShortcut: Bool
     /// 精确快捷码命中时自动展开右侧详情（默认关闭）。
     public var autoExpandOnExact: Bool
+    /// 第二列「解释扩展」是否参与交互：关闭后不再计算相关候选，
+    /// → / Tab / 数字键也不会把焦点移进一个用户看不见的列。
+    public var relatedCandidatesEnabled: Bool
     public var fuzzyMatchEnabled: Bool
     /// 输出脚本硬约束：所有候选与上屏文本都归一到该模式。
     public var outputScript: DurnOutputScript
@@ -151,6 +154,7 @@ public struct SessionConfiguration {
         digitPolicy: DurnDigitPolicy = .commit,
         autoCommitExactShortcut: Bool = false,
         autoExpandOnExact: Bool = false,
+        relatedCandidatesEnabled: Bool = true,
         fuzzyMatchEnabled: Bool = true,
         outputScript: DurnOutputScript = .simplified,
         punctuationPolicy: DurnPunctuationPolicy = .followInputState,
@@ -174,6 +178,7 @@ public struct SessionConfiguration {
         self.digitPolicy = digitPolicy
         self.autoCommitExactShortcut = autoCommitExactShortcut
         self.autoExpandOnExact = autoExpandOnExact
+        self.relatedCandidatesEnabled = relatedCandidatesEnabled
         self.fuzzyMatchEnabled = fuzzyMatchEnabled
         self.outputScript = outputScript
         self.punctuationPolicy = punctuationPolicy
@@ -201,6 +206,7 @@ public struct SessionConfiguration {
             digitPolicy: settings.digitPolicy,
             autoCommitExactShortcut: settings.autoCommitExactShortcut,
             autoExpandOnExact: settings.autoExpandOnExact,
+            relatedCandidatesEnabled: settings.showExplanationColumn,
             fuzzyMatchEnabled: settings.fuzzyMatchEnabled,
             outputScript: settings.outputScript,
             punctuationPolicy: settings.punctuationPolicy,
@@ -917,6 +923,16 @@ public final class InputSession {
     /// 传入当前组合串与当前页，第二列优先展示同读音的其他写法，
     /// 已经出现在第一列当前页的词只作为补充位。
     private func refreshRelated() {
+        guard configuration.relatedCandidatesEnabled else {
+            // 用户在偏好设置里关闭了第二列：不计算相关候选，避免不可见焦点。
+            relatedCandidates = []
+            relatedSelectedIndex = 0
+            if focus == .detail {
+                focus = .list
+                state = candidates.isEmpty ? .composing : .presenting
+            }
+            return
+        }
         guard let anchor = selectedCandidate else {
             relatedCandidates = []
             relatedSelectedIndex = 0

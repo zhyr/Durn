@@ -479,7 +479,21 @@ public struct ContinuousInputModel: Codable, Equatable {
 
 /// 习惯模型只写本机 `~/Library/Application Support/Durn/continuous-input.json`。
 /// 这是用户自己的新词库，不参与网络同步、不随 pkg 分发。
+///
+/// 性能契约（2026-12-03 实测）：模型已增长到 1.1MB，一次 encode + 原子写盘约 22ms。
+/// 旧实现每次上屏都在 IMK 主线程同步写盘，直接把「上屏」推迟 20ms 以上；
+/// 新实现做两件事：
+/// 1. `load()` 命中进程内快照——每个客户端新建控制器不再重复读 1.1MB；
+/// 2. `save()` 只更新快照并把「最新值」交给后台串行队列合并写盘，主线程零阻塞；
+///    失活 / 关闭时调用 `flush()` 同步落盘，保证退出前不丢最后一次学习结果。
 public enum ContinuousInputStore {
+    private static let lock = NSLock()
+    private static var cached: ContinuousInputModel?
+    private static var pending: ContinuousInputModel?
+    private static var scheduled: DispatchWorkItem?
+    private static let writeQueue = DispatchQueue(
+        label: "durn.continuous-input.persist", qos: .utility)
+
     public static var fileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory())
@@ -487,14 +501,68 @@ public enum ContinuousInputStore {
     }
 
     public static func load() -> ContinuousInputModel {
-        guard let data = try? Data(contentsOf: fileURL),
-              let model = try? JSONDecoder().decode(ContinuousInputModel.self, from: data) else {
-            return ContinuousInputModel()
+        lock.lock()
+        if let cached = cached {
+            lock.unlock()
+            return cached
         }
-        return model
+        lock.unlock()
+        let loaded: ContinuousInputModel
+        if let data = try? Data(contentsOf: fileURL),
+           let model = try? JSONDecoder().decode(ContinuousInputModel.self, from: data) {
+            loaded = model
+        } else {
+            loaded = ContinuousInputModel()
+        }
+        lock.lock()
+        cached = loaded
+        lock.unlock()
+        return loaded
     }
 
     public static func save(_ model: ContinuousInputModel) {
+        lock.lock()
+        cached = model
+        pending = model
+        let alreadyScheduled = scheduled != nil
+        lock.unlock()
+        // 250ms 内的连续上屏只写一次盘：编码 1.1MB 的开销留在后台，且不会每个词都触发。
+        guard !alreadyScheduled else { return }
+        scheduleWrite()
+    }
+
+    /// 同步写盘：失活 / 关闭 / 诊断退出前调用，避免后台队列里的最后一次写入丢失。
+    public static func flush() {
+        lock.lock()
+        let item = scheduled
+        scheduled = nil
+        lock.unlock()
+        item?.cancel()
+        writeQueue.sync { flushPending() }
+    }
+
+    /// 进程启动时在后台预热快照，避免第一个客户端控制器同步承担 1.1MB 解码。
+    public static func prewarm() {
+        DispatchQueue.global(qos: .utility).async { _ = load() }
+    }
+
+    private static func scheduleWrite() {
+        let item = DispatchWorkItem { flushPending() }
+        lock.lock()
+        scheduled = item
+        lock.unlock()
+        writeQueue.asyncAfter(deadline: .now() + 0.25, execute: item)
+    }
+
+    private static func flushPending() {
+        lock.lock()
+        scheduled = nil
+        guard let model = pending else {
+            lock.unlock()
+            return
+        }
+        pending = nil
+        lock.unlock()
         guard let data = try? JSONEncoder().encode(model) else { return }
         let url = fileURL
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),

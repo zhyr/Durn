@@ -288,6 +288,9 @@ public struct DurnSettings: Codable, Equatable {
     public var learningMode: Bool
     public var horizontalDetail: Bool
     public var autoExpandOnExact: Bool
+    /// 第二列「解释扩展」：相关候选前三 + 英文释义。
+    /// 默认开启；关闭后 composer 只保留第一列候选，右侧扩展列不参与布局。
+    public var showExplanationColumn: Bool
 
     // AI 优化第三列（候选列表 / 相关详情之外的第三列）
     /// 默认不显示：当前版本未接入任何远程或本地模型，第三列只承载本地配置骨架，
@@ -358,6 +361,7 @@ public struct DurnSettings: Codable, Equatable {
         learningMode: Bool = false,
         horizontalDetail: Bool = true,
         autoExpandOnExact: Bool = false,
+        showExplanationColumn: Bool = true,
         showAIOptimizationColumn: Bool = false,
         showAIAssistant: Bool = false,
         aiAssistantPrompt: String = "请改写并优化下面这段文字，保持原意：{text}",
@@ -405,6 +409,7 @@ public struct DurnSettings: Codable, Equatable {
         self.learningMode = learningMode
         self.horizontalDetail = horizontalDetail
         self.autoExpandOnExact = autoExpandOnExact
+        self.showExplanationColumn = showExplanationColumn
         self.showAIOptimizationColumn = showAIOptimizationColumn
         self.showAIAssistant = showAIAssistant
         self.aiAssistantPrompt = aiAssistantPrompt
@@ -459,7 +464,7 @@ public struct DurnSettings: Codable, Equatable {
         case outputScript, punctuationPolicy
         case showTypeBadge, showEnglishGloss, glossStyle, showEnglishInDetail
         case englishAutoSpaceAfterSelection
-        case learningMode, horizontalDetail, autoExpandOnExact
+        case learningMode, horizontalDetail, autoExpandOnExact, showExplanationColumn
         case showAIOptimizationColumn, showAIAssistant, aiAssistantPrompt, translatePrompt
         case spacePolicy, returnPolicy, digitPolicy, autoCommitExactShortcut
         case enabledProviders, fuzzyMatchEnabled, semanticRecallEnabled, roadmapFeatures
@@ -504,6 +509,7 @@ public struct DurnSettings: Codable, Equatable {
             learningMode: try field(.learningMode, baseline.learningMode),
             horizontalDetail: try field(.horizontalDetail, baseline.horizontalDetail),
             autoExpandOnExact: try field(.autoExpandOnExact, baseline.autoExpandOnExact),
+            showExplanationColumn: try field(.showExplanationColumn, baseline.showExplanationColumn),
             showAIOptimizationColumn: try field(.showAIOptimizationColumn, baseline.showAIOptimizationColumn),
             showAIAssistant: try field(.showAIAssistant, baseline.showAIAssistant),
             aiAssistantPrompt: try field(.aiAssistantPrompt, baseline.aiAssistantPrompt),

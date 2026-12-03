@@ -586,6 +586,10 @@ public final class DurnInputController: IMKInputController {
         lastCaretRect = nil
         DurnNoticeCenter.shared.hide()
         dismissComposer()
+        // 习惯模型与选词策略改为后台合并写盘：失活时同步落盘一次，
+        // 保证切换输入源 / 宿主退出时最后一次学习结果不丢。
+        ContinuousInputStore.flush()
+        SelectionRankingStore.flush()
         super.deactivateServer(sender)
     }
 
@@ -601,6 +605,8 @@ public final class DurnInputController: IMKInputController {
     public override func inputControllerWillClose() {
         isInputContextActive = false
         dismissComposer()
+        ContinuousInputStore.flush()
+        SelectionRankingStore.flush()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }

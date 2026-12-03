@@ -853,6 +853,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                   get: { $0.customGlossaryPath }, set: { $0.customGlossaryPath = $1 })
 
         page.section("AI 优化")
+        checkbox(page, "AI 解释扩展（相关候选前三）",
+                 get: { $0.showExplanationColumn },
+                 set: { $0.showExplanationColumn = $1 },
+                 note: "取消后 composer 只显示第一列候选，不再展示相关候选与英文解释。")
         checkbox(page, "默认显示第三列 AI 优化", get: { $0.showAIOptimizationColumn },
                  set: { $0.showAIOptimizationColumn = $1 })
         checkbox(page, "在第三列显示 AI 助手", get: { $0.showAIAssistant },

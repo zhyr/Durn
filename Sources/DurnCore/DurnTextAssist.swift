@@ -247,6 +247,11 @@ public struct DurnInputPersonalization: Codable, Equatable {
 }
 
 public enum DurnInputPersonalizationStore {
+    /// 进程内快照：上屏路径每次都要读这份特征，但文件内容只在命中
+    /// 邮箱 / 网址 / 命令时才会变化。缓存后普通中文上屏不再产生任何磁盘读。
+    private static let cacheLock = NSLock()
+    private static var cache: [String: DurnInputPersonalization] = [:]
+
     public static func path(root: String? = nil) -> String {
         let base = root ?? DurnTextAssistEnvironment.isolatedRoot
             ?? ("~/Library/Application Support/Durn" as NSString).expandingTildeInPath
@@ -254,23 +259,40 @@ public enum DurnInputPersonalizationStore {
     }
 
     public static func load(root: String? = nil) -> DurnInputPersonalization {
-        let url = URL(fileURLWithPath: path(root: root))
-        guard let data = try? Data(contentsOf: url),
-              let value = try? JSONDecoder().decode(DurnInputPersonalization.self, from: data) else {
-            return .empty
+        let key = path(root: root)
+        cacheLock.lock()
+        if let cached = cache[key] {
+            cacheLock.unlock()
+            return cached
         }
+        cacheLock.unlock()
+        let url = URL(fileURLWithPath: key)
+        let value: DurnInputPersonalization
+        if let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder().decode(DurnInputPersonalization.self, from: data) {
+            value = decoded
+        } else {
+            value = .empty
+        }
+        cacheLock.lock()
+        cache[key] = value
+        cacheLock.unlock()
         return value
     }
 
     @discardableResult
     public static func save(_ value: DurnInputPersonalization, root: String? = nil) -> Bool {
         guard let data = try? JSONEncoder().encode(value) else { return false }
-        let url = URL(fileURLWithPath: path(root: root))
+        let key = path(root: root)
+        let url = URL(fileURLWithPath: key)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            cacheLock.lock()
+            cache[key] = value
+            cacheLock.unlock()
             return true
         } catch { return false }
     }
@@ -285,7 +307,11 @@ public enum DurnInputPersonalizationStore {
     }
 
     public static func clear(root: String? = nil) {
-        try? FileManager.default.removeItem(atPath: path(root: root))
+        let key = path(root: root)
+        try? FileManager.default.removeItem(atPath: key)
+        cacheLock.lock()
+        cache[key] = .empty
+        cacheLock.unlock()
     }
 }
 
