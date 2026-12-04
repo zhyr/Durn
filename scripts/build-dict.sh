@@ -73,4 +73,30 @@ echo "[durn-dictc] 合并编译默认语料（tier <= ${TIER}）"
   --output "$OUTPUT" \
   --stats-json "$STATS" \
   --verify
+
+# 防回归门禁：0.1.13 曾因构建机没装 Rime/Squirrel、vendor/lexicons 为空，
+# 静默编出只有 583 条的“空词库”并打进生产包，导致整版无法召回。
+# 非刻意最小化（TIER=0 是纯自有词库的合规兜底）时，词条数低于阈值直接失败，
+# 避免空词库再次流入 dist/Durn.app。阈值可用 DURN_DICT_MIN_ENTRIES 覆盖。
+MIN_ENTRIES="${DURN_DICT_MIN_ENTRIES:-50000}"
+if [[ "${TIER}" != "0" ]]; then
+  COMPILED="$(python3 - "$STATS" <<'PY'
+import json, sys
+try:
+    print(int(json.load(open(sys.argv[1])).get("totalEntries", 0)))
+except Exception:
+    print(0)
+PY
+)"
+  if [[ "${COMPILED}" -lt "${MIN_ENTRIES}" ]]; then
+    echo "[durn-dictc] FATAL: 编译仅得到 ${COMPILED} 条，低于阈值 ${MIN_ENTRIES}" >&2
+    echo "[durn-dictc] 可能 vendor/lexicons 为空（未装 Rime/Squirrel 或未取上游词库）。" >&2
+    echo "[durn-dictc] 请先跑 scripts/fetch-lexicons.sh 或检查 assets/lexicon-sources.tsv。" >&2
+    echo "[durn-dictc] 纯自有词库兜底请显式设 DURN_LEXICON_TIER=0。" >&2
+    rm -f "$OUTPUT" "$STAMP_FILE"
+    exit 1
+  fi
+  echo "[durn-dictc] 词条数门禁通过：${COMPILED} 条（阈值 ${MIN_ENTRIES}）"
+fi
+
 printf '%s' "$STAMP" > "$STAMP_FILE"

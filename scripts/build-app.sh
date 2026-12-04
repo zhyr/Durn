@@ -99,8 +99,23 @@ chmod +x "$APP/Contents/MacOS/Durn"
 "$ROOT_DIR/scripts/verify-universal.sh" "$APP/Contents/MacOS/Durn"
 
 plutil -lint "$APP/Contents/Info.plist"
-# 开发构建一律 ad-hoc；Developer ID + Hardened Runtime 由 scripts/release/sign.sh 覆盖签名。
-codesign --force --sign - --timestamp=none "$APP"
+# 签名策略：优先 Developer ID + Hardened Runtime，其次 ad-hoc。
+# 重要：TCC（屏幕录制 / 辅助功能等）按 code signature 的 designated requirement 绑定授权，
+# ad-hoc 签名每次重建都会改变 cdhash，导致系统设置里「已打开」的权限对新二进制失效。
+# 因此只要配置了 DURN_SIGN_IDENTITY 且钥匙串里有该身份，就直接用 Developer ID 签名，
+# 保持 designated requirement 稳定（identifier + team YHR6R2GD5V），授权跨重建继续有效。
+ENTITLEMENTS="$ROOT_DIR/packaging/entitlements.plist"
+if [[ -n "${DURN_SIGN_IDENTITY:-}" && -f "$ENTITLEMENTS" ]] && \
+   security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$DURN_SIGN_IDENTITY"; then
+  log "使用 Developer ID 签名: $DURN_SIGN_IDENTITY"
+  codesign --force --sign "$DURN_SIGN_IDENTITY" \
+    --options runtime --timestamp \
+    --entitlements "$ENTITLEMENTS" \
+    "$APP"
+else
+  log "未配置 Developer ID 身份，使用 ad-hoc 签名（仅本机验证）"
+  codesign --force --sign - --timestamp=none "$APP"
+fi
 codesign --verify --strict --verbose=2 "$APP"
 
 log "app bundle ready: $APP (version=$DURN_VERSION build=$DURN_BUILD_NUMBER channel=$DURN_CHANNEL)"
