@@ -146,6 +146,14 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
                         "third column hidden by default")
     },
 
+    TestCase(name: "english_translation_parser_strips_model_numbering") {
+        let answer = "1. Hello there\n2) How are you\n- Hi\nhello there"
+        let parsed = DurnInputController.parseEnglishTranslations(answer)
+        try expectEqual(parsed, ["Hello there", "How are you", "Hi"], "去编号、去重、最多三条")
+        try expectEqual(DurnInputController.parseEnglishTranslations(""), [])
+        try expectEqual(CandidatePanelAppearance.applying(.default).englishTranslations.isEmpty, true)
+    },
+
     TestCase(name: "explanation_column_defaults_on_and_maps_to_appearance") {
         let legacy = """
         {"schemaVersion":1,"pageSize":6}

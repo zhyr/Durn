@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 启椟 Durn 使用与开发社区
+    url: https://haxitag.com/community/durn
+    about: 使用问题、经验交流、插件与移植讨论，优先到社区发帖。
+  - name: 官方下载与安全说明
+    url: https://haxitag.com/community/post/durn-mx88jxyx
+    about: 确认你使用的是官方签名版本；非官方版本不受安全保障。

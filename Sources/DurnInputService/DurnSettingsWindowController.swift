@@ -859,8 +859,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                  note: "取消后 composer 只显示第一列候选，不再展示相关候选与英文解释。")
         checkbox(page, "默认显示第三列 AI 优化", get: { $0.showAIOptimizationColumn },
                  set: { $0.showAIOptimizationColumn = $1 })
-        checkbox(page, "在第三列显示 AI 助手", get: { $0.showAIAssistant },
-                 set: { $0.showAIAssistant = $1 })
+        page.attach(actionRow([
+            ("AI 辅助优化…", #selector(openAIAssistantClicked))
+        ]), height: 28)
         aiAssistantPromptField = textField(page, "AI 助手提示词",
                   placeholder: "使用 {text} 表示当前候选文本",
                   get: { $0.aiAssistantPrompt }, set: { $0.aiAssistantPrompt = $1 })
@@ -1900,6 +1901,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             detail += " · \(script.displayName)"
         }
         return detail
+    }
+
+    @objc private func openAIAssistantClicked() {
+        DurnAIWorkbenchWindowController.shared.show(mode: .rewrite)
     }
 
     /// AI API Key 配置与推理服务联通的唯一窗口入口，与输入法菜单指向同一个窗口。

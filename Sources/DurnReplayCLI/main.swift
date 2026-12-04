@@ -39,6 +39,7 @@ struct ReplayReport: Codable {
     var totalEvents: Int
     var failedEvents: Int
     var p50Ms: Double
+    var p90Ms: Double
     var p95Ms: Double
     var p99Ms: Double
     var maxMs: Double
@@ -48,6 +49,7 @@ struct BenchScenario: Codable {
     var name: String
     var iterations: Int
     var p50Ms: Double
+    var p90Ms: Double
     var p95Ms: Double
     var p99Ms: Double
     var maxMs: Double
@@ -57,6 +59,35 @@ struct BenchScenario: Codable {
 struct BenchReport: Codable {
     var scenarios: [BenchScenario]
     var generatedAt: String
+}
+
+/// 资源占用报告：回答「96 万词库是否意味着高内存」。
+/// 内存用 task_info 的 phys_footprint（与活动监视器「内存」同口径）与 resident_size，
+/// 分阶段采样，并记录连续输入前后的增量，验证词库按需加载且无随输入增长的趋势。
+struct ResourceStage: Codable {
+    var name: String
+    var footprintMB: Double
+    var rssMB: Double
+}
+
+struct LatencyStats: Codable {
+    var samples: Int
+    var p50Ms: Double
+    var p90Ms: Double
+    var p95Ms: Double
+    var p99Ms: Double
+    var maxMs: Double
+    var averageMs: Double
+}
+
+struct ResourceReport: Codable {
+    var generatedAt: String
+    var engine: String
+    var dictionaryFileBytes: Int64
+    var stages: [ResourceStage]
+    var typingMemoryGrowthMB: Double
+    var perKey: LatencyStats
+    var commit: LatencyStats
 }
 
 func fail(_ message: String) -> Never {
@@ -77,16 +108,47 @@ func percentile(_ sorted: [Double], _ fraction: Double) -> Double {
     return sorted[min(max(index, 0), sorted.count - 1)]
 }
 
-func statistics(_ values: [Double]) -> (p50: Double, p95: Double, p99: Double, max: Double, avg: Double) {
-    guard !values.isEmpty else { return (0, 0, 0, 0, 0) }
+func statistics(_ values: [Double]) -> (p50: Double, p90: Double, p95: Double, p99: Double, max: Double, avg: Double) {
+    guard !values.isEmpty else { return (0, 0, 0, 0, 0, 0) }
     let sorted = values.sorted()
     let sum = sorted.reduce(0, +)
     return (
         percentile(sorted, 0.50),
+        percentile(sorted, 0.90),
         percentile(sorted, 0.95),
         percentile(sorted, 0.99),
         sorted.last ?? 0,
         sum / Double(sorted.count)
+    )
+}
+
+func latencyStats(_ values: [Double]) -> LatencyStats {
+    let stats = statistics(values)
+    return LatencyStats(
+        samples: values.count, p50Ms: stats.p50, p90Ms: stats.p90,
+        p95Ms: stats.p95, p99Ms: stats.p99, maxMs: stats.max, averageMs: stats.avg
+    )
+}
+
+/// 与活动监视器「内存」列同口径的物理 footprint；RSS 为 resident_size。
+func memorySample() -> (footprint: UInt64, rss: UInt64) {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { rebound in
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), rebound, &count)
+        }
+    }
+    var basic = task_basic_info_64()
+    var basicCount = mach_msg_type_number_t(MemoryLayout<task_basic_info_64>.size / MemoryLayout<natural_t>.size)
+    let basicResult = withUnsafeMutablePointer(to: &basic) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(basicCount)) { rebound in
+            task_info(mach_task_self_, task_flavor_t(TASK_BASIC_INFO_64), rebound, &basicCount)
+        }
+    }
+    return (
+        result == KERN_SUCCESS ? info.phys_footprint : 0,
+        basicResult == KERN_SUCCESS ? basic.resident_size : 0
     )
 }
 
@@ -182,6 +244,7 @@ if let benchRaw = argumentValue("--bench") {
             name: name,
             iterations: count,
             p50Ms: stats.p50,
+            p90Ms: stats.p90,
             p95Ms: stats.p95,
             p99Ms: stats.p99,
             maxMs: stats.max,
@@ -271,7 +334,7 @@ if let benchRaw = argumentValue("--bench") {
         let stats = statistics(durations)
         scenarios.append(BenchScenario(
             name: "ime_text_commit", iterations: count,
-            p50Ms: stats.p50, p95Ms: stats.p95, p99Ms: stats.p99,
+            p50Ms: stats.p50, p90Ms: stats.p90, p95Ms: stats.p95, p99Ms: stats.p99,
             maxMs: stats.max, averageMs: stats.avg
         ))
     }
@@ -285,8 +348,117 @@ if let benchRaw = argumentValue("--bench") {
     let report = BenchReport(scenarios: scenarios, generatedAt: DurnClock.now())
     print("== durn-replay bench ==")
     for scenario in scenarios {
-        print("\(scenario.name) n=\(scenario.iterations) p50=\(String(format: "%.3f", scenario.p50Ms))ms p95=\(String(format: "%.3f", scenario.p95Ms))ms p99=\(String(format: "%.3f", scenario.p99Ms))ms max=\(String(format: "%.3f", scenario.maxMs))ms")
+        print("\(scenario.name) n=\(scenario.iterations) p50=\(String(format: "%.3f", scenario.p50Ms))ms p90=\(String(format: "%.3f", scenario.p90Ms))ms p95=\(String(format: "%.3f", scenario.p95Ms))ms p99=\(String(format: "%.3f", scenario.p99Ms))ms max=\(String(format: "%.3f", scenario.maxMs))ms")
     }
+    writeJSON(report, to: argumentValue("--json"))
+    runtime.close()
+    exit(0)
+}
+
+// MARK: - Resources
+
+/// 资源占用与连续输入延迟：durn-replay --resources [rounds] [--json <path>]
+/// 每轮完整输入一组中英文短语，逐键计时并采样内存，模拟长时间真实打字。
+if let resourcesRaw = argumentValue("--resources") {
+    let rounds = max(Int(resourcesRaw) ?? 40, 1)
+    var stages: [ResourceStage] = []
+    func sample(_ name: String) {
+        let memory = memorySample()
+        stages.append(ResourceStage(
+            name: name,
+            footprintMB: Double(memory.footprint) / 1_048_576,
+            rssMB: Double(memory.rss) / 1_048_576
+        ))
+    }
+
+    sample("process_baseline")
+    let (runtime, root) = makeTemporaryRuntime()
+    defer { cleanup(root) }
+
+    let native = DurnNativeEngine()
+    let engine: InputEngine = native.isAvailable ? native : PinyinEngine()
+    _ = engine.candidates(for: MatchRequest(sessionID: "resources", input: "nihao", mode: .chinese), limit: 9)
+    sample("chinese_engine_first_query")
+
+    let session = makeSession(
+        runtime: runtime, mode: .chinese, sessionID: "resources_session", chineseEngine: engine
+    )
+    let phrases = [
+        "nihao", "zhongguo", "rengongzhineng", "jintiantianqibucuo",
+        "woyaoxuexiswift", "shurufazhenhaoyong", "chanpinjingli",
+        "quanpinjianpin", "bendiyouxi", "duomotai"
+    ]
+    // 预热两轮，剔除首次索引 / 页缓存加载，对齐全量基准口径。
+    for _ in 0..<2 {
+        for phrase in phrases {
+            session.reset()
+            for character in phrase { _ = session.handle(KeyInput(key: String(character))) }
+            _ = session.handle(KeyInput(key: "space"))
+        }
+    }
+    sample("after_warmup")
+
+    let footprintBefore = memorySample().footprint
+    var perKeyDurations: [Double] = []
+    var commitDurations: [Double] = []
+    perKeyDurations.reserveCapacity(rounds * 120)
+    commitDurations.reserveCapacity(rounds * phrases.count)
+    for _ in 0..<rounds {
+        for phrase in phrases {
+            session.reset()
+            for character in phrase {
+                let start = DispatchTime.now().uptimeNanoseconds
+                _ = session.handle(KeyInput(key: String(character)))
+                perKeyDurations.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            }
+            let start = DispatchTime.now().uptimeNanoseconds
+            _ = session.handle(KeyInput(key: "space"))
+            commitDurations.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+        }
+    }
+    let footprintAfter = memorySample().footprint
+    sample("after_continuous_typing")
+
+    // 英文词表是另一块常驻数据，单独采样便于区分中英文各自的内存成本。
+    EnglishEngine.warmUpVocabulary(
+        lexicon: EnglishGlossary.sharedEnglishLexicon,
+        frequency: EnglishGlossary.sharedEnglishFrequency
+    )
+    let english = EnglishEngine(
+        lexicon: EnglishGlossary.sharedEnglishLexicon,
+        frequency: EnglishGlossary.sharedEnglishFrequency
+    )
+    _ = english.candidates(for: MatchRequest(sessionID: "resources", input: "hello", mode: .english), limit: 9)
+    sample("english_vocabulary_loaded")
+
+    var dictionaryBytes: Int64 = 0
+    if let projectRoot = ProcessInfo.processInfo.environment["DURN_PROJECT_ROOT"] {
+        let path = projectRoot + "/dist/durn-base.ddb"
+        let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+        dictionaryBytes = Int64((attributes?[.size] as? NSNumber)?.int64Value ?? 0)
+    }
+
+    let perKey = latencyStats(perKeyDurations)
+    let commit = latencyStats(commitDurations)
+    let report = ResourceReport(
+        generatedAt: DurnClock.now(),
+        engine: engine.identifier,
+        dictionaryFileBytes: dictionaryBytes,
+        stages: stages,
+        typingMemoryGrowthMB: Double(footprintAfter) / 1_048_576 - Double(footprintBefore) / 1_048_576,
+        perKey: perKey,
+        commit: commit
+    )
+    print("== durn-replay resources ==")
+    for stage in stages {
+        print(String(format: "memory %-28@ footprint=%.2fMB rss=%.2fMB", stage.name as NSString, stage.footprintMB, stage.rssMB))
+    }
+    print(String(format: "typing memory growth: %+.2fMB over %d keys", report.typingMemoryGrowthMB, perKey.samples))
+    print(String(format: "dictionary file: %.2fMB", Double(dictionaryBytes) / 1_048_576))
+    print(String(format: "per-key n=%d p50=%.3fms p90=%.3fms p95=%.3fms p99=%.3fms max=%.3fms",
+                 perKey.samples, perKey.p50Ms, perKey.p90Ms, perKey.p95Ms, perKey.p99Ms, perKey.maxMs))
+    print(String(format: "commit  n=%d p50=%.3fms p90=%.3fms p95=%.3fms p99=%.3fms max=%.3fms",
+                 commit.samples, commit.p50Ms, commit.p90Ms, commit.p95Ms, commit.p99Ms, commit.maxMs))
     writeJSON(report, to: argumentValue("--json"))
     runtime.close()
     exit(0)
@@ -445,6 +617,7 @@ let report = ReplayReport(
     totalEvents: totalEvents,
     failedEvents: failedEvents,
     p50Ms: stats.p50,
+    p90Ms: stats.p90,
     p95Ms: stats.p95,
     p99Ms: stats.p99,
     maxMs: stats.max
@@ -458,7 +631,7 @@ for result in caseResults {
     }
 }
 print(String(format: "cases: %d/%d passed, events: %d, failed: %d", report.passedCases, report.totalCases, totalEvents, failedEvents))
-print(String(format: "latency: p50=%.3fms p95=%.3fms p99=%.3fms max=%.3fms", report.p50Ms, report.p95Ms, report.p99Ms, report.maxMs))
+print(String(format: "latency: p50=%.3fms p90=%.3fms p95=%.3fms p99=%.3fms max=%.3fms", report.p50Ms, report.p90Ms, report.p95Ms, report.p99Ms, report.maxMs))
 
 writeJSON(report, to: jsonOutput)
 

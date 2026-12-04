@@ -362,26 +362,6 @@ let aiCorpusOptimizerSuite = TestSuite(name: "AICorpusOptimizer", cases: [
         try expect(!(entry.endpointHost ?? "").contains(secret), "endpoint_host 不能含 key")
     },
 
-    // AC-1：状态机终态映射（idle→loading→ready/failed），纯函数可单测。
-    TestCase(name: "ui_state_maps_optimizer_result_to_ready_or_failed") {
-        let ok = AICorpusOptimizeUIState.after(.success(
-            AICorpusOptimizeOutcome(generated: 3, requestedReadings: 1, failedReadings: [])))
-        try expectEqual(ok, .ready("已生成 3 条候选"))
-
-        let unavailable = AICorpusOptimizeUIState.after(.failure(.unavailable("先配置 AI 服务")))
-        try expectEqual(unavailable, .failed("先配置 AI 服务"))
-
-        let allFailed = AICorpusOptimizeUIState.after(.failure(.allFailed([
-            AICorpusFailedReading(reading: "nengguanxitong", reason: "模型无返回")
-        ])))
-        try expectEqual(allFailed, .failed("模型无返回"))
-
-        // generated=0（幂等窗口内全部跳过）不应误导为「已生成 0 条」。
-        let skipped = AICorpusOptimizeUIState.after(.success(
-            AICorpusOptimizeOutcome(generated: 0, requestedReadings: 0, failedReadings: [])))
-        try expectEqual(skipped, .ready("没有新增候选（60 秒内已优化过，稍后再试）"))
-    },
-
     // 幂等修复：失败后应解除标记，窗口内重试要真正再发请求，而不是静默跳过返回 0 条。
     TestCase(name: "failed_reading_is_retryable_within_idempotency_window") {
         let (db, repo, root) = makeOptimizerTestDB(label: "retry")

@@ -52,8 +52,11 @@ public struct DurnPanelDiagnosticsReport: Codable, Equatable {
     public var candidateSummaries: [String]
     /// 第二列（同音不同字）候选摘要，格式同上。
     public var relatedSummaries: [String]
-    /// DURN_DIAG_AI=1 时真实调用本机模型的结果；未开启时为 nil。
+    /// DURN_DIAG_AI=1 时真实调用配置模型的结果；未开启时为 nil。
     public var aiOptimizationResult: String?
+    /// 从真实 AppKit 视图树读取的原 AI 优化结果与辅助条目数，防止结果被挤出后仍误报通过。
+    public var aiOptimizationRenderedText: String
+    public var aiPromptItemsRendered: Int
     /// 长提示词诊断：三条提示词各自的估算行数、可滚动上限与本次滚动到的行。
     /// 只由 DURN_DIAG_LONG_PROMPTS=1 触发，用于验证「最多 3 行 + 内部滚动」。
     public var aiPromptLineCounts: [Int]
@@ -127,12 +130,17 @@ public enum DurnPanelDiagnostics {
         let panel = CandidatePanel()
         let detail = candidates.first.map { CandidateDetail(candidate: $0, availableActions: []) }
         let related = output.relatedCandidates
-        let appearance = CandidatePanelAppearance.applying(
+        var appearance = CandidatePanelAppearance.applying(
             settings,
             outputPageIndex: output.pageIndex,
             outputPageCount: output.pageCount,
             total: poolCount
         )
+        // DURN_DIAG_EN_TRANSLATIONS：用竖线分隔的英文翻译，仅供诊断真实渲染取证。
+        // 与生产会话无关（生产由本机模型返回），不写进任何发布配置。
+        if let raw = ProcessInfo.processInfo.environment["DURN_DIAG_EN_TRANSLATIONS"], !raw.isEmpty {
+            appearance.englishTranslations = Array(raw.split(separator: "|").map(String.init).prefix(3))
+        }
 
         panel.show(
             candidates: candidates,
@@ -259,6 +267,8 @@ public enum DurnPanelDiagnostics {
             windowNumber: panel.windowNumber, contentView: panel.contentView)
         let aiMapped = aiCapture.windowMapped
         let aiWidth = Int(panel.frame.width)
+        let renderedOptimization = optimizationText(in: panel.contentView)
+        let renderedPromptItems = promptItems(in: panel.contentView).count
         if let path = ProcessInfo.processInfo.environment["DURN_DIAG_SCREENSHOT"] {
             _ = DurnWindowCapture.writePNG(aiCapture.image, to: path)
         }
@@ -320,12 +330,25 @@ public enum DurnPanelDiagnostics {
             candidateSummaries: candidateSummaries,
             relatedSummaries: relatedSummaries,
             aiOptimizationResult: aiOptimizationResult,
+            aiOptimizationRenderedText: renderedOptimization,
+            aiPromptItemsRendered: renderedPromptItems,
             aiPromptLineCounts: aiPromptLineCounts,
             aiPromptMaxScrollLine: aiPromptMaxScrollLine,
             aiPromptScrollLine: aiPromptScrollLine,
             aiPromptWheelDelta: aiPromptWheelDelta,
             conclusion: conclusion
         )
+    }
+
+    private static func optimizationText(in view: NSView?) -> String {
+        guard let view else { return "" }
+        if let column = view as? AIOptimizationColumnView {
+            return column.subviews.compactMap { subview -> String? in
+                guard let label = subview as? NSTextField, label.tag == 4 else { return nil }
+                return label.stringValue
+            }.joined(separator: "\n")
+        }
+        return view.subviews.map { optimizationText(in: $0) }.first { !$0.isEmpty } ?? ""
     }
 
     private static func firstPromptItem(in view: NSView?) -> AIPromptItemView? {

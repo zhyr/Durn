@@ -17,6 +17,14 @@ private final class DisabledEngine: InputEngine {
     func candidates(for request: MatchRequest, limit: Int) -> [Candidate] { [] }
 }
 
+/// 第二列英文翻译的异步状态：面板只读这一份，避免 loading / 失败 / 结果三套布尔量互相打架。
+enum DurnEnglishTranslationState: Equatable {
+    case idle
+    case loading
+    case ready([String])
+    case unavailable(String)
+}
+
 /// InputMethodKit 控制器。
 /// 所有输入语义来自 InputSession，候选面板只负责渲染，保证与 Replay 重放共用同一链路。
 /// 设置、数据层与右侧英文扩展在这里接线，UI 不自行保存状态。
@@ -61,10 +69,6 @@ public final class DurnInputController: IMKInputController {
     private var settingsToken: String = ""
     /// 第三列 AI 优化的真实状态；请求在后台进行，结果回来才重画面板。
     private var aiOptimizationState: DurnAIOptimizationState = .idle
-    /// 第三列「一键优化候选语料」的可观测状态；请求在后台进行，结果回来才重画面板。
-    private var aiCorpusOptimizeState: AICorpusOptimizeUIState = .idle
-    /// 一键优化请求代次：cancel 时自增，在途完成回调代次不匹配则丢弃。
-    private var aiCorpusOptimizeGeneration = 0
     /// 当前请求的键（选中词 | 同音短语）。键不变就不重复请求。
     private var aiRequestKey: String?
     private var aiTask: Task<Void, Never>?
@@ -74,6 +78,11 @@ public final class DurnInputController: IMKInputController {
     private var aiPromptTask: Task<Void, Never>?
     /// 最近一次渲染出去的会话输出，AI 结果回填时据此重画同一个面板。
     private var lastShownOutput: SessionOutput?
+    /// 第二列下半部分：AI 英文翻译（固定编号 4/5/6）。只在解释扩展列开启时请求。
+    private var englishTranslationState: DurnEnglishTranslationState = .idle
+    private var englishTranslationTask: Task<Void, Never>?
+    private var englishTranslationKey: String?
+    private var englishTranslationCache: [String: [String]] = [:]
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         let initStart = CFAbsoluteTimeGetCurrent()
@@ -232,12 +241,12 @@ public final class DurnInputController: IMKInputController {
         panel.onAction = { [weak self] action, index in self?.perform(action: action, at: index) }
         panel.onRelatedSelect = { [weak self] index in self?.selectRelated(at: index) }
         panel.onRelatedCommit = { [weak self] index in self?.commitRelated(at: index) }
+        panel.onEnglishSelect = { [weak self] index in self?.selectEnglish(at: index) }
+        panel.onEnglishCommit = { [weak self] index in self?.commitEnglish(at: index) }
         // 面板三处齿轮统一进入「候选与扩展」页：AI 助手提示词与边写边译 Prompt 都在这里。
         panel.onOpenSettings = {
             DurnSettingsWindowController.shared.show(tab: .candidates)
         }
-        // 第三列「一键优化候选语料」：点击触发，状态回写到第三列。
-        panel.onOptimizeCorpus = { [weak self] in self?.optimizeCorpusFromPanel() }
     }
 
     private func wireNotifications() {
@@ -493,9 +502,9 @@ public final class DurnInputController: IMKInputController {
         // 菜单弹出不是设置生效，token 必须留给 activateServer / syncSettingsIfNeeded。
         settings = settingsStore.load()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-        // P0-2：不再给生产菜单传特殊 target。所有菜单共用 DurnMenuCommandEndpoint，
-        // 控制器只负责把系统的 doCommand 转给同一个路由器，避免两套 target 假绿。
-        let menu = DurnMenuActions.makeMenu(settings: settings, version: version)
+        // 系统输入法菜单跨进程只把二级菜单命令投递给当前 IMKInputController。
+        // 独立 endpoint 在进程内 sendAction 可用，但真实二级菜单会被系统静默丢弃。
+        let menu = DurnMenuActions.makeMenu(settings: settings, version: version, target: self)
         return menu
     }
 
@@ -599,6 +608,11 @@ public final class DurnInputController: IMKInputController {
         aiTask = nil
         aiRequestKey = nil
         aiOptimizationState = .idle
+        englishTranslationTask?.cancel()
+        englishTranslationTask = nil
+        englishTranslationKey = nil
+        englishTranslationState = .idle
+        session.clearEnglishTranslations()
         lastShownOutput = nil
     }
 
@@ -1076,13 +1090,19 @@ public final class DurnInputController: IMKInputController {
             return
         }
         refreshAIOptimization(for: output)
-        let displayOutput = refreshAIPromptAssist(for: output)
-        showPanel(for: displayOutput)
+        // 第三列只保留原有 AI 优化结果；辅助提示词改写改由偏好设置打开。
+        aiPromptTask?.cancel()
+        aiPromptTask = nil
+        aiPromptKey = nil
+        session.clearAIPrompts()
+        showPanel(for: output)
     }
 
     /// 候选项面板的唯一渲染入口：控制器状态变化（设置、AI 结果回填）都走这里，
     /// 保证面板永远渲染「当前会话 + 当前 AI 状态」，不会两份状态各画一半。
     private func showPanel(for output: SessionOutput) {
+        // 第二列下半部分：中文组合停顿后自动翻译为英文。缓存命中会同步回填会话。
+        refreshEnglishTranslation(for: output)
         guard !output.candidates.isEmpty else {
             hidePanelUnlessVoice()
             return
@@ -1109,7 +1129,12 @@ public final class DurnInputController: IMKInputController {
         appearance.aiPromptSelectedIndex = output.aiPromptSelectedIndex
         appearance.aiPromptFocused = output.focus == .ai
         appearance.aiPromptScrollLine = output.aiPromptScrollLine
-        panel.aiCorpusOptimizeState = aiCorpusOptimizeState
+        appearance.englishTranslations = session.englishTranslations
+        appearance.englishSelectedIndex = session.englishSelectedIndex
+        appearance.englishTranslationLoading = englishTranslationState == .loading
+        if case let .unavailable(message) = englishTranslationState {
+            appearance.englishTranslationMessage = message
+        }
         panel.show(
             candidates: output.candidates,
             selectedIndex: output.selectedIndex,
@@ -1183,48 +1208,114 @@ public final class DurnInputController: IMKInputController {
         }
     }
 
+    // MARK: - 第二列：AI 英文翻译
+
+    /// 中文组合停顿后自动翻译当前选中的中文，结果回填到第二列下半部分（编号 4/5/6）。
+    /// 只在解释扩展列开启时工作；连续敲键会取消上一个任务，只有最后一次停顿真正发出去。
+    private func refreshEnglishTranslation(for output: SessionOutput) {
+        guard settings.showExplanationColumn,
+              session.configuration.mode == .chinese,
+              !session.composition.isEmpty,
+              output.candidates.indices.contains(output.selectedIndex) else {
+            cancelEnglishTranslation(clear: true)
+            return
+        }
+        let text = output.candidates[output.selectedIndex].content.primary
+        // 只有中文才需要翻译；英文 / 数字 / 符号串不发起请求。
+        guard text.unicodeScalars.contains(where: { (0x3400...0x9FFF).contains($0.value) }) else {
+            cancelEnglishTranslation(clear: true)
+            return
+        }
+        guard englishTranslationKey != text else { return }
+        englishTranslationKey = text
+        englishTranslationTask?.cancel()
+        englishTranslationTask = nil
+        if let cached = englishTranslationCache[text] {
+            englishTranslationState = .ready(cached)
+            session.setEnglishTranslations(cached)
+            return
+        }
+        let config = DurnAIConfigStore.load()
+        // 必须显式保存过 AI 配置才自动发请求：默认值指向本机 Ollama，
+        // 未配置的用户不该每输入一个词就打一次本地端口并收到失败提示。
+        guard FileManager.default.fileExists(atPath: DurnAIConfigStore.path()),
+              !config.model.isEmpty, !config.endpoints.chatURLString.isEmpty else {
+            englishTranslationState = .unavailable("AI 翻译未配置")
+            session.clearEnglishTranslations()
+            return
+        }
+        englishTranslationState = .loading
+        session.clearEnglishTranslations()
+        let template = settings.translatePrompt
+        englishTranslationTask = Task { @MainActor [weak self] in
+            // 450ms 去抖：正常打字节奏内不会每个字都打一次模型。
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            let instruction = template.isEmpty
+                ? "把下面这段中文翻译为英文：\(text)"
+                : template.replacingOccurrences(of: "{text}", with: text)
+            let messages: [[String: String]] = [
+                ["role": "system",
+                 "content": "你是中文输入法的英译助手。把用户给出的中文翻译成 3 条不同表达的地道英文，每行一条；不要编号、不要解释、不要引号。"],
+                ["role": "user", "content": instruction]
+            ]
+            let result = await DurnAIService.chat(messages: messages, config: config)
+            guard !Task.isCancelled, self.englishTranslationKey == text else { return }
+            if result.ok {
+                let texts = Self.parseEnglishTranslations(result.answer)
+                if texts.isEmpty {
+                    self.englishTranslationState = .unavailable("没有可用的英文结果")
+                    self.session.clearEnglishTranslations()
+                } else {
+                    self.englishTranslationState = .ready(texts)
+                    // 长会话不无限缓存：超过 300 个词条整体丢弃，内存有界。
+                    if self.englishTranslationCache.count >= 300 {
+                        self.englishTranslationCache.removeAll(keepingCapacity: true)
+                    }
+                    self.englishTranslationCache[text] = texts
+                    self.session.setEnglishTranslations(texts)
+                }
+            } else {
+                self.englishTranslationState = .unavailable("AI 翻译暂不可用")
+                self.session.clearEnglishTranslations()
+            }
+            guard self.isInputContextActive, self.panel.isVisible,
+                  let latest = self.lastShownOutput else { return }
+            self.showPanel(for: latest)
+        }
+    }
+
+    private func cancelEnglishTranslation(clear: Bool) {
+        englishTranslationTask?.cancel()
+        englishTranslationTask = nil
+        englishTranslationKey = nil
+        englishTranslationState = .idle
+        if clear { session.clearEnglishTranslations() }
+    }
+
+    /// 解析模型输出：按行取前 3 条，去掉模型自作主张加的编号 / 引号 / 项目符号。
+    public static func parseEnglishTranslations(_ answer: String) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in answer.components(separatedBy: .newlines) {
+            var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            line = line.replacingOccurrences(
+                of: #"^\s*(?:\d+[\.\)、:：]|[-*•])\s*"#,
+                with: "", options: .regularExpression)
+            line = line.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”‘’"))
+            guard !line.isEmpty, line.rangeOfCharacter(from: .letters) != nil else { continue }
+            guard seen.insert(line.lowercased()).inserted else { continue }
+            result.append(line)
+            if result.count == 3 { break }
+        }
+        return result
+    }
+
     private func cancelAIOptimization() {
         aiTask?.cancel()
         aiTask = nil
         aiRequestKey = nil
         aiOptimizationState = .idle
-        // 输入清空 / 上下文失活时，一并清掉一键优化的残留状态，避免新输入还显示旧结果。
-        aiCorpusOptimizeState = .idle
-        // 使在途优化请求的完成回调失效，避免它在新一轮输入里写回过期的 ready 状态。
-        aiCorpusOptimizeGeneration &+= 1
-    }
-
-    // MARK: - 第三列：一键优化候选语料
-
-    /// 用户点第三列「优化语料」按钮：用当前组合串 + 最近失败记录触发 AI 生成分词候选，
-    /// 落盘 ai_corpus；状态机 idle → loading → ready/failed 回写到第三列。
-    private func optimizeCorpusFromPanel() {
-        let composition = session.composition
-        let generation = aiCorpusOptimizeGeneration
-        aiCorpusOptimizeState = .loading
-        if let latest = lastShownOutput { showPanel(for: latest) }
-        let model = ContinuousInputStore.load()
-        // 与面板、设置共用 AICorpusOptimizer.shared：60s 幂等窗口跨点击去重。
-        // shared 为 nil 表示本机存储不可用：如实提示，不崩溃。
-        guard let optimizer = AICorpusOptimizer.shared else {
-            aiCorpusOptimizeState = .failed("本机存储不可用，暂时无法优化")
-            if isInputContextActive, panel.isVisible, let latest = lastShownOutput {
-                showPanel(for: latest)
-            }
-            return
-        }
-        optimizer.optimize(
-            currentComposition: composition, recentFailuresFrom: model
-        ) { [weak self] result in
-            guard let self = self else { return }
-            // 代次不匹配说明期间输入已清空/取消，丢弃过期结果。
-            guard self.aiCorpusOptimizeGeneration == generation else { return }
-            self.aiCorpusOptimizeState = AICorpusOptimizeUIState.after(result)
-            // 上下文仍激活且面板可见时才重画，避免把已收起的面板又弹出来。
-            guard self.isInputContextActive, self.panel.isVisible,
-                  let latest = self.lastShownOutput else { return }
-            self.showPanel(for: latest)
-        }
     }
 
     // MARK: - 第三列：AI 辅助提示词（chatbot / copilot / agent workflow）
@@ -1334,6 +1425,20 @@ public final class DurnInputController: IMKInputController {
         if candidate.metadata.source == "durn.native" {
             learnFromCommit(candidate)
         }
+        apply(output, to: textClient)
+    }
+
+    private func selectEnglish(at index: Int) {
+        guard let textClient = client() else { return }
+        let output = session.selectEnglish(at: index)
+        guard output.handled else { return }
+        apply(output, to: textClient)
+    }
+
+    private func commitEnglish(at index: Int) {
+        guard session.englishTranslations.indices.contains(index), let textClient = client() else { return }
+        let output = session.commitEnglish(at: index)
+        guard output.handled else { return }
         apply(output, to: textClient)
     }
 

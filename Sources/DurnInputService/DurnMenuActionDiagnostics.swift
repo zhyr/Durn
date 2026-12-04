@@ -85,7 +85,10 @@ public enum DurnMenuActionDiagnostics {
 
     @MainActor
     public static func probe(screenshotPath: String? = nil) -> DurnMenuActionDiagnosticsReport {
-        let menu = DurnMenuActions.makeMenu(settings: DurnSettingsStore().load())
+        guard let controller = DurnInputController(server: nil, delegate: nil, client: nil),
+              let menu = controller.menu() else {
+            return .empty
+        }
         let topItems = menu.items.filter { !$0.isSeparatorItem }
         let topLevel = topItems.map(\.title)
 
@@ -219,7 +222,7 @@ public enum DurnMenuActionDiagnostics {
         // 破坏性动作：验证它确实是可点的菜单项，但绝不真执行。
         if let reset = allChildren.first(where: { $0.title == "恢复默认设置…" }),
            reset.isEnabled, reset.action == #selector(DurnMenuActions.resetSettings),
-           (reset.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared {
+           reset.target === controller {
             sideEffects.append("恢复默认设置…:actionVerified")
         }
         notExecuted.append("恢复默认设置…")
@@ -261,6 +264,41 @@ public enum DurnMenuActionDiagnostics {
         verifyTab("偏好设置 → 插件", expected: .plugins)
         verifyTab("偏好设置 → 数据管理", expected: .data)
         let tabsOK = tabReports.count == 5 && tabReports.allSatisfy(\.passed)
+
+        // 截图中未包含在快捷键目录里的独立窗口，也必须经生产控制器真实打开。
+        func verifyIndependentWindow(_ menuTitle: String, windowTitle: String) {
+            let sent = findItem(menuTitle, in: menu.items).map(DurnMenuActionRunner.run) ?? false
+            let window = NSApp.windows.first { $0.title == windowTitle }
+            windowReports.append(DurnWindowActionReport(
+                title: menuTitle,
+                windowNumber: window?.windowNumber ?? -1,
+                isVisible: window?.isVisible == true,
+                hidesOnDeactivate: window?.hidesOnDeactivate ?? true,
+                presentable: sent && DurnWindowPresentation.isPresentable(window)))
+        }
+        verifyIndependentWindow("AI 助手改写…", windowTitle: "启椟 Durn · AI 助手与文本改写")
+        verifyIndependentWindow("Prompt 执行…", windowTitle: "启椟 Durn · Prompt 执行 / Agent 调用")
+        verifyIndependentWindow("语义召回…", windowTitle: "启椟 Durn · 语义召回")
+        verifyIndependentWindow("第三方插件…", windowTitle: "启椟 Durn · 第三方插件与 Agent Connector")
+
+        // 偏好页里的 AI 辅助优化按钮与菜单改写入口共用真实窗口，不占第三列。
+        DurnSettingsWindowController.shared.show(tab: .candidates)
+        func findButton(_ title: String, in view: NSView?) -> NSButton? {
+            guard let view else { return nil }
+            if let button = view as? NSButton, button.title == title { return button }
+            return view.subviews.compactMap { findButton(title, in: $0) }.first
+        }
+        let preferenceAIButton = findButton(
+            "AI 辅助优化…", in: DurnSettingsWindowController.shared.window?.contentView)
+        let preferenceAISent = preferenceAIButton?.isEnabled == true
+        if preferenceAISent { preferenceAIButton?.performClick(nil) }
+        let preferenceAIWindow = NSApp.windows.first { $0.title == "启椟 Durn · AI 助手与文本改写" }
+        windowReports.append(DurnWindowActionReport(
+            title: "偏好设置 → AI 辅助优化",
+            windowNumber: preferenceAIWindow?.windowNumber ?? -1,
+            isVisible: preferenceAIWindow?.isVisible == true,
+            hidesOnDeactivate: preferenceAIWindow?.hidesOnDeactivate ?? true,
+            presentable: preferenceAISent && DurnWindowPresentation.isPresentable(preferenceAIWindow)))
 
         // 每个二级菜单必须收齐对应功能项；「关于」必须有更新 / 帮助 / 关于入口。
         let requiredSections: [String: [String]] = [

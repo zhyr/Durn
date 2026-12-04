@@ -5,9 +5,8 @@ import DurnCore
 import DurnInputService
 import DurnProtocol
 
-// P0-1 / P0-2 / P1-1 / P1-2 / P1-3 回归：
-// 用户反馈顶部输入法菜单「点子菜单没反应」。本套件锁住五个真实修复：
-// 父项不冒充可点入口、生产/诊断共用命令端点、非激活期不吞设置令牌、
+// 用户反馈顶部输入法菜单「点子菜单没反应」。本套件锁住真实修复：
+// 父项不冒充可点入口、生产菜单投递给当前 IMK 控制器、非激活期不吞设置令牌、
 // 歧义 selector 不猜 payload、同一次点击双投递只执行一次。
 private func regressionTempStore(_ tag: String) -> (DurnSettingsStore, String) {
     let root = NSTemporaryDirectory() + "durn-menu-click-\(tag)-\(UUID().uuidString)"
@@ -51,18 +50,38 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
                    "输入习惯… 必须是一级直达动作")
     },
 
-    TestCase(name: "production_and_diagnostics_share_one_command_endpoint") {
+    TestCase(name: "production_imk_menu_targets_current_controller") {
+        guard let controller = DurnInputController(server: nil, delegate: nil, client: nil),
+              let menu = controller.menu() else {
+            throw AssertionFailure(message: "无法构造真实 IMK 控制器与生产菜单", file: #filePath, line: #line)
+        }
+        func verify(_ items: [NSMenuItem]) throws {
+            for item in items {
+                if let submenu = item.submenu {
+                    try verify(submenu.items)
+                } else if item.isEnabled, let action = item.action {
+                    try expect(item.target === controller,
+                               "生产菜单「\(item.title)」必须投递给当前 IMK 控制器")
+                    try expect(controller.responds(to: action),
+                               "控制器必须显式声明响应 \(action)，否则系统静默丢弃二级菜单")
+                }
+            }
+        }
+        try verify(menu.items)
+    },
+
+    TestCase(name: "in_process_diagnostic_endpoint_forwards_to_action_source") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
         let endpoint = DurnMenuCommandEndpoint.shared
         for item in menu.items where !item.isSeparatorItem && item.submenu == nil && item.isEnabled {
             try expect((item.target as? DurnMenuCommandEndpoint) === endpoint,
-                       "「\(item.title)」必须使用生产同一个命令端点")
+                       "进程内诊断项「\(item.title)」必须使用显式诊断端点")
         }
         try expect(endpoint.responds(to: NSSelectorFromString("openSettings")),
-                   "命令端点必须声明响应动作，否则 AppKit 会丢弃点击")
+                   "诊断端点必须声明响应动作")
         let forward = endpoint.forwardingTarget(for: NSSelectorFromString("openSettings"))
         try expect((forward as? DurnMenuActions) === DurnMenuActions.shared,
-                   "命令端点必须把动作交给唯一动作真源")
+                   "诊断端点必须把动作交给唯一动作真源")
     },
 
     TestCase(name: "inactive_context_does_not_consume_settings_token") {

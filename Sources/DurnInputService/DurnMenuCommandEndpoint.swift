@@ -8,12 +8,9 @@ import DurnProtocol
 /// `target = DurnMenuActions.shared`，门禁验证的并不是实机那棵菜单树；
 /// 于是「全绿但实机点击静默失效」有两套互不相交的解释。
 ///
-/// 现在 `DurnMenuActions.makeMenu` 的默认 target 就是这个端点，生产菜单
-/// 也直接用默认值。它按 IMK 控制器的同样的两件事做转发：
-///   ① `responds(to:)` 让 AppKit 认为菜单项可投递；
-///   ② `forwardingTarget(for:)` 把 action 交给唯一动作真源。
-/// 系统的 `doCommand(by:command:)` 仍然由 `DurnInputController` override，
-/// 但同样进 `DurnIMKMenuCommandRouter`；两条路共用一套动作与幂等保护。
+/// `DurnMenuActions.makeMenu` 的默认 target 用于进程内诊断；生产菜单必须
+/// 显式传当前 IMKInputController，因为系统跨进程只向控制器投递二级菜单命令。
+/// 这个端点只验证 AppKit 的 responds / forwarding 机制，不能替代真实 IMK 投递验证。
 public final class DurnMenuCommandEndpoint: NSObject {
     public static let shared = DurnMenuCommandEndpoint()
 

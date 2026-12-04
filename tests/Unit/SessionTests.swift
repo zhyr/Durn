@@ -494,6 +494,25 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         try expectEqual(committed.committedText, first, "数字键仍作用于可见的第一列")
     },
 
+    TestCase(name: "english_translation_rows_use_fixed_numbers_and_commit_english") {
+        let session = InputSession(configuration: SessionConfiguration(), chineseEngine: DurnNativeEngine())
+        _ = typeText(session, "ni")
+        let withTranslations = session.setEnglishTranslations(["you", "hi there", "hey"])
+        try expectEqual(withTranslations.englishTranslations.count, 3)
+        // → 进入第二列：先从相关候选开始，↓ 继续向下进入英文翻译 4/5/6。
+        var output = session.handle(KeyInput(key: "right"))
+        try expectEqual(output.focus, .detail)
+        var steps = 0
+        while output.englishSelectedIndex < 0, steps < 6 {
+            output = session.handle(KeyInput(key: "down"))
+            steps += 1
+        }
+        try expectEqual(output.englishSelectedIndex, 0)
+        // 4 固定对应第一条英文，与相关候选实际条数无关。
+        let committed = session.handle(KeyInput(key: "4"))
+        try expectEqual(committed.committedText, "you", "数字 4 应上屏第一条英文翻译")
+    },
+
     TestCase(name: "tab_returns_from_related_column_to_first_column") {
         let session = InputSession(chineseEngine: DurnNativeEngine())
         _ = typeText(session, "he")

@@ -35,6 +35,10 @@ public struct SessionOutput: Equatable {
     /// 右侧相关性排序前三的候选项（不含左侧锚点自身）。
     public var relatedCandidates: [Candidate]
     public var relatedSelectedIndex: Int
+    /// 第二列下半部分的 AI 英文翻译（最多 3 条，编号固定 4/5/6）。
+    public var englishTranslations: [String]
+    /// 当前选中的英文翻译下标；-1 表示焦点在相关候选（1–3）。
+    public var englishSelectedIndex: Int
     /// 本轮采用了拼音习惯修正时的提示（例如「celue → celve」）。
     public var correctionHint: String?
     /// 本轮因连续单字上屏而自动粘接成的新词（供日志 / 调试，不含输入内容）。
@@ -64,6 +68,8 @@ public struct SessionOutput: Equatable {
         focus: CandidateFocus = .list,
         relatedCandidates: [Candidate] = [],
         relatedSelectedIndex: Int = 0,
+        englishTranslations: [String] = [],
+        englishSelectedIndex: Int = -1,
         correctionHint: String? = nil,
         bondedWord: String? = nil,
         bannedCandidate: String? = nil,
@@ -86,6 +92,8 @@ public struct SessionOutput: Equatable {
         self.focus = focus
         self.relatedCandidates = relatedCandidates
         self.relatedSelectedIndex = relatedSelectedIndex
+        self.englishTranslations = englishTranslations
+        self.englishSelectedIndex = englishSelectedIndex
         self.correctionHint = correctionHint
         self.bondedWord = bondedWord
         self.bannedCandidate = bannedCandidate
@@ -249,6 +257,10 @@ public final class InputSession {
     public private(set) var aiPromptScrollLine = 0
     public private(set) var relatedCandidates: [Candidate] = []
     public private(set) var relatedSelectedIndex: Int = 0
+    /// 第二列下半部分：AI 英文翻译候选（固定编号 4/5/6），由控制器异步回填。
+    public private(set) var englishTranslations: [String] = []
+    /// 当前选中的英文候选下标；-1 表示焦点仍在相关候选（1–3）。
+    public private(set) var englishSelectedIndex: Int = -1
     /// 条件化选词学习：key 是 input|word，只修正该输入串下的排序。
     public private(set) var selectionPolicy: SelectionRankingPolicy
     /// 连续上屏片段、粘接新词与按键时间偏移统计（离线习惯模型）。
@@ -579,6 +591,50 @@ public final class InputSession {
         return commit(relatedCandidates[index], signal: .relatedCommit)
     }
 
+    /// 控制器回填 AI 英文翻译（最多 3 条，面板固定编号 4/5/6）。
+    /// 结果回来时若焦点在第二列，保持用户当前选择；只有整列都空了才退回左侧。
+    @discardableResult
+    public func setEnglishTranslations(_ texts: [String]) -> SessionOutput {
+        let cleaned = Array(texts
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(3))
+        guard cleaned != englishTranslations else { return output(handled: true) }
+        englishTranslations = cleaned
+        if englishSelectedIndex >= cleaned.count {
+            englishSelectedIndex = cleaned.isEmpty ? -1 : cleaned.count - 1
+        }
+        if focus == .detail, relatedCandidates.isEmpty, cleaned.isEmpty {
+            focus = .list
+            state = candidates.isEmpty ? .composing : .presenting
+        }
+        return output(handled: true)
+    }
+
+    public func clearEnglishTranslations() {
+        englishTranslations = []
+        englishSelectedIndex = -1
+    }
+
+    /// 面板点击英文行：只移动选中，不直接上屏（与相关候选项一致）。
+    public func selectEnglish(at index: Int) -> SessionOutput {
+        guard englishTranslations.indices.contains(index) else { return .ignored }
+        focus = .detail
+        englishSelectedIndex = index
+        state = .expanded
+        return output(handled: true)
+    }
+
+    /// 上屏选中的英文翻译：输入中文、输出并上屏英文。
+    /// 英文不进入中文连续粘接 / 条件化选词学习，避免污染中文习惯模型。
+    public func commitEnglish(at index: Int) -> SessionOutput {
+        guard englishTranslations.indices.contains(index) else { return .ignored }
+        let text = englishTranslations[index]
+        focus = .list
+        englishSelectedIndex = -1
+        return finishCommit(text, recordWord: nil, boundary: true, learn: false)
+    }
+
     public func reset() {
         resetComposition()
         continuousInput.markBoundary()
@@ -616,7 +672,7 @@ public final class InputSession {
            key.modifiers.contains(.shift),
            key.key.lowercased() == "d",
            !composition.isEmpty,
-           !relatedCandidates.isEmpty {
+           !relatedCandidates.isEmpty || !englishTranslations.isEmpty {
             return focusDetail()
         }
 
@@ -635,7 +691,7 @@ public final class InputSession {
 
         // 焦点停在右侧列但该列已无候选（组合变化 / 候选收缩）时先退回左侧：
         // 否则数字键与空格会被「第二列没有第 N 项」静默吞掉，表现为按 1 没反应。
-        if focus == .detail, relatedCandidates.isEmpty {
+        if focus == .detail, relatedCandidates.isEmpty, englishTranslations.isEmpty {
             focus = .list
             state = candidates.isEmpty ? .composing : .presenting
         }
@@ -764,21 +820,25 @@ public final class InputSession {
         case "left", "escape":
             return leaveDetail()
         case "up":
-            return moveRelatedSelection(by: -1)
+            return moveDetailSelection(by: -1)
         case "down":
-            return moveRelatedSelection(by: 1)
+            return moveDetailSelection(by: 1)
         case "right":
             return output(handled: true)
         case "tab":
             // Tab 在列之间循环：第二列 → 第三列（有 AI 提示词时）→ 第一列。
             return advanceFocusColumn()
         case "space", "return", "enter":
-            return commitSelectedRelated()
+            return commitSelectedDetail()
         default:
             if key.isDigit {
                 let number = Int(key.key) ?? 0
                 if number >= 1, number <= relatedCandidates.count {
                     return commitRelated(at: number - 1)
+                }
+                // 英文翻译固定编号 4/5/6：相关候选不足 3 条时也不改编号，避免序号跳动。
+                if number >= 4, englishTranslations.indices.contains(number - 4) {
+                    return commitEnglish(at: number - 4)
                 }
                 return output(handled: true)
             }
@@ -787,12 +847,13 @@ public final class InputSession {
     }
 
     private func focusDetail() -> SessionOutput {
-        guard !relatedCandidates.isEmpty else {
-            // 无相关候选时：组合中吞掉按键避免 → 移动宿主光标；空组合则交还宿主。
+        guard !relatedCandidates.isEmpty || !englishTranslations.isEmpty else {
+            // 第二列完全为空时：组合中吞掉按键避免 → 移动宿主光标；空组合则交还宿主。
             return composition.isEmpty ? .ignored : output(handled: true)
         }
         focus = .detail
         relatedSelectedIndex = 0
+        englishSelectedIndex = relatedCandidates.isEmpty ? 0 : -1
         state = .expanded
         return output(handled: true)
     }
@@ -806,7 +867,7 @@ public final class InputSession {
         case .ai:
             return leaveAI()
         case .list:
-            if !relatedCandidates.isEmpty { return focusDetail() }
+            if !relatedCandidates.isEmpty || !englishTranslations.isEmpty { return focusDetail() }
             return aiPrompts.isEmpty ? expandSelection() : focusAI()
         }
     }
@@ -814,6 +875,7 @@ public final class InputSession {
     private func leaveDetail() -> SessionOutput {
         focus = .list
         relatedSelectedIndex = 0
+        englishSelectedIndex = -1
         state = candidates.isEmpty ? .composing : .presenting
         return output(handled: true)
     }
@@ -914,6 +976,39 @@ public final class InputSession {
         return output(handled: true)
     }
 
+    /// 第二列的统一游标：相关候选 1–3，英文翻译 4–6。
+    /// 用固定编号而不是「相关候选数 + 1」，保证英文序号永远是 4/5/6。
+    private func moveDetailSelection(by delta: Int) -> SessionOutput {
+        let relatedCount = relatedCandidates.count
+        let englishCount = englishTranslations.count
+        guard relatedCount > 0 || englishCount > 0 else { return leaveDetail() }
+        let cursors = Array(0..<relatedCount) + (0..<englishCount).map { 3 + $0 }
+        let current: Int
+        if englishSelectedIndex >= 0, englishTranslations.indices.contains(englishSelectedIndex) {
+            current = 3 + englishSelectedIndex
+        } else if relatedCandidates.indices.contains(relatedSelectedIndex) {
+            current = relatedSelectedIndex
+        } else {
+            current = cursors[0]
+        }
+        let position = cursors.firstIndex(of: current) ?? 0
+        let target = cursors[min(max(position + delta, 0), cursors.count - 1)]
+        if target >= 3, englishTranslations.indices.contains(target - 3) {
+            englishSelectedIndex = target - 3
+        } else {
+            englishSelectedIndex = -1
+            relatedSelectedIndex = target
+        }
+        return output(handled: true)
+    }
+
+    private func commitSelectedDetail() -> SessionOutput {
+        if englishTranslations.indices.contains(englishSelectedIndex) {
+            return commitEnglish(at: englishSelectedIndex)
+        }
+        return commitSelectedRelated()
+    }
+
     private func commitSelectedRelated() -> SessionOutput {
         guard relatedCandidates.indices.contains(relatedSelectedIndex) else { return leaveDetail() }
         return commitRelated(at: relatedSelectedIndex)
@@ -927,6 +1022,8 @@ public final class InputSession {
             // 用户在偏好设置里关闭了第二列：不计算相关候选，避免不可见焦点。
             relatedCandidates = []
             relatedSelectedIndex = 0
+            englishTranslations = []
+            englishSelectedIndex = -1
             if focus == .detail {
                 focus = .list
                 state = candidates.isEmpty ? .composing : .presenting
@@ -1355,7 +1452,8 @@ public final class InputSession {
     private func finishCommit(
         _ text: String,
         recordWord: String? = nil,
-        boundary: Bool = false
+        boundary: Bool = false,
+        learn: Bool = true
     ) -> SessionOutput {
         // 输出脚本是硬约束：即使是从 Provider / 原始串 / 详情动作来的文本也统一归一。
         let committed = ScriptNormalizer.normalizedText(text, script: configuration.outputScript)
@@ -1379,7 +1477,7 @@ public final class InputSession {
             keyOffsetMs = total / Double(keyTimestamps.count - 1)
         }
         // 连续输入粘接：只记录用户显式上屏的中文片段，跨轮次形成新词。
-        if configuration.continuousBondingEnabled, configuration.mode == .chinese,
+        if learn, configuration.continuousBondingEnabled, configuration.mode == .chinese,
            configuration.outputScript != .english, !composition.isEmpty {
             let canonical = ScriptNormalizer.normalizedText(recordWord ?? text, script: .simplified)
             let proposals = continuousInput.recordCommit(
@@ -2010,7 +2108,9 @@ public final class InputSession {
         focus = .list
         relatedCandidates = []
         relatedSelectedIndex = 0
-        // 一轮输入结束：上一轮的 AI 提示词不能残留到下一轮。
+        // 一轮输入结束：第二列英文翻译与第三列 AI 提示词都不能残留到下一轮。
+        englishTranslations = []
+        englishSelectedIndex = -1
         aiPrompts = []
         aiPromptSelectedIndex = 0
         aiPromptScrollLine = 0
@@ -2037,6 +2137,8 @@ public final class InputSession {
             focus: focus,
             relatedCandidates: relatedCandidates,
             relatedSelectedIndex: relatedSelectedIndex,
+            englishTranslations: englishTranslations,
+            englishSelectedIndex: englishSelectedIndex,
             correctionHint: currentCorrectionHint,
             bondedWord: currentBondedWord,
             bannedCandidate: lastBannedCandidate,

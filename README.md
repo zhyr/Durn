@@ -14,6 +14,15 @@
 产品与技术设计见 `docs/启椟 durn 产品技术设计.md`，工程规范见 `docs/Agent.md`。
 本轮实际构建/测试结果与阻塞点见 `reports/`。
 
+## 开源与许可
+
+启椟 Durn 以 **GPL-3.0** 开源，欢迎社区按自己的需求扩展、移植（Linux / Windows / 移动端）与贡献。
+「启椟」「Durn」名称与 Logo 为品牌资产，不随代码授权，详见 [LICENSE](LICENSE) 的「商标与品牌例外」。
+
+- 开源方案：[`docs/开源方案.md`](docs/开源方案.md)
+- 贡献指南：[`CONTRIBUTING.md`](CONTRIBUTING.md)（维护者精力有限，**PR 优先**）
+- 第三方代码与数据许可证：[`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES)、[`reports/LEXICON_SOURCES.md`](reports/LEXICON_SOURCES.md)
+
 ## 环境要求（当前已验证环境）
 
 - macOS 26.7.3 (arm64 / Apple Silicon)，Xcode 自带 Swift 6.4.2 工具链（当前主验证机）
@@ -73,7 +82,18 @@
 ./scripts/build-pkg.sh  # dist/Durn-<version>-unsigned.pkg（未签名）
 ```
 
-正式分发还需要 Developer ID 签名与公证；当前只完成 ad-hoc 签名与本机校验。
+上述脚本产出未签名包；**官方签名并公证的发布包请从官方社区页获取**，见下方「官方版本与安全保障」。
+
+## 官方版本与安全保障
+
+输入法运行在系统高权限位置（可截获按键），请仅安装**官方签名版本**：
+
+- **官方下载**：<https://haxitag.com/community/post/durn-mx88jxyx>
+- 官方版本由哈希泰格 Developer ID 签名并经 Apple 公证；macOS Gatekeeper 会拦截未签名 / 未公证的包。
+- 官方版本仅通过官方更新通道（appcast）接收更新。**没有走官方统一更新通道的构建，即不是官方认可版本，不受安全与可靠性保障。**
+- 任何其它来源、未签名的版本，即使名称为「启椟 Durn」，也不是官方版本，请勿安装。
+- 可复现构建：构建脚本见 `scripts/build-pkg.sh`，产物校验见 `dist/*.sha256` 与 `dist/SHA256SUMS-<version>.txt`。
+- 隐私：基础输入不联网、不记录输入内容；AI 仅调用你自行配置的模型。详见 `docs/AI候选语料优化隐私说明.md`。
 
 ## 目录结构
 
@@ -102,6 +122,8 @@ reports/               评估、追踪矩阵、测试与发布报告
 
 ## 第三方组件与许可
 
+完整清单见 [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) 与 [reports/LEXICON_SOURCES.md](reports/LEXICON_SOURCES.md)。要点：
+
 - **Socorin**（https://github.com/NguyenDuyKy/socorin，Apache-2.0）：截图选区 overlay、标注工具与历史栈、录屏启动 / 停止语义参考了其 `src/windows/Overlay.tsx`、`src-tauri/src/capture.rs`、`src/editor/Shapes.tsx`、`src/editor/useHistory.ts`、`src-tauri/src/record.rs`。
 - Durn 用 Swift / AppKit / CoreGraphics 重写为**单进程**实现：不内置 WebView、Tauri、Rust 运行时或独立 helper 进程；保留区域 / 全屏截图、九种标注（矩形、椭圆、直线、箭头、文字、高亮、画笔、编号、打码）与撤销 / 重做、区域 / 全屏录屏（含麦克风开关、停止、取消）。
 - 与参考实现的差异：移除了上传 / 分享、自动更新、在线域名与账户体系；截图翻译只保留系统翻译与 LLM 两条后端；录屏使用 macOS 自带 `screencapture`，麦克风设备切换仍由系统输入设备决定。
@@ -114,6 +136,6 @@ reports/               评估、追踪矩阵、测试与发布报告
 - **Rime 版本绑定**：仅支持本机 Squirrel 自带的 librime 1.8.5；其他版本会拒绝会话并回退全拼。
 - **个人词库/Prompt/Settings UI**：数据层与命令行已具备，管理界面未实现。
 - **FTS5 中文分词**：`unicode61` 把连续中文片段当作单个 token，中文子串检索受限。
-- **分发签名**：仅有 ad-hoc 签名，未做 Developer ID 签名与公证。
+- **分发签名**：公开构建脚本只产出 ad-hoc / 未签名包；官方签名并公证的发布包由哈希泰格单独签名后从官方社区页分发（见「官方版本与安全保障」），签名私钥不进仓库。
 
 详细证据与影响见 `reports/KNOWN_ISSUES.md` 与 `reports/RELEASE_READINESS.md`。

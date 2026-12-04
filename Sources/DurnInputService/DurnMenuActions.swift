@@ -591,9 +591,8 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 每个配置项在整棵菜单树里只有一处；勾选态由 `state(for:)` 从同一份偏好推导。
     /// `settings` 是构造时的快照（IMK 控制器传入 store.load()，测试可显式构造），
     /// 真正的实时同步由 `menuNeedsUpdate` 负责。
-    /// P0-2：`target` 默认值与生产菜单必须完全一致，统一为 `DurnMenuCommandEndpoint.shared`。
-    /// 旧实现让生产传控制器、测试/诊断用默认动作单例，门禁验证的不是实机菜单树；
-    /// 控制器则通过 override `doCommand` 进同一个路由器，因此这里不再需要特例。
+    /// 生产菜单必须显式传入当前 IMKInputController；默认 endpoint 仅供进程内诊断。
+    /// 系统跨进程投递二级菜单时只认识控制器，不能用进程内 sendAction 的结果替代验证。
     public static func makeMenu(settings: DurnSettings, version: String? = nil,
                                 target: AnyObject? = nil,
                                 recordForRefresh: Bool = true) -> NSMenu {
@@ -603,7 +602,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         // 关闭自动启用：否则 AppKit 会按「有 target/action」把纯展示项重新点亮。
         menu.autoenablesItems = false
         let actions = DurnMenuActions.shared
-        // 点击投递目标：生产与诊断共用同一个命令端点，避免两套 target 造成假绿。
+        // 生产由 DurnInputController.menu() 显式传 self；未传 target 的调用只用于进程内诊断。
         let itemTarget = target ?? DurnMenuCommandEndpoint.shared
 
         func item(
@@ -617,9 +616,8 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             modifiers: NSEvent.ModifierFlags? = nil
         ) -> NSMenuItem {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
-            // 输入法菜单由系统转发点击。统一 target 为命令端点：
-            // AppKit 通道经 responds/forwarding 到达动作真源，IMK 通道经
-            // DurnIMKMenuCommandRouter 到达同一真源，两条路共用幂等保护。
+            // 生产 target 是 IMK 控制器；诊断 target 才是命令端点。
+            // 两者最终都进入 DurnMenuActions，但不能互相替代投递验证。
             entry.target = itemTarget
             entry.representedObject = object ?? shortcut.map { "shortcut:\($0.rawValue)" }
             entry.state = .off

@@ -1,0 +1,50 @@
+# 启椟 Durn 第三方代码与数据许可证清单（THIRD_PARTY_LICENSES）
+
+> 本清单列出启椟 Durn 中使用的第三方代码与数据、各自的许可证，以及许可证全文的存放位置。
+> 词库逐源的详细合规说明见 reports/LEXICON_SOURCES.md。
+
+## 一、代码与头文件
+
+| 组件 | 来源 | 许可证 | 用途 | 全文位置 |
+|---|---|---|---|---|
+| rime_api.h | RIME 开发者（vendor/rime） | BSD-3-Clause | 仅头文件，dlopen 系统/用户 librime 时的 C 边界 | vendor/rime/LICENSE |
+| Socorin（截图/录屏/标注设计参考） | NguyenDuyKy/socorin（vendor/socorin） | Apache-2.0 | 截图选区 overlay、标注工具与录屏语义的设计参考；Durn 已用 Swift/AppKit/CoreGraphics 重写为单进程实现，不编译 Socorin 源码 | vendor/socorin/LICENSE、vendor/socorin/NOTICE；随包附 SOCORIN-LICENSE.txt、SOCORIN-NOTICE.txt |
+
+> 经核查 Package.swift，本项目无 SwiftPM 第三方代码依赖；二进制仅依赖本地 target、系统 framework（AppKit/InputMethodKit/CoreBluetooth 等）与系统库（sqlite3、c++）。
+
+## 二、词库与数据（随默认包分发）
+
+| 数据 | 来源 | 许可证 | 用途 | 全文 / 归属位置 |
+|---|---|---|---|---|
+| rime-ice（cn_dicts / en_dicts / cn_en） | iDvel/rime-ice | GPL-3.0 | 中文基础/扩展词库、英文词库、中英混输 | 随包 GPL-3.0.txt；详见 reports/LEXICON_SOURCES.md |
+| luna_pinyin / essay / terra / prelude | rime/squirrel、rime-luna-pinyin、rime-essay、rime-prelude、rime/squirrel | GPL-3.0 | 中文基础词条、词频加权、自定义编码短语 | 随包 GPL-3.0.txt；详见 reports/LEXICON_SOURCES.md |
+| hallelujahIM 词库（同源） | dongyuwei/hallelujahIM | GPL-3.0 | 拼音模式数据（与 rime-luna-pinyin + essay 同源去重） | 随包 GPL-3.0.txt；详见 reports/LEXICON_SOURCES.md |
+| CC-CEDICT 中英释义（可选） | CC-CEDICT / hallelujahIM dictionary | CC BY-SA 4.0 | 学单词模式横向英文扩展（若纳入） | 随包 CC-CEDICT-ATTRIBUTION.txt |
+| chinese-xinhua 歇后语 | pwxcoo/chinese-xinhua | MIT | 歇后语完整句（整串全拼精确召回） | 随包 CHINESE-LITERARY-ATTRIBUTION.txt |
+| quote-finder 名言 | askl2025/quote-finder | MIT | 文学/哲理名言（整串全拼精确召回） | 随包 CHINESE-LITERARY-ATTRIBUTION.txt |
+| wubi86 词库 | 五笔极点 | Apache-2.0 | 五笔单键简码数据 | 随包 WUBI-ATTRIBUTION.txt、WUBI-APACHE-2.0.txt |
+| jieba + THUOCL 词频 | jieba / THUOCL | MIT / THUOCL | 仅给已有词条加权，不新增词条 | assets/chinese-frequency.tsv（生成脚本 scripts/data/build-chinese-frequency.py） |
+| Durn 自建词库 | 本项目 | 自有（随整体 GPL-3.0） | tier0 自建 574 条：常用字/词/短语/句子/Prompt/缩写 | assets/durn-base.tsv |
+
+> 默认词库编译受 DURN_LEXICON_TIER 控制：默认 tier≤2；=3 并入超大词库；=0 仅保留 Durn 自建。详见 reports/LEXICON_SOURCES.md §3。
+
+## 三、运行期由用户自行安装的组件（不随包分发）
+
+| 组件 | 来源 | 许可证 | 说明 |
+|---|---|---|---|
+| whisper.cpp CLI | ggerganov/whisper.cpp（via Homebrew） | MIT | 本地离线 ASR 兜底，由用户运行 scripts/install-local-asr.sh 安装 |
+| Whisper ggml 模型 | OpenAI / 社区转换 | 各自许可证（用户自担） | 由用户自行下载到 ~/Library/Application Support/Durn/models，不进仓库不进包 |
+| macOS SFSpeechRecognizer | Apple | 系统服务 | 默认设备端语音识别，无需分发 |
+
+## 四、随包许可证文件位置
+
+官方安装包（Durn.app/Contents/Resources/）已随附：
+
+- GPL-3.0.txt
+- LEXICON-SOURCES.md
+- CC-CEDICT-ATTRIBUTION.txt
+- CHINESE-LITERARY-ATTRIBUTION.txt
+- WUBI-ATTRIBUTION.txt / WUBI-APACHE-2.0.txt
+- SOCORIN-LICENSE.txt / SOCORIN-NOTICE.txt
+
+上游原始词库文件不进 git（vendor/lexicons/ 已忽略），只提交清单、脚本与转换逻辑，保证任何机器都能按固定来源重建同一 durn-base.ddb。

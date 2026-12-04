@@ -240,7 +240,12 @@ public enum DurnMenuActionRunner {
     @discardableResult
     public static func run(_ item: NSMenuItem) -> Bool {
         guard item.isEnabled, let action = item.action else { return false }
-        return DurnIMKMenuCommandRouter.handle(
-            action, info: [kIMKCommandMenuItemName: item])
+        let info: [AnyHashable: Any] = [kIMKCommandMenuItemName: item]
+        if let controller = item.target as? DurnInputController {
+            guard controller.responds(to: action) else { return false }
+            controller.doCommand(by: action, command: info)
+            return true
+        }
+        return DurnIMKMenuCommandRouter.handle(action, info: info)
     }
 }

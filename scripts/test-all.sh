@@ -82,6 +82,10 @@ echo "== 20/22 universal binary architecture gate =="
 echo "== 21/22 selection and commit latency gate =="
 "$ROOT_DIR/scripts/test-perf.sh"
 
+# 资源占用报告（非门禁）：内存分阶段采样 + 每键/上屏 p50/p90/p95/p99。
+echo "== resource footprint and per-key latency report =="
+"$ROOT_DIR/scripts/test-resources.sh"
+
 echo "== 22/22 deliverable app freshness gate =="
 "$ROOT_DIR/scripts/verify-app-freshness.sh"
 

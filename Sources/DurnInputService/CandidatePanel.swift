@@ -17,6 +17,12 @@ public struct CandidatePanelAppearance: Equatable {
     /// 第二列「解释扩展」：默认开启。关闭时 composer 只渲染第一列候选，
     /// 第二列不参与宽度 / 高度布局（与第三列 AI 优化互相独立）。
     public var showExplanationColumn: Bool
+    /// 第二列下半部分：AI 英文翻译（最多 3 条，固定编号 4/5/6）。
+    public var englishTranslations: [String]
+    public var englishSelectedIndex: Int
+    public var englishTranslationLoading: Bool
+    /// AI 翻译不可用时的如实提示（未配置 / 请求失败）。
+    public var englishTranslationMessage: String?
     /// 输入法窗口透明度（0–30，百分比），来自偏好设置「外观」。
     public var panelTransparency: CGFloat
     /// 当前输出模式：简体中文 / 繁体中文 / 英文。只用于底部状态栏展示，不改变任何切换方式。
@@ -54,6 +60,10 @@ public struct CandidatePanelAppearance: Equatable {
         horizontalDetail: Bool = true,
         showDetail: Bool = true,
         showExplanationColumn: Bool = true,
+        englishTranslations: [String] = [],
+        englishSelectedIndex: Int = -1,
+        englishTranslationLoading: Bool = false,
+        englishTranslationMessage: String? = nil,
         panelTransparency: CGFloat = 0,
         outputScript: DurnOutputScript = .simplified,
         showAIOptimizationColumn: Bool = false,
@@ -82,6 +92,10 @@ public struct CandidatePanelAppearance: Equatable {
         self.horizontalDetail = horizontalDetail
         self.showDetail = showDetail
         self.showExplanationColumn = showExplanationColumn
+        self.englishTranslations = englishTranslations
+        self.englishSelectedIndex = englishSelectedIndex
+        self.englishTranslationLoading = englishTranslationLoading
+        self.englishTranslationMessage = englishTranslationMessage
         self.panelTransparency = panelTransparency
         self.outputScript = outputScript
         self.showAIOptimizationColumn = showAIOptimizationColumn
@@ -333,6 +347,99 @@ final class RelatedCandidateRowView: DSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 }
 
+// MARK: - 第二列 AI 英文翻译行
+
+/// 第二列下半部分的英文翻译行：固定编号 4/5/6，单击选中、双击上屏。
+final class EnglishCandidateRowView: DSView {
+    var onSelect: (() -> Void)?
+    var onCommit: (() -> Void)?
+
+    private let numberLabel = NSTextField(labelWithString: "")
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let selectionBar = DSView()
+    private let selected: Bool
+    private var downLocation: NSPoint?
+
+    static func height(for text: String, width: CGFloat) -> CGFloat {
+        let textWidth = max(40, width - 30)
+        let rect = (text as NSString).boundingRect(
+            with: NSSize(width: textWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: DS.Font.scaled(13)])
+        return max(24, ceil(rect.height) + 6)
+    }
+
+    init(number: Int, text: String, selected: Bool, width: CGFloat, height: CGFloat) {
+        self.selected = selected
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        layer?.cornerRadius = DS.Radius.small
+
+        selectionBar.frame = NSRect(x: 0, y: 3, width: 3, height: max(18, height - 6))
+        let bar = selectionBar
+        bar.themeStyle = { [weak bar] theme in
+            bar?.layer?.backgroundColor = (selected ? theme.brand : NSColor.clear).cgColor
+        }
+        bar.applyTheme()
+        bar.isHidden = !selected
+        addSubview(bar)
+
+        numberLabel.stringValue = "\(number)"
+        numberLabel.font = DS.Font.digits(10, weight: selected ? .semibold : .regular)
+        numberLabel.alignment = .center
+        numberLabel.frame = NSRect(x: 5, y: (height - 16) / 2, width: 16, height: 16)
+
+        titleLabel.stringValue = text
+        titleLabel.font = DS.Font.scaled(13, weight: selected ? .medium : .regular)
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.usesSingleLineMode = false
+        titleLabel.maximumNumberOfLines = 0
+        titleLabel.cell?.wraps = true
+        titleLabel.frame = NSRect(x: 24, y: 3, width: max(40, width - 30), height: height - 6)
+
+        addSubview(numberLabel)
+        addSubview(titleLabel)
+
+        themeStyle = { [weak self] theme in
+            guard let self = self else { return }
+            self.layer?.backgroundColor = (selected
+                ? theme.brandSubtle.withAlphaComponent(0.65)
+                : NSColor.clear).cgColor
+            self.numberLabel.textColor = selected ? theme.brand : theme.textTertiary
+            self.titleLabel.textColor = theme.text
+        }
+        applyTheme()
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("第 \(number) 个英文翻译，\(text)\(selected ? "，已选中" : "")")
+        setAccessibilityHelp("单击选中，双击上屏英文；← 返回左侧列表")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        downLocation = NSEvent.mouseLocation
+        (window as? CandidatePanel)?.beginPanelDrag()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        (window as? CandidatePanel)?.continuePanelDrag()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let dragged = CandidatePanel.dragInProgress
+        (window as? CandidatePanel)?.endPanelDrag()
+        defer { downLocation = nil }
+        guard let down = downLocation, !dragged else { return }
+        let now = NSEvent.mouseLocation
+        guard hypot(now.x - down.x, now.y - down.y) < 4 else { return }
+        if event.clickCount >= 2 { onCommit?() } else { onSelect?() }
+    }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+}
+
 // MARK: - 右侧详情区
 
 /// PRD 4.2：选中候选后向右展开详情；「学单词模式」在此显示英文释义、例句与扩展词句。
@@ -374,6 +481,7 @@ final class CandidateDetailView: DSView {
             used += 15 + 140 + DS.Space.sm
         }
         let related = Array(relatedCandidates.prefix(3))
+        let english = appearance.englishTranslations
         if !related.isEmpty {
             used += 20
             let rowWidth = width - DS.Space.md * 2
@@ -382,7 +490,19 @@ final class CandidateDetailView: DSView {
             }
             used += 4
         }
-        if appearance.showEnglishInDetail, let gloss = gloss {
+        if !english.isEmpty {
+            used += 20
+            let rowWidth = width - DS.Space.md * 2
+            for text in english {
+                used += EnglishCandidateRowView.height(for: text, width: rowWidth) + 2
+            }
+            used += 4
+        } else if appearance.englishTranslationLoading || appearance.englishTranslationMessage != nil {
+            used += 16 + DS.Space.xxs
+        }
+        if !english.isEmpty {
+            // 已有 AI 英文候选时，下半部分只展示可上屏的英文，不再重复英文释义。
+        } else if appearance.showEnglishInDetail, let gloss = gloss {
             used += textHeight("英：" + gloss.primary, size: 14, weight: .semibold) + DS.Space.xxs
             if let pos = gloss.partOfSpeech {
                 used += textHeight(pos + (gloss.meaning.map { " · " + $0 } ?? ""), size: 11) + DS.Space.xxs
@@ -420,6 +540,8 @@ final class CandidateDetailView: DSView {
         focus: CandidateFocus = .list,
         onRelatedSelect: ((Int) -> Void)? = nil,
         onRelatedCommit: ((Int) -> Void)? = nil,
+        onEnglishSelect: ((Int) -> Void)? = nil,
+        onEnglishCommit: ((Int) -> Void)? = nil,
         onSettings: (() -> Void)? = nil
     ) {
         // 「上屏」按钮没有意义：空格 / 数字键 / 双击 / 回车已经能上屏，
@@ -541,10 +663,48 @@ final class CandidateDetailView: DSView {
             y -= 4
         }
 
+        // 第二列下半部分：AI 英文翻译（固定编号 4/5/6），↓ 从相关候选继续向下进入。
+        let englishRows = appearance.englishTranslations
+        if !englishRows.isEmpty {
+            let header = NSTextField(labelWithString: "英文翻译 · 4/5/6")
+            header.font = DS.Font.scaled(10, weight: .medium)
+            header.frame = NSRect(x: DS.Space.md, y: y - 16, width: width - DS.Space.md * 2, height: 15)
+            header.tag = 2
+            header.setAccessibilityLabel("AI 英文翻译，编号 4 到 6")
+            addSubview(header)
+            textLabels.append(header)
+            y -= 20
+            let rowWidth = width - DS.Space.md * 2
+            for (index, text) in englishRows.enumerated() {
+                let rowHeight = EnglishCandidateRowView.height(for: text, width: rowWidth)
+                guard y - rowHeight > bottomReserve else { break }
+                let row = EnglishCandidateRowView(
+                    number: 4 + index,
+                    text: text,
+                    selected: focus == .detail && appearance.englishSelectedIndex == index,
+                    width: rowWidth,
+                    height: rowHeight
+                )
+                row.frame = NSRect(x: DS.Space.md, y: y - rowHeight, width: rowWidth, height: rowHeight)
+                row.onSelect = { onEnglishSelect?(index) }
+                row.onCommit = { onEnglishCommit?(index) }
+                addSubview(row)
+                y -= rowHeight + 2
+            }
+            y -= 4
+        } else if appearance.englishTranslationLoading || appearance.englishTranslationMessage != nil {
+            addLabel(appearance.englishTranslationLoading
+                     ? "英文翻译：AI 生成中…"
+                     : "英文翻译：\(appearance.englishTranslationMessage ?? "暂不可用")",
+                     semantic: 2)
+        }
+
         // 学单词模式：右侧必须是「对应英文单词 + 例句」，而不是候选元数据。
         // 此前 gloss == nil 时回退显示 `xiufu / 单词 · durn.native · zh-CN`，
         // 用户看到的就是一堆内部字段，没有任何英文与例句。
-        if appearance.showEnglishInDetail, let gloss = gloss {
+        if !englishRows.isEmpty {
+            // 已有可上屏的 AI 英文候选，不再重复展示本地英文释义。
+        } else if appearance.showEnglishInDetail, let gloss = gloss {
             addLabel("英：" + gloss.primary, size: 14, weight: .semibold, semantic: 4)
             if let pos = gloss.partOfSpeech {
                 addLabel(pos + (gloss.meaning.map { " · " + $0 } ?? ""), semantic: 1)
@@ -935,45 +1095,15 @@ final class FlippedDocumentView: NSView {
 /// 第三列：本机模型优化结果。
 /// 状态真实来自控制器：待机 / 生成中 / 已返回 / 失败，任何一种都会明确写出来，
 /// 不会把「开关打开」伪装成「AI 已经在工作」。
-/// 「一键优化候选语料」在面板第三列上的可观测状态：idle → loading → ready/failed。
-public enum AICorpusOptimizeUIState: Equatable {
-    case idle
-    case loading
-    case ready(String)
-    case failed(String)
-
-    /// 一键优化结果 → UI 状态。抽成纯函数便于单测覆盖 idle→loading→ready/failed 的终态映射。
-    public static func after(
-        _ result: Result<AICorpusOptimizeOutcome, AICorpusOptimizerError>
-    ) -> AICorpusOptimizeUIState {
-        switch result {
-        case .success(let outcome):
-            if outcome.generated > 0 {
-                return .ready("已生成 \(outcome.generated) 条候选")
-            }
-            // generated == 0 只会在「窗口内已优化过、本次全部跳过」时出现（有请求但全失败会抛错）。
-            return .ready("没有新增候选（60 秒内已优化过，稍后再试）")
-        case .failure(.unavailable(let reason)):
-            return .failed(reason)
-        case .failure(.allFailed(let failures)):
-            return .failed(failures.first?.reason ?? "没有生成可用候选")
-        }
-    }
-}
-
 final class AIOptimizationColumnView: DSView {
     private var textLabels: [NSTextField] = []
-    private var onOptimizeCorpus: (() -> Void)?
 
     init(
         appearance: CandidatePanelAppearance,
         width: CGFloat,
         height: CGFloat,
-        aiCorpusState: AICorpusOptimizeUIState,
-        onOptimizeCorpus: (() -> Void)?,
         onSettings: (() -> Void)?
     ) {
-        self.onOptimizeCorpus = onOptimizeCorpus
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
         layer?.cornerRadius = DS.Radius.medium
 
@@ -1022,32 +1152,8 @@ final class AIOptimizationColumnView: DSView {
         }
         y -= 24
 
-        // AI 辅助提示词：真实上下文生成的三类结果，Tab 进入第三列后可 ↑↓ 选择、空格上屏。
-        // 不再额外显示操作提示行与本地/云端说明行，交互说明放在偏好设置里。
-        if !appearance.aiPrompts.isEmpty {
-            let interactive: Bool
-            switch appearance.aiOptimization {
-            case .loading, .unavailable, .failed: interactive = false
-            default: interactive = true
-            }
-            let kinds = ["Chatbot", "Copilot", "Agent"]
-            let itemWidth = width - DS.Space.md * 2
-            for (index, text) in appearance.aiPrompts.prefix(3).enumerated() {
-                let selected = index == appearance.aiPromptSelectedIndex
-                let kind = index < kinds.count ? kinds[index] : "Prompt"
-                let item = AIPromptItemView(
-                    kind: kind, text: text, selected: selected,
-                    focused: selected && appearance.aiPromptFocused,
-                    enabled: interactive,
-                    width: itemWidth,
-                    scrollLine: selected ? appearance.aiPromptScrollLine : 0)
-                item.frame = NSRect(x: DS.Space.md, y: y - AIPromptItemView.height,
-                                    width: itemWidth, height: AIPromptItemView.height)
-                addSubview(item)
-                y -= AIPromptItemView.height + 6
-            }
-            y -= 2
-        }
+        // 第三列只展示原有 AI 优化结果。辅助提示词改写从偏好设置进入，
+        // 不再占用结果区域，避免模型返回后被辅助条目挤出可视范围。
 
         // 状态行只使用光标上方的剩余空间，底部不再为两行设置块预留高度；
         // 列高由真实内容决定，避免候选列表下方出现大片空白。
@@ -1078,39 +1184,6 @@ final class AIOptimizationColumnView: DSView {
             y -= 34
         }
 
-        // 「一键优化候选语料」：第三列底部的按钮 + 状态行，状态随优化进程变化。
-        if y - 44 > contentLimit {
-            let statusText: String
-            let isLoading: Bool
-            switch aiCorpusState {
-            case .idle:
-                statusText = "点此优化长句候选"
-                isLoading = false
-            case .loading:
-                statusText = "优化中…"
-                isLoading = true
-            case .ready(let text):
-                statusText = text
-                isLoading = false
-            case .failed(let text):
-                statusText = "失败 · \(text)"
-                isLoading = false
-            }
-            addLabel(statusText, y: y, size: 10, semantic: 2)
-            y -= 16
-            if y - 24 > contentLimit, onOptimizeCorpus != nil {
-                let button = NSButton(title: "优化语料", target: self,
-                                      action: #selector(optimizeCorpusTapped(_:)))
-                button.bezelStyle = .rounded
-                button.font = DS.Font.scaled(10)
-                button.frame = NSRect(x: DS.Space.md, y: y - 22,
-                                      width: min(width - DS.Space.md * 2, 110), height: 22)
-                button.isEnabled = !isLoading
-                button.setAccessibilityLabel("一键优化候选语料")
-                addSubview(button)
-            }
-        }
-
         themeStyle = { [weak self] theme in
             guard let self = self else { return }
             // 与 composer 同一层半透明底：不要再用不透明 window 色盖住容器。
@@ -1130,10 +1203,6 @@ final class AIOptimizationColumnView: DSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    @objc private func optimizeCorpusTapped(_ sender: NSButton) {
-        onOptimizeCorpus?()
-    }
 
     /// 中文结果按固定宽度折行，避免在 190pt 的窄列里被截断成一行。
     static func wrapped(_ text: String, perLine: Int) -> [String] {
@@ -1161,22 +1230,11 @@ final class AIOptimizationColumnView: DSView {
 final class CandidatePanel: NSPanel {
     private static let detailWidth: CGFloat = 240
     private static let aiColumnWidth: CGFloat = 210
-    /// 第三列高度：标题 + 状态结果；两个 Prompt 配置行已收进右上角齿轮，不再占列高。
+    /// 第三列高度：标题 + 原 AI 优化状态与结果；辅助提示词不再撑高或占用这一列。
     private static let aiColumnMinHeight: CGFloat = 180
-    /// 有 AI 提示词时的最小列高：按真实条目数增长，保证 3 条 3 行提示词不被挤压。
-    private static func aiPromptColumnMinHeight(for appearance: CandidatePanelAppearance) -> CGFloat {
-        let itemCount = CGFloat(min(appearance.aiPrompts.count, 3))
-        let items = itemCount * (AIPromptItemView.height + 6)
-        return max(220, 34 + items + 6 + 22)
-    }
     private static let footerHeight: CGFloat = 22
     /// 顶部组合串（preedit）条高度：用户要求标注 1 的位置显示当前输入的字符。
     private static let preeditHeight: CGFloat = 34
-
-    /// 有 AI 提示词时按条目数增高；没有提示词保持紧凑列高，避免无谓地撑大面板。
-    private static func aiColumnMinHeight(for appearance: CandidatePanelAppearance) -> CGFloat {
-        appearance.aiPrompts.isEmpty ? aiColumnMinHeight : aiPromptColumnMinHeight(for: appearance)
-    }
 
     var onSelect: ((Int) -> Void)?
     var onCommit: ((Int) -> Void)?
@@ -1184,11 +1242,10 @@ final class CandidatePanel: NSPanel {
     var onAction: ((CandidateAction, Int) -> Void)?
     var onRelatedSelect: ((Int) -> Void)?
     var onRelatedCommit: ((Int) -> Void)?
+    var onEnglishSelect: ((Int) -> Void)?
+    var onEnglishCommit: ((Int) -> Void)?
     /// 齿轮入口：直接打开偏好设置里的 AI 提示词与边写边译配置。
     var onOpenSettings: (() -> Void)?
-    /// 第三列「一键优化候选语料」按钮的回调与可观测状态（状态由控制器持有并下发）。
-    var onOptimizeCorpus: (() -> Void)?
-    var aiCorpusOptimizeState: AICorpusOptimizeUIState = .idle
 
     private let container = DSView()
     private var candidateRowViews: [CandidateRowView] = []
@@ -1452,7 +1509,7 @@ final class CandidatePanel: NSPanel {
                 width: detailW, relatedCandidates: relatedCandidates)
             : 0
         let bodyHeight = max(max(CandidatePanel.preeditHeight + rowsHeight, detailNeeded),
-                            wantsAI ? CandidatePanel.aiColumnMinHeight(for: appearance) : 0)
+                            wantsAI ? CandidatePanel.aiColumnMinHeight : 0)
         let detailHeight = bodyHeight
 
         var contentHeight = bodyHeight + CandidatePanel.footerHeight + DS.Space.sm * 2
@@ -1521,6 +1578,8 @@ final class CandidatePanel: NSPanel {
                 focus: focus,
                 onRelatedSelect: { [weak self] index in self?.onRelatedSelect?(index) },
                 onRelatedCommit: { [weak self] index in self?.onRelatedCommit?(index) },
+                onEnglishSelect: { [weak self] index in self?.onEnglishSelect?(index) },
+                onEnglishCommit: { [weak self] index in self?.onEnglishCommit?(index) },
                 onSettings: { [weak self] in self?.onOpenSettings?() }
             )
             view.frame = NSRect(
@@ -1543,9 +1602,7 @@ final class CandidatePanel: NSPanel {
             let view = AIOptimizationColumnView(
                 appearance: appearance,
                 width: aiW,
-                height: bodyHeight,
-                aiCorpusState: aiCorpusOptimizeState,
-                onOptimizeCorpus: onOptimizeCorpus
+                height: bodyHeight
             ) { [weak self] in
                 self?.onOpenSettings?()
             }
