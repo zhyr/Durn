@@ -510,6 +510,10 @@ for file in caseFiles {
 
     let (runtime, root) = makeTemporaryRuntime()
     defer { cleanup(root) }
+    // 回放必须与开发机真实个性化数据隔离：DurnEmailCompletionProvider 会读
+    // ~/Library/Application Support/Durn 的用户特征，否则开发者日常用过的域名
+    // 会把 email 补全用例的预期结果改掉（门禁随本机数据漂移）。
+    DurnTextAssistEnvironment.isolatedRoot = root
 
     do {
         if let dictionary = replayCase.dictionary {
