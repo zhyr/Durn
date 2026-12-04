@@ -591,10 +591,11 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 每个配置项在整棵菜单树里只有一处；勾选态由 `state(for:)` 从同一份偏好推导。
     /// `settings` 是构造时的快照（IMK 控制器传入 store.load()，测试可显式构造），
     /// 真正的实时同步由 `menuNeedsUpdate` 负责。
-    /// 生产菜单必须显式传入当前 IMKInputController；默认 endpoint 仅供进程内诊断。
-    /// 系统跨进程投递二级菜单时只认识控制器，不能用进程内 sendAction 的结果替代验证。
+    /// 菜单项 target 固定为 `DurnMenuCommandEndpoint.shared`（进程内动作单例）。
+    /// K-042 实测：只有端点 target 才能让实机（含子菜单）点击被系统投递并产生事件日志；
+    /// 传 IMKInputController 或留空都会静默失效。这里不再暴露 target 参数，从编译期
+    /// 杜绝生产菜单传错 target 的回归（曾因可选 target 被传入控制器导致子菜单全失效）。
     public static func makeMenu(settings: DurnSettings, version: String? = nil,
-                                target: AnyObject? = nil,
                                 recordForRefresh: Bool = true) -> NSMenu {
         let info = DurnBuildInfo.current
         let versionText = version ?? info.version
@@ -602,8 +603,10 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         // 关闭自动启用：否则 AppKit 会按「有 target/action」把纯展示项重新点亮。
         menu.autoenablesItems = false
         let actions = DurnMenuActions.shared
-        // 生产由 DurnInputController.menu() 显式传 self；未传 target 的调用只用于进程内诊断。
-        let itemTarget = target ?? DurnMenuCommandEndpoint.shared
+        // K-042：菜单项 target 固定为端点单例；生产 menu() 与诊断都走这里，target 一致。
+        // makeMenu 不再接受 target 参数，从编译期杜绝传错 target 的回归
+        // （曾因可选 target 被传入控制器导致子菜单点击全失效）。
+        let itemTarget = DurnMenuCommandEndpoint.shared
 
         func item(
             _ title: String,
@@ -616,8 +619,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             modifiers: NSEvent.ModifierFlags? = nil
         ) -> NSMenuItem {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
-            // 生产 target 是 IMK 控制器；诊断 target 才是命令端点。
-            // 两者最终都进入 DurnMenuActions，但不能互相替代投递验证。
+            // 端点经 responds/forwarding 到达 DurnMenuActions；doCommand 路由也到同一真源。
             entry.target = itemTarget
             entry.representedObject = object ?? shortcut.map { "shortcut:\($0.rawValue)" }
             entry.state = .off

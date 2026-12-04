@@ -502,9 +502,12 @@ public final class DurnInputController: IMKInputController {
         // 菜单弹出不是设置生效，token 必须留给 activateServer / syncSettingsIfNeeded。
         settings = settingsStore.load()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-        // 系统输入法菜单跨进程只把二级菜单命令投递给当前 IMKInputController。
-        // 独立 endpoint 在进程内 sendAction 可用，但真实二级菜单会被系统静默丢弃。
-        let menu = DurnMenuActions.makeMenu(settings: settings, version: version, target: self)
+        // K-042 实测契约：菜单项 target 必须是进程内动作单例 DurnMenuCommandEndpoint.shared，
+        // 实机点击才会被系统投递并产生事件日志；传控制器或留空都会让子菜单点击静默失效
+        // （见 tests/Unit/K042Tests.swift：target 留空的版本实测没有任何事件日志）。
+        // 不传 target 即走 makeMenu 的默认端点，与诊断构造的菜单树完全一致，
+        // 保证 --diagnose-menu-actions 门禁验证的就是实机那棵树，不再两套 target 假绿。
+        let menu = DurnMenuActions.makeMenu(settings: settings, version: version)
         return menu
     }
 
