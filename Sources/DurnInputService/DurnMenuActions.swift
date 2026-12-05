@@ -895,7 +895,13 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             sectionMenu.autoenablesItems = false
             if let parentItem = menu.items.first(where: { $0.title == section.parentTitle }),
                let sub = parentItem.submenu {
-                for child in sub.items { sectionMenu.addItem(child) }
+                // NSMenuItem 不能同时属于两个菜单：对仍挂在 sub 上的项直接 addItem，
+                // 会在 -[NSMenu insertItem:atIndex:] 触发断言崩溃（点击分组即 crash）。
+                // 先物化子项快照并清空原分组，再逐项迁入独立菜单；
+                // 子项携带的二级/三级子菜单一并跟随，动作/勾选态与完整菜单一致。
+                let children = sub.items
+                sub.removeAllItems()
+                for child in children { sectionMenu.addItem(child) }
             }
             resultMenu = sectionMenu
         } else {
