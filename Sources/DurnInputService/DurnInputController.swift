@@ -503,8 +503,9 @@ public final class DurnInputController: IMKInputController {
         settings = settingsStore.load()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
         // 系统输入法菜单由 TextInputMenuAgent 跨进程托管，只可靠回投一级项；
-        // 因此交给系统的菜单必须保持单层，只放精简入口。完整分组由「功能菜单…」
-        // 在 Durn 进程内用自有 NSMenu 弹出，不再依赖系统宿主回投二级子菜单。
+        // 因此交给系统的菜单必须保持单层，一级项就是各分组的正式入口。点击
+        // 「智能优化 / 插件 / 数据与个性化 / 关于」时由 openAIMenu: 等在鼠标位置
+        // 弹出该分组的自有 NSMenu，不再依赖系统宿主回投二级子菜单。
         DurnMenuActions.shared.noteMenuOwner(self)
         let menu = DurnMenuActions.makeMenu(
             settings: settings, version: version, target: self, scope: .systemInput)

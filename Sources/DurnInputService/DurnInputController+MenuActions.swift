@@ -40,6 +40,24 @@ extension DurnInputController {
         dispatchMenuAction(#selector(DurnMenuActions.openFunctionMenu(_:)), sender: sender)
     }
 
+    /// 系统输入菜单一级分组「智能优化 / 插件 / 数据与个性化 / 关于」的原生 action。
+    /// 均由 DurnMenuActions 在鼠标位置弹出该分组的自有 NSMenu（含二级/三级）。
+    @objc func openAIMenu(_ sender: Any?) {
+        dispatchMenuAction(#selector(DurnMenuActions.openAIMenu(_:)), sender: sender)
+    }
+
+    @objc func openPluginsMenu(_ sender: Any?) {
+        dispatchMenuAction(#selector(DurnMenuActions.openPluginsMenu(_:)), sender: sender)
+    }
+
+    @objc func openDataPersonalizationMenu(_ sender: Any?) {
+        dispatchMenuAction(#selector(DurnMenuActions.openDataPersonalizationMenu(_:)), sender: sender)
+    }
+
+    @objc func openAboutMenu(_ sender: Any?) {
+        dispatchMenuAction(#selector(DurnMenuActions.openAboutMenu(_:)), sender: sender)
+    }
+
     @objc func openPlugins(_ sender: Any?) {
         dispatchMenuAction(#selector(DurnMenuActions.openPlugins(_:)), sender: sender)
     }

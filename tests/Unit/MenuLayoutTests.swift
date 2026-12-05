@@ -39,10 +39,10 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
         let menu = DurnMenuActions.makeMenu(settings: .default, version: version)
         // 一级：偏好设置 / 输入习惯 + 三个分类父菜单 + 关于；功能项收在二级。
         let top = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-        try expectEqual(top, ["偏好设置…", "输入习惯…", "AI 优化…", "插件管理…",
+        try expectEqual(top, ["偏好设置…", "输入习惯…", "智能优化…", "插件管理…",
                               "数据与个性化…", "关于启椟 Durn"],
                         "一级菜单结构必须与用户确认的分类一致")
-        for title in ["AI 优化…", "插件管理…", "数据与个性化…", "关于启椟 Durn"] {
+        for title in ["智能优化…", "插件管理…", "数据与个性化…", "关于启椟 Durn"] {
             guard let item = menu.items.first(where: { $0.title == title }) else {
                 try expect(false, "顶层缺少父菜单：\(title)")
                 continue

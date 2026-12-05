@@ -31,9 +31,9 @@ private func k041AllItems(_ menu: NSMenu) -> [NSMenuItem] {
 let k041Suite = TestSuite(name: "K041", cases: [
     TestCase(name: "menu_sections_group_entries_under_parents") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
-        // 一级只保留：偏好设置 / 输入习惯 / AI 优化 / 插件管理 / 数据与个性化 / 关于。
+        // 一级只保留：偏好设置 / 输入习惯 / 智能优化 / 插件管理 / 数据与个性化 / 关于。
         let topTitles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-        try expectEqual(topTitles, ["偏好设置…", "输入习惯…", "AI 优化…", "插件管理…",
+        try expectEqual(topTitles, ["偏好设置…", "输入习惯…", "智能优化…", "插件管理…",
                                     "数据与个性化…", "关于启椟 Durn"],
                         "一级菜单必须严格是五类入口 + 关于")
         for title in ["输入习惯…"] {

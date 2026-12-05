@@ -58,7 +58,7 @@ need(d.get("flatDuplicates") == [], "菜单不应再有重复条目")
 
 top = d.get("topLevelTitles") or []
 # 一级只保留用户确认的 5 类入口 + 关于；功能项必须收进对应二级菜单。
-expected_top = ["偏好设置…", "输入习惯…", "AI 优化…", "插件管理…",
+expected_top = ["偏好设置…", "输入习惯…", "智能优化…", "插件管理…",
                 "数据与个性化…", "关于启椟 Durn"]
 need(top == expected_top,
      "一级菜单必须严格是 %s，实际 %s" % (expected_top, top))
@@ -68,7 +68,7 @@ plugins = d.get("pluginChildren") or []
 data = d.get("dataChildren") or []
 about = d.get("aboutChildren") or []
 required = {
-    "AI 优化…": (ai, ["AI API 配置…", "编程优化…", "快速翻译…"]),
+    "智能优化…": (ai, ["AI API 配置…", "编程优化…", "快速翻译…"]),
     "插件管理…": (plugins, ["语音输入", "录音笔笔记…", "截图",
                           "截图翻译", "录屏"]),
     "数据与个性化…": (data, ["设备与同步…", "剪贴板历史…", "隔空传送…",

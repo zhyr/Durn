@@ -155,7 +155,7 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
         external.pageSize = 8
         iso.secondInstance().save(external)
         DurnMenuActions.shared.menuNeedsUpdate(menu)
-        for parent in ["AI 优化…", "插件管理…", "数据与个性化…", "关于启椟 Durn"] {
+        for parent in ["智能优化…", "插件管理…", "数据与个性化…", "关于启椟 Durn"] {
             try expect(contractSubmenu(parent, in: menu) != nil,
                        "刷新后「\(parent)」子菜单不能丢")
         }

@@ -17,15 +17,19 @@ public final class DurnFunctionMenuPresenter: NSObject {
         super.init()
     }
 
-    /// 在鼠标位置弹出完整功能菜单。`target` 仍是当前 `DurnInputController`，
+    /// 在鼠标位置弹出功能菜单。`target` 仍是当前 `DurnInputController`，
     /// 这样菜单项动作继续走既有的 router → `DurnMenuActions` 链路。
-    public func present(settings: DurnSettings, target: AnyObject?) {
+    /// `section = nil` 弹出完整分组树；指定 `section` 时只弹该分组的一级子项，
+    /// 用于系统菜单里「智能优化 / 插件 / 数据与个性化 / 关于」一级项的分组展开。
+    public func present(settings: DurnSettings, target: AnyObject?,
+                        section: DurnMenuActions.FunctionMenuSection? = nil) {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         let menu = DurnMenuActions.makeMenu(
             settings: settings,
             version: version,
             target: target,
-            scope: .functionPanel
+            scope: .functionPanel,
+            section: section
         )
         let point = Self.menuPoint(near: NSEvent.mouseLocation)
 

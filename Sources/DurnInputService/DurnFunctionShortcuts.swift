@@ -5,7 +5,7 @@ import InputMethodKit
 
 // K-041：功能直达快捷键的唯一真源，同时定义菜单分类归属。
 //
-// 用户 2026-11-30 的要求：偏好设置 / 输入习惯留在第一层；AI 优化、插件管理、
+// 用户 2026-11-30 的要求：偏好设置 / 输入习惯留在第一层；智能优化、插件管理、
 // 数据与个性化作为父菜单，把功能项收为二级子菜单；关于启椟 Durn 独立成父菜单。
 // 实现口径：
 //   · 每个功能项在整棵菜单树里只有一处，绝不顶层重复；
@@ -33,7 +33,7 @@ public enum DurnMenuSection: String, Codable, CaseIterable, Equatable {
     /// 一级父菜单标题；「关于启椟 Durn」由菜单构建方单独维护。
     public var parentTitle: String {
         switch self {
-        case .ai: return "AI 优化…"
+        case .ai: return "智能优化…"
         case .plugins: return "插件管理…"
         case .data: return "数据与个性化…"
         }
@@ -188,7 +188,7 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
 
 public enum DurnFunctionShortcutCatalog {
     public static let requirementText =
-        "偏好设置 / 输入习惯保持在第一层；AI 优化、插件管理、数据与个性化各自作为父菜单收纳二级功能项；关于启椟 Durn 独立成父菜单；每一项也可用 Ctrl+Option+字母 直达"
+        "偏好设置 / 输入习惯保持在第一层；智能优化、插件管理、数据与个性化各自作为父菜单收纳二级功能项；关于启椟 Durn 独立成父菜单；每一项也可用 Ctrl+Option+字母 直达"
 
     /// 恰好 control + option；Caps Lock 豁免，其余多按的修饰键一律拒绝。
     public static let modifiers: KeyEventModifiers = [.control, .option]

@@ -109,7 +109,7 @@ public enum DurnMenuActionDiagnostics {
         func childTitles(_ sub: NSMenu?) -> [String] {
             (sub?.items ?? []).filter { !$0.isSeparatorItem }.map(\.title)
         }
-        let aiChildren = childTitles(submenu("AI 优化…"))
+        let aiChildren = childTitles(submenu("智能优化…"))
         let pluginChildren = childTitles(submenu("插件管理…"))
         let dataChildren = childTitles(submenu("数据与个性化…"))
         let aboutChildren = childTitles(submenu("关于启椟 Durn"))
@@ -130,7 +130,7 @@ public enum DurnMenuActionDiagnostics {
 
         // 一级结构必须严格是：偏好设置 / 输入习惯 / 三个分类父菜单 / 关于。
         let expectedTop = ["偏好设置…", "输入习惯…",
-                           "AI 优化…", "插件管理…", "数据与个性化…", "关于启椟 Durn"]
+                           "智能优化…", "插件管理…", "数据与个性化…", "关于启椟 Durn"]
         let topStructureOK = topLevel == expectedTop
 
         // 每个功能项必须出现在自己对应的二级菜单里，且不能在顶层重复。
@@ -315,7 +315,7 @@ public enum DurnMenuActionDiagnostics {
 
         // 每个二级菜单必须收齐对应功能项；「关于」必须有更新 / 帮助 / 关于入口。
         let requiredSections: [String: [String]] = [
-            "AI 优化…": ["AI API 配置…", "编程优化…", "快速翻译…"],
+            "智能优化…": ["AI API 配置…", "编程优化…", "快速翻译…"],
             "插件管理…": ["语音输入", "录音笔笔记…", "截图", "截图翻译", "录屏"],
             "数据与个性化…": ["设备与同步…", "剪贴板历史…", "隔空传送…",
                             "提示词 / 常用语…", "编辑自定义短语…", "打开个性化调频词表…",
@@ -324,7 +324,7 @@ public enum DurnMenuActionDiagnostics {
             "关于启椟 Durn": ["检查更新…", "访问社区", "帮助与反馈", "关于启椟 Durn…"]
         ]
         let sectionChildren: [String: [String]] = [
-            "AI 优化…": aiChildren, "插件管理…": pluginChildren,
+            "智能优化…": aiChildren, "插件管理…": pluginChildren,
             "数据与个性化…": dataChildren, "关于启椟 Durn": aboutChildren
         ]
         let groupsOK = requiredSections.allSatisfy { parent, children in

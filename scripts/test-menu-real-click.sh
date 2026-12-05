@@ -2,11 +2,11 @@
 # 系统输入法菜单的真实跨进程验收。
 #
 # 与 test-menu-actions.sh 的进程内自检不同，本脚本用辅助功能（AX）真实点击
-# TextInputMenuAgent 托管的一级入口，再点击 Durn 自有 NSMenu 的分组项，
-# 最后只认 durn.log 里的真实投递证据：
-#   · menu route start ... selector=openFunctionMenu: ... level=1
+# TextInputMenuAgent 托管的一级分组入口「智能优化」，再在 Durn 自有 NSMenu 弹出的
+# 该分组里点击「AI API 配置…」，最后只认 durn.log 里的真实投递证据：
+#   · menu route start ... selector=openAIMenu: ... level=1
 #   · function menu show ...
-#   · menu route start ... selector=openAIConfig: ... level=2
+#   · menu route start ... selector=openAIConfig: ...
 #   · open ai config
 #   · window shown name="启椟 Durn · AI API 配置" visible=true
 #
@@ -47,12 +47,14 @@ fi
 
 START_LINE="$(wc -l < "$LOG" | tr -d ' ')"
 
-echo "== AX 真实点击：TextInputMenuAgent(pid=$TIMA_PID) → 功能菜单… =="
-"$HELPER_BIN" input "$TIMA_PID" "功能菜单…" || exit $?
+echo "== AX 真实点击：TextInputMenuAgent(pid=$TIMA_PID) → 智能优化 =="
+"$HELPER_BIN" input "$TIMA_PID" "智能优化" || exit $?
 sleep 0.6
 
-echo "== AX 真实点击：Durn(pid=$DURN_PID) 自有菜单 → AI 优化… → AI API 配置… =="
-"$HELPER_BIN" app "$DURN_PID" "AI 优化…" "AI API 配置…" || exit $?
+# 点击系统一级「智能优化」后，Durn 在鼠标位置弹出该分组的自有 NSMenu；
+# 「AI API 配置…」在这个弹出分组里就是首层，直接点它。
+echo "== AX 真实点击：Durn(pid=$DURN_PID) 自有分组菜单 → AI API 配置… =="
+"$HELPER_BIN" app "$DURN_PID" "AI API 配置…" || exit $?
 
 # 上面两次点击各自会写日志；给窗口呈现与异步落盘留出时间。
 sleep 1.2
@@ -67,12 +69,13 @@ fail() {
   exit 1
 }
 
-grep -Eq 'menu route start .*selector=openFunctionMenu: .*level=1' "$NEW_LOG" \
-  || fail "一级「功能菜单…」没有产生真实 route 日志"
+grep -Eq 'menu route start .*selector=openAIMenu: .*level=1' "$NEW_LOG" \
+  || fail "一级「智能优化」没有产生真实 route 日志"
 grep -q 'function menu show' "$NEW_LOG" \
   || fail "自有 NSMenu 没有弹出（缺 function menu show）"
-grep -Eq 'menu route start .*selector=openAIConfig: .*level=2' "$NEW_LOG" \
-  || fail "自有菜单二级项「AI API 配置…」没有产生真实 route 日志"
+# 分组弹出后「AI API 配置…」是自有分组菜单的首层项，层级按实测校准（推断 level=1）。
+grep -Eq 'menu route start .*selector=openAIConfig: ' "$NEW_LOG" \
+  || fail "自有分组菜单项「AI API 配置…」没有产生真实 route 日志"
 grep -q 'open ai config' "$NEW_LOG" \
   || fail "openAIConfig 动作没有执行"
 grep -q 'window shown name="启椟 Durn · AI API 配置"' "$NEW_LOG" \

@@ -24,7 +24,7 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
                                             scope: .functionPanel)
         // 一级分类父菜单只负责展开；真正的动作在第一层子项，点击不会退化为空容器。
         let parents: [(String, String, String)] = [
-            ("AI 优化…", "偏好设置 → 候选与扩展", "openAIOptimizationSettings:"),
+            ("智能优化…", "偏好设置 → 候选与扩展", "openAIOptimizationSettings:"),
             ("插件管理…", "偏好设置 → 插件", "openPlugins:"),
             ("数据与个性化…", "偏好设置 → 数据管理", "openDataPersonalizationSettings:")
         ]
@@ -58,20 +58,32 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
             throw AssertionFailure(message: "无法构造系统输入菜单", file: #filePath, line: #line)
         }
         let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-        try expectEqual(titles, ["偏好设置…", "功能菜单…", "关于启椟 Durn…"],
-                        "系统输入菜单必须精简为一级入口")
+        // 一级项就是各分组的正式入口，不再有「功能菜单…」这类山寨转发项。
+        try expectEqual(titles, ["偏好设置…", "智能优化", "插件", "数据与个性化", "关于启椟 Durn"],
+                        "系统输入菜单必须精简为一级分组入口")
         try expect(menu.items.allSatisfy { $0.submenu == nil },
                    "系统输入菜单不能依赖子菜单：TextInputMenuAgent 不会回投二级项")
-        guard let function = menu.items.first(where: { $0.title == "功能菜单…" }) else {
-            throw AssertionFailure(message: "缺少功能菜单入口", file: #filePath, line: #line)
+        try expect(!titles.contains("功能菜单…"), "不应再有「功能菜单…」转发项")
+        // 每个分组一级项必须绑定对应原生 action，点击后在鼠标位置弹出该分组自有菜单。
+        let sectionActions: [(String, String)] = [
+            ("偏好设置…", "openSettings:"),
+            ("智能优化", "openAIMenu:"),
+            ("插件", "openPluginsMenu:"),
+            ("数据与个性化", "openDataPersonalizationMenu:"),
+            ("关于启椟 Durn", "openAboutMenu:"),
+        ]
+        for (title, selector) in sectionActions {
+            guard let item = menu.items.first(where: { $0.title == title }) else {
+                throw AssertionFailure(message: "缺少一级入口 \(title)", file: #filePath, line: #line)
+            }
+            try expect(item.action == NSSelectorFromString(selector),
+                       "\(title) 必须绑定 \(selector)")
+            try expect((item.target as? DurnInputController) === controller,
+                       "\(title) 必须以控制器为 target")
+            try expect(class_getInstanceMethod(DurnInputController.self,
+                                               NSSelectorFromString(selector)) != nil,
+                       "控制器必须原生实现 \(selector)，系统投递才找得到")
         }
-        try expect(function.action == NSSelectorFromString("openFunctionMenu:"),
-                   "功能菜单… 必须绑定 openFunctionMenu:")
-        try expect((function.target as? DurnInputController) === controller,
-                   "功能菜单… 必须以控制器为 target")
-        try expect(class_getInstanceMethod(DurnInputController.self,
-                                           NSSelectorFromString("openFunctionMenu:")) != nil,
-                   "控制器必须原生实现 openFunctionMenu:，系统投递才找得到")
     },
 
     TestCase(name: "production_imk_menu_targets_input_controller") {
