@@ -360,7 +360,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         reload()
         tabView.selectTabViewItem(at: tab.rawValue)
         scrollToTop()
-        if let win = window { DurnWindowPresentation.presentCentered(win) }
+        if let win = window {
+            DurnWindowPresentation.presentCentered(win)
+            DurnEventLog.record("settings shown tab=\(tab.title) visible=\(win.isVisible) "
+                + "presentable=\(DurnWindowPresentation.isPresentable(win))")
+        }
         // 网络通道只在用户主动打开同步页时启动，绝不跟随输入法进程常驻。
         if tab == .sync {
             syncCoordinator().start()

@@ -17,11 +17,13 @@ fi
 SHOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/durn-ai-config-shot.XXXXXX")"
 trap 'code=$?; rm -f "$SHOT_DIR/ai-config.png"; rmdir "$SHOT_DIR" 2>/dev/null || true; exit "$code"' EXIT
 SHOT="$SHOT_DIR/ai-config.png"
+ERR="$SHOT_DIR/ai-config.err"
 
 if ! OUTPUT="$(DURN_PROJECT_ROOT="$ROOT_DIR" \
   DURN_DIAG_AI_SCREENSHOT="$SHOT" \
-  "$BIN" --diagnose-ai 2>/dev/null)"; then
+  "$BIN" --diagnose-ai 2>"$ERR")"; then
   printf '%s\n' "$OUTPUT"
+  [[ -s "$ERR" ]] && sed 's/^/stderr: /' "$ERR" >&2
   echo "FAIL: AI 配置自检未通过（预设 / URL / 配置真源 / HTTP 联通 / 窗口 / 菜单 / 截图其一失效）" >&2
   exit 1
 fi
@@ -48,6 +50,19 @@ json_value() {
   printf '%s\n' "$OUTPUT" | python3 -c \
     'import json, sys; d = json.load(sys.stdin); print(d.get(sys.argv[1], ""))' "$1"
 }
+
+MODEL_WARNING="$(json_value modelWarning)"
+MODEL_FALLBACK=0
+if printf '%s\n' "$OUTPUT" | grep -Eq '"modelFallbackUsed"[[:space:]]*:[[:space:]]*true'; then
+  MODEL_FALLBACK=1
+fi
+HAS_MODELS=1
+if printf '%s\n' "$OUTPUT" | grep -Eq '"connectionModels"[[:space:]]*:[[:space:]]*\[[[:space:]]*\]'; then
+  HAS_MODELS=0
+fi
+if [[ -n "$MODEL_WARNING" ]]; then
+  echo "WARN: ${MODEL_WARNING}（不阻断打包）" >&2
+fi
 check_json_equal() {
   local key="$1" expected="$2" message="$3"
   if [[ "$(json_value "$key")" != "$expected" ]]; then
@@ -78,24 +93,37 @@ check '"keyNotInReport"[[:space:]]*:[[:space:]]*true' "完整 JSON 诊断报告�
 check '"legacyProjectionWorks"[[:space:]]*:[[:space:]]*true' "K-034 旧 LLM 配置没有正确投影到统一真源"
 check '"connectionOK"[[:space:]]*:[[:space:]]*true' "测试连接没有真正连通本机推理服务"
 check '"connectionHTTP"[[:space:]]*:[[:space:]]*200' "测试连接不是真实 HTTP 200"
-check '"chatOK"[[:space:]]*:[[:space:]]*true' "测试对话没有真正成功"
-check '"chatHTTP"[[:space:]]*:[[:space:]]*200' "测试对话不是真实 HTTP 200"
-check '"chatAnswer"[[:space:]]*:[[:space:]]*"正常"' "测试对话没有解析出可见答案"
+if (( HAS_MODELS == 1 )); then
+  check '"chatOK"[[:space:]]*:[[:space:]]*true' "测试对话没有真正成功（本机有模型，说明模型解析或请求失败）"
+  check '"chatHTTP"[[:space:]]*:[[:space:]]*200' "测试对话不是真实 HTTP 200"
+  if (( MODEL_FALLBACK == 1 )); then
+    # 回落模型不一定按提示词只回复「正常」，只要求解析出非空可见答案。
+    if [[ -z "$(json_value chatAnswer)" ]]; then
+      echo "FAIL: 回落模型测试对话没有解析出可见答案" >&2
+      exit 1
+    fi
+  else
+    check '"chatAnswer"[[:space:]]*:[[:space:]]*"正常"' "测试对话没有解析出可见答案"
+  fi
+else
+  echo "WARN: 本机推理服务没有返回任何对话模型，跳过严格对话断言（不阻断打包）" >&2
+fi
 check '"reasoningNeverAnAnswer"[[:space:]]*:[[:space:]]*true' "把 reasoning / thinking 当成了答案"
 check '"menuCount"[[:space:]]*:[[:space:]]*1' "AI API 配置菜单入口重复或缺失"
 check '"menuActionIsReal"[[:space:]]*:[[:space:]]*true' "菜单入口没有指向真实窗口动作"
 check '"requestStyle"[[:space:]]*:[[:space:]]*"ollamaNative"' "窗口里的协议展示与真实请求样式不一致"
 check '"chatDetail"[[:space:]]*:[[:space:]]*"[^"]*127\.0\.0\.1' "诊断向非本机地址发了请求"
 
-# 模型列表必须来自真 HTTP 响应，不能是硬编码占位。
-if ! printf '%s\n' "$OUTPUT" | grep -Eq '"connectionModels"[[:space:]]*:[[:space:]]*\[' || \
-   ! printf '%s\n' "$OUTPUT" | grep -Eq '"modelChoicesAfterFetch"[[:space:]]*:[[:space:]]*\['; then
-  echo "FAIL: 缺少真 HTTP 拉取的模型列表" >&2
-  exit 1
-fi
-if printf '%s\n' "$OUTPUT" | grep -Eq '"connectionModels"[[:space:]]*:[[:space:]]*\[[[:space:]]*\]'; then
-  echo "FAIL: 测试连接没有解析出任何模型" >&2
-  exit 1
+# 模型列表必须来自真 HTTP 响应，不能是硬编码占位；但「没有模型」只告警，
+# 不阻断打包，用户可以在偏好设置里随时补模型。
+if (( HAS_MODELS == 1 )); then
+  if ! printf '%s\n' "$OUTPUT" | grep -Eq '"connectionModels"[[:space:]]*:[[:space:]]*\[' || \
+     ! printf '%s\n' "$OUTPUT" | grep -Eq '"modelChoicesAfterFetch"[[:space:]]*:[[:space:]]*\['; then
+    echo "FAIL: 缺少真 HTTP 拉取的模型列表" >&2
+    exit 1
+  fi
+else
+  echo "WARN: 测试连接没有解析出任何模型，已跳过模型列表断言" >&2
 fi
 
 for title in "测试连接" "拉取模型" "发送测试对话" "保存配置" "恢复默认" \

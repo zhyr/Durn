@@ -220,11 +220,11 @@ public enum DurnMenuActionDiagnostics {
         }
 
         // 破坏性动作：验证它确实是可点的菜单项，但绝不真执行。
-        // K-042：生产菜单项 target 是命令端点单例（不是控制器）；这里与
-        // production_imk_menu_uses_command_endpoint 保持同一契约，避免两套 target 假绿。
+        // 生产菜单 tree 由 controller.menu() 构造，target 必须是该控制器实例；
+        // 与 production_imk_menu_targets_input_controller 保持同一契约。
         if let reset = allChildren.first(where: { $0.title == "恢复默认设置…" }),
            reset.isEnabled, reset.action == #selector(DurnMenuActions.resetSettings),
-           (reset.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared {
+           (reset.target as? DurnInputController) === controller {
             sideEffects.append("恢复默认设置…:actionVerified")
         }
         notExecuted.append("恢复默认设置…")

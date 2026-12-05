@@ -198,6 +198,33 @@ durn_require_signing_config() {
   fi
 }
 
+# 同名 Developer ID 证书可能同时存在于 System 与 login keychain，`codesign --sign <名字>`
+# 会报 ambiguous 并直接失败。这里按名字找到所有 SHA-1 指纹；多个时优先选择
+# login keychain 中真正带私钥的那一个，把稳定的指纹交给 codesign。
+durn_codesign_identity() {
+  local wanted="${1:-$DURN_SIGN_IDENTITY}"
+  local hashes count login_hash
+  hashes="$(security find-identity -v -p codesigning 2>/dev/null \
+    | awk -v name="$wanted" 'index($0, name) { print $2 }' | sort -u)"
+  count="$(printf '%s\n' "$hashes" | sed '/^$/d' | wc -l | tr -d ' ')"
+  if [[ "$count" == "1" ]]; then
+    printf '%s\n' "$hashes"
+    return 0
+  fi
+  if [[ "$count" -gt 1 ]]; then
+    login_hash="$(security find-certificate -a -c "$wanted" -Z \
+      "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null \
+      | awk '/SHA-1 hash:/ { print $3; exit }')"
+    if [[ -n "$login_hash" ]] && printf '%s\n' "$hashes" | grep -qx "$login_hash"; then
+      printf '%s\n' "$login_hash"
+      return 0
+    fi
+    printf '%s\n' "$hashes" | head -1
+    return 0
+  fi
+  printf '%s\n' "$wanted"
+}
+
 durn_require_notarize_config() {
   durn_require_cmd xcrun
   durn_require_cmd ditto

@@ -107,8 +107,9 @@ plutil -lint "$APP/Contents/Info.plist"
 ENTITLEMENTS="$ROOT_DIR/packaging/entitlements.plist"
 if [[ -n "${DURN_SIGN_IDENTITY:-}" && -f "$ENTITLEMENTS" ]] && \
    security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$DURN_SIGN_IDENTITY"; then
-  log "使用 Developer ID 签名: $DURN_SIGN_IDENTITY"
-  codesign --force --sign "$DURN_SIGN_IDENTITY" \
+  RESOLVED_SIGN_ID="$(durn_codesign_identity "$DURN_SIGN_IDENTITY")"
+  log "使用 Developer ID 签名: $DURN_SIGN_IDENTITY ($RESOLVED_SIGN_ID)"
+  codesign --force --sign "$RESOLVED_SIGN_ID" \
     --options runtime --timestamp \
     --entitlements "$ENTITLEMENTS" \
     "$APP"

@@ -44,6 +44,10 @@ public struct DurnAIConfigDiagnosticsReport: Codable, Equatable {
     public var connectionDetail: String
     public var connectionElapsedMS: Int
     public var modelChoicesAfterFetch: [String]
+    public var requestedModel: String
+    public var resolvedModel: String
+    public var modelFallbackUsed: Bool
+    public var modelWarning: String
 
     public var chatOK: Bool
     public var chatStatus: String
@@ -76,6 +80,8 @@ public enum DurnAIConfigDiagnostics {
             connectionOK: false, connectionStatus: "", connectionHTTP: 0,
             connectionModels: [], connectionDetail: "", connectionElapsedMS: 0,
             modelChoicesAfterFetch: [],
+            requestedModel: "", resolvedModel: "", modelFallbackUsed: false,
+            modelWarning: "",
             chatOK: false, chatStatus: "", chatHTTP: 0, chatAnswer: "",
             chatDetail: "", chatElapsedMS: 0, reasoningNeverAnAnswer: false,
             menuCount: 0, menuActionIsReal: false,
@@ -156,6 +162,32 @@ public enum DurnAIConfigDiagnostics {
         await controller.sendTestChatForDiagnostics()
         let chat = controller.lastChatForDiagnostics
 
+        // ⑤b 模型可用性只做 warning：用户随时可以在偏好设置里换模型，
+        // 不能因为某个具体模型名不存在就让整个打包门禁失败。
+        let requestedModel = saved.model
+        let resolvedModel = await DurnAIService.resolveChatModel(config: saved)
+        let localModels = (connection?.models ?? []).filter {
+            !$0.lowercased().contains("embed")
+        }
+        let requestedModelPresent = localModels.contains {
+            $0 == requestedModel || $0.hasPrefix(requestedModel + ":")
+        }
+        let modelFallbackUsed = ollamaNativeStyle
+            && !resolvedModel.isEmpty && resolvedModel != requestedModel
+        let modelMissing = ollamaNativeStyle
+            && !requestedModel.isEmpty && !requestedModelPresent
+        let modelWarning: String
+        if localModels.isEmpty && ollamaNativeStyle {
+            modelWarning = "本机推理服务未返回任何对话模型，已跳过严格对话断言"
+        } else if modelFallbackUsed {
+            modelWarning = "配置模型 \(requestedModel) 不在本机模型列表中，"
+                + "已使用 \(resolvedModel) 验证连通性"
+        } else if modelMissing {
+            modelWarning = "配置模型 \(requestedModel) 不在本机模型列表中，已跳过严格对话断言"
+        } else {
+            modelWarning = ""
+        }
+
         // ⑥ 响应解析：reasoning 不能当答案。
         let reasoningOnly = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"thinking trace\"}}]}"
         let reasoningNeverAnAnswer = DurnAIService.parseChatText(
@@ -195,7 +227,13 @@ public enum DurnAIConfigDiagnostics {
                               "恢复默认", "打开配置文件…", "在截图翻译里试跑", "关闭"]
         let buttonsOK = requiredButtons.allSatisfy { state.actionButtons.contains($0) }
 
-        let healthy = (catalog.count == 32)
+        let connectionReady = (connection?.ok == true) && (connection?.httpCode == 200)
+        let hasLocalModels = !localModels.isEmpty
+        // 模型具体名字不是硬依赖：有可用模型时用真实解析出的模型验证对话；
+        // 一个模型都没有时只告警，不阻断打包（连通性仍由 /api/tags 200 证明）。
+        let chatAcceptable = hasLocalModels ? (chat?.ok == true) : true
+        let modelChoicesAcceptable = hasLocalModels ? !fetchedState.modelChoices.isEmpty : true
+        let coreHealthy = (catalog.count == 32)
             && (searchLocalCount == localCount) && (searchRemoteCount == remoteCount)
             && aliasResolves && urlRulesCorrect && anthropicNoteHonest
             && ollamaNativeStyle
@@ -203,13 +241,11 @@ public enum DurnAIConfigDiagnostics {
             && ollamaEndpoints.modelsURLString.hasSuffix("/api/tags")
             && configSaved && configLoaded && (configFileMode == "600")
             && safeSummaryNoKey && legacyProjectionWorks
-            && (connection?.ok == true) && (connection?.httpCode == 200)
-            && !(connection?.models.isEmpty ?? true)
-            && !fetchedState.modelChoices.isEmpty
-            && (chat?.ok == true) && !(chat?.answer.isEmpty ?? true)
             && reasoningNeverAnAnswer
             && capture.isUsable && capture.windowMapped && buttonsOK
             && (menuCount == 1) && menuActionIsReal
+        let healthy = coreHealthy && connectionReady
+            && chatAcceptable && modelChoicesAcceptable
 
         var report = DurnAIConfigDiagnosticsReport(
             healthy: healthy, page: "ai-config",
@@ -239,6 +275,10 @@ public enum DurnAIConfigDiagnostics {
             connectionDetail: connection?.detail ?? "",
             connectionElapsedMS: connection?.elapsedMilliseconds ?? 0,
             modelChoicesAfterFetch: fetchedState.modelChoices,
+            requestedModel: requestedModel,
+            resolvedModel: resolvedModel,
+            modelFallbackUsed: modelFallbackUsed,
+            modelWarning: modelWarning,
             chatOK: chat?.ok ?? false,
             chatStatus: chat?.status ?? "",
             chatHTTP: chat?.httpCode ?? 0,

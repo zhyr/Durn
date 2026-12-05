@@ -18,10 +18,11 @@ let k042Suite = TestSuite(name: "K042", cases: [
         let item = DurnIMKMenuCommandRouter.menuItem(for: selector)
         try expect(item != nil, "偏好设置项必须在真实菜单树里")
         try expectEqual(item?.title, "偏好设置…", "应按 action 精确反查，不能按标题猜")
-        // 实机点击走标准 target/action：target 必须指向进程内动作单例。
-        // 之前 target 留空、只靠 doCommand 的版本实测没有任何事件日志。
+        // 这里反查的是路由器自用的 lookup 菜单（不参与系统投递），
+        // 使用进程内端点即可；生产菜单必须以 IMKInputController 为 target，
+        // 契约由 MenuClickRegression.production_imk_menu_targets_input_controller 锁定。
         try expect((item?.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared,
-                   "菜单项 target 必须指向动作单例，实机点击才能到达真源")
+                   "lookup 菜单项 target 必须是进程内端点")
         try expect(item?.isEnabled == true, "偏好设置项必须是可点的")
     },
 

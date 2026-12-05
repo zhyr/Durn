@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import Security
 import DurnCore
 import DurnPlugins
 import DurnProtocol
@@ -591,11 +592,14 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 每个配置项在整棵菜单树里只有一处；勾选态由 `state(for:)` 从同一份偏好推导。
     /// `settings` 是构造时的快照（IMK 控制器传入 store.load()，测试可显式构造），
     /// 真正的实时同步由 `menuNeedsUpdate` 负责。
-    /// 菜单项 target 固定为 `DurnMenuCommandEndpoint.shared`（进程内动作单例）。
-    /// K-042 实测：只有端点 target 才能让实机（含子菜单）点击被系统投递并产生事件日志；
-    /// 传 IMKInputController 或留空都会静默失效。这里不再暴露 target 参数，从编译期
-    /// 杜绝生产菜单传错 target 的回归（曾因可选 target 被传入控制器导致子菜单全失效）。
+    /// 生产菜单必须把 target 设为当前的 `DurnInputController` 实例。
+    /// 系统输入法菜单由 TextInputMenuAgent 跨进程托管：一级菜单命令会走 IMK 投递，
+    /// 但二级子菜单命令只会回投给当前 IMKInputController；把 target 设成独立对象
+    /// （如 `DurnMenuCommandEndpoint.shared`）时进程内 sendAction 仍可用，真实二级菜单
+    /// 却会被系统静默丢弃（K-042 曾据此误判为端点才是正解，导致签名发布版子菜单全失效）。
+    /// 默认值仍保留端点，供进程内诊断/测试直接构造菜单树；生产 `menu()` 必须传 `self`。
     public static func makeMenu(settings: DurnSettings, version: String? = nil,
+                                target: AnyObject? = nil,
                                 recordForRefresh: Bool = true) -> NSMenu {
         let info = DurnBuildInfo.current
         let versionText = version ?? info.version
@@ -603,10 +607,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         // 关闭自动启用：否则 AppKit 会按「有 target/action」把纯展示项重新点亮。
         menu.autoenablesItems = false
         let actions = DurnMenuActions.shared
-        // K-042：菜单项 target 固定为端点单例；生产 menu() 与诊断都走这里，target 一致。
-        // makeMenu 不再接受 target 参数，从编译期杜绝传错 target 的回归
-        // （曾因可选 target 被传入控制器导致子菜单点击全失效）。
-        let itemTarget = DurnMenuCommandEndpoint.shared
+        let itemTarget = target ?? DurnMenuCommandEndpoint.shared
 
         func item(
             _ title: String,
@@ -621,6 +622,8 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
             // 端点经 responds/forwarding 到达 DurnMenuActions；doCommand 路由也到同一真源。
             entry.target = itemTarget
+            // 菜单层级只用于日志（系统投递的 NSMenuItem 可能脱离原菜单树，tag 做兜底）。
+            entry.tag = 1
             entry.representedObject = object ?? shortcut.map { "shortcut:\($0.rawValue)" }
             entry.state = .off
             entry.isEnabled = enabled && action != nil
@@ -638,7 +641,10 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         func parent(_ title: String, _ children: [NSMenuItem], tip: String? = nil) -> NSMenuItem {
             let sub = NSMenu(title: title)
             sub.autoenablesItems = false
-            for child in children { sub.addItem(child) }
+            for child in children {
+                child.tag = 2
+                sub.addItem(child)
+            }
             let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             entry.submenu = sub
             entry.toolTip = tip
@@ -806,11 +812,29 @@ public enum DurnDataPaths {
 /// 本地事件日志：只记录菜单/配置动作与时间戳，绝不写入输入内容、
 /// 候选文本、词库数据或设备串码。文件保存在用户本机，不上传、不随同步外发。
 enum DurnEventLog {
+    private static let lock = NSLock()
+    private static var didLogIdentity = false
+    private static let processID = getpid()
+    private static let build = DurnBuildInfo.current
+    private static let bundleID = Bundle.main.bundleIdentifier ?? "unknown"
+    private static let buildTag: String = {
+        let buildNumber = build.buildNumber.isEmpty ? "dev" : build.buildNumber
+        let commit = build.gitCommit.isEmpty ? "unknown" : build.gitCommit
+        return "build=v\(build.version)(\(buildNumber))/\(commit)/\(build.channel)"
+    }()
+
+    /// 每行都带 PID + 构建标识：同一台机器同时跑 IMK 进程、诊断和开发构建时，
+    /// 仍能明确区分「哪条日志来自哪个进程 / 哪个版本」，避免再把诊断日志当成实机点击。
+    private static var prefix: String {
+        "pid=\(processID) \(buildTag) bundle=\(bundleID)"
+    }
+
     static func record(_ event: String) {
         let sanitized = event
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\r", with: " ")
-        let line = "\(timestamp()) \(String(sanitized.prefix(160)))\n"
+        lock.lock()
+        defer { lock.unlock() }
         let url = DurnDataPaths.logFile
         do {
             try FileManager.default.createDirectory(
@@ -822,7 +846,59 @@ enum DurnEventLog {
         if !FileManager.default.fileExists(atPath: url.path) {
             append("# Durn 事件日志 · 只记录动作，不含输入内容\n", to: url)
         }
-        append(line, to: url)
+        if !didLogIdentity {
+            didLogIdentity = true
+            append("\(timestamp()) \(prefix) build-identity \(buildIdentity())\n", to: url)
+        }
+        append("\(timestamp()) \(prefix) \(String(sanitized.prefix(512)))\n", to: url)
+    }
+
+    private static func buildIdentity() -> String {
+        let buildNumber = build.buildNumber.isEmpty ? "dev" : build.buildNumber
+        let commit = build.gitCommit.isEmpty ? "unknown" : build.gitCommit
+        let executable = Bundle.main.executablePath ?? "unknown"
+        return "version=\(build.version) build=\(buildNumber) commit=\(commit) "
+            + "channel=\(build.channel) executable=\(executable) \(signatureSummary())"
+    }
+
+    /// 运行期签名状态：区分 ad-hoc / Developer ID，并带 identifier / team。
+    /// 不调用 codesign 子进程，避免输入法在热路径上被外部工具拖慢。
+    private static func signatureSummary() -> String {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else {
+            return "signature=unknown"
+        }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess,
+              let staticCode else {
+            return "signature=unknown"
+        }
+        var rawInfo: CFDictionary?
+        guard SecCodeCopySigningInformation(
+                staticCode,
+                SecCSFlags(rawValue: kSecCSSigningInformation),
+                &rawInfo) == errSecSuccess,
+              let info = rawInfo as? [String: Any] else {
+            return "signature=unsigned"
+        }
+        let identifier = info[kSecCodeInfoIdentifier as String] as? String ?? "unknown"
+        let team = info[kSecCodeInfoTeamIdentifier as String] as? String ?? "none"
+        let flags = (info[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+        let adhoc = (flags & SecCodeSignatureFlags.adhoc.rawValue) != 0
+        return "signature=\(adhoc ? "adhoc" : "developer-id") "
+            + "identifier=\(identifier) team=\(team)"
+    }
+
+    /// 记录窗口是否真的可见。`presentable` 同时要求 windowNumber 有效、
+    /// isVisible=true、hidesOnDeactivate=false，避免「isVisible 为真但屏幕无图」。
+    static func recordWindowShown(_ name: String, window: NSWindow?) {
+        guard let window else {
+            record("window shown name=\"\(name)\" visible=false presentable=false number=0")
+            return
+        }
+        record("window shown name=\"\(name)\" visible=\(window.isVisible) "
+               + "presentable=\(DurnWindowPresentation.isPresentable(window)) "
+               + "number=\(window.windowNumber)")
     }
 
     /// 用 O_APPEND 单次追加：文件偏移由内核原子更新，多进程并发不会互相覆盖。

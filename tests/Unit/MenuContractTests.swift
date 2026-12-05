@@ -102,9 +102,10 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
         for item in leaves(menu) {
             if item.isEnabled {
                 try expect(item.action != nil, "enabled item 「\(item.title)」 has no action")
-                // 生产与诊断统一使用命令端点作为 target，避免两套 target 假绿。
+                // 本用例直接构造诊断菜单树（未传 target），应使用进程内端点；
+                // 生产控制器菜单的 target 契约由 MenuClickRegression 锁定。
                 try expect((item.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared,
-                           "「\(item.title)」 target 必须指向动作单例")
+                           "「\(item.title)」 target 必须指向进程内诊断端点")
             } else {
                 try expect(item.action == nil,
                            "disabled item 「\(item.title)」 must not pretend to be clickable")

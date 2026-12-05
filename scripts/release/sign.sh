@@ -24,10 +24,12 @@ sign_app() {
     durn_die "钥匙串里没有 app 签名身份: $DURN_SIGN_IDENTITY"
   [[ -d "$APP" ]] || durn_die "app 不存在: $APP"
   [[ -f "$ENTITLEMENTS" ]] || durn_die "缺少 entitlements: $ENTITLEMENTS"
-  durn_log "Developer ID Application 签名: $DURN_SIGN_IDENTITY"
+  local resolved
+  resolved="$(durn_codesign_identity "$DURN_SIGN_IDENTITY")"
+  durn_log "Developer ID Application 签名: $DURN_SIGN_IDENTITY ($resolved)"
   # Durn.app 内只有一个主可执行文件（无嵌套 framework / helper），
   # 一次签名即可；--deep 与 entitlements 同用会污染嵌套签名，不使用。
-  codesign --force --sign "$DURN_SIGN_IDENTITY" \
+  codesign --force --sign "$resolved" \
     --options runtime --timestamp \
     --entitlements "$ENTITLEMENTS" \
     "$APP"

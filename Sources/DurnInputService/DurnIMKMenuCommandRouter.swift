@@ -24,21 +24,35 @@ public enum DurnIMKMenuCommandRouter {
     /// 返回是否由本路由器消费。false 时必须交回 `super.doCommand(by:command:)`。
     @discardableResult
     public static func handle(_ selector: Selector?, info: [AnyHashable: Any]?) -> Bool {
-        guard let selector else { return false }
+        let payloadItem = info?[kIMKCommandMenuItemName] as? NSMenuItem
+        guard let selector else {
+            DurnEventLog.record("menu route rejected reason=nil-selector "
+                + DurnMenuEventContext.describe(item: payloadItem, selector: nil, route: "router"))
+            return false
+        }
         let target = DurnMenuActions.shared
-        guard target.responds(to: selector) else { return false }
-        let item = (info?[kIMKCommandMenuItemName] as? NSMenuItem)
-            ?? Self.menuItem(for: selector)
+        let actionFound = target.responds(to: selector)
+        let item = payloadItem ?? Self.menuItem(for: selector)
+        let context = DurnMenuEventContext.describe(
+            item: item ?? payloadItem, selector: selector, route: "router")
+            + " actionFound=\(actionFound) payloadItem=\(payloadItem != nil) "
+            + "actionTarget=DurnMenuActions"
+        DurnEventLog.record("menu route start \(context)")
+        guard actionFound else {
+            DurnEventLog.record("menu route rejected reason=action-not-found \(context)")
+            return false
+        }
         guard let item else {
             DurnEventLog.record("imk menu action without payload \(selector)")
+            DurnEventLog.record("menu route rejected reason=no-menu-item \(context)")
             return false
         }
         let sent = NSApplication.shared.sendAction(selector, to: target, from: item)
         // 每次真实点击都留一行证据：用户报「点了没反应」时，先看这条是否出现，
         // 就能区分「系统没投递」和「动作跑了但窗口没出来」。
         DurnEventLog.record(sent
-            ? "menu action: \(NSStringFromSelector(selector))"
-            : "menu action failed: \(NSStringFromSelector(selector))")
+            ? "menu action: \(NSStringFromSelector(selector)) \(context)"
+            : "menu action failed: \(NSStringFromSelector(selector)) \(context)")
         return sent
     }
 

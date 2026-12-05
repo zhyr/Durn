@@ -58,6 +58,8 @@ public enum DurnWindowPresentation {
         }
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
+        let name = window.title.isEmpty ? String(describing: type(of: window)) : window.title
+        DurnEventLog.recordWindowShown(name, window: window)
     }
 
     /// 给诊断 / 门禁用的真实呈现判定。只看 isVisible 会被

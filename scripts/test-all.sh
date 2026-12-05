@@ -10,6 +10,9 @@
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# 任一步失败立刻把真实命令与退出码打到 stderr，避免只看到一个没有上下文的 exit 1。
+trap 'code=$?; if (( code != 0 )); then echo "FAIL: 门禁命令失败：$BASH_COMMAND（exit $code）" >&2; fi; exit "$code"' EXIT
+
 echo "== 1/22 build-dev + deliverable app =="
 "$ROOT_DIR/scripts/build-dev.sh"
 # 交付物必须与源码同步构建：只构建 CLI 会让 dist/Durn.app 停留在旧内核，

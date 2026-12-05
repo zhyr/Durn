@@ -19,6 +19,9 @@ ROOT="$SCRIPT_DIR/../.."
 source "$SCRIPT_DIR/common.sh"
 durn_init
 
+CURRENT_STAGE="初始化"
+trap 'code=$?; if (( code != 0 )); then echo "FAIL: 发布在阶段「${CURRENT_STAGE}」失败（exit $code）" >&2; fi; exit "$code"' EXIT
+
 MODE="adhoc"
 DO_PUBLISH=0
 KEEP_VERSION=0
@@ -47,6 +50,7 @@ fi
 durn_log "发布模式=$MODE version=$DURN_VERSION build=$DURN_BUILD_NUMBER channel=$DURN_CHANNEL"
 
 # 1) 配置体检：正式模式必须齐备，ad-hoc 不阻断。
+CURRENT_STAGE="配置体检"
 if [[ "$MODE" != "adhoc" ]]; then
   "$SCRIPT_DIR/check-config.sh" --strict
 else
@@ -54,13 +58,16 @@ else
 fi
 
 # 2) 版本真源 → Info.plist 模板 + Swift 编译期常量（先同步，测试才会编译到新版本）。
+CURRENT_STAGE="同步版本"
 "$ROOT/scripts/sync-version.sh"
 
 # 3) 全量门禁：正式发布不允许跳过。
+CURRENT_STAGE="全量门禁 test-all.sh"
 durn_log "全量回归（test-all.sh）"
 "$ROOT/scripts/test-all.sh"
 
 # 4) app：build-app.sh 会注入动态 build number / commit / 发布 URL 并做 ad-hoc 签名。
+CURRENT_STAGE="构建 app"
 durn_log "构建 app"
 DURN_REUSE_APP=0 "$ROOT/scripts/build-app.sh"
 
@@ -70,29 +77,36 @@ FINAL_PKG="$DURN_DIST_DIR/Durn-$DURN_VERSION-notarized.pkg"
 
 # 5) Developer ID 签名 → 6) app 公证（staple 到 app 本体，pkg/zip 才能带上 ticket）。
 if [[ "$MODE" != "adhoc" ]]; then
+  CURRENT_STAGE="Developer ID 签名 app"
   "$SCRIPT_DIR/sign.sh" --app
 fi
 if [[ "$MODE" == "notarize" ]]; then
+  CURRENT_STAGE="公证 app"
   "$SCRIPT_DIR/notarize.sh" --app
 fi
 
 # 7) 从「本次已签名/已 staple」的 app 打 pkg：DURN_REUSE_APP=1 阻止 build-pkg.sh
 #    重建 app，否则新的 ad-hoc 二进制会覆盖签名与公证 ticket（发布链路 P0 陷阱）。
+CURRENT_STAGE="构建 pkg"
 durn_log "构建 pkg（复用当前 app，不重建以免覆盖签名）"
 DURN_REUSE_APP=1 "$ROOT/scripts/build-pkg.sh"
 
 if [[ "$MODE" != "adhoc" ]]; then
+  CURRENT_STAGE="Developer ID 签名 pkg"
   "$SCRIPT_DIR/sign.sh" --pkg "$UNSIGNED_PKG" "$SIGNED_PKG"
 fi
 if [[ "$MODE" == "notarize" ]]; then
+  CURRENT_STAGE="公证 pkg"
   "$SCRIPT_DIR/notarize.sh" --pkg "$SIGNED_PKG" "$FINAL_PKG"
 fi
 
 # 9) zip 归档同样复用已 staple 的 app。
+CURRENT_STAGE="构建 zip"
 durn_log "构建 zip 归档（复用当前 app，不重建以免覆盖签名）"
 DURN_REUSE_APP=1 "$ROOT/scripts/package.sh"
 
 # 10) 产物哈希 → appcast.json（客户端检查更新的兜底数据源）。
+CURRENT_STAGE="生成 appcast"
 "$SCRIPT_DIR/make-appcast.sh"
 
 # 10.1) 写入飞书多维表格版本表（客户端优先读它；失败不推翻本地产物）。
@@ -111,6 +125,7 @@ if [[ "$FEISHU_MODE" != "off" && ( "$MODE" != "adhoc" || "$FEISHU_MODE" == "forc
 fi
 
 # 11) 最终自检：签名、plist、原生引擎、候选窗。
+CURRENT_STAGE="最终校验"
 durn_log "最终校验"
 codesign --verify --deep --strict "$DURN_DIST_DIR/Durn.app"
 plutil -lint "$DURN_DIST_DIR/Durn.app/Contents/Info.plist" >/dev/null

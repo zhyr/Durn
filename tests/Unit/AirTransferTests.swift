@@ -315,7 +315,7 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
         }
         try expect(entry.action != nil, "入口必须绑定真实动作")
         try expect((entry.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared,
-                   "入口 target 必须指向动作单例，实机点击才能到达真源")
+                   "诊断菜单树入口 target 必须指向进程内端点")
         try expect(entry.isEnabled, "入口不能是禁用占位")
         // 隔空传送属于「数据与个性化」分类，必须在它的二级菜单里。
         guard let data = menu.items.first(where: { $0.title == "数据与个性化…" })?.submenu else {

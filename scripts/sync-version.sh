@@ -9,6 +9,14 @@ durn_init
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $DURN_VERSION" "$DURN_PLIST_TEMPLATE" >/dev/null
 plutil -lint "$DURN_PLIST_TEMPLATE" >/dev/null
 
+# 1b) CLI / 诊断二进制内嵌的身份 plist 也必须同步；否则 `durn-imk --diagnose-*`
+#     的事件日志会把版本写成上一次构建的旧值，无法判断日志来自哪个版本。
+DURN_EMBEDDED_PLIST="$DURN_ROOT_DIR/packaging/embedded-Info.plist"
+if [[ -f "$DURN_EMBEDDED_PLIST" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $DURN_VERSION" "$DURN_EMBEDDED_PLIST" >/dev/null
+  plutil -lint "$DURN_EMBEDDED_PLIST" >/dev/null
+fi
+
 # 2) 生成编译期常量。URL 用 Python 转义，避免 .env 里的特殊字符破坏 Swift 字面量。
 DURN_GENERATED_SWIFT_PATH="$DURN_GENERATED_SWIFT" python3 - "$DURN_VERSION" "$DURN_CHANNEL" \
   "$DURN_COMMUNITY_URL" "$DURN_SUPPORT_URL" "$DURN_FEEDBACK_URL" \

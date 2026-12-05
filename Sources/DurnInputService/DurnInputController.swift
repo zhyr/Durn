@@ -502,12 +502,10 @@ public final class DurnInputController: IMKInputController {
         // 菜单弹出不是设置生效，token 必须留给 activateServer / syncSettingsIfNeeded。
         settings = settingsStore.load()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-        // K-042 实测契约：菜单项 target 必须是进程内动作单例 DurnMenuCommandEndpoint.shared，
-        // 实机点击才会被系统投递并产生事件日志；传控制器或留空都会让子菜单点击静默失效
-        // （见 tests/Unit/K042Tests.swift：target 留空的版本实测没有任何事件日志）。
-        // 不传 target 即走 makeMenu 的默认端点，与诊断构造的菜单树完全一致，
-        // 保证 --diagnose-menu-actions 门禁验证的就是实机那棵树，不再两套 target 假绿。
-        let menu = DurnMenuActions.makeMenu(settings: settings, version: version)
+        // 系统输入法菜单由 TextInputMenuAgent 跨进程托管，二级子菜单命令只会回投给
+        // 当前 IMKInputController。生产菜单必须把 target 设为控制器本身；若设为独立
+        // 端点单例，进程内 sendAction 可用，但真实二级菜单会被系统静默丢弃。
+        let menu = DurnMenuActions.makeMenu(settings: settings, version: version, target: self)
         return menu
     }
 
@@ -516,6 +514,11 @@ public final class DurnInputController: IMKInputController {
     /// 原样传下去，payload 解析与直接点菜单完全一致。
     public override func forwardingTarget(for aSelector: Selector!) -> Any? {
         if let aSelector, DurnMenuActions.shared.responds(to: aSelector) {
+            // 真实一级点击走 target/action 时不会经过 doCommand；这条日志是
+            // 「动作已找到并交给 DurnMenuActions」的证据，与 IMK 路由日志互补。
+            DurnEventLog.record(
+                "menu dispatch target-action selector=\(NSStringFromSelector(aSelector)) "
+                + "target=DurnInputController receiver=DurnMenuActions")
             return DurnMenuActions.shared
         }
         return super.forwardingTarget(for: aSelector)
@@ -540,7 +543,14 @@ public final class DurnInputController: IMKInputController {
     /// `DurnMenuActions.shared`。不在这里转发，实机点任何菜单项都静默失效，
     /// 而诊断里的 sendAction 会误报全绿。
     public override func doCommand(by selector: Selector!, command infoDictionary: [AnyHashable : Any]!) {
+        let item = infoDictionary?[kIMKCommandMenuItemName] as? NSMenuItem
+        DurnEventLog.record(
+            "menu dispatch doCommand-enter "
+            + DurnMenuEventContext.describe(item: item, selector: selector, route: "imk-doCommand"))
         if DurnIMKMenuCommandRouter.handle(selector, info: infoDictionary) { return }
+        DurnEventLog.record(
+            "menu dispatch doCommand-unhandled "
+            + DurnMenuEventContext.describe(item: item, selector: selector, route: "imk-doCommand-unhandled"))
         super.doCommand(by: selector, command: infoDictionary)
     }
 

@@ -50,26 +50,25 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
                    "输入习惯… 必须是一级直达动作")
     },
 
-    TestCase(name: "production_imk_menu_uses_command_endpoint") {
+    TestCase(name: "production_imk_menu_targets_input_controller") {
         guard let controller = DurnInputController(server: nil, delegate: nil, client: nil),
               let menu = controller.menu() else {
             throw AssertionFailure(message: "无法构造真实 IMK 控制器与生产菜单", file: #filePath, line: #line)
         }
-        let endpoint = DurnMenuCommandEndpoint.shared
         func verify(_ items: [NSMenuItem]) throws {
             for item in items {
                 if let submenu = item.submenu {
                     try verify(submenu.items)
                 } else if item.isEnabled, let action = item.action {
-                    // K-042 实测契约：生产菜单项 target 必须是命令端点单例，
-                    // 实机（含子菜单）点击才会被系统投递并产生事件日志；
-                    // 传 IMKInputController 会让子菜单点击静默失效（曾被误改，本用例锁住回归）。
-                    try expect((item.target as? DurnMenuCommandEndpoint) === endpoint,
-                               "生产菜单「\(item.title)」必须投递到命令端点")
-                    try expect(endpoint.responds(to: action),
-                               "端点必须声明响应 \(action)")
-                    try expect((endpoint.forwardingTarget(for: action) as? DurnMenuActions) === DurnMenuActions.shared,
-                               "端点必须把 \(action) 转发到唯一动作真源")
+                    // 系统跨进程托管输入法菜单时，二级子菜单命令只会回投给当前
+                    // IMKInputController；生产菜单 target 必须是控制器本身。
+                    // 指向独立端点时进程内 sendAction 仍通过，但实机子菜单会被静默丢弃。
+                    try expect((item.target as? DurnInputController) === controller,
+                               "生产菜单「\(item.title)」必须以控制器为 target")
+                    try expect(controller.responds(to: action),
+                               "控制器必须声明响应 \(action)")
+                    try expect((controller.forwardingTarget(for: action) as? DurnMenuActions) === DurnMenuActions.shared,
+                               "控制器必须把 \(action) 转发到唯一动作真源")
                 }
             }
         }

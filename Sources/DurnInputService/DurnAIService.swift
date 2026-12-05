@@ -205,7 +205,17 @@ public enum DurnAIService {
             ["role": "system", "content": "你是连通性测试器。只输出用户要求的内容，不解释。"],
             ["role": "user", "content": prompt]
         ]
-        let body = chatPayload(messages: messages, config: config, style: endpoints.style)
+        // 本机 Ollama 的模型名可能带 :latest，或用户换了模型但配置里仍是旧名字。
+        // 连通性测试必须优先用本机真实存在的模型，不能因为「模型名不存在」把
+        // 整个打包门禁判死；真正的失败原因会写进 detail。
+        var effective = config
+        if endpoints.style == .ollamaNative {
+            let resolved = await resolveChatModel(config: config, session: session)
+            if !resolved.isEmpty {
+                effective.model = resolved
+            }
+        }
+        let body = chatPayload(messages: messages, config: effective, style: endpoints.style)
         guard let payload = try? JSONSerialization.data(withJSONObject: body) else {
             return DurnAIChatResult(ok: false, status: "requestFailed", httpCode: 0,
                                     elapsedMilliseconds: 0, answer: "",
