@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import DurnProtocol
 import Foundation
 
 // K-035 快速翻译唯一状态真源。
@@ -38,6 +39,10 @@ public final class DurnQuickTranslateCenter {
     private var clipboardBaseline: Int?
     private var pendingReading: DurnSelectedTextReading?
     private var isRunning = false
+    /// 偏好设置里改了快捷键后，Carbon 注册必须跟着换键；只在按键集合真的变化时重注册，
+    /// 避免普通开关（每页候选数、主题等）也反复抢占系统热键。
+    private var shortcutObservers: [NSObjectProtocol] = []
+    private var lastHotKeySignature: String?
 
     public private(set) var result = DurnQuickTranslateResult.empty
     public private(set) var settings: DurnQuickTranslateSettings = .default
@@ -269,10 +274,33 @@ public final class DurnQuickTranslateCenter {
     /// 设置关闭时会先注销，保证开关真的生效，而不是只改 JSON。
     public func registerGlobalHotKeys() -> DurnGlobalHotKeyReport {
         reloadSettings()
+        let bindings = DurnSettingsStore().load()
+        lastHotKeySignature = DurnShortcutCatalog.hotKeySignature(settings: bindings)
         // 四个动作统一分发：两个翻译走本 Center，截图 / 录屏走 DurnCaptureCenter。
-        return DurnGlobalHotKeys.shared.register(settings: settings) { id, source in
+        return DurnGlobalHotKeys.shared.register(settings: settings, keyBindings: bindings) { id, source in
             _ = DurnHotKeyDispatcher.perform(id, source: source)
         }
+    }
+
+    /// 只在 IMK 主进程调用。偏好设置窗口保存后，进程内 / 跨进程两路通知都会到这里，
+    /// 真的注销旧 Carbon 热键再按新键注册；快捷键页保存后无需重启输入法。
+    public func startGlobalHotKeyObservation() {
+        guard shortcutObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        shortcutObservers.append(center.addObserver(
+            forName: DurnSettingsStore.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.reloadGlobalHotKeysIfShortcutChanged() })
+        shortcutObservers.append(DistributedNotificationCenter.default().addObserver(
+            forName: DurnSettingsStore.distributedDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.reloadGlobalHotKeysIfShortcutChanged() })
+    }
+
+    private func reloadGlobalHotKeysIfShortcutChanged() {
+        let bindings = DurnSettingsStore().load()
+        let signature = DurnShortcutCatalog.hotKeySignature(settings: bindings)
+        guard signature != lastHotKeySignature else { return }
+        _ = registerGlobalHotKeys()
+        DurnEventLog.record("global hotkeys re-registered signature=\(signature)")
     }
 
     private func saveScreenshot(_ image: CGImage) -> String? {

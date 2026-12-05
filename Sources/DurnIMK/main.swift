@@ -582,6 +582,8 @@ AppearanceManager.shared.refresh()
 // K-039：按用户设置注册 Carbon 全局热键。默认只注册 Ctrl+1 截图与
 // Ctrl+Command+S 录屏；Ctrl+A / Command+S 默认走 IMK 通道，避免无条件吞掉宿主行首与保存。
 _ = DurnQuickTranslateCenter.shared.registerGlobalHotKeys()
+// 快捷键页保存后必须立即生效：监听偏好变更，按新的绑定重新注册 Carbon 热键。
+DurnQuickTranslateCenter.shared.startGlobalHotKeyObservation()
 // K-038：把 NSWorkspace + AX 的真实宿主上下文装进 Core 注入点；
 // 未授权时只靠输入形态自识别，不谎称已确认地址栏。
 DurnHostContextProvider.install()

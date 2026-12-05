@@ -506,6 +506,30 @@ public final class DurnInputController: IMKInputController {
         // 当前 IMKInputController。生产菜单必须把 target 设为控制器本身；若设为独立
         // 端点单例，进程内 sendAction 可用，但真实二级菜单会被系统静默丢弃。
         let menu = DurnMenuActions.makeMenu(settings: settings, version: version, target: self)
+        // 层级只在构建现场按真实菜单树记录；系统投递回来的 NSMenuItem 可能已脱离
+        // 菜单树，不能再靠 tag 推断层级，也不能为了日志修改菜单项状态。
+        let info = DurnBuildInfo.current
+        let actionItems = menu.items.filter {
+            !$0.isSeparatorItem && $0.isEnabled && $0.action != nil
+        }.count
+        DurnEventLog.record(
+            "menu build controller=\(String(describing: ObjectIdentifier(self))) "
+            + "version=\(info.version) build=\(info.buildNumber) commit=\(info.gitCommit) "
+            + "rootItems=\(menu.items.count) actionItems=\(actionItems)")
+        func logMenu(_ current: NSMenu, level: Int) {
+            for (index, item) in current.items.enumerated() where !item.isSeparatorItem {
+                let action = item.action.map(NSStringFromSelector) ?? "nil"
+                let target = item.target.map { String(describing: type(of: $0)) } ?? "nil"
+                DurnEventLog.record(
+                    "menu build item level=\(level) index=\(index) title=\"\(item.title)\" "
+                    + "action=\(action) target=\(target) enabled=\(item.isEnabled) "
+                    + "submenu=\(item.submenu != nil)")
+                if let submenu = item.submenu {
+                    logMenu(submenu, level: level + 1)
+                }
+            }
+        }
+        logMenu(menu, level: 1)
         return menu
     }
 
@@ -716,14 +740,19 @@ public final class DurnInputController: IMKInputController {
         // 必须在「control / command 一律放行」之前判定。分发器真读设置：
         // 关掉的动作直接放行；Ctrl+A 没有明确翻译意图也放行给宿主行首。
         // 键码与修饰键只认 DurnHotKeyCatalog，避免界面文案与实际绑定不一致。
-        if let hotKey = DurnHotKeyCatalog.resolve(quickSnapshot) {
+        if let hotKey = DurnHotKeyCatalog.resolve(quickSnapshot, bindings: settings) {
             return DurnHotKeyDispatcher.perform(hotKey, source: .imk)
         }
-        // K-041：功能直达快捷键（Ctrl+Option+字母）同样必须在
-        // 「control / command 一律放行」之前判定。菜单项与这里共用同一个
-        // selector；命中即消费按键，避免组合键漏给宿主产生乱码。
-        if let shortcut = DurnFunctionShortcutCatalog.resolve(quickSnapshot) {
+        // K-041：功能直达快捷键同样必须在「control / command 一律放行」之前判定。
+        // 绑定优先读用户在「快捷键」页录制并保存的值；菜单项与这里共用同一个 selector。
+        if let shortcut = DurnFunctionShortcutCatalog.resolve(quickSnapshot, settings: settings) {
             _ = DurnFunctionShortcutDispatcher.perform(shortcut)
+            return true
+        }
+        // 插件项默认不占用按键，只有用户显式录制后才参与匹配；命中后执行真实菜单动作。
+        if let plugin = DurnShortcutCatalog.resolvePluginShortcut(quickSnapshot,
+                                                                  settings: settings) {
+            _ = DurnShortcutCatalog.perform(plugin)
             return true
         }
         // 输入法复合键：Shift+Ctrl+. 切全/半角、Shift+Ctrl+- 删除选中候选。

@@ -9,7 +9,7 @@ import DurnSync
 import UniformTypeIdentifiers
 
 public enum DurnSettingsTab: Int, CaseIterable {
-    case general, candidates, commit, sources, data, plugins, sync, about
+    case general, candidates, commit, sources, data, plugins, shortcuts, sync, about
 
     public var title: String {
         switch self {
@@ -19,6 +19,7 @@ public enum DurnSettingsTab: Int, CaseIterable {
         case .sources: return "数据源"
         case .data: return "数据管理"
         case .plugins: return "插件"
+        case .shortcuts: return "快捷键"
         case .sync: return "设备与同步"
         case .about: return "关于"
         }
@@ -206,7 +207,7 @@ private final class DurnPluginRowView: DSView {
     override var isFlipped: Bool { true }
 }
 
-public final class DurnSettingsWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
+public final class DurnSettingsWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSTabViewDelegate {
     public static let shared = DurnSettingsWindowController()
 
     /// K-041 诊断只读接口：验证 accessory 进程里窗口的真实呈现属性。
@@ -252,6 +253,22 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     private var lastSyncOutcomeRevision = -1
     // 插件页按行重建后保留复选框引用：授权成功后立即把对应开关置为已启用。
     private var pluginCheckboxes: [String: NSButton] = [:]
+
+    // 快捷键页：录制结果先进入 draft，点「保存快捷键」才写盘并广播；
+    // 这样清除后重新录制、冲突替换与恢复默认都能在一次保存里原子生效。
+    private struct ShortcutRowRefs {
+        let item: DurnShortcutItem
+        let button: NSButton
+        let clear: NSButton
+        let restore: NSButton
+    }
+    private var shortcutRows: [ShortcutRowRefs] = []
+    private var shortcutDraftBindings: [String: DurnShortcutBinding] = [:]
+    private var shortcutDraftCleared: Set<String> = []
+    private var shortcutDraftDirty = false
+    private var shortcutRecorderMonitor: Any?
+    private var shortcutRecordingItemID: String?
+    private var shortcutStatusLabel: NSTextField?
 
     // 关于页：更新检查结果与反馈/支持入口。reload() 会重建页面并清空这些引用。
     private var updateStatusLabel: NSTextField?
@@ -318,6 +335,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         guard let content = window?.contentView else { return }
         tabView.frame = NSRect(x: 0, y: 44, width: 720, height: 516)
         tabView.font = DS.Font.scaled(12)
+        tabView.delegate = self
         content.addSubview(tabView)
 
         statusLabel.font = DS.Font.scaled(11)
@@ -534,7 +552,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     /// 每次打开都从偏好存储重建页面，保证外部修改（defaults / 菜单）能立即反映到 UI。
     private func reload() {
+        cancelShortcutRecording()
         settings = store.load()
+        shortcutRows.removeAll()
+        shortcutStatusLabel = nil
         writers.removeAll()
         syncWriters.removeAll()
         syncScopeButtons.removeAll()
@@ -714,6 +735,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         case .sources: buildSources(page)
         case .data: buildData(page)
         case .plugins: buildPlugins(page)
+        case .shortcuts: buildShortcuts(page)
         case .sync: buildSync(page)
         case .about: buildAbout(page)
         }
@@ -1159,6 +1181,294 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         default:
             return false
         }
+    }
+
+    // MARK: - 快捷键
+
+    private func buildShortcuts(_ page: SettingsPage) {
+        // draft 是本次打开页面的真实编辑状态；只有点「保存快捷键」才写盘并广播。
+        shortcutDraftBindings = settings.shortcutBindings
+        shortcutDraftCleared = settings.clearedShortcuts
+        shortcutDraftDirty = false
+        shortcutRows.removeAll()
+
+        page.paragraph("点击中间的快捷键按钮后直接按下新组合；清除后仍可重新录制。"
+                       + "保存后立即生效，无需重启输入法。"
+                       + "功能与插件快捷键在当前输入法为 Durn 时生效；"
+                       + "截图 / 截图翻译 / 复制翻译 / 录屏的全局注册仍遵循原设置。")
+
+        for section in DurnShortcutSection.allCases {
+            let items = DurnShortcutCatalog.items(in: section)
+            guard !items.isEmpty else { continue }
+            page.section(section.title)
+            page.attach(makeShortcutHeader(), height: 22)
+            for item in items {
+                page.attach(makeShortcutRow(item), height: 38)
+            }
+        }
+
+        let actions = actionRow([
+            ("保存快捷键", #selector(saveShortcutsClicked)),
+            ("恢复全部默认", #selector(restoreAllShortcutsClicked))
+        ])
+        page.attach(actions, height: 28)
+
+        let status = NSTextField(labelWithString: "快捷键修改尚未保存")
+        status.font = DS.Font.scaled(11)
+        status.tag = 4
+        status.lineBreakMode = .byTruncatingTail
+        page.attach(status, height: 18)
+        shortcutStatusLabel = status
+    }
+
+    private func makeShortcutHeader() -> NSView {
+        let row = NSView(frame: .zero)
+        let labels: [(String, CGFloat, CGFloat)] = [
+            ("功能", 0, 300),
+            ("快捷键", 318, 190),
+            ("操作", 528, 140)
+        ]
+        for (text, x, width) in labels {
+            let label = NSTextField(labelWithString: text)
+            label.font = DS.Font.scaled(11, weight: .medium)
+            label.tag = 3
+            label.frame = NSRect(x: x, y: 2, width: width, height: 16)
+            row.addSubview(label)
+        }
+        return row
+    }
+
+    private func makeShortcutRow(_ item: DurnShortcutItem) -> NSView {
+        let row = NSView(frame: .zero)
+
+        let title = NSTextField(labelWithString: item.title)
+        title.font = DS.Font.scaled(12)
+        title.tag = 2
+        title.lineBreakMode = .byTruncatingTail
+        title.frame = NSRect(x: 0, y: 9, width: 300, height: 18)
+        title.toolTip = item.note
+        title.setAccessibilityHelp(item.note)
+        row.addSubview(title)
+
+        let button = NSButton(title: "", target: self, action: #selector(shortcutRecordClicked(_:)))
+        button.bezelStyle = .rounded
+        button.font = DS.Font.scaled(12)
+        button.frame = NSRect(x: 318, y: 6, width: 190, height: 26)
+        button.identifier = NSUserInterfaceItemIdentifier(item.id)
+        button.setAccessibilityLabel("录制 \(item.title) 快捷键")
+        row.addSubview(button)
+
+        let clear = NSButton(title: "清除", target: self, action: #selector(clearShortcutClicked(_:)))
+        clear.bezelStyle = .rounded
+        clear.font = DS.Font.scaled(11)
+        clear.tag = 5
+        clear.frame = NSRect(x: 528, y: 7, width: 56, height: 24)
+        clear.identifier = NSUserInterfaceItemIdentifier(item.id)
+        clear.setAccessibilityHelp("清除「\(item.title)」的快捷键，清除后可以重新录制")
+        row.addSubview(clear)
+
+        let restore = NSButton(title: "恢复默认", target: self,
+                               action: #selector(restoreShortcutClicked(_:)))
+        restore.bezelStyle = .rounded
+        restore.font = DS.Font.scaled(11)
+        restore.frame = NSRect(x: 590, y: 7, width: 76, height: 24)
+        restore.identifier = NSUserInterfaceItemIdentifier(item.id)
+        restore.setAccessibilityHelp("恢复「\(item.title)」的默认快捷键")
+        row.addSubview(restore)
+
+        shortcutRows.append(ShortcutRowRefs(item: item, button: button,
+                                            clear: clear, restore: restore))
+        refreshShortcutRow(ShortcutRowRefs(item: item, button: button,
+                                           clear: clear, restore: restore))
+        return row
+    }
+
+    private func draftBinding(for item: DurnShortcutItem) -> DurnShortcutBinding? {
+        if shortcutDraftCleared.contains(item.id) { return nil }
+        if let value = shortcutDraftBindings[item.id] { return value }
+        return item.defaultBinding
+    }
+
+    private func refreshShortcutRow(_ row: ShortcutRowRefs) {
+        let binding = draftBinding(for: row.item)
+        if shortcutRecordingItemID == row.item.id {
+            row.button.title = "请按下快捷键…"
+        } else if !row.item.isRecordable {
+            row.button.title = "输入触发"
+        } else if let binding {
+            row.button.title = DurnShortcutFormatter.label(for: binding)
+        } else {
+            row.button.title = "未设置 · 点击录制"
+        }
+        row.button.isEnabled = row.item.isRecordable
+        row.clear.isEnabled = binding != nil && row.item.isRecordable
+        let customized = shortcutDraftCleared.contains(row.item.id)
+            || shortcutDraftBindings[row.item.id] != nil
+        row.restore.isEnabled = row.item.defaultBinding != nil && customized
+        row.restore.toolTip = row.item.defaultBinding.map {
+            "默认 " + DurnShortcutFormatter.label(for: $0)
+        } ?? "该插件默认不占用快捷键"
+    }
+
+    private func refreshShortcutRows() {
+        for row in shortcutRows { refreshShortcutRow(row) }
+    }
+
+    @objc private func shortcutRecordClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+              let item = DurnShortcutCatalog.item(id: raw), item.isRecordable else { return }
+        beginShortcutRecording(item.id)
+    }
+
+    @objc private func clearShortcutClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue else { return }
+        cancelShortcutRecording()
+        shortcutDraftBindings.removeValue(forKey: raw)
+        shortcutDraftCleared.insert(raw)
+        shortcutDraftDirty = true
+        refreshShortcutRows()
+        shortcutStatusLabel?.stringValue = "已清除，点击「保存快捷键」后生效"
+    }
+
+    @objc private func restoreShortcutClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue else { return }
+        cancelShortcutRecording()
+        shortcutDraftBindings.removeValue(forKey: raw)
+        shortcutDraftCleared.remove(raw)
+        shortcutDraftDirty = true
+        refreshShortcutRows()
+        shortcutStatusLabel?.stringValue = "已恢复默认，点击「保存快捷键」后生效"
+    }
+
+    @objc private func restoreAllShortcutsClicked() {
+        cancelShortcutRecording()
+        shortcutDraftBindings.removeAll()
+        shortcutDraftCleared.removeAll()
+        shortcutDraftDirty = true
+        refreshShortcutRows()
+        shortcutStatusLabel?.stringValue = "已恢复全部默认，点击「保存快捷键」后生效"
+    }
+
+    @objc private func saveShortcutsClicked() {
+        cancelShortcutRecording()
+        let intendedBindings = shortcutDraftBindings
+        let intendedCleared = shortcutDraftCleared
+        var next = store.load()
+        next.shortcutBindings = intendedBindings
+        next.clearedShortcuts = intendedCleared
+        let saved = store.save(next)
+        let readBack = store.load()
+        settings = readBack
+        shortcutDraftBindings = readBack.shortcutBindings
+        shortcutDraftCleared = readBack.clearedShortcuts
+        shortcutDraftDirty = false
+        refreshShortcutRows()
+        let path = DurnSettingsStore.settingsFileDisplayPath
+        if saved && readBack.shortcutBindings == intendedBindings
+            && readBack.clearedShortcuts == intendedCleared {
+            shortcutStatusLabel?.stringValue = "快捷键已保存并生效 · \(path)"
+            statusLabel.stringValue = "快捷键已保存并生效 · \(path)"
+            notify(.success, "快捷键已保存", "新的组合已立即生效")
+        } else {
+            shortcutStatusLabel?.stringValue = "快捷键写入异常：请检查 \(path) 的写入权限"
+            statusLabel.stringValue = "快捷键写入异常 · \(path)"
+            notify(.error, "快捷键写入异常", "请检查 \(path) 的写入权限")
+        }
+    }
+
+    private func beginShortcutRecording(_ itemID: String) {
+        cancelShortcutRecording()
+        shortcutRecordingItemID = itemID
+        refreshShortcutRows()
+        shortcutStatusLabel?.stringValue = "请按下新快捷键；按 Esc 取消"
+        shortcutRecorderMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .flagsChanged]
+        ) { [weak self] event in
+            guard let self else { return event }
+            return self.handleShortcutRecordingEvent(event)
+        }
+        // 让键盘焦点真正停在录制按钮上，读屏与全键盘操作也能感知当前状态。
+        if let row = shortcutRows.first(where: { $0.item.id == itemID }) {
+            window?.makeFirstResponder(row.button)
+        }
+    }
+
+    private func cancelShortcutRecording() {
+        if let monitor = shortcutRecorderMonitor {
+            NSEvent.removeMonitor(monitor)
+            shortcutRecorderMonitor = nil
+        }
+        guard shortcutRecordingItemID != nil else { return }
+        shortcutRecordingItemID = nil
+        refreshShortcutRows()
+    }
+
+    private func handleShortcutRecordingEvent(_ event: NSEvent) -> NSEvent? {
+        guard let itemID = shortcutRecordingItemID else { return event }
+        if event.type == .flagsChanged {
+            // 只按住修饰键时给出即时反馈，真正的绑定在非修饰键按下的 keyDown 里生成。
+            if let row = shortcutRows.first(where: { $0.item.id == itemID }) {
+                let bits = DurnShortcutFormatter.modifierBits(from: event.modifierFlags)
+                let hints = [
+                    (KeyEventModifiers.control.rawValue, "Ctrl"),
+                    (KeyEventModifiers.option.rawValue, "Option"),
+                    (KeyEventModifiers.shift.rawValue, "Shift"),
+                    (KeyEventModifiers.command.rawValue, "Command")
+                ].filter { bits & $0.0 != 0 }.map(\.1)
+                row.button.title = hints.isEmpty ? "请按下快捷键…"
+                    : hints.joined(separator: "+") + "+…"
+            }
+            return nil
+        }
+        guard event.type == .keyDown else { return nil }
+        if event.keyCode == 53 {
+            cancelShortcutRecording()
+            shortcutStatusLabel?.stringValue = "已取消录制"
+            return nil
+        }
+        if event.isARepeat { return nil }
+        guard DurnShortcutFormatter.isAcceptableRecording(
+            keyCode: event.keyCode, modifierFlags: event.modifierFlags) else {
+            shortcutStatusLabel?.stringValue = "请至少按住 Ctrl / Option / Command 之一，或使用 F1–F20"
+            return nil
+        }
+        let binding = DurnShortcutFormatter.binding(from: event)
+        guard let item = DurnShortcutCatalog.item(id: itemID) else {
+            cancelShortcutRecording()
+            return nil
+        }
+        let draft = DurnSettings(
+            shortcutBindings: shortcutDraftBindings,
+            clearedShortcuts: shortcutDraftCleared)
+        if let conflict = DurnShortcutCatalog.conflictingItem(
+            for: binding, excluding: item.id, settings: draft) {
+            cancelShortcutRecording()
+            confirm(
+                message: "快捷键冲突",
+                info: "\(DurnShortcutFormatter.label(for: binding)) 已被「\(conflict.title)」使用。"
+                    + "替换后对方的快捷键会被清除。",
+                confirmTitle: "替换"
+            ) { [weak self] in
+                guard let self else { return }
+                self.shortcutDraftBindings.removeValue(forKey: conflict.id)
+                self.shortcutDraftCleared.insert(conflict.id)
+                self.shortcutDraftBindings[item.id] = binding
+                self.shortcutDraftCleared.remove(item.id)
+                self.shortcutDraftDirty = true
+                self.refreshShortcutRows()
+                self.shortcutStatusLabel?.stringValue =
+                    "已替换「\(conflict.title)」的快捷键，点击「保存快捷键」后生效"
+            }
+            return nil
+        }
+        shortcutDraftBindings[item.id] = binding
+        shortcutDraftCleared.remove(item.id)
+        shortcutDraftDirty = true
+        cancelShortcutRecording()
+        refreshShortcutRows()
+        shortcutStatusLabel?.stringValue =
+            "已录制 \(DurnShortcutFormatter.label(for: binding))，点击「保存快捷键」后生效"
+        return nil
     }
 
     @objc private func pluginToggled(_ sender: NSButton) {
@@ -1875,9 +2185,17 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     /// 底部「应用设置」：先结束正在编辑的文本框，让 action 把最新值写盘，
     /// 再把磁盘真源重新广播一次，正在运行的 IMK 会话当场按新配置重建。
     @objc private func applyClicked() {
+        cancelShortcutRecording()
         window?.makeFirstResponder(nil)
         let previousScript = store.load().outputScript
-        settings = store.load()
+        // 快捷键页是延迟保存的 draft；窗口底部的「应用设置」也必须把它一起落盘，
+        // 否则用户在长列表里改完快捷键再点底部按钮会出现「看起来保存了、实际没写」。
+        var next = store.load()
+        if shortcutDraftDirty {
+            next.shortcutBindings = shortcutDraftBindings
+            next.clearedShortcuts = shortcutDraftCleared
+        }
+        settings = next
         let saved = store.save(settings)
         let readBack = store.load()
         let path = DurnSettingsStore.settingsFileDisplayPath
@@ -1885,6 +2203,13 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             statusLabel.stringValue = "应用失败：回读值与当前配置不一致，请检查 \(path) 的写入权限"
             notify(.error, "设置应用失败", "回读值与当前配置不一致，请检查 \(path) 的写入权限")
             return
+        }
+        if shortcutDraftDirty {
+            shortcutDraftBindings = readBack.shortcutBindings
+            shortcutDraftCleared = readBack.clearedShortcuts
+            shortcutDraftDirty = false
+            refreshShortcutRows()
+            shortcutStatusLabel?.stringValue = "快捷键已随「应用设置」保存并生效 · \(path)"
         }
         statusLabel.stringValue = "已应用并立即生效 · 每页 \(readBack.pageSize) 条 · \(readBack.outputScript.displayName) · \(path)"
         // 输出字形变化合并进同一条提示，避免第二条覆盖第一条。
@@ -2010,7 +2335,15 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
     }
 
-    @objc private func closeClicked() { close() }
+    @objc private func closeClicked() {
+        cancelShortcutRecording()
+        close()
+    }
+
+    public func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        // 切换页时停止录制，避免本地事件监视器继续吞掉其他页面的键盘输入。
+        cancelShortcutRecording()
+    }
 
     // MARK: - 数据管理
 

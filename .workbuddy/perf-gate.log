@@ -1,20 +1,20 @@
 [durn] modules up to date, skip rebuild
 [durn] executable durn-replay [arm64]
 [durn] executable durn-replay [x86_64]
-[durn] lipo create durn-replay (/Users/yr.z/work/Durn/.build/manual/bin/slices/arm64/durn-replay /Users/yr.z/work/Durn/.build/manual/bin/slices/x86_64/durn-replay)
-Architectures in the fat file: /Users/yr.z/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
+[durn] lipo create durn-replay (/Users/zhyr/work/Durn/.build/manual/bin/slices/arm64/durn-replay /Users/zhyr/work/Durn/.build/manual/bin/slices/x86_64/durn-replay)
+Architectures in the fat file: /Users/zhyr/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
 IME_BENCH_ENGINE durn.native
 == durn-replay bench ==
-pinyin_engine_query_cold_path n=60 p50=0.012ms p90=0.016ms p95=0.017ms p99=0.020ms max=0.020ms
-durn_native_engine_query_nihao n=60 p50=0.028ms p90=0.029ms p95=0.029ms p99=0.030ms max=0.030ms
-candidate_manager_sqlite_lookup n=60 p50=0.629ms p90=0.703ms p95=0.730ms p99=0.802ms max=0.802ms
-english_engine_query_h n=60 p50=0.013ms p90=0.013ms p95=0.013ms p99=0.022ms max=0.022ms
-english_engine_query_he n=60 p50=0.320ms p90=0.334ms p95=0.349ms p99=0.396ms max=0.396ms
-english_engine_query_hel n=60 p50=0.053ms p90=0.058ms p95=0.074ms p99=0.085ms max=0.085ms
-english_engine_query_hello n=60 p50=0.019ms p90=0.019ms p95=0.019ms p99=0.020ms max=0.020ms
-fts5_search n=60 p50=0.037ms p90=0.043ms p95=0.047ms p99=0.075ms max=0.075ms
-session_full_pinyin_11_chars_commit n=20 p50=64.674ms p90=67.938ms p95=68.703ms p99=68.703ms max=68.703ms
-ime_candidate_refresh_per_key n=60 p50=23.694ms p90=25.012ms p95=25.725ms p99=26.527ms max=26.527ms
-ime_text_commit n=20 p50=0.045ms p90=0.054ms p95=0.057ms p99=0.057ms max=0.057ms
-durn_native_engine_query_typo_dna n=60 p50=0.026ms p90=0.026ms p95=0.026ms p99=0.026ms max=0.026ms
-[durn-replay] report written to /Users/yr.z/work/Durn/dist/bench-report.json
+pinyin_engine_query_cold_path n=60 p50=0.011ms p90=0.011ms p95=0.011ms p99=0.019ms max=0.019ms
+durn_native_engine_query_nihao n=60 p50=0.026ms p90=0.026ms p95=0.027ms p99=0.029ms max=0.029ms
+candidate_manager_sqlite_lookup n=60 p50=0.613ms p90=0.631ms p95=0.684ms p99=2.298ms max=2.298ms
+english_engine_query_h n=60 p50=0.012ms p90=0.013ms p95=0.013ms p99=0.013ms max=0.013ms
+english_engine_query_he n=60 p50=0.340ms p90=0.380ms p95=0.437ms p99=0.520ms max=0.520ms
+english_engine_query_hel n=60 p50=0.052ms p90=0.053ms p95=0.054ms p99=0.055ms max=0.055ms
+english_engine_query_hello n=60 p50=0.018ms p90=0.019ms p95=0.019ms p99=0.019ms max=0.019ms
+fts5_search n=60 p50=0.036ms p90=0.037ms p95=0.040ms p99=0.040ms max=0.040ms
+session_full_pinyin_11_chars_commit n=20 p50=57.902ms p90=58.779ms p95=59.546ms p99=59.546ms max=59.546ms
+ime_candidate_refresh_per_key n=60 p50=23.320ms p90=24.217ms p95=24.453ms p99=24.953ms max=24.953ms
+ime_text_commit n=20 p50=0.046ms p90=0.056ms p95=0.058ms p99=0.058ms max=0.058ms
+durn_native_engine_query_typo_dna n=60 p50=0.025ms p90=0.025ms p95=0.025ms p99=0.025ms max=0.025ms
+[durn-replay] report written to /Users/zhyr/work/Durn/dist/bench-report.json

@@ -1,4 +1,5 @@
 import AppKit
+import DurnProtocol
 import Foundation
 import InputMethodKit
 
@@ -194,23 +195,32 @@ public enum DurnFunctionShortcutCatalog {
 
     public static var all: [DurnFunctionShortcutID] { DurnFunctionShortcutID.allCases }
 
+    /// 用户录制后的生效绑定；被清除时返回 nil（菜单不再显示键位，IMK 不再命中）。
+    public static func binding(for id: DurnFunctionShortcutID,
+                               settings: DurnSettings?) -> DurnShortcutBinding? {
+        DurnShortcutCatalog.effectiveBinding(forFunction: id, settings: settings)
+    }
+
     public static func matches(_ id: DurnFunctionShortcutID,
-                               _ snapshot: DurnKeyEventSnapshot) -> Bool {
-        guard id.keyCode == snapshot.keyCode else { return false }
-        let effective = KeyEventModifiers(
-            rawValue: snapshot.modifiers.rawValue & ~KeyEventModifiers.capsLock.rawValue)
-        return effective == modifiers
+                               _ snapshot: DurnKeyEventSnapshot,
+                               settings: DurnSettings? = nil) -> Bool {
+        guard let binding = binding(for: id, settings: settings) else { return false }
+        return DurnShortcutFormatter.matches(binding, snapshot)
     }
 
-    public static func resolve(_ snapshot: DurnKeyEventSnapshot) -> DurnFunctionShortcutID? {
-        all.first { matches($0, snapshot) }
+    public static func resolve(_ snapshot: DurnKeyEventSnapshot,
+                               settings: DurnSettings? = nil) -> DurnFunctionShortcutID? {
+        all.first { matches($0, snapshot, settings: settings) }
     }
 
-    public static func snapshot(for id: DurnFunctionShortcutID) -> DurnKeyEventSnapshot {
-        DurnKeyEventSnapshot(keyCode: id.keyCode,
-                             characters: nil,
-                             charactersIgnoringModifiers: id.character,
-                             modifiers: modifiers)
+    public static func snapshot(for id: DurnFunctionShortcutID,
+                                settings: DurnSettings? = nil) -> DurnKeyEventSnapshot {
+        let binding = binding(for: id, settings: settings)
+            ?? DurnShortcutBinding(keyCode: id.keyCode, modifierBits: modifiers.rawValue)
+        return DurnKeyEventSnapshot(keyCode: binding.keyCode,
+                                    characters: nil,
+                                    charactersIgnoringModifiers: id.character,
+                                    modifiers: DurnShortcutFormatter.modifiers(binding))
     }
 
     public static func summaryLines() -> [String] {

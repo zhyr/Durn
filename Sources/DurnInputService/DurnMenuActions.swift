@@ -622,18 +622,18 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
             // 端点经 responds/forwarding 到达 DurnMenuActions；doCommand 路由也到同一真源。
             entry.target = itemTarget
-            // 菜单层级只用于日志（系统投递的 NSMenuItem 可能脱离原菜单树，tag 做兜底）。
-            entry.tag = 1
+            // 不再写 tag：tag 是 IMK 宿主可见的 NSMenuItem 状态，曾导致真实菜单点击
+            // 在宿主侧被静默丢弃；层级只由 menu() 构建日志按真实树深度记录。
             entry.representedObject = object ?? shortcut.map { "shortcut:\($0.rawValue)" }
             entry.state = .off
             entry.isEnabled = enabled && action != nil
             entry.toolTip = tip
-            // K-041：右侧快捷键由单一真源投影；真正的按键路由在 IMK 通道，
+            // 右侧快捷键由单一真源投影；真正的按键路由在 IMK 通道，
             // 与菜单点击共用同一个 selector，不存在两套状态。
-            if shortcut != nil {
-                entry.keyEquivalentModifierMask = [.control, .option]
-            } else if let modifiers {
+            if let modifiers {
                 entry.keyEquivalentModifierMask = modifiers
+            } else if shortcut != nil {
+                entry.keyEquivalentModifierMask = [.control, .option]
             }
             return entry
         }
@@ -642,7 +642,6 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             let sub = NSMenu(title: title)
             sub.autoenablesItems = false
             for child in children {
-                child.tag = 2
                 sub.addItem(child)
             }
             let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -670,30 +669,33 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
                           tip: "打开偏好设置 → 常规：输入习惯与模糊音规则"))
 
         func shortcutItem(_ id: DurnFunctionShortcutID, object: String? = nil) -> NSMenuItem {
-            item(id.title, id.selector, id.character, object: object,
-                 tip: "\(id.menuLabel) 直达 · \(id.note)", shortcut: id)
+            // 用户录制 / 清除后必须同步到菜单：键位文案与实际 IMK 路由共用同一份绑定。
+            let binding = DurnFunctionShortcutCatalog.binding(for: id, settings: settings)
+            let key = binding.flatMap(DurnShortcutFormatter.menuKeyEquivalent) ?? ""
+            let mask = binding.map(DurnShortcutFormatter.menuModifierMask)
+            let tip: String
+            if let binding {
+                tip = "\(DurnShortcutFormatter.label(for: binding)) 直达 · \(id.note)"
+            } else {
+                tip = "未设置快捷键 · \(id.note)"
+            }
+            return item(id.title, id.selector, key, object: object, tip: tip,
+                        shortcut: key.isEmpty ? nil : id, modifiers: mask)
         }
 
-        /// 需求文本里写死的动作热键（截图 Ctrl+1 / 截图翻译 Command+S / 录屏 Ctrl+Command+S）。
-        /// 标题、右侧字符与修饰键全部从 DurnHotKeyCatalog 投影，菜单点击直接执行动作。
+        /// 四个动作热键（截图 / 截图翻译 / 复制翻译 / 录屏）。
+        /// 标题、右侧字符与修饰键全部从用户生效绑定投影，菜单点击直接执行动作。
         func documentedActionItem(_ id: DurnHotKeyID,
                                   _ action: Selector,
                                   note: String) -> NSMenuItem {
-            let binding = DurnHotKeyCatalog.binding(id)
-            let key: String
-            switch binding.keyCode {
-            case 0: key = "a"
-            case 1: key = "s"
-            case 18: key = "1"
-            default: key = ""
+            guard let binding = DurnShortcutCatalog.effectiveBinding(
+                forHotKey: id, settings: settings) else {
+                return item(id.title, action, "", tip: "未设置快捷键 · \(note)")
             }
-            var mask: NSEvent.ModifierFlags = []
-            let bits = binding.modifiers.rawValue
-            if bits & KeyEventModifiers.control.rawValue != 0 { mask.insert(.control) }
-            if bits & KeyEventModifiers.command.rawValue != 0 { mask.insert(.command) }
-            if bits & KeyEventModifiers.option.rawValue != 0 { mask.insert(.option) }
+            let key = DurnShortcutFormatter.menuKeyEquivalent(for: binding) ?? ""
             return item(id.title, action, key,
-                        tip: "\(binding.label) 直接执行 · \(note)", modifiers: mask)
+                        tip: "\(DurnShortcutFormatter.label(for: binding)) 直接执行 · \(note)",
+                        modifiers: DurnShortcutFormatter.menuModifierMask(for: binding))
         }
 
         // ③ AI 增强：AI 配置、文本优化与翻译都收在 AI 优化下一级。

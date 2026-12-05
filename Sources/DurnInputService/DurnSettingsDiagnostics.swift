@@ -179,6 +179,7 @@ public enum DurnSettingsDiagnostics {
         let diagTab: DurnSettingsTab = {
             switch ProcessInfo.processInfo.environment["DURN_DIAG_SETTINGS_TAB"] {
             case "plugins": return .plugins
+            case "shortcuts": return .shortcuts
             case "candidates": return .candidates
             case "sync": return .sync
             default: return .general

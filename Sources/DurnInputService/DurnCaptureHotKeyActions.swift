@@ -40,7 +40,7 @@ public enum DurnCaptureHotKeyActions {
             let bytes = DurnCaptureOutputStore.fileSize(url.path)
             return DurnCaptureHotKeyOutcome(
                 action: id.rawValue, consumed: true, path: url.path, bytes: bytes,
-                note: "Ctrl+1 截图已保存到本机", ok: bytes > 0)
+                note: "截图已保存到本机", ok: bytes > 0)
 
         case .screenRecording:
             if center.recording.isRecording {
@@ -50,7 +50,7 @@ public enum DurnCaptureHotKeyActions {
                     action: id.rawValue, consumed: true, path: path,
                     bytes: result.bytes,
                     note: result.exists
-                        ? "Ctrl+Command+S 停止录屏，MOV 已保存到本机"
+                        ? "停止录屏，MOV 已保存到本机"
                         : (center.lastError.isEmpty ? "录屏停止但没有有效文件" : center.lastError),
                     ok: result.exists)
             }
@@ -61,7 +61,7 @@ public enum DurnCaptureHotKeyActions {
             }
             return DurnCaptureHotKeyOutcome(
                 action: id.rawValue, consumed: true, path: url.path, bytes: 0,
-                note: "录屏已开始，再按一次 Ctrl+Command+S 停止并保存", ok: true)
+                note: "录屏已开始，再按一次快捷键停止并保存", ok: true)
 
         case .copyTranslate, .screenshotTranslate:
             return .idle(id.rawValue, note: "该动作由快速翻译链路处理")

@@ -1,4 +1,5 @@
 import Foundation
+import DurnProtocol
 
 // K-039：四个全局动作的快捷键唯一真源。
 //
@@ -111,30 +112,58 @@ public enum DurnHotKeyCatalog {
 
     public static var all: [DurnHotKeyID] { DurnHotKeyID.allCases }
 
-    public static func binding(_ id: DurnHotKeyID) -> DurnHotKeyBinding {
+    public static func binding(_ id: DurnHotKeyID,
+                               settings: DurnSettings? = nil) -> DurnHotKeyBinding {
         // 四个 case 全部登记；漏登记应当立刻崩在测试里，而不是静默返回占位值。
         guard let value = bindings[id] else {
             fatalError("DurnHotKeyCatalog 缺少 \(id.rawValue) 的绑定")
         }
-        return value
+        guard let effective = DurnShortcutCatalog.effectiveBinding(forHotKey: id,
+                                                                   settings: settings) else {
+            // 被用户清除时仍返回默认快照供展示；是否生效必须由 optionalBinding 判定。
+            return value
+        }
+        return DurnHotKeyBinding(
+            label: DurnShortcutFormatter.label(for: effective),
+            keyCode: effective.keyCode,
+            modifierBits: effective.modifierBits)
+    }
+
+    /// 被用户清除后返回 nil；Carbon 注册与事件匹配都必须走这里，不能把
+    /// 「界面显示默认键」当成「快捷键仍然生效」。
+    public static func optionalBinding(_ id: DurnHotKeyID,
+                                       settings: DurnSettings?) -> DurnHotKeyBinding? {
+        guard let effective = DurnShortcutCatalog.effectiveBinding(forHotKey: id,
+                                                                   settings: settings) else {
+            return nil
+        }
+        return DurnHotKeyBinding(
+            label: DurnShortcutFormatter.label(for: effective),
+            keyCode: effective.keyCode,
+            modifierBits: effective.modifierBits)
     }
 
     /// 严格相等匹配（Caps Lock 除外）。
     /// K-037 起 Caps Lock 是中英切换电平开关且会持续亮灯，绝不能当禁用位；
     /// 但多按 Shift / Option / Command / Control 都不算命中，尤其不能让
     /// Ctrl+Command+S 误命中 Command+S，也不能让 Command+S 误命中 Ctrl+S 的旧路径。
-    public static func matches(_ id: DurnHotKeyID, _ snapshot: DurnKeyEventSnapshot) -> Bool {
-        let value = binding(id)
+    public static func matches(_ id: DurnHotKeyID, _ snapshot: DurnKeyEventSnapshot,
+                               bindings: DurnSettings? = nil) -> Bool {
+        guard let value = optionalBinding(id, settings: bindings) else { return false }
         guard value.keyCode == snapshot.keyCode else { return false }
         let effective = KeyEventModifiers(
             rawValue: snapshot.modifiers.rawValue & ~KeyEventModifiers.capsLock.rawValue)
-        return effective == value.modifiers
+        return effective.rawValue == value.modifiers.rawValue
     }
 
     /// 事件 → 动作。settings 为空时只做纯绑定匹配；传入时同时应用每个动作的开关。
+    /// `bindings` 是用户在快捷键页录制后的持久化覆盖；缺省时全部使用目录默认值。
     public static func resolve(_ snapshot: DurnKeyEventSnapshot,
-                               settings: DurnQuickTranslateSettings? = nil) -> DurnHotKeyID? {
-        guard let id = all.first(where: { matches($0, snapshot) }) else { return nil }
+                               settings: DurnQuickTranslateSettings? = nil,
+                               bindings: DurnSettings? = nil) -> DurnHotKeyID? {
+        guard let id = all.first(where: { matches($0, snapshot, bindings: bindings) }) else {
+            return nil
+        }
         if let settings, !isEnabled(id, settings: settings) { return nil }
         return id
     }

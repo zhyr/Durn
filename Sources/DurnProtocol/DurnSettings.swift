@@ -248,6 +248,21 @@ public enum DurnFeatureID {
     public static let syncProviders = ["none", "icloud", "webdav", "https", "s3", "lan"]
 }
 
+// MARK: - 快捷键绑定
+
+/// 用户自定义快捷键的唯一持久化格式。
+/// `keyCode` 是 Carbon 虚拟键码（与 IMK / Carbon 注册共用同一份）；
+/// `modifierBits` 是 `KeyEventModifiers` 的 rawValue，避免 DurnProtocol 反向依赖 UI 层。
+public struct DurnShortcutBinding: Codable, Equatable, Hashable {
+    public var keyCode: UInt16
+    public var modifierBits: Int
+
+    public init(keyCode: UInt16, modifierBits: Int) {
+        self.keyCode = keyCode
+        self.modifierBits = modifierBits
+    }
+}
+
 // MARK: - 设置模型
 
 /// Durn V1.0 全部用户偏好。纯值类型，可 JSON 序列化、可单测、可跨进程共享。
@@ -337,6 +352,12 @@ public struct DurnSettings: Codable, Equatable {
     /// Durn 不会在用户没有明确同意前发起任何网络请求。
     public var checkUpdatesOnLaunch: Bool
 
+    /// 用户录制/修改过的快捷键。键是稳定动作 ID（hotkey.* / function.* / plugin.*），
+    /// 缺省表示沿用目录默认值。真实路由、菜单展示、Carbon 注册都读这一份。
+    public var shortcutBindings: [String: DurnShortcutBinding]
+    /// 用户显式清除过的动作 ID：默认快捷键也不再生效，必须重新录制。
+    public var clearedShortcuts: Set<String>
+
     public init(
         schemaVersion: Int = 1,
         appearanceMode: DurnAppearanceMode = .system,
@@ -384,7 +405,9 @@ public struct DurnSettings: Codable, Equatable {
         modelProvider: String = "none",
         modelName: String = "",
         customGlossaryPath: String = "",
-        checkUpdatesOnLaunch: Bool = false
+        checkUpdatesOnLaunch: Bool = false,
+        shortcutBindings: [String: DurnShortcutBinding] = [:],
+        clearedShortcuts: Set<String> = []
     ) {
         self.schemaVersion = schemaVersion
         self.appearanceMode = appearanceMode
@@ -449,6 +472,8 @@ public struct DurnSettings: Codable, Equatable {
         self.modelName = modelName
         self.customGlossaryPath = customGlossaryPath
         self.checkUpdatesOnLaunch = checkUpdatesOnLaunch
+        self.shortcutBindings = shortcutBindings
+        self.clearedShortcuts = clearedShortcuts
     }
 
     public static let `default` = DurnSettings()
@@ -471,7 +496,7 @@ public struct DurnSettings: Codable, Equatable {
         case pinyinCorrectionEnabled, continuousBondingEnabled
         case shiftInsertsUppercase, mixedInputEnabled, enabledFuzzyPinyinRules
         case syncProvider, syncEndpoint, modelProvider, modelName, customGlossaryPath
-        case checkUpdatesOnLaunch
+        case checkUpdatesOnLaunch, shortcutBindings, clearedShortcuts
     }
 
     public init(from decoder: Decoder) throws {
@@ -532,7 +557,9 @@ public struct DurnSettings: Codable, Equatable {
             modelProvider: try field(.modelProvider, baseline.modelProvider),
             modelName: try field(.modelName, baseline.modelName),
             customGlossaryPath: try field(.customGlossaryPath, baseline.customGlossaryPath),
-            checkUpdatesOnLaunch: try field(.checkUpdatesOnLaunch, baseline.checkUpdatesOnLaunch)
+            checkUpdatesOnLaunch: try field(.checkUpdatesOnLaunch, baseline.checkUpdatesOnLaunch),
+            shortcutBindings: try field(.shortcutBindings, baseline.shortcutBindings),
+            clearedShortcuts: try field(.clearedShortcuts, baseline.clearedShortcuts)
         )
     }
 
@@ -562,6 +589,8 @@ public struct DurnSettings: Codable, Equatable {
         if value.enabledProviders["ai.corpus"] == nil {
             value.enabledProviders["ai.corpus"] = true
         }
+        // 同一条动作既有录制值又在清除集合里时，以录制值为准；避免两个真源打架。
+        value.clearedShortcuts.subtract(value.shortcutBindings.keys)
         return value
     }
 

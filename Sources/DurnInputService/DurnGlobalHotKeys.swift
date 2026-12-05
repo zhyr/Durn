@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import DurnProtocol
 import Foundation
 
 // K-035 建立、K-039 扩展为四动作的 Carbon 全局热键层。
@@ -77,6 +78,7 @@ public final class DurnGlobalHotKeys {
     /// 由 IMK 入口在 application.run() 之前调用。重复调用会先注销旧注册。
     @discardableResult
     public func register(settings: DurnQuickTranslateSettings,
+                         keyBindings: DurnSettings? = nil,
                          handler: @escaping (DurnHotKeyID, DurnQuickTranslateSource) -> Void)
         -> DurnGlobalHotKeyReport {
         unregister()
@@ -107,8 +109,10 @@ public final class DurnGlobalHotKeys {
         var registered: [String] = []
         var failures: [String] = []
         for id in DurnHotKeyCatalog.all {
-            guard DurnHotKeyCatalog.isGloballyRegistered(id, settings: settings) else { continue }
-            let binding = DurnHotKeyCatalog.binding(id)
+            guard DurnHotKeyCatalog.isGloballyRegistered(id, settings: settings),
+                  let binding = DurnHotKeyCatalog.optionalBinding(id, settings: keyBindings) else {
+                continue
+            }
             let hotKeyID = EventHotKeyID(signature: signature, id: id.carbonID)
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(UInt32(binding.keyCode),
