@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# K-041：菜单两级结构 / 功能直达快捷键 / 真执行菜单 action / 窗口真实可见性门禁。
+# K-041：菜单结构 / 功能直达快捷键 / 进程内 action 执行 / 窗口可见性自检。
+#
+# 注意：本脚本只做「进程内自检」——它直接调用 DurnMenuActions / NSApp.sendAction，
+# 不经过 TextInputMenuAgent，因此不能证明系统输入法菜单真实点击可用。
+# 系统菜单的真实跨进程验收请用 scripts/test-menu-real-click.sh（AX 点击 + durn.log 断言）。
 #
 # 与只做静态契约检查的单测不同，这里要求诊断真的执行每个菜单项的
 # target-action，并验证窗口在输入法 accessory 进程里的呈现属性：
@@ -128,7 +132,7 @@ need(d.get("screenshotSource") in ("window-server", "view-cache"),
 need(os.path.exists(shot) and os.path.getsize(shot) > 0, "截图文件没有真落盘")
 
 tab_summary = "、".join("%s→%s" % (t["id"], t["actualTab"]) for t in tabs)
-print("PASS: 一级 5 类入口 + 关于 / 功能项正确归入二级子菜单 / 14 条直达快捷键 / "
+print("PASS(进程内自检): 一级 5 类入口 + 关于 / 功能项正确归入二级子菜单 / 14 条直达快捷键 / "
       "每个 action 真执行 / %d 个窗口真实可见 / 偏好设置真实切 tab（%s，截图 %dB；"
       "外部打开与破坏性动作已如实标注未执行）"
       % (len(windows), tab_summary, d["screenshotBytes"]))

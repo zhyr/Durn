@@ -83,8 +83,24 @@ ICON_TOOL="$BIN_DIR/make-icons"
 if [[ ! -x "$ICON_TOOL" || "$ROOT_DIR/scripts/make-icons.swift" -nt "$ICON_TOOL" ]]; then
   swiftc -O "$ROOT_DIR/scripts/make-icons.swift" -o "$ICON_TOOL"
 fi
-"$ICON_TOOL" "$ICON_DIR" "$ROOT_DIR/docs"
-/usr/bin/iconutil -c icns "$ICON_DIR/Durn.iconset" -o "$ICON_DIR/Durn.icns"
+# 图标增量缓存：make-icons 只依赖 docs/黑色图标.png / 白色图标.png 与
+# make-icons.swift。若全部产物已存在且新于所有输入，则跳过重跑——既加速构建，
+# 又规避 ImageIO 在某些进程环境下完整解码源 PNG 时崩溃（SIGBUS）拖垮整条链路。
+icons_fresh=1
+for out in DurnMenuIcon.pdf DurnMenuIconDark.pdf Durn-Brand-Light.png \
+           Durn-Brand-Dark.png Durn.png Durn.icns Durn.iconset; do
+  if [[ ! -e "$ICON_DIR/$out" ]]; then icons_fresh=0; break; fi
+  for inp in "$ROOT_DIR/docs/黑色图标.png" "$ROOT_DIR/docs/白色图标.png" \
+             "$ROOT_DIR/scripts/make-icons.swift"; do
+    if [[ "$inp" -nt "$ICON_DIR/$out" ]]; then icons_fresh=0; break 2; fi
+  done
+done
+if (( icons_fresh )); then
+  log "图标产物已是最新，跳过 make-icons（输出新于源图与脚本）"
+else
+  "$ICON_TOOL" "$ICON_DIR" "$ROOT_DIR/docs"
+  /usr/bin/iconutil -c icns "$ICON_DIR/Durn.iconset" -o "$ICON_DIR/Durn.icns"
+fi
 cp "$ICON_DIR/DurnMenuIcon.pdf" "$APP/Contents/Resources/DurnMenuIcon.pdf"
 cp "$ICON_DIR/DurnMenuIconDark.pdf" "$APP/Contents/Resources/DurnMenuIconDark.pdf"
 cp "$ICON_DIR/Durn-Brand-Light.png" "$APP/Contents/Resources/Durn-Brand-Light.png"

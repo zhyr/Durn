@@ -124,9 +124,9 @@ let k041Suite = TestSuite(name: "K041", cases: [
         // 截图 Ctrl+1、截图翻译 Command+S、录屏 Ctrl+Command+S。
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
         let documented: [(String, Selector, String, NSEvent.ModifierFlags)] = [
-            ("截图", #selector(DurnMenuActions.performScreenshotHotKey), "1", .control),
-            ("截图翻译", #selector(DurnMenuActions.performScreenTranslateHotKey), "s", .command),
-            ("录屏", #selector(DurnMenuActions.performScreenRecordingHotKey), "s",
+            ("截图", #selector(DurnMenuActions.performScreenshotHotKey(_:)), "1", .control),
+            ("截图翻译", #selector(DurnMenuActions.performScreenTranslateHotKey(_:)), "s", .command),
+            ("录屏", #selector(DurnMenuActions.performScreenRecordingHotKey(_:)), "s",
              [.control, .command])
         ]
         for (title, action, key, mask) in documented {

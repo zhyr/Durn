@@ -502,10 +502,15 @@ public final class DurnInputController: IMKInputController {
         // 菜单弹出不是设置生效，token 必须留给 activateServer / syncSettingsIfNeeded。
         settings = settingsStore.load()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-        // 系统输入法菜单由 TextInputMenuAgent 跨进程托管，二级子菜单命令只会回投给
-        // 当前 IMKInputController。生产菜单必须把 target 设为控制器本身；若设为独立
-        // 端点单例，进程内 sendAction 可用，但真实二级菜单会被系统静默丢弃。
-        let menu = DurnMenuActions.makeMenu(settings: settings, version: version, target: self)
+        // 系统输入法菜单由 TextInputMenuAgent 跨进程托管，只可靠回投一级项；
+        // 因此交给系统的菜单必须保持单层，只放精简入口。完整分组由「功能菜单…」
+        // 在 Durn 进程内用自有 NSMenu 弹出，不再依赖系统宿主回投二级子菜单。
+        DurnMenuActions.shared.noteMenuOwner(self)
+        let menu = DurnMenuActions.makeMenu(
+            settings: settings, version: version, target: self, scope: .systemInput)
+        // 锚定菜单动作扩展所在的目标文件：静态链接形态下仅靠 selector 字符串引用不到它，
+        // 整份 ObjC 方法元数据会被 dead-strip，系统投递的点击就找不到原生 action。
+        _ = Self.menuActionsLinked
         // 层级只在构建现场按真实菜单树记录；系统投递回来的 NSMenuItem 可能已脱离
         // 菜单树，不能再靠 tag 推断层级，也不能为了日志修改菜单项状态。
         let info = DurnBuildInfo.current
@@ -705,8 +710,10 @@ public final class DurnInputController: IMKInputController {
         }
         // 统一宿主放行判定：密码提示与 CLI 英文直通合并在一处，避免两套规则互相抢按键。
         if shouldPassThroughToHost(event, client: sender) { return false }
-        // 英文态组合串是纯 ASCII 时（密码、命令、邮箱），回车先原样上屏，
-        // 再把回车交还宿主；否则密码框 / 网页表单的提交会被组词吞掉。
+        // 英文态组合串是纯 ASCII 时（密码、命令、邮箱），回车原样上屏。
+        // 这次回车必须被输入法消费：组合串还没上屏就把它交还宿主，终端会先执行
+        // 尚未写完的命令行，再把词插到新提示符后面（命令被“没写完就执行”）。
+        // 只有组合串为空时，回车才代表用户真的要提交 / 执行。
         if (event.keyCode == 36 || event.keyCode == 76),
            event.type == .keyDown,
            session.configuration.mode == .english,
@@ -725,7 +732,7 @@ public final class DurnInputController: IMKInputController {
             }
             dismissComposer()
             DurnNoticeCenter.shared.hide()
-            return false
+            return true
         }
         if event.type == .flagsChanged { return handleFlagsChanged(event, client: sender) }
         guard event.type == .keyDown else { return false }
@@ -803,6 +810,9 @@ public final class DurnInputController: IMKInputController {
         let now = Date().timeIntervalSinceReferenceDate
 
         // ① CLI 英文直通：终端里英文态与系统 ABC 行为一致，按键原样进 TTY。
+        //    组合串不为空时由 cliEnglishContext 统一拦下：只要会话里还有未上屏的
+        //    组合串，后续按键（含回车）必须先交给会话完成上屏，不能在直通分支里
+        //    把组合串丢掉、更不能让回车绕过上屏直接执行终端命令。
         if session.configuration.mode == .english,
            event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
            cliEnglishContext(client: client, now: now) {
@@ -810,7 +820,6 @@ public final class DurnInputController: IMKInputController {
                 cliPassthroughActive = true
                 // 从普通输入框切进终端时，清掉宿主里可能残留的 marked text，
                 // 否则终端会把旧组合串和新按键拼在一起，表现为重复输入。
-                if !session.composition.isEmpty { session.reset() }
                 if let textClient = client as? IMKTextInput {
                     textClient.setMarkedText(
                         "", selectionRange: NSRange(location: 0, length: 0),
@@ -848,22 +857,18 @@ public final class DurnInputController: IMKInputController {
 
     /// CLI 上下文判定：原生终端高置信；编辑器 / 浏览器必须辅助功能确认焦点是终端。
     /// 未授权辅助功能或标签不明确时返回 false，保守退化为现有组词行为。
+    /// 组合串非空时统一返回 false：本次按键必须先会话上屏，不能直通/交还宿主。
     private func cliEnglishContext(client: Any?, now: TimeInterval) -> Bool {
         let bundleID = (client as? IMKTextInput)?.bundleIdentifier()
         let kind = DurnPasswordInputGuard.cliHostKind(bundleID: bundleID)
-        switch kind {
-        case .nativeTerminal:
-            return true
-        case .editorTerminal, .browserTerminal:
-            if now - lastCLIAXProbe >= 0.25 {
-                lastCLIAXProbe = now
-                cachedAXLooksLikeTerminal = DurnPasswordInputGuard.focusedElementLooksLikeTerminal()
-            }
-            return DurnPasswordInputGuard.shouldPassThroughCLIEnglish(
-                bundleID: bundleID, axLooksLikeTerminal: cachedAXLooksLikeTerminal)
-        case .unknown:
-            return false
+        if kind == .editorTerminal || kind == .browserTerminal,
+           now - lastCLIAXProbe >= 0.25 {
+            lastCLIAXProbe = now
+            cachedAXLooksLikeTerminal = DurnPasswordInputGuard.focusedElementLooksLikeTerminal()
         }
+        return DurnPasswordInputGuard.shouldPassThroughCLIEnglish(
+            bundleID: bundleID, axLooksLikeTerminal: cachedAXLooksLikeTerminal,
+            compositionIsEmpty: session.composition.isEmpty)
     }
 
     /// 与安全输入同一条硬收起路径：清组合、隐藏候选与全局提示。

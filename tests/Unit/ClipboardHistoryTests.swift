@@ -416,7 +416,7 @@ let clipboardHistorySuite = TestSuite(name: "ClipboardHistory", cases: [
             return
         }
         try expect(entry.isEnabled, "入口必须可点击")
-        try expectEqual(entry.action, #selector(DurnMenuActions.openClipboardHistory),
+        try expectEqual(entry.action, #selector(DurnMenuActions.openClipboardHistory(_:)),
                         "必须指向真实动作")
         try expectEqual(DurnBuiltInPlugins.descriptor(id: "clipboard")?.entryHint.contains("剪贴板历史…"),
                         true, "插件描述也要指向真实入口，不写空话")

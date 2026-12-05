@@ -230,7 +230,7 @@ public enum DurnTextAssistDiagnostics {
         }
         collect(menu)
         report.menuCount = entries.count
-        report.menuActionIsReal = entries.first?.action == #selector(DurnMenuActions.openTextAssist)
+        report.menuActionIsReal = entries.first?.action == #selector(DurnMenuActions.openTextAssist(_:))
             && (entries.first?.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared
         checks["menuSingleRealEntry"] = report.menuCount == 1 && report.menuActionIsReal
 

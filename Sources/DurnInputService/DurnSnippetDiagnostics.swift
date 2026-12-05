@@ -238,7 +238,7 @@ public enum DurnSnippetDiagnostics {
             for item in menu.items {
                 if item.title == "提示词 / 常用语…" {
                     menuCount += 1
-                    menuActionIsReal = item.action == #selector(DurnMenuActions.openSnippetLibrary)
+                    menuActionIsReal = item.action == #selector(DurnMenuActions.openSnippetLibrary(_:))
                         && (item.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared
                 }
                 if let sub = item.submenu { scan(sub) }

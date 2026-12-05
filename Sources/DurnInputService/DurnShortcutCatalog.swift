@@ -121,35 +121,35 @@ public enum DurnShortcutCatalog {
         case "wubiSingleKey":
             return .unavailable("输入单个字母即触发，无需快捷键")
         case "phraseLibrary", "promptLibrary":
-            return .menu(#selector(DurnMenuActions.openSnippetLibrary))
+            return .menu(#selector(DurnMenuActions.openSnippetLibrary(_:)))
         case "vocabularyLearning", "translation":
-            return .menu(#selector(DurnMenuActions.openAIOptimizationSettings))
+            return .menu(#selector(DurnMenuActions.openAIOptimizationSettings(_:)))
         case "programmingAssist":
-            return .menu(#selector(DurnMenuActions.openTextAssist))
+            return .menu(#selector(DurnMenuActions.openTextAssist(_:)))
         case "dataImport":
-            return .menu(#selector(DurnMenuActions.openDataPersonalizationSettings))
+            return .menu(#selector(DurnMenuActions.openDataPersonalizationSettings(_:)))
         case "sync":
-            return .menu(#selector(DurnMenuActions.openSync))
+            return .menu(#selector(DurnMenuActions.openSync(_:)))
         case "clipboard":
-            return .menu(#selector(DurnMenuActions.openClipboardHistory))
+            return .menu(#selector(DurnMenuActions.openClipboardHistory(_:)))
         case "airTransfer":
-            return .menu(#selector(DurnMenuActions.openAirTransfer))
+            return .menu(#selector(DurnMenuActions.openAirTransfer(_:)))
         case "voiceInput":
-            return .menu(#selector(DurnMenuActions.toggleVoiceInput))
+            return .menu(#selector(DurnMenuActions.toggleVoiceInput(_:)))
         case "aiRecorder":
-            return .menu(#selector(DurnMenuActions.openRecorder))
+            return .menu(#selector(DurnMenuActions.openRecorder(_:)))
         case "aiAssistant":
-            return .menu(#selector(DurnMenuActions.openAIAssistant))
+            return .menu(#selector(DurnMenuActions.openAIAssistant(_:)))
         case "promptExecution":
-            return .menu(#selector(DurnMenuActions.openPromptExecution))
+            return .menu(#selector(DurnMenuActions.openPromptExecution(_:)))
         case "semanticRecall":
-            return .menu(#selector(DurnMenuActions.openSemanticRecall))
+            return .menu(#selector(DurnMenuActions.openSemanticRecall(_:)))
         case "pluginEcosystem":
-            return .menu(#selector(DurnMenuActions.openPluginEcosystem))
+            return .menu(#selector(DurnMenuActions.openPluginEcosystem(_:)))
         case "screenshot":
-            return .menu(#selector(DurnMenuActions.performScreenshotHotKey))
+            return .menu(#selector(DurnMenuActions.performScreenshotHotKey(_:)))
         case "screenRecording":
-            return .menu(#selector(DurnMenuActions.performScreenRecordingHotKey))
+            return .menu(#selector(DurnMenuActions.performScreenRecordingHotKey(_:)))
         default:
             return .unavailable("该插件没有可直接执行的动作")
         }

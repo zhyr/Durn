@@ -46,6 +46,7 @@ public enum DurnPasswordInputGuard {
         "com.microsoft.VSCodeInsiders",
         "com.todesktop.230313mzl4w4u92",   // Cursor
         "com.exafunction.windsurf",        // Windsurf
+        "cn.trae.app",                     // Trae（VS Code 同源，含集成终端）
         "com.jetbrains.intellij",
         "com.jetbrains.intellij.ce",
         "com.jetbrains.pycharm",
@@ -75,8 +76,12 @@ public enum DurnPasswordInputGuard {
 
     /// 英文态 CLI 放行的唯一判定入口，纯函数便于单测。
     /// 原生终端直接放行；编辑器 / 浏览器必须由辅助功能确认「焦点是终端」。
+    /// 组合串不为空时一律不放行：此时任何按键（尤其是回车）都必须先由会话完成
+    /// 上屏，不能让回车绕过上屏交给 TTY 去执行还没写完的命令。
     public static func shouldPassThroughCLIEnglish(bundleID: String?,
-                                                   axLooksLikeTerminal: Bool) -> Bool {
+                                                   axLooksLikeTerminal: Bool,
+                                                   compositionIsEmpty: Bool = true) -> Bool {
+        guard compositionIsEmpty else { return false }
         switch cliHostKind(bundleID: bundleID) {
         case .nativeTerminal: return true
         case .editorTerminal, .browserTerminal: return axLooksLikeTerminal

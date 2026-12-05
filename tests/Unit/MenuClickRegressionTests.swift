@@ -6,8 +6,8 @@ import DurnInputService
 import DurnProtocol
 
 // 用户反馈顶部输入法菜单「点子菜单没反应」。本套件锁住真实修复：
-// 父项不冒充可点入口、生产菜单统一走命令端点（K-042 契约）、非激活期不吞设置令牌、
-// 歧义 selector 不猜 payload、同一次点击双投递只执行一次。
+// 系统输入菜单只保留单层精简入口；完整分组由自有 NSMenu 在进程内弹出；
+// 非激活期不吞设置令牌；歧义 selector 不猜 payload；同一次点击双投递只执行一次。
 private func regressionTempStore(_ tag: String) -> (DurnSettingsStore, String) {
     let root = NSTemporaryDirectory() + "durn-menu-click-\(tag)-\(UUID().uuidString)"
     try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
@@ -19,12 +19,14 @@ private func regressionTempStore(_ tag: String) -> (DurnSettingsStore, String) {
 
 let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
     TestCase(name: "category_parents_expand_to_real_child_actions") {
-        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
+        // 自有 NSMenu（进程内）保留完整分组；系统输入菜单不再使用这棵树。
+        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0",
+                                            scope: .functionPanel)
         // 一级分类父菜单只负责展开；真正的动作在第一层子项，点击不会退化为空容器。
         let parents: [(String, String, String)] = [
-            ("AI 优化…", "偏好设置 → 候选与扩展", "openAIOptimizationSettings"),
-            ("插件管理…", "偏好设置 → 插件", "openPlugins"),
-            ("数据与个性化…", "偏好设置 → 数据管理", "openDataPersonalizationSettings")
+            ("AI 优化…", "偏好设置 → 候选与扩展", "openAIOptimizationSettings:"),
+            ("插件管理…", "偏好设置 → 插件", "openPlugins:"),
+            ("数据与个性化…", "偏好设置 → 数据管理", "openDataPersonalizationSettings:")
         ]
         for (parent, firstChild, selector) in parents {
             guard let entry = menu.items.first(where: { $0.title == parent }) else {
@@ -46,8 +48,30 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
             try expect(false, "输入习惯… 必须留在第一层")
             return
         }
-        try expect(habits.action == NSSelectorFromString("openInputHabitSettings"),
+        try expect(habits.action == NSSelectorFromString("openInputHabitSettings:"),
                    "输入习惯… 必须是一级直达动作")
+    },
+
+    TestCase(name: "system_input_menu_is_compact_and_single_level") {
+        guard let controller = DurnInputController(server: nil, delegate: nil, client: nil),
+              let menu = controller.menu() else {
+            throw AssertionFailure(message: "无法构造系统输入菜单", file: #filePath, line: #line)
+        }
+        let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        try expectEqual(titles, ["偏好设置…", "功能菜单…", "关于启椟 Durn…"],
+                        "系统输入菜单必须精简为一级入口")
+        try expect(menu.items.allSatisfy { $0.submenu == nil },
+                   "系统输入菜单不能依赖子菜单：TextInputMenuAgent 不会回投二级项")
+        guard let function = menu.items.first(where: { $0.title == "功能菜单…" }) else {
+            throw AssertionFailure(message: "缺少功能菜单入口", file: #filePath, line: #line)
+        }
+        try expect(function.action == NSSelectorFromString("openFunctionMenu:"),
+                   "功能菜单… 必须绑定 openFunctionMenu:")
+        try expect((function.target as? DurnInputController) === controller,
+                   "功能菜单… 必须以控制器为 target")
+        try expect(class_getInstanceMethod(DurnInputController.self,
+                                           NSSelectorFromString("openFunctionMenu:")) != nil,
+                   "控制器必须原生实现 openFunctionMenu:，系统投递才找得到")
     },
 
     TestCase(name: "production_imk_menu_targets_input_controller") {
@@ -65,6 +89,10 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
                     // 指向独立端点时进程内 sendAction 仍通过，但实机子菜单会被静默丢弃。
                     try expect((item.target as? DurnInputController) === controller,
                                "生产菜单「\(item.title)」必须以控制器为 target")
+                    try expect(NSStringFromSelector(action).hasSuffix(":"),
+                               "生产菜单「\(item.title)」selector 必须符合 IMK -(void)action:(id)sender 规范: \(action)")
+                    try expect(class_getInstanceMethod(DurnInputController.self, action) != nil,
+                               "DurnInputController 必须原生实现菜单方法 \(action)，不能只靠 forwardingTarget")
                     try expect(controller.responds(to: action),
                                "控制器必须声明响应 \(action)")
                     try expect((controller.forwardingTarget(for: action) as? DurnMenuActions) === DurnMenuActions.shared,
@@ -76,15 +104,16 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
     },
 
     TestCase(name: "in_process_diagnostic_endpoint_forwards_to_action_source") {
-        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
+        let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0",
+                                            scope: .functionPanel)
         let endpoint = DurnMenuCommandEndpoint.shared
         for item in menu.items where !item.isSeparatorItem && item.submenu == nil && item.isEnabled {
             try expect((item.target as? DurnMenuCommandEndpoint) === endpoint,
                        "进程内诊断项「\(item.title)」必须使用显式诊断端点")
         }
-        try expect(endpoint.responds(to: NSSelectorFromString("openSettings")),
+        try expect(endpoint.responds(to: NSSelectorFromString("openSettings:")),
                    "诊断端点必须声明响应动作")
-        let forward = endpoint.forwardingTarget(for: NSSelectorFromString("openSettings"))
+        let forward = endpoint.forwardingTarget(for: NSSelectorFromString("openSettings:"))
         try expect((forward as? DurnMenuActions) === DurnMenuActions.shared,
                    "诊断端点必须把动作交给唯一动作真源")
     },
@@ -107,7 +136,7 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
         try expect(fuzzy == nil,
                    "多个模糊音共用 selector，缺 payload 时必须拒绝而不是错改第一组")
         let preferences = DurnIMKMenuCommandRouter.menuItem(
-            for: NSSelectorFromString("openSettings"))
+            for: NSSelectorFromString("openSettings:"))
         try expect(preferences?.title == "偏好设置…",
                    "唯一 selector 仍可按菜单树精确反查")
     },

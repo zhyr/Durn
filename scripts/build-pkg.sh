@@ -1,16 +1,18 @@
 #!/bin/bash
-# 系统级安装包：/Library/Input Methods/Durn.app + postinstall 注册输入源。
-# 未签名版本仅用于本机验证；正式分发必须用 Developer ID 对 app 与 pkg 签名并公证（K-010）。
+# System-level installer: /Library/Input Methods/Durn.app + postinstall input-source registration.
+# The unsigned build is for local verification only; real distribution requires Developer ID
+# signing + notarization of both app and pkg (K-010).
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/release/common.sh"
 durn_init
 APP="$ROOT_DIR/dist/Durn.app"
 
-# 每次打包都重新构建 app：只在 app 不存在时构建会把上一轮的二进制打进新 pkg，
-# 这是发布链路上的 P0 问题（源码改了但包内容没变）。
-# 例外：release.sh 设置 DURN_REUSE_APP=1，因为 app 已完成 Developer ID 签名与公证，
-# 此时重建会覆盖 ticket。build-app.sh 会自行跳过。
+# Always rebuild the app before packaging: building only when the app is absent would bundle
+# the previous binary into a new pkg, which is a P0 release hazard (source changed but package
+# content did not). Exception: release.sh sets DURN_REUSE_APP=1 because the app is already
+# Developer-ID signed and notarized; rebuilding then would overwrite the ticket. build-app.sh
+# skips itself in that case.
 "$ROOT_DIR/scripts/build-app.sh"
 
 VERSION="$DURN_VERSION"
@@ -41,3 +43,31 @@ productbuild \
 
 echo "pkg: $PKG"
 pkgutil --payload-files "$COMPONENT"
+
+# Honesty check (prevents "build reported success but distributables were not updated"):
+# build-app.sh / build-pkg.sh only produce the unsigned app and pkg; signing / notarization /
+# zip / appcast are owned by release.sh and are NOT refreshed by these two scripts. If any of
+# those distributables are older than the just-built app, they are decoupled from the current
+# build, so we must explicitly tell the user to run the release pipeline.
+APP_MTIME=$(stat -f %m "$APP" 2>/dev/null || echo 0)
+stale=()
+for f in \
+  "$ROOT_DIR/dist/Durn-$VERSION-signed.pkg" \
+  "$ROOT_DIR/dist/Durn-$VERSION-notarized.pkg" \
+  "$ROOT_DIR/dist/Durn-$VERSION-macos-universal.zip" \
+  "$ROOT_DIR/dist/appcast.json"; do
+  [[ -f "$f" ]] || continue
+  fm=$(stat -f %m "$f" 2>/dev/null || echo 0)
+  (( fm < APP_MTIME )) && stale+=("$f")
+done
+if (( ${#stale[@]} > 0 )); then
+  echo
+  echo "!! WARNING: the following distributables are OLDER than the just-built app and do NOT include this build (build=${DURN_BUILD_NUMBER}):" >&2
+  for f in "${stale[@]}"; do
+    echo "    - $(basename "$f")  ($(stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S' "$f"))" >&2
+  done
+  echo "   Reason: build-app.sh / build-pkg.sh only produce the unsigned app and pkg;" >&2
+  echo "   signing / notarization / zip / appcast are owned by release.sh and are not refreshed here." >&2
+  echo "   Refresh all artifacts: ./scripts/release/release.sh --notarize --keep-version" >&2
+  echo "   (sign only, no notarization: ./scripts/release/release.sh --sign --keep-version)" >&2
+fi

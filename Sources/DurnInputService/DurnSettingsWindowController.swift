@@ -2066,7 +2066,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.paragraph("偏好：\(DurnSettingsStore.settingsFileDisplayPath)\n数据：~/Library/Application Support/Durn/")
         page.section("快捷键")
         page.paragraph("Caps Lock 中英切换 · Shift+Ctrl+. 全/半角 · Shift+Ctrl+- 删除选中候选 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消")
-        let open = NSButton(title: "打开数据目录…", target: DurnMenuActions.shared, action: #selector(DurnMenuActions.openDataFolder))
+        let open = NSButton(title: "打开数据目录…", target: DurnMenuActions.shared, action: #selector(DurnMenuActions.openDataFolder(_:)))
         open.bezelStyle = .rounded
         page.row("", open)
     }

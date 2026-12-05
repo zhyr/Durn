@@ -24,6 +24,15 @@ import DurnSync
 public final class DurnMenuActions: NSObject, NSMenuDelegate {
     public static let shared = DurnMenuActions()
 
+    /// 菜单用途。系统输入法菜单由 TextInputMenuAgent 跨进程托管，只可靠回投一级项；
+    /// 因此系统菜单只放精简入口，完整分组/多级结构在 Durn 进程内用自有 NSMenu 弹出。
+    public enum MenuScope {
+        /// 返回给系统宿主：必须是单层，不能依赖二级子菜单。
+        case systemInput
+        /// 进程内自有 NSMenu：支持多级子菜单与完整分组。
+        case functionPanel
+    }
+
     static let toggleModeNotification = Notification.Name("com.durn.menu.toggleMode")
     static let reloadDataNotification = Notification.Name("com.durn.menu.reloadData")
     static let showAboutNotification = Notification.Name("com.durn.menu.showAbout")
@@ -33,6 +42,9 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 此时 `sender.menu` 为 nil，勾选刷新会静默失效。保留最后一次构造的
     /// 菜单作为刷新兜底，保证动作写盘后整棵树都从同一份偏好重算。
     private weak var lastPresentedMenu: NSMenu?
+    /// 最近一次构建系统输入菜单的控制器。自有功能菜单的动作仍以它为 target，
+    /// 这样点击继续走既有的 router → DurnMenuActions 链路，不另起一套动作系统。
+    private weak var menuOwner: DurnInputController?
     /// 同步 / 剪贴板 / 隔空传送三个开关必须读写真实的 SyncState，而不是只写偏好标志位。
     /// 每次都按当前 store 构造：测试注入隔离 store 后，插件开关判定同步隔离，
     /// 不会沿用注入前创建的注册表（那会读回用户真机偏好）。
@@ -168,53 +180,73 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
     // MARK: - 主要入口
 
-    @objc func openSettings() {
+    @objc func openSettings(_ sender: Any? = nil) {
         DurnEventLog.record("open settings")
         DurnSettingsWindowController.shared.show(tab: .general)
     }
 
-    @objc func openPlugins() {
+    /// 系统输入菜单「功能菜单…」入口：在鼠标位置弹出自有 NSMenu。
+    /// 系统宿主只回投一级项，所以分组/多级结构不能在系统菜单里展开；
+    /// 自有 NSMenu 由 AppKit 进程内跟踪，天然支持方向键、回车、Esc 与点击外部关闭。
+    @objc func openFunctionMenu(_ sender: Any? = nil) {
+        DurnEventLog.record("open function menu")
+        // IMK 命令返回时系统菜单可能仍在收尾；异步弹出，避免与正在结束的
+        // 菜单跟踪争夺主事件循环。
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let target: AnyObject = self.menuOwner ?? DurnMenuCommandEndpoint.shared
+            DurnFunctionMenuPresenter.shared.present(settings: self.store.load(), target: target)
+        }
+    }
+
+    /// 由 `DurnInputController.menu()` 在每次构造系统菜单时登记；
+    /// 只用 weak，控制器释放后自动回退到进程内命令端点。
+    func noteMenuOwner(_ owner: DurnInputController) {
+        menuOwner = owner
+    }
+
+    @objc func openPlugins(_ sender: Any? = nil) {
         DurnEventLog.record("open plugins")
         DurnSettingsWindowController.shared.show(tab: .plugins)
     }
 
     /// P0-1：父菜单本身只负责展开，不能冒充可点入口。
     /// 每个分组都在自己的子菜单首项放一个真实设置入口，点开就是对应配置界面。
-    @objc func openInputHabitSettings() {
+    @objc func openInputHabitSettings(_ sender: Any? = nil) {
         DurnEventLog.record("open input habit settings")
         DurnSettingsWindowController.shared.show(tab: .general)
     }
 
-    @objc func openAIOptimizationSettings() {
+    @objc func openAIOptimizationSettings(_ sender: Any? = nil) {
         DurnEventLog.record("open AI optimization settings")
         DurnSettingsWindowController.shared.show(tab: .candidates)
     }
 
-    @objc func openDataPersonalizationSettings() {
+    @objc func openDataPersonalizationSettings(_ sender: Any? = nil) {
         DurnEventLog.record("open data personalization settings")
         DurnSettingsWindowController.shared.show(tab: .data)
     }
 
-    @objc func openSync() {
+    @objc func openSync(_ sender: Any? = nil) {
         DurnEventLog.record("open sync")
         DurnSettingsWindowController.shared.show(tab: .sync)
     }
 
     /// 录音笔笔记：打开界面 1（真实检测权限 / 设备 / 可用性）。
-    @objc func openRecorder() {
+    @objc func openRecorder(_ sender: Any? = nil) {
         DurnEventLog.record("open recorder")
         DurnRecorderWindowController.shared.show()
     }
 
     /// 隔空传送：界面 1 列真实设备与功能，界面 2 生成 6 位 / 5 分钟连接码。
-    @objc func openAirTransfer() {
+    @objc func openAirTransfer(_ sender: Any? = nil) {
         DurnEventLog.record("open air transfer")
         DurnAirTransferWindowController.shared.show()
     }
 
     /// 剪贴板历史（K-032）：复用 Perch 的列表 / 保存 / 搜索机制。
     /// 打开窗口本身是一次明确授权；首次打开会启动 0.5s 轮询，之后尊重用户的暂停选择。
-    @objc public func openClipboardHistory() {
+    @objc public func openClipboardHistory(_ sender: Any? = nil) {
         DurnEventLog.record("open clipboard history")
         DurnClipboardHistoryWindowController.shared.show()
     }
@@ -225,7 +257,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     ///
     /// 实机反馈：菜单点击必须总有可见结果。没有活动输入上下文时，
     /// composer 无法锚定到任何输入框——这里明确提示，绝不静默无反应。
-    @objc func toggleVoiceInput() {
+    @objc func toggleVoiceInput(_ sender: Any? = nil) {
         DurnEventLog.record("toggle voice input mode")
         // 语音能力本身已交付：即使旧偏好里把它记成关闭，点击菜单也直接启用并继续，
         // 不再出现「授权通过但点了没反应」。
@@ -251,24 +283,24 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     }
 
     /// 放弃用户拖拽过的候选窗位置，回到偏好设置里的默认锚点。
-    @objc func resetPanelPosition() {
+    @objc func resetPanelPosition(_ sender: Any? = nil) {
         DurnPanelPosition.shared.reset()
         DurnEventLog.record("panel position reset")
     }
 
-    @objc func showAbout() {
+    @objc func showAbout(_ sender: Any? = nil) {
         DurnEventLog.record("open about")
         DurnSettingsWindowController.shared.show(tab: .about)
     }
 
-    @objc func openDictionary() {
+    @objc func openDictionary(_ sender: Any? = nil) {
         DurnEventLog.record("open dictionary manager")
         DurnSettingsWindowController.shared.showData(kind: "dictionary")
     }
 
     /// K-033：旧的「编辑自定义短语…」入口改指向真实管理窗口。
     /// 原先只打开设置页 .data（只有增 / 删，不能编辑），属于「有动作但效果不完整」。
-    @objc public func openPhrases() {
+    @objc public func openPhrases(_ sender: Any? = nil) {
         DurnEventLog.record("open snippet library from phrase entry")
         DurnSnippetLibraryWindowController.shared.show()
     }
@@ -277,7 +309,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 三者是三种不同操作，菜单与快捷键各自独立，不能合并成一个「截图 / 翻译 / 录屏…」。
     /// 权限挂在 Durn 输入进程内，不另起 helper；所有文件只写本机。
     /// 2026-11-30 修正：菜单点击不再只打开窗口，而是与文档约定的快捷键执行同一动作。
-    @objc public func performScreenshotHotKey() {
+    @objc public func performScreenshotHotKey(_ sender: Any? = nil) {
         let outcome = DurnCaptureHotKeyActions.perform(.screenshot)
         DurnEventLog.record("menu screenshot ok=\(outcome.ok)")
         DurnNoticeCenter.shared.show(DurnNotice(
@@ -287,7 +319,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             source: "menu-capture"))
     }
 
-    @objc public func performScreenTranslateHotKey() {
+    @objc public func performScreenTranslateHotKey(_ sender: Any? = nil) {
         DurnEventLog.record("menu screen translate")
         // 与 Command+S 完全同一条真实链路：抓屏 → 落盘 → Vision OCR → 系统翻译 → LLM 兜底。
         Task { @MainActor in
@@ -295,7 +327,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         }
     }
 
-    @objc public func performScreenRecordingHotKey() {
+    @objc public func performScreenRecordingHotKey(_ sender: Any? = nil) {
         let outcome = DurnCaptureHotKeyActions.perform(.screenRecording)
         DurnEventLog.record("menu screen recording ok=\(outcome.ok)")
         DurnNoticeCenter.shared.show(DurnNotice(
@@ -312,25 +344,25 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     }
 
     /// AI 插件是操作类入口：直接打开窗口，不落到偏好设置页。
-    @objc public func openAIAssistant() {
+    @objc public func openAIAssistant(_ sender: Any? = nil) {
         ensurePluginEnabled("aiAssistant")
         DurnEventLog.record("open ai assistant")
         DurnAIWorkbenchWindowController.shared.show(mode: .rewrite)
     }
 
-    @objc public func openPromptExecution() {
+    @objc public func openPromptExecution(_ sender: Any? = nil) {
         ensurePluginEnabled("promptExecution")
         DurnEventLog.record("open prompt execution")
         DurnAIWorkbenchWindowController.shared.show(mode: .execute)
     }
 
-    @objc public func openSemanticRecall() {
+    @objc public func openSemanticRecall(_ sender: Any? = nil) {
         ensurePluginEnabled("semanticRecall")
         DurnEventLog.record("open semantic recall")
         DurnSemanticRecallWindowController.shared.show()
     }
 
-    @objc public func openPluginEcosystem() {
+    @objc public func openPluginEcosystem(_ sender: Any? = nil) {
         ensurePluginEnabled("pluginEcosystem")
         DurnEventLog.record("open plugin ecosystem")
         DurnPluginEcosystemWindowController.shared.show()
@@ -339,46 +371,46 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// K-039：四个动作快捷键配置与快速翻译结果的唯一一级入口。
     /// 窗口里可查看每一级真实状态、编辑原文 / 译文、复制、上屏、清空，
     /// 并逐项启停 / 全局化 Ctrl+A、Command+S、Ctrl+1、Ctrl+Command+S。
-    @objc public func openQuickTranslate() {
+    @objc public func openQuickTranslate(_ sender: Any? = nil) {
         DurnEventLog.record("open quick translate")
         DurnQuickTranslateWindowController.shared.show()
     }
 
     /// K-038：编程优化插件的唯一一级入口（开关在偏好设置 → 插件，这里看数据与试跑）。
-    @objc public func openTextAssist() {
+    @objc public func openTextAssist(_ sender: Any? = nil) {
         DurnEventLog.record("open text assist")
         DurnTextAssistWindowController.shared.show()
     }
 
     /// K-036：AI API 配置与服务联通的唯一一级入口。
     /// 同一份配置驱动 K-034 三通道与 K-035 LLM 兜底，不另设第二套配置。
-    @objc public func openAIConfig() {
+    @objc public func openAIConfig(_ sender: Any? = nil) {
         DurnEventLog.record("open ai config")
         DurnAIConfigWindowController.shared.show()
     }
 
     /// K-033：提示词 / 常用语的唯一一级入口。
-    @objc public func openSnippetLibrary() {
+    @objc public func openSnippetLibrary(_ sender: Any? = nil) {
         DurnEventLog.record("open snippet library")
         DurnSnippetLibraryWindowController.shared.show()
     }
 
-    @objc func openLogs() {
+    @objc func openLogs(_ sender: Any? = nil) {
         DurnEventLog.record("open log")
         DurnEventLog.reveal()
     }
 
-    @objc func toggleMode() {
+    @objc func toggleMode(_ sender: Any? = nil) {
         DurnEventLog.record("toggle input mode")
         NotificationCenter.default.post(name: DurnMenuActions.toggleModeNotification, object: nil)
     }
 
-    @objc func reloadData() {
+    @objc func reloadData(_ sender: Any? = nil) {
         DurnEventLog.record("reload user data")
         NotificationCenter.default.post(name: DurnMenuActions.reloadDataNotification, object: nil)
     }
 
-    @objc func openDataFolder() {
+    @objc func openDataFolder(_ sender: Any? = nil) {
         DurnEventLog.record("open data folder")
         let url = URL(fileURLWithPath: DurnDataPaths.root, isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -512,14 +544,14 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     }
 
     /// 打开本机个性化调频词表；首次使用会放一份带格式说明的模板。
-    @objc func openPersonalFrequency() {
+    @objc func openPersonalFrequency(_ sender: Any? = nil) {
         let url = PersonalFrequency.ensureUserTemplate()
         NSWorkspace.shared.activateFileViewerSelecting([url])
         DurnEventLog.record("open personal frequency table")
     }
 
     /// 打开本机习惯模型文件供用户检查 / 手工调参（不上传、不随同步外发）。
-    @objc func openBehaviorModel() {
+    @objc func openBehaviorModel(_ sender: Any? = nil) {
         let url = ContinuousInputStore.fileURL
         if !FileManager.default.fileExists(atPath: url.path) {
             ContinuousInputStore.save(ContinuousInputStore.load())
@@ -549,7 +581,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         refresh(from: sender)
     }
 
-    @objc func resetSettings() {
+    @objc func resetSettings(_ sender: Any? = nil) {
         // 输入法进程里 NSAlert.runModal 会嵌套运行循环并重入按键处理，
         // 统一交给偏好设置窗口用 sheet 确认。
         DurnSettingsWindowController.shared.resetFromMenu()
@@ -557,14 +589,14 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
     // MARK: - 关于 / 更新
 
-    @objc func checkUpdates() {
+    @objc func checkUpdates(_ sender: Any? = nil) {
         DurnEventLog.record("check updates")
         DurnSettingsWindowController.shared.checkUpdatesFromMenu()
     }
 
     /// 菜单与诊断共用的「打开更新下载页」：地址来自最近一次检查写入的提示，
     /// 即飞书版本表「下载地址」列；只交给默认浏览器，不自动下载安装。
-    @objc public func openUpdatePage() {
+    @objc public func openUpdatePage(_ sender: Any? = nil) {
         let info = DurnBuildInfo.current
         let hint = DurnUpdateHintStore.load()
         let raw = hint?.pageURL ?? (info.releaseNotesURL.isEmpty ? info.communityURL : info.releaseNotesURL)
@@ -572,8 +604,8 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         DurnEventLog.record("open update page")
     }
 
-    @objc func openCommunity() { openURL(DurnBuildInfo.current.communityURL) }
-    @objc func openFeedback() { openURL(DurnBuildInfo.current.feedbackURL) }
+    @objc func openCommunity(_ sender: Any? = nil) { openURL(DurnBuildInfo.current.communityURL) }
+    @objc func openFeedback(_ sender: Any? = nil) { openURL(DurnBuildInfo.current.feedbackURL) }
 
     /// 只放行 http(s) 与 mailto，避免配置里的错误值变成任意 scheme 调用。
     private func openURL(_ raw: String) {
@@ -592,14 +624,13 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 每个配置项在整棵菜单树里只有一处；勾选态由 `state(for:)` 从同一份偏好推导。
     /// `settings` 是构造时的快照（IMK 控制器传入 store.load()，测试可显式构造），
     /// 真正的实时同步由 `menuNeedsUpdate` 负责。
-    /// 生产菜单必须把 target 设为当前的 `DurnInputController` 实例。
-    /// 系统输入法菜单由 TextInputMenuAgent 跨进程托管：一级菜单命令会走 IMK 投递，
-    /// 但二级子菜单命令只会回投给当前 IMKInputController；把 target 设成独立对象
-    /// （如 `DurnMenuCommandEndpoint.shared`）时进程内 sendAction 仍可用，真实二级菜单
-    /// 却会被系统静默丢弃（K-042 曾据此误判为端点才是正解，导致签名发布版子菜单全失效）。
-    /// 默认值仍保留端点，供进程内诊断/测试直接构造菜单树；生产 `menu()` 必须传 `self`。
+    /// `scope = .systemInput` 时只返回精简一级入口（偏好设置 / 功能菜单 / 关于），
+    /// 因为 TextInputMenuAgent 只可靠回投一级项；完整分组由 `openFunctionMenu`
+    /// 在 Durn 进程内用自有 NSMenu 弹出（`scope = .functionPanel`）。
+    /// 默认 `.functionPanel` 保留完整分组树，供进程内诊断/测试与自有菜单复用。
     public static func makeMenu(settings: DurnSettings, version: String? = nil,
                                 target: AnyObject? = nil,
+                                scope: MenuScope = .functionPanel,
                                 recordForRefresh: Bool = true) -> NSMenu {
         let info = DurnBuildInfo.current
         let versionText = version ?? info.version
@@ -660,12 +691,26 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             MenuPayload.make(kind, value)
         }
 
+        if scope == .systemInput {
+            // 系统宿主只可靠回投一级项：这里绝不能挂 submenu。
+            // 完整分组通过「功能菜单…」在进程内弹出，二级/三级都在自有 NSMenu 里。
+            menu.addItem(item("偏好设置…", #selector(DurnMenuActions.openSettings(_:)), ","))
+            menu.addItem(item("功能菜单…", #selector(DurnMenuActions.openFunctionMenu(_:)),
+                              tip: "在鼠标位置展开完整功能分组"))
+            menu.addItem(.separator())
+            menu.addItem(item("关于启椟 Durn…", #selector(DurnMenuActions.showAbout(_:))))
+            actions.applyState(menu, settings)
+            if recordForRefresh { actions.lastPresentedMenu = menu }
+            menu.delegate = actions
+            return menu
+        }
+
         // ① 版本信息只放在「关于启椟 Durn」子菜单和偏好设置的关于页，菜单顶部不再占用一行。
 
         // ② 唯一的一级入口：偏好设置 + 四个分类父菜单。父菜单只负责分组，
         //    打开对应偏好设置页的动作放到子菜单第一条，避免「点了只展开」失去入口。
-        menu.addItem(item("偏好设置…", #selector(DurnMenuActions.openSettings), ","))
-        menu.addItem(item("输入习惯…", #selector(DurnMenuActions.openInputHabitSettings),
+        menu.addItem(item("偏好设置…", #selector(DurnMenuActions.openSettings(_:)), ","))
+        menu.addItem(item("输入习惯…", #selector(DurnMenuActions.openInputHabitSettings(_:)),
                           tip: "打开偏好设置 → 常规：输入习惯与模糊音规则"))
 
         func shortcutItem(_ id: DurnFunctionShortcutID, object: String? = nil) -> NSMenuItem {
@@ -700,11 +745,11 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
         // ③ AI 增强：AI 配置、文本优化与翻译都收在 AI 优化下一级。
         menu.addItem(parent("AI 优化…", [
-            item("偏好设置 → 候选与扩展", #selector(DurnMenuActions.openAIOptimizationSettings),
+            item("偏好设置 → 候选与扩展", #selector(DurnMenuActions.openAIOptimizationSettings(_:)),
                  tip: "打开偏好设置 → 候选与扩展：第三列与 AI 助手"),
-            item("AI 助手改写…", #selector(DurnMenuActions.openAIAssistant),
+            item("AI 助手改写…", #selector(DurnMenuActions.openAIAssistant(_:)),
                  tip: "读取选中文本，用已配置模型改写 / 总结 / 扩写"),
-            item("Prompt 执行…", #selector(DurnMenuActions.openPromptExecution),
+            item("Prompt 执行…", #selector(DurnMenuActions.openPromptExecution(_:)),
                  tip: "执行提示词前会二次确认发送内容"),
             .separator(),
             shortcutItem(.aiConfig),
@@ -714,7 +759,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
         // ④ 插件：语音、录音笔、截图、截图翻译、录屏各自独立入口与快捷键。
         menu.addItem(parent("插件管理…", [
-            item("偏好设置 → 插件", #selector(DurnMenuActions.openPlugins),
+            item("偏好设置 → 插件", #selector(DurnMenuActions.openPlugins(_:)),
                  tip: "打开偏好设置 → 插件：启停、授权与配置"),
             .separator(),
             shortcutItem(.voice, object: MenuPayload.make("voiceMode", "toggle")),
@@ -723,23 +768,23 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             // 这三项点击即执行真实动作（截图与录屏落盘、截图翻译走 OCR + 翻译），
             // 不再只是打开配置窗口，也不再用 Ctrl+Option 字母另造一套快捷键。
             documentedActionItem(.screenshot,
-                                 #selector(DurnMenuActions.performScreenshotHotKey),
+                                 #selector(DurnMenuActions.performScreenshotHotKey(_:)),
                                  note: "全屏截图并保存到本机"),
             documentedActionItem(.screenshotTranslate,
-                                 #selector(DurnMenuActions.performScreenTranslateHotKey),
+                                 #selector(DurnMenuActions.performScreenTranslateHotKey(_:)),
                                  note: "截屏 OCR 后系统翻译，LLM API 兜底"),
             documentedActionItem(.screenRecording,
-                                 #selector(DurnMenuActions.performScreenRecordingHotKey),
+                                 #selector(DurnMenuActions.performScreenRecordingHotKey(_:)),
                                  note: "第一次开始、第二次停止，MOV 保存到本机"),
-            item("第三方插件…", #selector(DurnMenuActions.openPluginEcosystem),
+            item("第三方插件…", #selector(DurnMenuActions.openPluginEcosystem(_:)),
                  tip: "加载本机声明式插件包，不执行任意代码")
         ], tip: "语音、录音笔、截图、截图翻译与录屏"))
 
         // ⑤ 数据与个性化：同步、剪贴板、隔空传送、词库 / 短语 / 日志与重置。
         menu.addItem(parent("数据与个性化…", [
-            item("偏好设置 → 数据管理", #selector(DurnMenuActions.openDataPersonalizationSettings),
+            item("偏好设置 → 数据管理", #selector(DurnMenuActions.openDataPersonalizationSettings(_:)),
                  tip: "打开偏好设置 → 数据管理"),
-            item("语义召回…", #selector(DurnMenuActions.openSemanticRecall),
+            item("语义召回…", #selector(DurnMenuActions.openSemanticRecall(_:)),
                  tip: "按语义查找本机提示词 / 短语 / 词典，完全离线"),
             .separator(),
             shortcutItem(.sync),
@@ -753,9 +798,9 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             shortcutItem(.reloadData),
             shortcutItem(.dataFolder),
             shortcutItem(.logs),
-            item("查看学习习惯模型…", #selector(DurnMenuActions.openBehaviorModel),
+            item("查看学习习惯模型…", #selector(DurnMenuActions.openBehaviorModel(_:)),
                  tip: "打开本机 continuous-input.json，可直接调整阈值参数"),
-            item("恢复默认设置…", #selector(DurnMenuActions.resetSettings),
+            item("恢复默认设置…", #selector(DurnMenuActions.resetSettings(_:)),
                  tip: "破坏性操作：只保留菜单点击入口，不绑定直达快捷键，避免误触清空本机偏好")
         ], tip: "同步、剪贴板、隔空传送、词库短语与日志"))
 
@@ -772,16 +817,16 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             disabled("启椟 Durn \(versionText) · build \(info.buildNumber)"),
             disabled("渠道 \(info.channel) · \(info.gitCommit)"),
             .separator(),
-            item("检查更新…", #selector(DurnMenuActions.checkUpdates)),
+            item("检查更新…", #selector(DurnMenuActions.checkUpdates(_:))),
             item(
                 hasNewer ? "更新至最新版本 \(hint?.version ?? "")" : "更新至最新版本…",
-                #selector(DurnMenuActions.openUpdatePage),
+                #selector(DurnMenuActions.openUpdatePage(_:)),
                 tip: hasNewer ? "发现新版本，打开下载或发布说明页面，不会自动下载安装" : "打开发布说明 / 社区页面"
             ),
-            item("访问社区", #selector(DurnMenuActions.openCommunity)),
-            item("帮助与反馈", #selector(DurnMenuActions.openFeedback)),
+            item("访问社区", #selector(DurnMenuActions.openCommunity(_:))),
+            item("帮助与反馈", #selector(DurnMenuActions.openFeedback(_:))),
             .separator(),
-            item("关于启椟 Durn…", #selector(DurnMenuActions.showAbout))
+            item("关于启椟 Durn…", #selector(DurnMenuActions.showAbout(_:)))
         ], tip: "版本、更新、社区与帮助"))
 
         // 勾选态 / 插件态统一由同一份偏好推导；delegate 负责每次弹出时刷新。

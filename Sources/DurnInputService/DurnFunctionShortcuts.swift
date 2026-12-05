@@ -141,22 +141,22 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
     /// 菜单项与快捷键共用同一个 selector，绝不存在「菜单一套、热键另一套」。
     public var selector: Selector {
         switch self {
-        case .sync: return #selector(DurnMenuActions.openSync)
-        case .clipboard: return #selector(DurnMenuActions.openClipboardHistory)
-        case .airTransfer: return #selector(DurnMenuActions.openAirTransfer)
-        case .voice: return #selector(DurnMenuActions.toggleVoiceInput)
-        case .recorder: return #selector(DurnMenuActions.openRecorder)
-        case .quickTranslate: return #selector(DurnMenuActions.openQuickTranslate)
-        case .aiConfig: return #selector(DurnMenuActions.openAIConfig)
-        case .textAssist: return #selector(DurnMenuActions.openTextAssist)
-        case .managePlugins: return #selector(DurnMenuActions.openPlugins)
-        case .snippets: return #selector(DurnMenuActions.openSnippetLibrary)
-        case .dictionary: return #selector(DurnMenuActions.openDictionary)
-        case .phrases: return #selector(DurnMenuActions.openPhrases)
-        case .frequency: return #selector(DurnMenuActions.openPersonalFrequency)
-        case .reloadData: return #selector(DurnMenuActions.reloadData)
-        case .dataFolder: return #selector(DurnMenuActions.openDataFolder)
-        case .logs: return #selector(DurnMenuActions.openLogs)
+        case .sync: return #selector(DurnMenuActions.openSync(_:))
+        case .clipboard: return #selector(DurnMenuActions.openClipboardHistory(_:))
+        case .airTransfer: return #selector(DurnMenuActions.openAirTransfer(_:))
+        case .voice: return #selector(DurnMenuActions.toggleVoiceInput(_:))
+        case .recorder: return #selector(DurnMenuActions.openRecorder(_:))
+        case .quickTranslate: return #selector(DurnMenuActions.openQuickTranslate(_:))
+        case .aiConfig: return #selector(DurnMenuActions.openAIConfig(_:))
+        case .textAssist: return #selector(DurnMenuActions.openTextAssist(_:))
+        case .managePlugins: return #selector(DurnMenuActions.openPlugins(_:))
+        case .snippets: return #selector(DurnMenuActions.openSnippetLibrary(_:))
+        case .dictionary: return #selector(DurnMenuActions.openDictionary(_:))
+        case .phrases: return #selector(DurnMenuActions.openPhrases(_:))
+        case .frequency: return #selector(DurnMenuActions.openPersonalFrequency(_:))
+        case .reloadData: return #selector(DurnMenuActions.reloadData(_:))
+        case .dataFolder: return #selector(DurnMenuActions.openDataFolder(_:))
+        case .logs: return #selector(DurnMenuActions.openLogs(_:))
         }
     }
 

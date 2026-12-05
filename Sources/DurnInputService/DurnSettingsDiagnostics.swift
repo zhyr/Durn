@@ -153,7 +153,7 @@ public enum DurnSettingsDiagnostics {
 
         // ④.5 K-042：真走 IMK 菜单命令路径，验证「点偏好设置…」会打开窗口。
         // 必须在下面 window.show(tab:) 之前做，否则无法证明窗口是被菜单命令打开的。
-        let preferencesSelector = #selector(DurnMenuActions.openSettings)
+        let preferencesSelector = #selector(DurnMenuActions.openSettings(_:))
         let preferencesItem = DurnIMKMenuCommandRouter.menuItem(for: preferencesSelector)
         // target 必须指向进程内动作单例：实机点击走标准 target/action；
         // doCommand 通道仍保留为兜底。target 为 nil 的版本实测无任何事件。

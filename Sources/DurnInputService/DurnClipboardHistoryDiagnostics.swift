@@ -283,7 +283,7 @@ public enum DurnClipboardHistoryDiagnostics {
             return nil
         }
         guard let entry = find("剪贴板历史…", in: menu.items) else { return false }
-        return entry.action == #selector(DurnMenuActions.openClipboardHistory)
+        return entry.action == #selector(DurnMenuActions.openClipboardHistory(_:))
             && entry.isEnabled
     }
 }

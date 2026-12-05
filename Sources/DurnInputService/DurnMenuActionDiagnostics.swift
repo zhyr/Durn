@@ -5,6 +5,11 @@ import DurnProtocol
 
 // K-041：菜单重组 + 功能可达性的真运行时诊断。
 //
+// 诚实边界：本诊断只在 Durn 进程内构造菜单树并执行 action，属于「进程内自检」，
+// 不覆盖 TextInputMenuAgent → IMKInputController 的真实跨进程投递。
+// 系统输入菜单的实机验收必须走 scripts/test-menu-real-click.sh 的 AX 点击，
+// 不能拿本诊断的通过作为二级/功能菜单在系统宿主下可用的证据。
+//
 // 与「只检查 responds(to:)」的静态契约测试不同，这里会：
 //   ① 构造真实菜单树，验证一级只保留 5 类入口 + 关于、功能项全部收进对应二级菜单；
 //   ② 逐个构造真实按键快照，验证 Ctrl+Option+字母 精确解析、Caps Lock 豁免、
@@ -85,10 +90,16 @@ public enum DurnMenuActionDiagnostics {
 
     @MainActor
     public static func probe(screenshotPath: String? = nil) -> DurnMenuActionDiagnosticsReport {
-        guard let controller = DurnInputController(server: nil, delegate: nil, client: nil),
-              let menu = controller.menu() else {
+        guard let controller = DurnInputController(server: nil, delegate: nil, client: nil) else {
             return .empty
         }
+        // 系统输入菜单现在只留精简入口；完整分组树由自有 NSMenu 使用。
+        // 本诊断检查的是后者（也是用户点「功能菜单…」后真正看到的树）。
+        let menu = DurnMenuActions.makeMenu(
+            settings: DurnSettingsStore().load(),
+            target: controller,
+            scope: .functionPanel
+        )
         let topItems = menu.items.filter { !$0.isSeparatorItem }
         let topLevel = topItems.map(\.title)
 
@@ -220,10 +231,10 @@ public enum DurnMenuActionDiagnostics {
         }
 
         // 破坏性动作：验证它确实是可点的菜单项，但绝不真执行。
-        // 生产菜单 tree 由 controller.menu() 构造，target 必须是该控制器实例；
-        // 与 production_imk_menu_targets_input_controller 保持同一契约。
+        // 完整功能菜单 tree 由 makeMenu(scope: .functionPanel) 构造，
+        // target 必须是当前控制器实例，与系统菜单一级入口的投递契约一致。
         if let reset = allChildren.first(where: { $0.title == "恢复默认设置…" }),
-           reset.isEnabled, reset.action == #selector(DurnMenuActions.resetSettings),
+           reset.isEnabled, reset.action == #selector(DurnMenuActions.resetSettings(_:)),
            (reset.target as? DurnInputController) === controller {
             sideEffects.append("恢复默认设置…:actionVerified")
         }

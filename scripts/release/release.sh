@@ -20,7 +20,7 @@ source "$SCRIPT_DIR/common.sh"
 durn_init
 
 CURRENT_STAGE="初始化"
-trap 'code=$?; if (( code != 0 )); then echo "FAIL: 发布在阶段「${CURRENT_STAGE}」失败（exit $code）" >&2; fi; exit "$code"' EXIT
+trap 'code=$?; if (( code != 0 )); then echo "FAIL: 发布在阶段「${CURRENT_STAGE}」失败（exit ${code}）" >&2; fi; exit "$code"' EXIT
 
 MODE="adhoc"
 DO_PUBLISH=0

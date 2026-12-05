@@ -179,7 +179,7 @@ let menuContractSuite = TestSuite(name: "MenuContract", cases: [
             try expect(false, "缺少输入习惯配置入口")
             return
         }
-        try expect(habits.action == NSSelectorFromString("openInputHabitSettings"),
+        try expect(habits.action == NSSelectorFromString("openInputHabitSettings:"),
                    "输入习惯… 必须打开偏好设置对应页")
         try expect(habits.submenu == nil, "配置入口不能退化成子菜单容器")
     },

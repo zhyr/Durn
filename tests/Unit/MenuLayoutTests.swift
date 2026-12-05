@@ -67,13 +67,13 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
     TestCase(name: "independent_windows_are_direct_top_level_entries") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
         let windows: [(String, Selector)] = [
-            ("截图", #selector(DurnMenuActions.performScreenshotHotKey)),
-            ("截图翻译", #selector(DurnMenuActions.performScreenTranslateHotKey)),
-            ("录屏", #selector(DurnMenuActions.performScreenRecordingHotKey)),
-            ("快速翻译…", #selector(DurnMenuActions.openQuickTranslate)),
-            ("AI API 配置…", #selector(DurnMenuActions.openAIConfig)),
-            ("剪贴板历史…", #selector(DurnMenuActions.openClipboardHistory)),
-            ("隔空传送…", NSSelectorFromString("openAirTransfer"))
+            ("截图", #selector(DurnMenuActions.performScreenshotHotKey(_:))),
+            ("截图翻译", #selector(DurnMenuActions.performScreenTranslateHotKey(_:))),
+            ("录屏", #selector(DurnMenuActions.performScreenRecordingHotKey(_:))),
+            ("快速翻译…", #selector(DurnMenuActions.openQuickTranslate(_:))),
+            ("AI API 配置…", #selector(DurnMenuActions.openAIConfig(_:))),
+            ("剪贴板历史…", #selector(DurnMenuActions.openClipboardHistory(_:))),
+            ("隔空传送…", NSSelectorFromString("openAirTransfer:"))
         ]
         for (title, selector) in windows {
             guard let item = entry(title, in: menu) else {

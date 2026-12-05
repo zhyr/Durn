@@ -217,7 +217,7 @@ let snippetLibrarySuite = TestSuite(name: "SnippetLibrary", cases: [
             for item in target.items {
                 if item.title == "提示词 / 常用语…" {
                     count += 1
-                    real = item.action == #selector(DurnMenuActions.openSnippetLibrary)
+                    real = item.action == #selector(DurnMenuActions.openSnippetLibrary(_:))
                 }
                 if item.title == "编辑自定义短语…" { phraseEntry = item }
                 if let sub = item.submenu { scan(sub) }
@@ -227,7 +227,7 @@ let snippetLibrarySuite = TestSuite(name: "SnippetLibrary", cases: [
         try expectEqual(count, 1, "菜单只能有一个提示词 / 常用语入口")
         try expect(real, "入口必须指向真实窗口动作")
         // 旧的「编辑自定义短语…」不能是空壳，也指向同一个管理窗口（由 scan 递归收集）。
-        try expect(phraseEntry?.action == #selector(DurnMenuActions.openPhrases), "旧入口仍在")
+        try expect(phraseEntry?.action == #selector(DurnMenuActions.openPhrases(_:)), "旧入口仍在")
         try expect((phraseEntry?.target as? DurnMenuCommandEndpoint) === DurnMenuCommandEndpoint.shared,
                    "诊断菜单树旧入口 target 必须指向进程内端点")
     },

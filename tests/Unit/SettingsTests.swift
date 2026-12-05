@@ -302,5 +302,26 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
                 bundleID: bundleID, axLooksLikeTerminal: true),
                 "未知宿主不能误放行：\(bundleID ?? "nil")")
         }
+    },
+
+    // 上屏中的组合串不能被 CLI 直通绕过：这一轮按键（尤其是回车）必须先由会话
+    // 完成上屏并消费，否则终端会收到同一次回车，去执行还没写完的命令。
+    TestCase(name: "cli_passthrough_never_bypasses_active_composition") {
+        let guardrail = DurnPasswordInputGuard.self
+        // Trae 与 VS Code 同源，含集成终端，必须按编辑器宿主保守判定。
+        try expectEqual(guardrail.cliHostKind(bundleID: "cn.trae.app"), .editorTerminal,
+                        "Trae 应识别为编辑器宿主")
+        for bundleID in ["com.apple.Terminal", "com.googlecode.iterm2",
+                         "dev.warp.Warp-Stable", "com.microsoft.VSCode",
+                         "cn.trae.app", "com.google.Chrome"] {
+            try expect(!guardrail.shouldPassThroughCLIEnglish(
+                bundleID: bundleID, axLooksLikeTerminal: true, compositionIsEmpty: false),
+                "组合串未上屏时不得直通：\(bundleID)")
+        }
+        // 组合串为空时仍按原有宿主判定放行，命令写完后的回车才能正常执行。
+        try expect(guardrail.shouldPassThroughCLIEnglish(
+            bundleID: "com.apple.Terminal", axLooksLikeTerminal: false,
+            compositionIsEmpty: true),
+            "组合串为空时原生终端应继续直通")
     }
 ])

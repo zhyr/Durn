@@ -302,9 +302,9 @@ public enum DurnCaptureDiagnostics {
         var menuCount = 0
         var menuActionIsReal = true
         let expectedEntries: [(String, Selector, String, NSEvent.ModifierFlags)] = [
-            ("截图", #selector(DurnMenuActions.performScreenshotHotKey), "1", .control),
-            ("截图翻译", #selector(DurnMenuActions.performScreenTranslateHotKey), "s", .command),
-            ("录屏", #selector(DurnMenuActions.performScreenRecordingHotKey), "s",
+            ("截图", #selector(DurnMenuActions.performScreenshotHotKey(_:)), "1", .control),
+            ("截图翻译", #selector(DurnMenuActions.performScreenTranslateHotKey(_:)), "s", .command),
+            ("录屏", #selector(DurnMenuActions.performScreenRecordingHotKey(_:)), "s",
              [.control, .command])
         ]
         func scan(_ menu: NSMenu) {

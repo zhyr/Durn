@@ -14,7 +14,7 @@ let k042Suite = TestSuite(name: "K042", cases: [
     TestCase(name: "imk_router_finds_preferences_menu_item") {
         // 系统传的是 ObjC selector 字符串；用 NSSelectorFromString 也避免
         // 跨模块引用 internal 动作。
-        let selector = NSSelectorFromString("openSettings")
+        let selector = NSSelectorFromString("openSettings:")
         let item = DurnIMKMenuCommandRouter.menuItem(for: selector)
         try expect(item != nil, "偏好设置项必须在真实菜单树里")
         try expectEqual(item?.title, "偏好设置…", "应按 action 精确反查，不能按标题猜")
