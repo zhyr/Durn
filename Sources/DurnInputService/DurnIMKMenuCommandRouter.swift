@@ -22,16 +22,16 @@ import DurnProtocol
 /// 现在只在 selector 在整棵菜单树里唯一时才允许反查，歧义时记日志并拒绝执行。
 public enum DurnIMKMenuCommandRouter {
     /// 不读 representedObject、系统不带 NSMenuItem 时也可直接执行的动作。
-    /// 四个分组入口与功能菜单只在 `.systemInput` 树，反查完整功能树本查不到，
-    /// 但它们只负责弹出菜单、不需要 payload，故允许以 nil sender 直接 sendAction。
+    /// 系统一级菜单的偏好设置 tab 导航入口（偏好设置/智能优化/插件/数据与个性化/关于），
+    /// 只负责打开偏好设置窗口并切到对应 tab，不需要 payload，故允许 nil sender 直接 sendAction。
     /// 依赖 representedObject 的动作（setCandidateCount/toggleFuzzyRule/插件开关等）
     /// 不在此列，仍强制要求真实 item，杜绝歧义误改配置。
     private static let payloadFreeSelectors: Set<Selector> = [
-        #selector(DurnMenuActions.openFunctionMenu(_:)),
-        #selector(DurnMenuActions.openAIMenu(_:)),
-        #selector(DurnMenuActions.openPluginsMenu(_:)),
-        #selector(DurnMenuActions.openDataPersonalizationMenu(_:)),
-        #selector(DurnMenuActions.openAboutMenu(_:)),
+        #selector(DurnMenuActions.openSettings(_:)),
+        #selector(DurnMenuActions.openAIOptimizationSettings(_:)),
+        #selector(DurnMenuActions.openPlugins(_:)),
+        #selector(DurnMenuActions.openDataPersonalizationSettings(_:)),
+        #selector(DurnMenuActions.showAbout(_:)),
     ]
 
     /// 返回是否由本路由器消费。false 时必须交回 `super.doCommand(by:command:)`。

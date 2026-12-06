@@ -64,13 +64,14 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
         try expect(menu.items.allSatisfy { $0.submenu == nil },
                    "系统输入菜单不能依赖子菜单：TextInputMenuAgent 不会回投二级项")
         try expect(!titles.contains("功能菜单…"), "不应再有「功能菜单…」转发项")
-        // 每个分组一级项必须绑定对应原生 action，点击后在鼠标位置弹出该分组自有菜单。
+        // 每个一级项必须绑定偏好设置的对应 tab 导航动作：点击直接打开偏好设置窗口
+        // 并定位到该 tab（智能优化→候选与扩展、插件→插件、数据与个性化→数据、关于→关于）。
         let sectionActions: [(String, String)] = [
             ("偏好设置…", "openSettings:"),
-            ("智能优化", "openAIMenu:"),
-            ("插件", "openPluginsMenu:"),
-            ("数据与个性化", "openDataPersonalizationMenu:"),
-            ("关于启椟 Durn", "openAboutMenu:"),
+            ("智能优化", "openAIOptimizationSettings:"),
+            ("插件", "openPlugins:"),
+            ("数据与个性化", "openDataPersonalizationSettings:"),
+            ("关于启椟 Durn", "showAbout:"),
         ]
         for (title, selector) in sectionActions {
             guard let item = menu.items.first(where: { $0.title == title }) else {
@@ -179,30 +180,6 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
             action, info: [kIMKCommandMenuItemName: reload])
         try expect(sent, "菜单动作必须送达")
         try expectEqual(fired, 1, "一次菜单点击只能触发一次动作，不能被双通道重复投递")
-    },
-
-    TestCase(name: "section_menu_migration_does_not_crash") {
-        // 回归：分组一级项弹出的独立菜单（makeMenu section 过滤）曾把仍属于完整树的
-        // NSMenuItem 直接 addItem 进新菜单，触发 -[NSMenu insertItem:atIndex:] 断言崩溃，
-        // 导致点击「智能优化/插件/数据与个性化」即 crash 重启。这里逐一真实构造分组菜单。
-        let full = DurnMenuActions.makeMenu(settings: .default, version: "t", scope: .functionPanel)
-        let sections: [(DurnMenuActions.FunctionMenuSection, String)] = [
-            (.ai, "智能优化…"), (.plugins, "插件管理…"),
-            (.data, "数据与个性化…"), (.about, "关于启椟 Durn")
-        ]
-        for (section, parentTitle) in sections {
-            guard let parent = full.items.first(where: { $0.title == parentTitle }),
-                  let sub = parent.submenu else {
-                throw AssertionFailure(message: "完整树缺分组 \(parentTitle)", file: #filePath, line: #line)
-            }
-            let expected = sub.items.filter { !$0.isSeparatorItem }.map(\.title)
-            try expect(!expected.isEmpty, "分组 \(parentTitle) 在完整树中无子项")
-            let sectionMenu = DurnMenuActions.makeMenu(settings: .default, version: "t",
-                                                       scope: .functionPanel, section: section)
-            let actual = sectionMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
-            try expectEqual(actual, expected, "分组 \(parentTitle) 子项必须与完整树一致")
-            try expect(sectionMenu.delegate != nil, "分组菜单必须有 delegate 刷新勾选态")
-        }
     },
 
     TestCase(name: "payload_required_action_rejected_without_item") {

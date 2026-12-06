@@ -33,38 +33,6 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         case functionPanel
     }
 
-    /// 功能分组。系统菜单的一级项就是这些分组的正式入口（不再是「功能菜单…」转发项）；
-    /// 点击某个一级分组时，在鼠标位置弹出该分组的自有 NSMenu（含二级/三级）。
-    public enum FunctionMenuSection: String {
-        case ai, plugins, data, about
-        /// 完整功能菜单（`scope = .functionPanel`）里该分组一级父菜单的标题，用于取子树。
-        var parentTitle: String {
-            switch self {
-            case .ai: return "智能优化…"
-            case .plugins: return "插件管理…"
-            case .data: return "数据与个性化…"
-            case .about: return "关于启椟 Durn"
-            }
-        }
-        /// 系统输入菜单一级项标题（正式命名，无「功能菜单」这类山寨转发项）。
-        var systemTitle: String {
-            switch self {
-            case .ai: return "智能优化"
-            case .plugins: return "插件"
-            case .data: return "数据与个性化"
-            case .about: return "关于启椟 Durn"
-            }
-        }
-        var systemTip: String {
-            switch self {
-            case .ai: return "AI 配置、文本优化与翻译"
-            case .plugins: return "语音、录音笔、截图、截图翻译与录屏"
-            case .data: return "同步、剪贴板、隔空传送、词库短语与日志"
-            case .about: return "版本、更新、社区与帮助"
-            }
-        }
-    }
-
     static let toggleModeNotification = Notification.Name("com.durn.menu.toggleMode")
     static let reloadDataNotification = Notification.Name("com.durn.menu.reloadData")
     static let showAboutNotification = Notification.Name("com.durn.menu.showAbout")
@@ -217,33 +185,6 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         DurnSettingsWindowController.shared.show(tab: .general)
     }
 
-    /// 系统输入菜单「功能菜单…」入口：在鼠标位置弹出自有 NSMenu。
-    /// 系统宿主只回投一级项，所以分组/多级结构不能在系统菜单里展开；
-    /// 自有 NSMenu 由 AppKit 进程内跟踪，天然支持方向键、回车、Esc 与点击外部关闭。
-    @objc func openFunctionMenu(_ sender: Any? = nil) {
-        presentFunctionMenu(section: nil)
-    }
-
-    /// 系统输入菜单一级分组入口：在鼠标位置弹出该分组的自有 NSMenu（含二级/三级）。
-    @objc func openAIMenu(_ sender: Any? = nil) { presentFunctionMenu(section: .ai) }
-    @objc func openPluginsMenu(_ sender: Any? = nil) { presentFunctionMenu(section: .plugins) }
-    @objc func openDataPersonalizationMenu(_ sender: Any? = nil) { presentFunctionMenu(section: .data) }
-    @objc func openAboutMenu(_ sender: Any? = nil) { presentFunctionMenu(section: .about) }
-
-    /// 系统宿主只回投一级项，所以分组/多级结构不能在系统菜单里展开；
-    /// 自有 NSMenu 由 AppKit 进程内跟踪，天然支持方向键、回车、Esc 与点击外部关闭。
-    private func presentFunctionMenu(section: FunctionMenuSection?) {
-        DurnEventLog.record("open function menu section=\(section?.rawValue ?? "all")")
-        // IMK 命令返回时系统菜单可能仍在收尾；异步弹出，避免与正在结束的
-        // 菜单跟踪争夺主事件循环。
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            let target: AnyObject = self.menuOwner ?? DurnMenuCommandEndpoint.shared
-            DurnFunctionMenuPresenter.shared.present(
-                settings: self.store.load(), target: target, section: section)
-        }
-    }
-
     /// 由 `DurnInputController.menu()` 在每次构造系统菜单时登记；
     /// 只用 weak，控制器释放后自动回退到进程内命令端点。
     func noteMenuOwner(_ owner: DurnInputController) {
@@ -375,6 +316,8 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     @objc public func performScreenRecordingHotKey(_ sender: Any? = nil) {
         let outcome = DurnCaptureHotKeyActions.perform(.screenRecording)
         DurnEventLog.record("menu screen recording ok=\(outcome.ok)")
+        // 停止录屏改为异步：立即结果为空，由后台完成回调统一提示，这里不能重复弹「成功」。
+        guard !outcome.note.isEmpty else { return }
         DurnNoticeCenter.shared.show(DurnNotice(
             kind: .inferred(from: outcome.ok ? "录屏已开始" : outcome.note),
             title: outcome.note,
@@ -670,14 +613,12 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// `settings` 是构造时的快照（IMK 控制器传入 store.load()，测试可显式构造），
     /// 真正的实时同步由 `menuNeedsUpdate` 负责。
     /// `scope = .systemInput` 时返回精简一级入口（偏好设置 / 智能优化 / 插件 / 数据与个性化 / 关于），
-    /// 因为 TextInputMenuAgent 只可靠回投一级项；每个分组一级项被点击时由 `openAIMenu:` 等
-    /// 动作在 Durn 进程内弹出该分组的自有 NSMenu（`scope = .functionPanel` + `section`）。
-    /// 默认 `.functionPanel` 且 `section = nil` 保留完整分组树，供进程内诊断/测试与自有菜单复用；
-    /// 指定 `section` 时只返回该分组的子项（独立菜单，无一级外壳），供系统菜单点击弹出。
+    /// 因为 TextInputMenuAgent 只可靠回投一级项；每个一级项点击后直接打开偏好设置窗口并
+    /// 定位到对应 tab（复用 show(tab:) 动作），不弹任何游离的自有菜单。
+    /// 默认 `.functionPanel` 保留完整分组树，供进程内诊断/测试复用。
     public static func makeMenu(settings: DurnSettings, version: String? = nil,
                                 target: AnyObject? = nil,
                                 scope: MenuScope = .functionPanel,
-                                section: FunctionMenuSection? = nil,
                                 recordForRefresh: Bool = true) -> NSMenu {
         let info = DurnBuildInfo.current
         let versionText = version ?? info.version
@@ -740,22 +681,19 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
         if scope == .systemInput {
             // 系统宿主只可靠回投一级项：这里绝不能挂 submenu。
-            // 一级项就是各分组的正式入口；点击「智能优化 / 插件 / 数据与个性化 / 关于」时
-            // 由 openAIMenu: 等在鼠标位置弹出该分组的自有 NSMenu，二级/三级都在自有菜单里。
+            // 一级项是偏好设置的正式页面导航：点击直接打开偏好设置窗口并定位到对应
+            // tab（智能优化→候选与扩展、插件→插件、数据与个性化→数据、关于→关于），
+            // 复用已有的 show(tab:) 动作，不弹任何游离的自有菜单。
             menu.addItem(item("偏好设置…", #selector(DurnMenuActions.openSettings(_:)), ","))
-            menu.addItem(item(FunctionMenuSection.ai.systemTitle,
-                              #selector(DurnMenuActions.openAIMenu(_:)),
-                              tip: FunctionMenuSection.ai.systemTip))
-            menu.addItem(item(FunctionMenuSection.plugins.systemTitle,
-                              #selector(DurnMenuActions.openPluginsMenu(_:)),
-                              tip: FunctionMenuSection.plugins.systemTip))
-            menu.addItem(item(FunctionMenuSection.data.systemTitle,
-                              #selector(DurnMenuActions.openDataPersonalizationMenu(_:)),
-                              tip: FunctionMenuSection.data.systemTip))
+            menu.addItem(item("智能优化", #selector(DurnMenuActions.openAIOptimizationSettings(_:)),
+                              tip: "打开偏好设置 → 候选与扩展：AI 优化与候选配置"))
+            menu.addItem(item("插件", #selector(DurnMenuActions.openPlugins(_:)),
+                              tip: "打开偏好设置 → 插件：语音、截图、录屏等启停与授权"))
+            menu.addItem(item("数据与个性化", #selector(DurnMenuActions.openDataPersonalizationSettings(_:)),
+                              tip: "打开偏好设置 → 数据与个性化：词库、剪贴板与同步"))
             menu.addItem(.separator())
-            menu.addItem(item(FunctionMenuSection.about.systemTitle,
-                              #selector(DurnMenuActions.openAboutMenu(_:)),
-                              tip: FunctionMenuSection.about.systemTip))
+            menu.addItem(item("关于启椟 Durn", #selector(DurnMenuActions.showAbout(_:)),
+                              tip: "版本、更新、社区与帮助"))
             actions.applyState(menu, settings)
             if recordForRefresh { actions.lastPresentedMenu = menu }
             menu.delegate = actions
@@ -886,32 +824,11 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             item("关于启椟 Durn…", #selector(DurnMenuActions.showAbout(_:)))
         ], tip: "版本、更新、社区与帮助"))
 
-        // 系统菜单点击某个一级分组时，只弹该分组的子项：从一级父菜单取出 submenu 的
-        // items 放进独立菜单（无一级外壳、无 supermenu 牵连）。functionPanel 主体不变，
-        // 完整分组树仍在 `section = nil` 时原样返回，供诊断/测试与「功能菜单」复用。
-        let resultMenu: NSMenu
-        if let section {
-            let sectionMenu = NSMenu(title: section.parentTitle)
-            sectionMenu.autoenablesItems = false
-            if let parentItem = menu.items.first(where: { $0.title == section.parentTitle }),
-               let sub = parentItem.submenu {
-                // NSMenuItem 不能同时属于两个菜单：对仍挂在 sub 上的项直接 addItem，
-                // 会在 -[NSMenu insertItem:atIndex:] 触发断言崩溃（点击分组即 crash）。
-                // 先物化子项快照并清空原分组，再逐项迁入独立菜单；
-                // 子项携带的二级/三级子菜单一并跟随，动作/勾选态与完整菜单一致。
-                let children = sub.items
-                sub.removeAllItems()
-                for child in children { sectionMenu.addItem(child) }
-            }
-            resultMenu = sectionMenu
-        } else {
-            resultMenu = menu
-        }
         // 勾选态 / 插件态统一由同一份偏好推导；delegate 负责每次弹出时刷新。
-        actions.applyState(resultMenu, settings)
-        if recordForRefresh { actions.lastPresentedMenu = resultMenu }
-        resultMenu.delegate = actions
-        return resultMenu
+        actions.applyState(menu, settings)
+        if recordForRefresh { actions.lastPresentedMenu = menu }
+        menu.delegate = actions
+        return menu
     }
 
     /// 仅用于按 selector 反查 payload 的临时菜单：不能覆盖「已呈现菜单」的刷新目标。
