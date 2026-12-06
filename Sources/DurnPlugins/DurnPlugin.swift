@@ -110,7 +110,7 @@ public enum DurnBuiltInPlugins {
             summary: "输入中文时，在右侧显示英文释义、例句和扩展词句。",
             phase: "V1.0 本地词表", permission: .none, availability: .available,
             defaultEnabled: true,
-            entryHint: "候选与扩展页开启「学单词模式」；词表为内置 + 自定义 JSON"),
+            entryHint: "智能与个性化页开启「学单词模式」；词表为内置 + 自定义 JSON"),
         DurnPluginDescriptor(
             id: "programmingAssist", name: "编程优化",
             summary: "输入命令、网址或邮箱的前几个字符，直接补全整条内容。",

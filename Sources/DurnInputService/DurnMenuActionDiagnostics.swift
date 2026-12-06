@@ -273,7 +273,7 @@ public enum DurnMenuActionDiagnostics {
         }
         verifyTab("偏好设置…", expected: .general)
         verifyTab("输入习惯…", expected: .general)
-        verifyTab("偏好设置 → 候选与扩展", expected: .candidates)
+        verifyTab("偏好设置 → 智能与个性化", expected: .candidates)
         verifyTab("偏好设置 → 插件", expected: .plugins)
         verifyTab("偏好设置 → 数据管理", expected: .data)
         let tabsOK = tabReports.count == 5 && tabReports.allSatisfy(\.passed)

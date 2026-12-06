@@ -684,11 +684,11 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         if scope == .systemInput {
             // 系统宿主只可靠回投一级项：这里绝不能挂 submenu。
             // 一级项是偏好设置的正式页面导航：点击直接打开偏好设置窗口并定位到对应
-            // tab（智能与个性化→候选与扩展、插件→插件、数据→数据管理、关于→关于），
+            // tab（智能与个性化→智能与个性化、插件→插件、数据→数据管理、关于→关于），
             // 复用已有的 show(tab:) 动作，不弹任何游离的自有菜单。
             menu.addItem(item("偏好设置…", #selector(DurnMenuActions.openSettings(_:)), ","))
             menu.addItem(item("智能与个性化", #selector(DurnMenuActions.openAIOptimizationSettings(_:)),
-                              tip: "打开偏好设置 → 候选与扩展：AI 优化与个性化候选配置"))
+                              tip: "打开偏好设置 → 智能与个性化：AI 优化与个性化候选配置"))
             menu.addItem(item("插件", #selector(DurnMenuActions.openPlugins(_:)),
                               tip: "打开偏好设置 → 插件：语音、截图、录屏等启停与授权"))
             menu.addItem(item("数据", #selector(DurnMenuActions.openDataPersonalizationSettings(_:)),
@@ -742,8 +742,8 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
         // ③ AI 增强：AI 配置、文本优化与翻译都收在 智能优化下一级。
         menu.addItem(parent("智能优化…", [
-            item("偏好设置 → 候选与扩展", #selector(DurnMenuActions.openAIOptimizationSettings(_:)),
-                 tip: "打开偏好设置 → 候选与扩展：第三列与 AI 助手"),
+            item("偏好设置 → 智能与个性化", #selector(DurnMenuActions.openAIOptimizationSettings(_:)),
+                 tip: "打开偏好设置 → 智能与个性化：第三列与 AI 助手"),
             item("AI 助手改写…", #selector(DurnMenuActions.openAIAssistant(_:)),
                  tip: "读取选中文本，用已配置模型改写 / 总结 / 扩写"),
             item("Prompt 执行…", #selector(DurnMenuActions.openPromptExecution(_:)),

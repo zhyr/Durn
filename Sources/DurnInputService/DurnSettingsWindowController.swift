@@ -14,7 +14,7 @@ public enum DurnSettingsTab: Int, CaseIterable {
     public var title: String {
         switch self {
         case .general: return "常规"
-        case .candidates: return "候选与扩展"
+        case .candidates: return "智能与个性化"
         case .commit: return "上屏策略"
         case .sources: return "数据源"
         case .data: return "数据管理"
@@ -850,7 +850,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     }
 
     private func buildCandidates(_ page: SettingsPage) {
-        // 放在本页最上方：用户打开「候选与扩展」即可看到 AI 服务地址、模型与密钥状态。
+        // 放在本页最上方：用户打开「智能与个性化」即可看到 AI 服务地址、模型与密钥状态。
         page.section("AI 服务")
         let ai = DurnAIConfigStore.load()
         let aiStatus = NSTextField(labelWithString: ai.safeSummary)

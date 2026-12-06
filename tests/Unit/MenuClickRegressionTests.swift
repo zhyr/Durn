@@ -24,7 +24,7 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
                                             scope: .functionPanel)
         // 一级分类父菜单只负责展开；真正的动作在第一层子项，点击不会退化为空容器。
         let parents: [(String, String, String)] = [
-            ("智能优化…", "偏好设置 → 候选与扩展", "openAIOptimizationSettings:"),
+            ("智能优化…", "偏好设置 → 智能与个性化", "openAIOptimizationSettings:"),
             ("插件管理…", "偏好设置 → 插件", "openPlugins:"),
             ("数据与个性化…", "偏好设置 → 数据管理", "openDataPersonalizationSettings:")
         ]
@@ -65,7 +65,7 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
                    "系统输入菜单不能依赖子菜单：TextInputMenuAgent 不会回投二级项")
         try expect(!titles.contains("功能菜单…"), "不应再有「功能菜单…」转发项")
         // 每个一级项必须绑定偏好设置的对应 tab 导航动作：点击直接打开偏好设置窗口
-        // 并定位到该 tab（智能与个性化→候选与扩展、插件→插件、数据→数据管理、关于→关于）。
+        // 并定位到该 tab（智能与个性化→智能与个性化、插件→插件、数据→数据管理、关于→关于）。
         let sectionActions: [(String, String)] = [
             ("偏好设置…", "openSettings:"),
             ("智能与个性化", "openAIOptimizationSettings:"),

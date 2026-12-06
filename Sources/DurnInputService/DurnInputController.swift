@@ -245,7 +245,7 @@ public final class DurnInputController: IMKInputController {
         panel.onRelatedCommit = { [weak self] index in self?.commitRelated(at: index) }
         panel.onEnglishSelect = { [weak self] index in self?.selectEnglish(at: index) }
         panel.onEnglishCommit = { [weak self] index in self?.commitEnglish(at: index) }
-        // 面板三处齿轮统一进入「候选与扩展」页：AI 助手提示词与边写边译 Prompt 都在这里。
+        // 面板三处齿轮统一进入「智能与个性化」页：AI 助手提示词与边写边译 Prompt 都在这里。
         panel.onOpenSettings = {
             DurnSettingsWindowController.shared.show(tab: .candidates)
         }
