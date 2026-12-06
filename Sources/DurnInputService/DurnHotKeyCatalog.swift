@@ -1,7 +1,7 @@
 import Foundation
 import DurnProtocol
 
-// K-039：四个全局动作的快捷键唯一真源。
+// K-039：四个全局动作 + 选中组词的快捷键唯一真源。
 //
 // 用户 2026-11-27 的需求文本（覆盖 K-035 的旧映射，旧映射作废）：
 //   「复制翻译(Ctrl+A) \ 截图翻译(Command+S) \ 截图(Ctrl+1) \ 录屏(Ctrl+Command+S)」
@@ -24,6 +24,8 @@ public enum DurnHotKeyID: String, Codable, CaseIterable, Equatable {
     case screenshotTranslate
     case screenshot
     case screenRecording
+    /// 把辅助功能读到的当前选中文字组成新词，写入用户自定义词表。
+    case composeSelectionWord
 
     public var title: String {
         switch self {
@@ -31,22 +33,25 @@ public enum DurnHotKeyID: String, Codable, CaseIterable, Equatable {
         case .screenshotTranslate: return "截图翻译"
         case .screenshot: return "截图"
         case .screenRecording: return "录屏"
+        case .composeSelectionWord: return "选中组词"
         }
     }
 
     /// 是否默认注册为 Carbon 全局热键。截图 / 录屏与宿主冲突相对小；
     /// Ctrl+A / Command+S 默认只走 IMK 通道，避免无条件吞掉行首与保存。
+    /// 选中组词同样只走 IMK：没读到选中文字时可放行，不抢占宿主组合键。
     public var globallyRegisteredByDefault: Bool {
         self == .screenshot || self == .screenRecording
     }
 
-    /// Carbon EventHotKeyID.id：稳定编号，回调据此区分四个动作。
+    /// Carbon EventHotKeyID.id：稳定编号，回调据此区分各动作。
     public var carbonID: UInt32 {
         switch self {
         case .copyTranslate: return 1
         case .screenshotTranslate: return 2
         case .screenshot: return 3
         case .screenRecording: return 4
+        case .composeSelectionWord: return 5
         }
     }
 
@@ -55,7 +60,7 @@ public enum DurnHotKeyID: String, Codable, CaseIterable, Equatable {
         switch self {
         case .copyTranslate: return .selection
         case .screenshotTranslate: return .screenshot
-        case .screenshot, .screenRecording: return nil
+        case .screenshot, .screenRecording, .composeSelectionWord: return nil
         }
     }
 
@@ -69,6 +74,8 @@ public enum DurnHotKeyID: String, Codable, CaseIterable, Equatable {
             return "Ctrl+1 在部分浏览器 / 编辑器中是标签切换或分栏"
         case .screenRecording:
             return "Ctrl+Command+S 在部分 IDE 中是另存为 / 同步；第一次按开始、第二次按停止"
+        case .composeSelectionWord:
+            return "Shift+Ctrl+= 在部分编辑器是放大 / 增加缩进；仅当前输入法为 Durn 时生效，没读到选中文字会放行"
         }
     }
 }
@@ -107,7 +114,10 @@ public enum DurnHotKeyCatalog {
             modifierBits: KeyEventModifiers.control.rawValue),
         .screenRecording: DurnHotKeyBinding(
             label: "Ctrl+Command+S", keyCode: 1,
-            modifierBits: KeyEventModifiers.control.union(.command).rawValue)
+            modifierBits: KeyEventModifiers.control.union(.command).rawValue),
+        .composeSelectionWord: DurnHotKeyBinding(
+            label: "Shift+Ctrl+=", keyCode: 24,
+            modifierBits: KeyEventModifiers.control.union(.shift).rawValue)
     ]
 
     public static var all: [DurnHotKeyID] { DurnHotKeyID.allCases }
@@ -175,6 +185,7 @@ public enum DurnHotKeyCatalog {
         case .screenshotTranslate: return settings.screenshotHotKeyEnabled
         case .screenshot: return settings.captureHotKeyEnabled
         case .screenRecording: return settings.recordingHotKeyEnabled
+        case .composeSelectionWord: return true
         }
     }
 

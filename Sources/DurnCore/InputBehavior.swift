@@ -47,14 +47,41 @@ public enum ScriptNormalizer {
         return result
     }()
 
+    /// 简体模式下必须原样保留的字。
+    ///
+    /// 系统 ICU 的 Traditional-Simplified 是逐字映射、没有词义/读音判断，
+    /// 会把这些「本身就是规范简体」的字错误地并到另一个常用字上：
+    /// 俱→具（俱乐部→具乐部）、姊→姐（姊妹→姐妹）、跤→交（摔跤→摔交）、
+    /// 阪→坂（大阪→大坂）、吒→咤（哪吒→哪咤）、苎→苧（苎麻→苧麻）、
+    /// 藉→借（慰藉→慰借）、瞭→了（瞭望→了望）、以及地名/姓氏用字
+    /// 垵→埯、氹→凼、氾→泛、薳→䓕。它们只在繁→简时保护，简→繁不受影响。
+    private static let simplifiedPreservedCharacters: Set<Character> = [
+        "俱", "姊", "跤", "阪", "吒", "苎", "藉", "瞭", "垵", "氹", "氾", "薳"
+    ]
+
+    /// 多音字只有部分读音需要保留原字形，其余读音仍按 ICU 正常简化。
+    /// 例：著 zhu→著（显著/著名），zhe/zhuo→着；乾 qian→乾（乾坤/乾隆），
+    /// gan→干（乾淨→干净）；徵 zhi→徵（宫商角徵羽），zheng→征（徵集→征集）。
+    private static let simplifiedPreservedReadings: [Character: Set<String>] = [
+        "著": ["zhu"],
+        "乾": ["qian"],
+        "徵": ["zhi"],
+        "於": ["wu"],
+        "麽": ["mo"]
+    ]
+
     public static func isASCII(_ text: String) -> Bool {
         text.unicodeScalars.allSatisfy { $0.value < 0x80 }
     }
 
     /// 把一段文本归一到目标脚本。纯 ASCII 文本直接返回，不产生 ICU 开销。
-    public static func normalizedText(_ text: String, script: DurnOutputScript) -> String {
+    /// - Parameter reading: 候选读音（如 "xianzhu"）。多音字保护依赖它对齐每个
+    ///   汉字对应的音节；缺失时只保护 `simplifiedPreservedCharacters`。
+    public static func normalizedText(
+        _ text: String, script: DurnOutputScript, reading: String? = nil
+    ) -> String {
         guard !text.isEmpty, script != .english, !isASCII(text) else { return text }
-        let key = "\(script.rawValue)|\(text)" as NSString
+        let key = "\(script.rawValue)|\(reading ?? "")|\(text)" as NSString
         if let cached = cache.object(forKey: key) { return cached as String }
 
         let transformID = script == .traditional ? "Simplified-Traditional" : "Traditional-Simplified"
@@ -68,9 +95,43 @@ public enum ScriptNormalizer {
             for character in text { fallback.append(table[character] ?? character) }
             if !fallback.isEmpty, fallback != text { converted = fallback }
         }
-        let result = converted.isEmpty ? text : converted
+        var result = converted.isEmpty ? text : converted
+        if script == .simplified {
+            result = restorePreservedCharacters(original: text, converted: result, reading: reading)
+        }
         cache.setObject(result as NSString, forKey: key)
         return result
+    }
+
+    /// ICU 转换后，把「被错误简化」的原字按位置还原。
+    /// 只在原字确实被转换、且（多音字）读音对得上时才还原，避免把 ICU
+    /// 正确简化出来的「姐 / 交 / 干」等字又改回别的字。
+    private static func restorePreservedCharacters(
+        original: String, converted: String, reading: String?
+    ) -> String {
+        let originalCharacters = Array(original)
+        let convertedCharacters = Array(converted)
+        guard originalCharacters.count == convertedCharacters.count else { return converted }
+        let syllables: [String]? = {
+            guard let reading, !reading.isEmpty else { return nil }
+            return PinyinSyllables.segmentation(reading)
+        }()
+        var restored = convertedCharacters
+        var didRestore = false
+        for index in originalCharacters.indices {
+            let source = originalCharacters[index]
+            guard source != convertedCharacters[index] else { continue }
+            if simplifiedPreservedCharacters.contains(source) {
+                restored[index] = source
+                didRestore = true
+            } else if let syllables, syllables.count == originalCharacters.count,
+                      let allowed = simplifiedPreservedReadings[source],
+                      allowed.contains(syllables[index]) {
+                restored[index] = source
+                didRestore = true
+            }
+        }
+        return didRestore ? String(restored) : converted
     }
 
     private static func containsConvertible(_ text: String, script: DurnOutputScript) -> Bool {
@@ -83,11 +144,13 @@ public enum ScriptNormalizer {
         var seen = Set<String>()
         var result: [Candidate] = []
         for candidate in candidates {
-            let primary = normalizedText(candidate.content.primary, script: script)
+            let reading = candidate.content.secondary ?? candidate.match.matchedTerms.first
+            let primary = normalizedText(
+                candidate.content.primary, script: script, reading: reading)
             if script == .english, !isASCII(primary) { continue }
             if primary.isEmpty { continue }
             let secondary = candidate.content.secondary.map {
-                normalizedText($0, script: script)
+                normalizedText($0, script: script, reading: reading)
             }
             // 同一显示词、同一读音不能因 CandidateType 不同而出现两次；
             // 保留读音维度是为了不误伤「重 zhong/chong」这类多音候选。

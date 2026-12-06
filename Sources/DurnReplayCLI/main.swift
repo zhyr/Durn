@@ -292,7 +292,9 @@ if let benchRaw = argumentValue("--bench") {
         runtime: runtime, mode: .chinese, sessionID: "bench_session", chineseEngine: sessionEngine
     )
     let typing = "rengongzhineng"
-    measure("session_full_pinyin_11_chars_commit", max(iterations / 5, 20)) {
+    // 11 键整句包含 11 次按键 + 上屏；样本太少时 P95 实际接近最大值，容易被
+    // 一次系统停顿放大。至少 60 个样本，保证门禁统计有意义。
+    measure("session_full_pinyin_11_chars_commit", max(iterations / 5, 60)) {
         session.reset()
         for character in typing {
             _ = session.handle(KeyInput(key: String(character)))
@@ -307,11 +309,39 @@ if let benchRaw = argumentValue("--bench") {
         runtime: runtime, mode: .chinese, sessionID: "bench_ime", chineseEngine: sessionEngine
     )
     let phrase = "zhongguo"
-    measure("ime_candidate_refresh_per_key", iterations) {
+    // 整段刷新：一次采样包含 8 个按键，衡量「输完整个词后候选是否就绪」。
+    // 这不能代表单键延迟，单键口径见下面的 ime_per_key_latency。
+    measure("ime_phrase_refresh_8_keys", iterations) {
         imeSession.reset()
         for character in phrase {
             _ = imeSession.handle(KeyInput(key: String(character)))
         }
+    }
+    // 真逐键：每个字符单独计时，作为 PRD「普通候选查询 P95 ≤ 50ms」的主口径。
+    do {
+        for _ in 0..<min(50, iterations) {
+            imeSession.reset()
+            for character in phrase {
+                _ = imeSession.handle(KeyInput(key: String(character)))
+            }
+        }
+        var perKeyDurations: [Double] = []
+        perKeyDurations.reserveCapacity(iterations * phrase.count)
+        for _ in 0..<iterations {
+            imeSession.reset()
+            for character in phrase {
+                let start = DispatchTime.now().uptimeNanoseconds
+                _ = imeSession.handle(KeyInput(key: String(character)))
+                perKeyDurations.append(
+                    Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            }
+        }
+        let stats = statistics(perKeyDurations)
+        scenarios.append(BenchScenario(
+            name: "ime_per_key_latency", iterations: perKeyDurations.count,
+            p50Ms: stats.p50, p90Ms: stats.p90, p95Ms: stats.p95, p99Ms: stats.p99,
+            maxMs: stats.max, averageMs: stats.avg
+        ))
     }
     // 上屏只计 space 这一步：组合串准备放在计时窗口之外。
     do {

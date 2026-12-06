@@ -79,6 +79,39 @@ let shortcutSettingsSuite = TestSuite(name: "ShortcutSettings", cases: [
             snapshot, settings: settings)?.id, item.id)
     },
 
+    TestCase(name: "selection_word_shortcut_supports_record_clear_restore_and_conflict") {
+        let itemID = "hotkey.composeSelectionWord"
+        let snapshot = shortcutSnapshot(24, [.control, .shift])
+        try expectEqual(DurnHotKeyCatalog.resolve(snapshot, bindings: .default),
+                        .composeSelectionWord, "默认 Shift+Ctrl+= 必须生效")
+
+        var recorded = DurnSettings.default
+        recorded.shortcutBindings[itemID] = DurnShortcutBinding(
+            keyCode: 23, modifierBits: KeyEventModifiers.control.union(.option).rawValue)
+        try expectEqual(DurnHotKeyCatalog.resolve(
+            shortcutSnapshot(23, [.control, .option]), bindings: recorded),
+            .composeSelectionWord, "录制后的新组合必须接管")
+        try expectEqual(DurnHotKeyCatalog.resolve(snapshot, bindings: recorded), nil,
+                        "旧默认组合必须立即失效")
+
+        var cleared = DurnSettings.default
+        cleared.clearedShortcuts.insert(itemID)
+        try expectEqual(DurnHotKeyCatalog.resolve(snapshot, bindings: cleared), nil,
+                        "清除后默认组合也不再生效")
+        try expectEqual(DurnHotKeyCatalog.optionalBinding(.composeSelectionWord,
+                                                         settings: cleared), nil,
+                        "清除后 Carbon 注册必须拿不到绑定")
+
+        try expectEqual(DurnHotKeyCatalog.resolve(snapshot, bindings: .default),
+                        .composeSelectionWord, "恢复默认后必须重新生效")
+
+        let conflict = DurnShortcutCatalog.conflictingItem(
+            for: DurnShortcutBinding(keyCode: 24,
+                                     modifierBits: KeyEventModifiers.control.union(.shift).rawValue),
+            excluding: "plugin.aiAssistant", settings: .default)
+        try expectEqual(conflict?.id, itemID, "录制同一组合必须提示与选中组词冲突")
+    },
+
     TestCase(name: "conflict_detection_names_the_other_owner") {
         let binding = DurnShortcutBinding(keyCode: 18,
                                           modifierBits: KeyEventModifiers.control.rawValue)

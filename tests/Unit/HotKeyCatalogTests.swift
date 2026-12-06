@@ -12,7 +12,7 @@ private func hkSnapshot(_ keyCode: UInt16, _ mods: KeyEventModifiers) -> DurnKey
 }
 
 let hotKeyCatalogSuite = TestSuite(name: "HotKeyCatalog", cases: [
-    TestCase(name: "four_bindings_match_requirement_text_exactly") {
+    TestCase(name: "four_bindings_match_requirement_text_and_selection_word_is_added") {
         let expected: [(DurnHotKeyID, String, UInt16, KeyEventModifiers)] = [
             (.copyTranslate, "Ctrl+A", 0, .control),
             (.screenshotTranslate, "Command+S", 1, .command),
@@ -27,17 +27,22 @@ let hotKeyCatalogSuite = TestSuite(name: "HotKeyCatalog", cases: [
             try expect(DurnHotKeyCatalog.requirementText.contains(label),
                        "需求文本里缺少 \(label)")
         }
-        try expectEqual(DurnHotKeyCatalog.all.count, 4, "必须恰好四个动作")
-        try expectEqual(Set(DurnHotKeyCatalog.all.map(\.carbonID)).count, 4,
-                        "四个 Carbon 回调 ID 必须互不相同")
+        let compose = DurnHotKeyCatalog.binding(.composeSelectionWord)
+        try expectEqual(compose.keyCode, 24, "Shift+Ctrl+= 的等号键码")
+        try expectEqual(compose.modifiers, [.control, .shift])
+        try expectEqual(DurnHotKeyCatalog.all.count, 5, "四个既有动作 + 选中组词")
+        try expectEqual(Set(DurnHotKeyCatalog.all.map(\.carbonID)).count, 5,
+                        "全部 Carbon 回调 ID 必须互不相同")
     },
 
-    TestCase(name: "resolve_covers_all_four_actions_and_nothing_else") {
+    TestCase(name: "resolve_covers_all_five_actions_and_nothing_else") {
         try expectEqual(DurnHotKeyCatalog.resolve(hkSnapshot(0, .control)), .copyTranslate)
         try expectEqual(DurnHotKeyCatalog.resolve(hkSnapshot(1, .command)), .screenshotTranslate)
         try expectEqual(DurnHotKeyCatalog.resolve(hkSnapshot(18, .control)), .screenshot)
         try expectEqual(DurnHotKeyCatalog.resolve(hkSnapshot(1, [.control, .command])),
                         .screenRecording)
+        try expectEqual(DurnHotKeyCatalog.resolve(hkSnapshot(24, [.control, .shift])),
+                        .composeSelectionWord)
         // K-035 的两条旧绑定必须真的失效。
         try expectEqual(DurnHotKeyCatalog.resolve(hkSnapshot(1, .control)), nil,
                         "Ctrl+S 已被需求文本移除")
@@ -49,6 +54,10 @@ let hotKeyCatalogSuite = TestSuite(name: "HotKeyCatalog", cases: [
         try expectEqual(DurnHotKeyCatalog.resolve(hkSnapshot(1, [.command, .option])), nil)
         try expectEqual(DurnHotKeyCatalog.resolve(hkSnapshot(18, [.control, .command])), nil,
                         "Ctrl+Command+1 不是截图热键")
+        try expectEqual(DurnHotKeyCatalog.resolve(hkSnapshot(24, [.control])), nil,
+                        "少按 Shift 不能命中选中组词")
+        try expectEqual(DurnHotKeyCatalog.resolve(hkSnapshot(24, [.shift])), nil,
+                        "少按 Ctrl 不能命中选中组词")
         // Ctrl+Command+S 与 Command+S 不能互相误命中。
         try expectEqual(DurnHotKeyCatalog.resolve(hkSnapshot(1, [.control, .command])),
                         .screenRecording)
@@ -99,7 +108,7 @@ let hotKeyCatalogSuite = TestSuite(name: "HotKeyCatalog", cases: [
         explicit.globalSelectionHotKeyEnabled = true
         try expectEqual(DurnHotKeyCatalog.all.filter {
             DurnHotKeyCatalog.isGloballyRegistered($0, settings: explicit)
-        }.count, 4, "用户显式知情开启后四个动作都应全局注册")
+        }.count, 5, "用户显式知情开启后全部动作都应全局注册")
         var off = settings
         off.globalHotKeysEnabled = false
         try expectEqual(DurnHotKeyCatalog.all.filter {
@@ -121,13 +130,14 @@ let hotKeyCatalogSuite = TestSuite(name: "HotKeyCatalog", cases: [
         try expectEqual(DurnHotKeyID.screenshotTranslate.quickTranslateAction, .screenshot)
         try expectEqual(DurnHotKeyID.screenshot.quickTranslateAction, nil)
         try expectEqual(DurnHotKeyID.screenRecording.quickTranslateAction, nil)
+        try expectEqual(DurnHotKeyID.composeSelectionWord.quickTranslateAction, nil)
         for id in DurnHotKeyCatalog.all {
             try expect(!id.title.isEmpty && !id.conflictNote.isEmpty,
                        "\(id.rawValue) 必须在 UI 里如实披露与宿主快捷键的冲突")
         }
         let lines = DurnHotKeyCatalog.summaryLines(settings: .default)
-        try expectEqual(lines.count, 4)
+        try expectEqual(lines.count, 5)
         try expect(lines.allSatisfy { $0.contains("启用") },
-                   "四行摘要都要如实标注当前启用状态")
+                   "全部摘要都要如实标注当前启用状态")
     }
 ])

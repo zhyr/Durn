@@ -56,6 +56,29 @@ private func processAlive(_ pid: Int32) -> Bool {
     kill(pid, 0) == 0
 }
 
+/// 每个用例独立事件日志，避免用户真实日志与其他用例互相污染计数。
+private func makeEventLogPath(_ name: String) -> String {
+    let path = NSTemporaryDirectory() + "/durn-worker-\(name)-\(UUID().uuidString).log"
+    setenv("DURN_EVENT_LOG_PATH", path, 1)
+    return path
+}
+
+private func readEventLog(_ path: String) -> String {
+    (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+}
+
+private func logCount(_ text: String, _ needle: String) -> Int {
+    text.components(separatedBy: needle).count - 1
+}
+
+private func expectStableLog(_ path: String,
+                             crashes: Int, timeouts: Int, cancels: Int) throws {
+    let text = readEventLog(path)
+    try expectEqual(logCount(text, "plugin worker crash"), crashes)
+    try expectEqual(logCount(text, "plugin worker timeout"), timeouts)
+    try expectEqual(logCount(text, "plugin worker cancel"), cancels)
+}
+
 let pluginWorkerSuite = TestSuite(name: "PluginWorker", cases: [
     TestCase(name: "screenshot_op_really_runs_in_helper_process") {
         let host = try makeWorkerHost()
@@ -93,12 +116,17 @@ let pluginWorkerSuite = TestSuite(name: "PluginWorker", cases: [
     },
 
     TestCase(name: "kill9_helper_fails_pending_and_auto_restarts_to_idle") {
+        let logPath = makeEventLogPath("crash")
         let host = try makeWorkerHost()
         defer { host.shutdown(reason: "test end") }
         guard case .success = awaitWorker({ try await host.ping() }) else {
             try expect(false, "helper 首次启动必须能 ping")
             return
         }
+        try expectEqual(host.crashCount, 0)
+        try expectEqual(host.timeoutCount, 0)
+        try expectEqual(host.cancelCount, 0)
+        try expectStableLog(logPath, crashes: 0, timeouts: 0, cancels: 0)
 
         var sleepError: Error?
         var sleepDone = false
@@ -119,6 +147,11 @@ let pluginWorkerSuite = TestSuite(name: "PluginWorker", cases: [
                    "helper 崩溃后必须上报 failed")
         try expect(pumpUntil(4) { host.health().state == .idle },
                    "自动重启后必须恢复 idle")
+        try expectEqual(host.crashCount, 1)
+        try expectEqual(host.timeoutCount, 0)
+        try expectEqual(host.cancelCount, 0)
+        try expect(host.restartCount >= 1, "自动重启必须计数")
+        try expectStableLog(logPath, crashes: 1, timeouts: 0, cancels: 0)
         guard case .success(let pong) = awaitWorker({ try await host.ping() }) else {
             try expect(false, "自动重启后 ping 必须成功")
             return
@@ -127,6 +160,7 @@ let pluginWorkerSuite = TestSuite(name: "PluginWorker", cases: [
     },
 
     TestCase(name: "hung_helper_times_out_without_blocking_caller") {
+        let logPath = makeEventLogPath("timeout")
         let host = try makeWorkerHost()
         defer { host.shutdown(reason: "test end") }
         _ = awaitWorker { try await host.ping() }
@@ -157,9 +191,14 @@ let pluginWorkerSuite = TestSuite(name: "PluginWorker", cases: [
         try expect(ticks >= 5, "等待 helper 期间主线程必须可运行，实际 tick=\(ticks)")
         try expect(pumpUntil(4) { host.health().state == .idle },
                    "超时终止 helper 后应自动重启并恢复 idle")
+        try expectEqual(host.timeoutCount, 1)
+        try expectEqual(host.crashCount, 0, "超时主动终止不得记成 helper 崩溃")
+        try expectEqual(host.cancelCount, 0)
+        try expectStableLog(logPath, crashes: 0, timeouts: 1, cancels: 0)
     },
 
     TestCase(name: "cancel_request_really_terminates_background_work") {
+        let logPath = makeEventLogPath("cancel")
         let host = try makeWorkerHost()
         defer { host.shutdown(reason: "test end") }
         _ = awaitWorker { try await host.ping() }
@@ -183,6 +222,10 @@ let pluginWorkerSuite = TestSuite(name: "PluginWorker", cases: [
         try expect(pumpUntil { !host.isRunning }, "取消必须真正终止 helper 进程")
         try expect(pumpUntil(4) { host.health().state == .idle },
                    "取消后自动重启应恢复 idle")
+        try expectEqual(host.cancelCount, 1)
+        try expectEqual(host.crashCount, 0, "取消主动终止不得记成 helper 崩溃")
+        try expectEqual(host.timeoutCount, 0)
+        try expectStableLog(logPath, crashes: 0, timeouts: 0, cancels: 1)
     },
 
     TestCase(name: "recording_cancel_really_stops_recorder_child") {

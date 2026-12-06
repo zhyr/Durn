@@ -1435,7 +1435,9 @@ public final class InputSession {
         state = .committing
         // K-033：上屏走 Candidate.commitText 单一真源。提示词候选要插入模板全文，
         // 而不是候选栏里显示的名称；点击调权 / 拼音纠正仍按 primary / raw 原语义工作。
-        return finishCommit(candidate.commitText)
+        return finishCommit(
+            candidate.commitText,
+            reading: candidate.content.secondary ?? candidate.match.matchedTerms.first)
     }
 
     private func globalRank(of candidate: Candidate) -> Int {
@@ -1452,11 +1454,14 @@ public final class InputSession {
     private func finishCommit(
         _ text: String,
         recordWord: String? = nil,
+        reading: String? = nil,
         boundary: Bool = false,
         learn: Bool = true
     ) -> SessionOutput {
         // 输出脚本是硬约束：即使是从 Provider / 原始串 / 详情动作来的文本也统一归一。
-        let committed = ScriptNormalizer.normalizedText(text, script: configuration.outputScript)
+        // reading 用于多音字保护：已归一的「显著 / 乾隆」再次提交时不能被 ICU 二次简化。
+        let committed = ScriptNormalizer.normalizedText(
+            text, script: configuration.outputScript, reading: reading)
         // ASCII 数字或分隔符后保持半角：版本号、网址、文件名都不能出现中文句号。
         lastCommitNeedsHalfWidthPunctuation = committed.last.map {
             $0.isASCII && ($0.isNumber || ".,/:;-_".contains($0))
@@ -1479,7 +1484,8 @@ public final class InputSession {
         // 连续输入粘接：只记录用户显式上屏的中文片段，跨轮次形成新词。
         if learn, configuration.continuousBondingEnabled, configuration.mode == .chinese,
            configuration.outputScript != .english, !composition.isEmpty {
-            let canonical = ScriptNormalizer.normalizedText(recordWord ?? text, script: .simplified)
+            let canonical = ScriptNormalizer.normalizedText(
+                recordWord ?? text, script: .simplified, reading: reading)
             let proposals = continuousInput.recordCommit(
                 word: canonical, reading: composition,
                 editedBeforeCommit: edited, keyOffsetMs: keyOffsetMs,
@@ -1580,12 +1586,15 @@ public final class InputSession {
         now: Date
     ) -> String {
         let word = candidate.content.primary
-        let committed = ScriptNormalizer.normalizedText(candidate.commitText, script: configuration.outputScript)
+        let reading = candidate.content.secondary ?? candidate.match.matchedTerms.first
+        let committed = ScriptNormalizer.normalizedText(
+            candidate.commitText, script: configuration.outputScript, reading: reading)
         // 连续输入粘接：用被消费的前缀读音记录，下一轮用剩余串继续粘接。
         // 纯字母的「原样前缀」不是中文词，不进习惯词库。
         if configuration.continuousBondingEnabled, configuration.mode == .chinese,
            configuration.outputScript != .english, Self.hanziCount(of: word) > 0 {
-            let canonical = ScriptNormalizer.normalizedText(word, script: .simplified)
+            let canonical = ScriptNormalizer.normalizedText(
+                word, script: .simplified, reading: reading)
             let proposals = continuousInput.recordCommit(
                 word: canonical, reading: consumedReading,
                 editedBeforeCommit: compositionEdited, keyOffsetMs: nil, now: now, boundary: false
@@ -2035,7 +2044,9 @@ public final class InputSession {
            exact.match.strategy == .abbreviation,
            exact.match.score >= 0.95 {
             state = .committing
-            return finishCommit(exact.content.primary)
+            return finishCommit(
+                exact.content.primary,
+                reading: exact.content.secondary ?? exact.match.matchedTerms.first)
         }
         if configuration.autoExpandOnExact,
            allCandidates.contains(where: { $0.match.strategy == .abbreviation && $0.match.score >= 0.95 }) {

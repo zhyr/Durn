@@ -62,8 +62,8 @@ public enum DurnCaptureHotKeyActions {
                 action: id.rawValue, consumed: true, path: "", bytes: 0,
                 note: "", ok: true)
 
-        case .copyTranslate, .screenshotTranslate:
-            return .idle(id.rawValue, note: "该动作由快速翻译链路处理")
+        case .copyTranslate, .screenshotTranslate, .composeSelectionWord:
+            return .idle(id.rawValue, note: "该动作由独立链路处理")
         }
     }
 
@@ -125,6 +125,20 @@ public enum DurnHotKeyDispatcher {
         center.reloadSettings()
         let settings = center.settings
         guard DurnHotKeyCatalog.isEnabled(id, settings: settings) else { return false }
+
+        // 选中组词：只有真的读到 AX 选中文字才消费按键；
+        // 没读到就返回 false，把宿主自己的组合键（如编辑器放大）原样放行。
+        if id == .composeSelectionWord {
+            let outcome = DurnSelectionWordComposer.perform()
+            if outcome.consumed {
+                DurnNoticeCenter.shared.show(DurnNotice(
+                    kind: outcome.ok ? .success : .error,
+                    title: outcome.ok ? "已加入个人词库：\(outcome.word)" : outcome.detail,
+                    detail: outcome.ok ? "读音 \(outcome.reading) · 立即参与候选" : nil,
+                    source: "selection-word"))
+            }
+            return outcome.consumed
+        }
 
         if let action = id.quickTranslateAction {
             let decision = center.prepare(action: action, source: source)

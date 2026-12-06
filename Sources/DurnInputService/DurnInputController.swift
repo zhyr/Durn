@@ -388,7 +388,7 @@ public final class DurnInputController: IMKInputController {
         // 旧实现仍然 enter() 并把面板画在过期位置，用户看到的就是「点了没反应」。
         // 可见提示由菜单入口统一给出（菜单在任何进程状态都能显示），这里只记录原因。
         guard isInputContextActive, client() != nil else {
-            DurnEventLog.record("voice input rejected: no active input context")
+            DurnEventLog.record("voice input skipped: no active input context")
             return
         }
         voiceSession.enter()
@@ -1435,7 +1435,8 @@ public final class DurnInputController: IMKInputController {
         guard session.selectionPolicy.parameters.globalLearnEnabled,
               candidate.metadata.source == "durn.native" else { return }
         nativeEngine?.learn(word: ScriptNormalizer.normalizedText(
-            candidate.content.primary, script: .simplified
+            candidate.content.primary, script: .simplified,
+            reading: candidate.content.secondary ?? candidate.match.matchedTerms.first
         ))
     }
 

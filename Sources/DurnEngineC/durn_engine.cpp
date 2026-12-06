@@ -16,6 +16,7 @@
 #include <deque>
 #include <fcntl.h>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -76,6 +77,23 @@ std::unordered_set<std::string> &syllables() {
     return table;
 }
 
+/// 音节表的 string_view 版本：直接指向 kSyllableText 字面量，热路径判音节
+/// 不再为每个前缀 / 每条读音构造 std::string。
+const std::unordered_set<std::string_view> &syllableViews() {
+    static const std::unordered_set<std::string_view> table = [] {
+        std::unordered_set<std::string_view> set;
+        const char *cursor = kSyllableText;
+        while (*cursor != '\0') {
+            while (*cursor == ' ') ++cursor;
+            const char *start = cursor;
+            while (*cursor != '\0' && *cursor != ' ') ++cursor;
+            if (cursor > start) set.insert(std::string_view(start, cursor - start));
+        }
+        return set;
+    }();
+    return table;
+}
+
 // ---------------------------------------------------------------- 正字法等价
 //
 // 汉语拼音同一个音有多种合法/输入写法。DDB 只存 v 拼写（celve/lve/nv），
@@ -86,7 +104,36 @@ std::unordered_set<std::string> &syllables() {
 // 严格只折叠「同一个音的不同写法」，绝不合并音韵差异：
 //   - an/ang、zi/zhi、ong/iong 原样保留；
 //   - n/l 后的 ue 才是 üe（lue≡lve），但 luen 是 uen 缩写（luen≡lun）。
+// 快速判定：绝大多数读音不包含任何需要正字法归一化的片段。
+// 只在可能触发下列规则时才走完整转换，避免对 97 万词条、每个位置都扫 30 条
+// 零声母表（剖析显示这一步占冷启动约 40%）。
+bool needsOrthographicNormalization(std::string_view value) {
+    for (size_t i = 0; i < value.size(); ++i) {
+        const char ch = value[i];
+        // 非小写字母（大写、数字、空格、连字符等）交给完整路径过滤/降写。
+        if (ch < 'a' || ch > 'z') return true;
+        if (ch == 'y' || ch == 'w') return true;
+        if ((ch == 'j' || ch == 'q' || ch == 'x') &&
+            i + 1 < value.size() && value[i + 1] == 'u') {
+            return true;
+        }
+        if ((ch == 'l' || ch == 'n') && i + 2 < value.size() &&
+            value[i + 1] == 'u' && value[i + 2] == 'e' &&
+            (i + 3 >= value.size() || value[i + 3] != 'n')) {
+            return true;
+        }
+        if (ch == 'i' && i + 1 < value.size() && value[i + 1] == 'u') return true;
+        if (ch == 'u' && i + 1 < value.size() &&
+            (value[i + 1] == 'i' || value[i + 1] == 'n')) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string orthographicKey(std::string_view value) {
+    // 无触发片段时，归一化结果就是原读音本身（读音已是小写标准拼音）。
+    if (!needsOrthographicNormalization(value)) return std::string(value);
     std::string input;
     input.reserve(value.size());
     for (char ch : value) {
@@ -109,17 +156,21 @@ std::string orthographicKey(std::string_view value) {
     out.reserve(input.size() + 4);
     size_t i = 0;
     while (i < input.size()) {
-        const std::string_view rest(input.data() + i, input.size() - i);
-        bool matched = false;
-        for (const auto &pair : kZeroInitial) {
-            if (rest.substr(0, pair.first.size()) == pair.first) {
-                out += pair.second;
-                i += pair.first.size();
-                matched = true;
-                break;
+        // 零声母表的所有 key 都以 u/i/y/w 开头；其余字符直接跳过 30 次比较。
+        const char head = input[i];
+        if (head == 'u' || head == 'i' || head == 'y' || head == 'w') {
+            const std::string_view rest(input.data() + i, input.size() - i);
+            bool matched = false;
+            for (const auto &pair : kZeroInitial) {
+                if (rest.substr(0, pair.first.size()) == pair.first) {
+                    out += pair.second;
+                    i += pair.first.size();
+                    matched = true;
+                    break;
+                }
             }
+            if (matched) continue;
         }
-        if (matched) continue;
         const char ch = input[i];
         if (ch == 'j' || ch == 'q' || ch == 'x') {
             if (i + 3 < input.size() && input.compare(i + 1, 3, "uen") == 0) {
@@ -162,7 +213,7 @@ constexpr size_t kShortPrefixReservedSlots = 2;  // 为高频多字词保留的�
 bool shouldIndexCompletionPrefix(std::string_view input) {
     if (input.size() <= kShortPrefixMaxLength) return true;
     if (input.size() > kMaxSyllableLength) return false;
-    return syllables().count(std::string(input)) != 0;
+    return syllableViews().count(input) != 0;
 }
 
 void splitDFS(const std::string &input,
@@ -305,7 +356,8 @@ struct durn_engine {
     // 短前缀 / 完整音节的「全库高频 top-K」补全索引。按 reading 字典序做
     // 前缀范围扫描时，ni 的预算会全耗在 nia* 组里，zhong 会耗在 zhongguo*
     // 组里，漏掉 nihao→你好、zhongwen→中文。加载期预选高频词消除该偏差。
-    std::unordered_map<std::string, std::vector<uint32_t>> shortPrefixIndex;
+    // key 是 reading 的 string_view，指向 mmap 字符串池；不为每个前缀复制字符串。
+    std::unordered_map<std::string_view, std::vector<uint32_t>> shortPrefixIndex;
     std::unordered_map<std::string, uint32_t> userFrequency;
     // 全局词频学习的缩放系数。条件化选词策略（input|word）是主要排序修正，
     // C++ 的全局 learn 只作为弱先验，默认 0.35；设为 0 等于关闭。
@@ -405,47 +457,90 @@ void rebuildIndexes(durn_engine *engine) {
         }
         engine->needsSort = false;
     }
-    engine->abbrevKeys.clear();
-    engine->fuzzyIndex.clear();
-    engine->orthographicIndex.clear();
-    engine->algebraEquivalentIndex.clear();
-    engine->algebraTypoIndex.clear();
-    engine->shortPrefixIndex.clear();
-    engine->abbrevKeys.reserve(engine->entries.size());
-    // Rime algebra 派生结果按 reading 缓存：同一个读音在 95 万条语料里会重复很多次，
-    // 音节级 variants() 又按音节缓存逻辑相同，重复调用会拖慢冷启动。
-    std::unordered_map<std::string, std::vector<std::vector<durn::rime_algebra::Variant>>>
-        readingVariants;
-    for (uint32_t i = 0; i < engine->entries.size(); ++i) {
-        const auto &entry = engine->entries[i];
-        // 只存 string_view，指向 mmap 字符串池或 staticOwned/ownedUser，不复制。
-        if (!entry.abbrev.empty()) engine->abbrevKeys.emplace_back(entry.abbrev, i);
+    // 五类索引互不依赖，且都只读 entries。冷启动时各用一个线程构建，
+    // 总耗时从「五段求和」降到「最慢的一段」；全部 get() 完成后才返回，
+    // 查询侧永远看不到半成品，不需要锁或降级路径。
+    auto buildAbbrevKeys = [engine]() {
+        std::vector<std::pair<std::string_view, uint32_t>> keys;
+        keys.reserve(engine->entries.size());
+        for (uint32_t i = 0; i < engine->entries.size(); ++i) {
+            const auto &entry = engine->entries[i];
+            // 只存 string_view，指向 mmap 字符串池或 staticOwned/ownedUser，不复制。
+            if (!entry.abbrev.empty()) keys.emplace_back(entry.abbrev, i);
+        }
+        std::sort(keys.begin(), keys.end(),
+                  [](const std::pair<std::string_view, uint32_t> &a,
+                     const std::pair<std::string_view, uint32_t> &b) {
+                      if (a.first != b.first) return a.first < b.first;
+                      return a.second < b.second;
+                  });
+        return keys;
+    };
+
+    auto buildFuzzyIndex = [engine]() {
+        std::unordered_map<std::string, std::vector<uint32_t>> index;
         // 模糊音只覆盖核心高频语料：给 95 万条全建索引会吃掉上百 MB 与
         // 数百毫秒启动时间，而模糊音只在候选不足时兜底，长尾词条无召回价值。
-        if (entry.tier <= 1 && entry.frequency >= 300000) {
-            std::string key = fuzzyKey(entry.reading);
-            if (!key.empty()) engine->fuzzyIndex[key].push_back(i);
+        for (uint32_t i = 0; i < engine->entries.size(); ++i) {
+            const auto &entry = engine->entries[i];
+            if (entry.tier <= 1 && entry.frequency >= 300000) {
+                std::string key = fuzzyKey(entry.reading);
+                if (!key.empty()) index[key].push_back(i);
+            }
         }
+        return index;
+    };
+
+    const bool fullOrthographicIndex = getenv("DURN_ENGINE_FULL_ORTHO") != nullptr;
+    auto buildOrthographicIndex = [engine, fullOrthographicIndex]() {
+        std::unordered_map<std::string, std::vector<uint32_t>> index;
         // 正字法等价只召回核心高频词条：覆盖 celue/lue/jv/liou/ve 等
         // 常见拼写的等价词，长尾词条进候选也没有价值。
-        if (entry.tier <= 1 && entry.frequency >= 100000) {
+        for (uint32_t i = 0; i < engine->entries.size(); ++i) {
+            const auto &entry = engine->entries[i];
+            if (entry.tier > 1 || entry.frequency < 100000) continue;
             std::string key = orthographicKey(entry.reading);
-            // 标准 v 拼写（celve/lve/ju）归一化后往往等于自身，但这些正是
-            // celue/lue/jv 要命中的词，绝不能用 key != reading 把它们过滤掉。
-            if (!key.empty()) engine->orthographicIndex[key].push_back(i);
+            if (key.empty()) continue;
+            // key != reading：词条自身的标准拼写需要归一化（ju→jv、liu→liou、
+            // ying→ing 等），必须进索引。
+            // key == reading：只有 celve/lve 这类含 v 的写法，或 liou/uei/uen
+            // 这类长拼写，才可能被另一种输入（celue/lue/liou）归一化命中；
+            // nihao/zhongguo 这类无歧义读音不需要索引，跳过可省大量构建时间。
+            // DURN_ENGINE_FULL_ORTHO=1 可退回全量索引，作为召回问题的回滚开关。
+            if (key == entry.reading && !fullOrthographicIndex) {
+                const bool alternateTarget =
+                    entry.reading.find('v') != std::string_view::npos ||
+                    entry.reading.find("iou") != std::string_view::npos ||
+                    entry.reading.find("uei") != std::string_view::npos ||
+                    entry.reading.find("uen") != std::string_view::npos;
+                if (!alternateTarget) continue;
+            }
+            index[key].push_back(i);
         }
-        // Rime algebra：按音节应用规则链，再把每个音节的派生拼写做有限组合。
-        // 只对「单音节词条 + Durn 自建词条」建索引：95 万条语料里多音节读音
-        // 几乎各不相同，全量派生会产生 390 万个索引 key、冷启动 55 秒（实测）。
-        // 单音节只有约 3.3 万条、派生 key 仅数千个；误拼本身也发生在音节内，
-        // 多音节输入仍可经内核既有的 DP 组合通道逐音节召回。
-        // 用音节集合直接判定，不能在这里调 splitAll：它会为几十万个短词条
-        // 做 DFS 与字符串分配，实测冷启动凭空多 100ms。
-        const bool algebraWorthy =
-            entry.tier == 0 ||
-            (entry.tier <= 1 && entry.reading.size() <= kMaxSyllableLength &&
-             syllables().count(std::string(entry.reading)) != 0);
-        if (algebraWorthy && entry.tier <= 1 && entry.frequency >= 100000) {
+        return index;
+    };
+
+    auto buildAlgebraIndexes = [engine]() {
+        std::unordered_map<std::string, std::vector<uint32_t>> equivalent;
+        std::unordered_map<std::string, std::vector<uint32_t>> typo;
+        // Rime algebra 派生结果按 reading 缓存：同一个读音在 95 万条语料里会重复很多次，
+        // 音节级 variants() 又按音节缓存逻辑相同，重复调用会拖慢冷启动。
+        std::unordered_map<std::string, std::vector<std::vector<durn::rime_algebra::Variant>>>
+            readingVariants;
+        for (uint32_t i = 0; i < engine->entries.size(); ++i) {
+            const auto &entry = engine->entries[i];
+            // Rime algebra：按音节应用规则链，再把每个音节的派生拼写做有限组合。
+            // 只对「单音节词条 + Durn 自建词条」建索引：95 万条语料里多音节读音
+            // 几乎各不相同，全量派生会产生 390 万个索引 key、冷启动 55 秒（实测）。
+            // 单音节只有约 3.3 万条、派生 key 仅数千个；误拼本身也发生在音节内，
+            // 多音节输入仍可经内核既有的 DP 组合通道逐音节召回。
+            // 用音节集合直接判定，不能在这里调 splitAll：它会为几十万个短词条
+            // 做 DFS 与字符串分配，实测冷启动凭空多 100ms。
+            const bool algebraWorthy =
+                entry.tier == 0 ||
+                (entry.tier <= 1 && entry.reading.size() <= kMaxSyllableLength &&
+                 syllableViews().count(entry.reading) != 0);
+            if (!algebraWorthy || entry.tier > 1 || entry.frequency < 100000) continue;
             const std::string reading(entry.reading);
             auto cached = readingVariants.find(reading);
             if (cached == readingVariants.end()) {
@@ -458,39 +553,45 @@ void rebuildIndexes(durn_engine *engine) {
                 }
                 cached = readingVariants.emplace(reading, std::move(perSyllable)).first;
             }
-            if (!cached->second.empty()) {
-                constexpr std::size_t kMaxCombos = 12;
-                std::vector<std::pair<std::string, bool>> combos = {{"", true}};
-                for (const auto &syllableVariants : cached->second) {
-                    std::vector<std::pair<std::string, bool>> next;
-                    for (const auto &combo : combos) {
-                        for (const auto &variant : syllableVariants) {
-                            if (next.size() >= kMaxCombos) break;
-                            next.push_back({combo.first + variant.spelling,
-                                            combo.second && variant.equivalent});
-                        }
-                        if (next.size() >= kMaxCombos) break;
-                    }
-                    combos = std::move(next);
-                    if (combos.empty()) break;
-                }
+            if (cached->second.empty()) continue;
+            constexpr std::size_t kMaxCombos = 12;
+            std::vector<std::pair<std::string, bool>> combos = {{"", true}};
+            for (const auto &syllableVariants : cached->second) {
+                std::vector<std::pair<std::string, bool>> next;
                 for (const auto &combo : combos) {
-                    if (combo.first.empty() || combo.first == reading) continue;
-                    auto &target = combo.second ? engine->algebraEquivalentIndex
-                                                : engine->algebraTypoIndex;
-                    target[combo.first].push_back(i);
+                    for (const auto &variant : syllableVariants) {
+                        if (next.size() >= kMaxCombos) break;
+                        next.push_back({combo.first + variant.spelling,
+                                        combo.second && variant.equivalent});
+                    }
+                    if (next.size() >= kMaxCombos) break;
                 }
+                combos = std::move(next);
+                if (combos.empty()) break;
+            }
+            for (const auto &combo : combos) {
+                if (combo.first.empty() || combo.first == reading) continue;
+                auto &target = combo.second ? equivalent : typo;
+                target[combo.first].push_back(i);
             }
         }
+        return std::make_pair(std::move(equivalent), std::move(typo));
+    };
+
+    auto buildShortPrefixIndex = [engine]() {
+        std::unordered_map<std::string_view, std::vector<uint32_t>> index;
+        index.reserve(1 << 16);
         // 补全高频索引：覆盖任意 1~3 字母前缀，以及 zhong 这类完整音节。
         // bucket 始终按 frequency 降序，只保留 top K；否则按 reading 字典序
         // 扫描时，zhongguo* 的长区间会耗尽预算，zhongwen→中文永远不可见。
-        if (entry.tier <= 1) {
+        for (uint32_t i = 0; i < engine->entries.size(); ++i) {
+            const auto &entry = engine->entries[i];
+            if (entry.tier > 1) continue;
             const size_t maxLength = std::min(kMaxSyllableLength, entry.reading.size());
             for (size_t length = 1; length <= maxLength; ++length) {
-                std::string key(entry.reading.substr(0, length));
+                const std::string_view key = entry.reading.substr(0, length);
                 if (!shouldIndexCompletionPrefix(key)) continue;
-                auto &bucket = engine->shortPrefixIndex[key];
+                auto &bucket = index[key];
                 const uint32_t frequency = entry.frequency;
                 if (bucket.size() < kShortPrefixTopK) {
                     bucket.push_back(i);
@@ -508,13 +609,56 @@ void rebuildIndexes(durn_engine *engine) {
                 }
             }
         }
+        return index;
+    };
+
+    // 诊断开关：DURN_ENGINE_PROFILE=1 时把每类索引的构建耗时打到 stderr，
+    // 便于确认并行后的真正短板；默认关闭，不影响生产。
+    const bool profileIndexes = getenv("DURN_ENGINE_PROFILE") != nullptr;
+    auto timedBuild = [profileIndexes](const char *name, auto build) {
+        const auto started = std::chrono::steady_clock::now();
+        auto result = build();
+        if (profileIndexes) {
+            const auto elapsed = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - started).count();
+            std::fprintf(stderr, "[engine-index] %s %.1fms\n", name, elapsed);
+        }
+        return result;
+    };
+    // DURN_ENGINE_SEQUENTIAL_INDEX=1 退回单线程构建，作为并行路径的运行时回滚开关。
+    if (getenv("DURN_ENGINE_SEQUENTIAL_INDEX") != nullptr) {
+        engine->abbrevKeys = timedBuild("abbrev", buildAbbrevKeys);
+        engine->fuzzyIndex = timedBuild("fuzzy", buildFuzzyIndex);
+        engine->orthographicIndex = timedBuild("ortho", buildOrthographicIndex);
+        auto algebra = timedBuild("algebra", buildAlgebraIndexes);
+        engine->algebraEquivalentIndex = std::move(algebra.first);
+        engine->algebraTypoIndex = std::move(algebra.second);
+        engine->shortPrefixIndex = timedBuild("shortPrefix", buildShortPrefixIndex);
+    } else {
+        auto abbrevFuture = std::async(std::launch::async, [&] {
+            return timedBuild("abbrev", buildAbbrevKeys);
+        });
+        auto fuzzyFuture = std::async(std::launch::async, [&] {
+            return timedBuild("fuzzy", buildFuzzyIndex);
+        });
+        auto orthoFuture = std::async(std::launch::async, [&] {
+            return timedBuild("ortho", buildOrthographicIndex);
+        });
+        auto algebraFuture = std::async(std::launch::async, [&] {
+            return timedBuild("algebra", buildAlgebraIndexes);
+        });
+        auto prefixFuture = std::async(std::launch::async, [&] {
+            return timedBuild("shortPrefix", buildShortPrefixIndex);
+        });
+
+        engine->abbrevKeys = abbrevFuture.get();
+        engine->fuzzyIndex = fuzzyFuture.get();
+        engine->orthographicIndex = orthoFuture.get();
+        auto algebra = algebraFuture.get();
+        engine->algebraEquivalentIndex = std::move(algebra.first);
+        engine->algebraTypoIndex = std::move(algebra.second);
+        engine->shortPrefixIndex = prefixFuture.get();
     }
-    std::sort(engine->abbrevKeys.begin(), engine->abbrevKeys.end(),
-              [](const std::pair<std::string_view, uint32_t> &a,
-                 const std::pair<std::string_view, uint32_t> &b) {
-                  if (a.first != b.first) return a.first < b.first;
-                  return a.second < b.second;
-              });
     engine->sorted = true;
 }
 

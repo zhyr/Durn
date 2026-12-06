@@ -1194,7 +1194,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
         page.paragraph("点击中间的快捷键按钮后直接按下新组合；清除后仍可重新录制。"
                        + "保存后立即生效，无需重启输入法。"
-                       + "功能与插件快捷键在当前输入法为 Durn 时生效；"
+                       + "系统功能、功能与插件快捷键在当前输入法为 Durn 时生效；"
+                       + "选中组词没读到选中文字会放行；"
                        + "截图 / 截图翻译 / 复制翻译 / 录屏的全局注册仍遵循原设置。")
 
         for section in DurnShortcutSection.allCases {

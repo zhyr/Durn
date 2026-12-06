@@ -18,6 +18,12 @@ struct DurnBehaviorConfigReport: Codable {
     let sampleCorrections: [PinyinCorrection]
 }
 
+/// 插件 helper 观测报告：崩溃 / 超时 / 取消 / 重启计数 + 当前运行状态。
+struct DurnPluginDiagnosticsReport: Codable {
+    let executable: String?
+    let plugins: [DurnPluginWorkerDiagnostics]
+}
+
 // 安装辅助子命令：由 pkg 的 postinstall 以登录用户身份调用。
 // 参考 Squirrel / HallelujahIM 的实现，只做三件事：注册 bundle、启用 mode、选中 mode。
 // 注册结果不代表立即可见（TIS 列表在登录时构建），因此这些命令只负责“尽力而为”。
@@ -69,6 +75,8 @@ func enableInputSources(_ ids: [String], select: Bool) -> Int32 {
 
 let bundle = Bundle.main
 let connectionName = bundle.infoDictionary?["InputMethodConnectionName"] as? String ?? "DurnIme_Connection"
+// 默认关闭；只有显式设置 DURN_MAIN_THREAD_STALL_LOG=1 才启动采样线程。
+DurnMainThreadWatchdog.startIfEnabled()
 
 if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--") {
     let modes = inputModeIDs(bundle)
@@ -333,6 +341,43 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         }
         application.run()
         exit(1)
+    case "--diagnose-main-thread":
+        // 空闲主线程观测：运行 N 秒（默认 2s），输出 p50/p99/max 与 >阈值事件数。
+        // 只记录毫秒数，不读取输入内容；用于验证观测器本身没有误报。
+        let seconds = max(Double(CommandLine.arguments.dropFirst(2).first ?? "2") ?? 2, 0.2)
+        let threshold = Double(
+            ProcessInfo.processInfo.environment["DURN_MAIN_THREAD_STALL_MS"] ?? "") ?? 50
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        // 先让 AppKit 启动完成，再开始采样，避免把启动本身的同步初始化算成空闲误报。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            DurnMainThreadWatchdog.startForDiagnostics(thresholdMs: threshold)
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                let report = DurnMainThreadWatchdog.snapshot()
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report),
+                   let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                DurnMainThreadWatchdog.writeReportIfNeeded()
+                exit(report.samples > 0 ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-plugins":
+        // 输出进程内已经创建的 helper 快照。计数只在当前进程有效；
+        // 独立诊断进程未启动插件时 plugins 为空，但可验证 helper 可执行文件是否就位。
+        let report = DurnPluginDiagnosticsReport(
+            executable: DurnPluginWorkerHost.defaultExecutableURL()?.path,
+            plugins: DurnPluginWorkerHost.diagnosticsAll())
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(report.executable == nil ? 1 : 0)
     case "--diagnose-hotkeys":
         // K-039：四个快捷键绑定 / 旧映射作废 / Carbon 注册 / 保存目录与另存为 /
         // 输出账本 / 窗口与菜单文案。真 PNG 落盘与真窗口截图，只写隔离临时目录。
@@ -544,7 +589,7 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         application.run()
         exit(1)
     default:
-        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--diagnose-recorder|--diagnose-voice|--diagnose-air-transfer|--diagnose-clipboard-history|--diagnose-snippets|--diagnose-capture|--diagnose-quick-translate|--diagnose-ai|--diagnose-sync|--diagnose-caps-lock|--diagnose-startup|--diagnose-startup-warmed|--diagnose-hotkeys|--diagnose-icons|--diagnose-settings|--diagnose-menu-actions|--diagnose-text-assist|--print-menu|--print-version|--print-behavior-config|--check-update|--open-update-page]")
+        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--diagnose-recorder|--diagnose-voice|--diagnose-air-transfer|--diagnose-clipboard-history|--diagnose-snippets|--diagnose-capture|--diagnose-quick-translate|--diagnose-ai|--diagnose-sync|--diagnose-caps-lock|--diagnose-startup|--diagnose-startup-warmed|--diagnose-hotkeys|--diagnose-plugins|--diagnose-main-thread|--diagnose-icons|--diagnose-settings|--diagnose-menu-actions|--diagnose-text-assist|--print-menu|--print-version|--print-behavior-config|--check-update|--open-update-page]")
         exit(2)
     }
 }

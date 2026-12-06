@@ -242,6 +242,87 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expect(ScriptNormalizer.isASCII("www.baidu.com"), "URL must be ASCII")
     },
 
+    TestCase(name: "script_normalizer_preserves_lossy_simplified_conversions") {
+        // ICU 的 Traditional-Simplified 缺词义判断，会把这些规范简体字错误合并。
+        // 归一化必须按位置保留原字，否则「著」在 zhu 下会变成「着」而彻底消失。
+        let preserved: [(word: String, reading: String)] = [
+            ("著", "zhu"), ("显著", "xianzhu"), ("编著", "bianzhu"),
+            ("显著提高", "xianzhutigao"), ("俱乐部", "julebu"),
+            ("乾坤", "qiankun"), ("乾隆", "qianlong"),
+            ("慰藉", "weijie"), ("狼藉", "langji"), ("瞭望", "liaowang"),
+            ("姊妹", "zimei"), ("哪吒", "nezha"), ("大阪", "daban"),
+            ("摔跤", "shuaijiao"), ("苎麻", "zhuma"),
+            ("宫商角徵羽", "gongshangjiaozhiyu"), ("樊於期", "fanwuqi"),
+            ("幺麽", "yaomo")
+        ]
+        for item in preserved {
+            try expectEqual(
+                ScriptNormalizer.normalizedText(item.word, script: .simplified, reading: item.reading),
+                item.word, "\(item.word) 不得被 ICU 错误简化")
+        }
+        // 真正该简化的仍要简化：多音字按读音保留，其余读音正常转换。
+        try expectEqual(
+            ScriptNormalizer.normalizedText("乾淨", script: .simplified, reading: "ganjing"), "干净")
+        try expectEqual(
+            ScriptNormalizer.normalizedText("著", script: .simplified, reading: "zhe"), "着")
+        try expectEqual(
+            ScriptNormalizer.normalizedText("徵集", script: .simplified, reading: "zhengji"), "征集")
+        // 繁体混合词只保留需要保留的字，其余照常转简体。
+        try expectEqual(
+            ScriptNormalizer.normalizedText("俱樂部", script: .simplified, reading: "julebu"), "俱乐部")
+        try expectEqual(
+            ScriptNormalizer.normalizedText("顯著", script: .simplified, reading: "xianzhu"), "显著")
+    },
+
+    TestCase(name: "native_candidates_keep_polyphonic_and_ambiguous_simplified_words") {
+        // 全链路回归：真实 DDB + 会话归一化 + 候选策略，而不是只测引擎原始输出。
+        // 用 5 条/页、30 条池，覆盖「单字上限 + 翻页是否能到」这一层。
+        let session = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 30, pageSize: 5),
+            chineseEngine: DurnNativeEngine())
+        _ = type(session, "zhu")
+        let zhuWords = session.allCandidates.map(\.content.primary)
+        // 单字上限 + 真实字频：这些常用 zhu 字都必须能在 30 条池内翻到。
+        for word in ["著", "注", "珠", "逐", "筑", "柱", "嘱"] {
+            try expect(zhuWords.contains(word),
+                       "zhu 候选池缺少常用字「\(word)」，实际：\(zhuWords)")
+        }
+        if let index = zhuWords.firstIndex(of: "著") {
+            try expect(index / 5 < session.pageCount,
+                       "「著」在第 \(index + 1) 条，超出现有 \(session.pageCount) 页")
+        }
+
+        session.reset()
+        _ = type(session, "xianzhu")
+        let xianzhuWords = session.allCandidates.map(\.content.primary)
+        try expect(xianzhuWords.contains("显著"),
+                   "xianzhu 候选必须包含「显著」，实际：\(xianzhuWords)")
+
+        // 同一类 ICU 逐字失真：整词归一后必须仍是词库里的简体词，而不是错字。
+        let equivalents: [(input: String, word: String)] = [
+            ("julebu", "俱乐部"), ("zimei", "姊妹"), ("liaowang", "瞭望"),
+            ("daban", "大阪"), ("shuaijiao", "摔跤"), ("qiankun", "乾坤")
+        ]
+        for item in equivalents {
+            session.reset()
+            _ = type(session, item.input)
+            let words = session.allCandidates.map(\.content.primary)
+            try expect(words.contains(item.word),
+                       "\(item.input) 候选必须包含「\(item.word)」，实际：\(words)")
+        }
+
+        // 上屏是第二次归一化：已选中的「显著」不能被 ICU 再简化成「显着」。
+        session.reset()
+        _ = type(session, "xianzhu")
+        let target = session.candidates.firstIndex { $0.content.primary == "显著" }
+        try expect(target != nil, "xianzhu 候选池缺少「显著」")
+        if let target {
+            _ = session.select(at: target)
+            try expectEqual(session.handle(KeyInput(key: "space")).committedText, "显著",
+                            "上屏不得把「显著」二次简化为「显着」")
+        }
+    },
+
     TestCase(name: "script_normalizer_dedupes_by_display_and_reading") {
         let simplified = fixedCandidate("点击", id: "simplified", score: 0.9, reading: "dianji")
         var traditional = fixedCandidate("點擊", id: "traditional", score: 0.8, reading: "dianji")

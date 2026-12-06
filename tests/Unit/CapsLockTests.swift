@@ -236,7 +236,8 @@ let capsLockSuite = TestSuite(name: "CapsLock", cases: [
             (0, [.control, .capsLock], .copyTranslate),
             (1, [.command, .capsLock], .screenshotTranslate),
             (18, [.control, .capsLock], .screenshot),
-            (1, [.control, .command, .capsLock], .screenRecording)
+            (1, [.control, .command, .capsLock], .screenRecording),
+            (24, [.control, .shift, .capsLock], .composeSelectionWord)
         ]
         for (keyCode, mods, expected) in cases {
             let snapshot = DurnKeyEventSnapshot(keyCode: keyCode, characters: nil,

@@ -84,6 +84,9 @@ struct Entry {
     reading: String,
     abbrev: String,
     raw_freq: u64,
+    /// 原始权重是否是明确数值（而不是缺省值/百分比）。单字去重与 tier
+    /// 判定用它让 8105 的真实字频优先于朙月拼音的逐读音百分比。
+    explicit_freq: bool,
     freq: u32,
     kind: u8,
     tier: u8,
@@ -398,8 +401,13 @@ fn normalized_reading(raw: &str) -> String {
         .collect()
 }
 
-fn parse_u64(raw: Option<&&str>) -> u64 {
-    raw.and_then(|value| value.trim().parse::<u64>().ok()).unwrap_or(100)
+fn parse_u64(raw: Option<&&str>) -> (u64, bool) {
+    match raw.and_then(|value| value.trim().parse::<u64>().ok()) {
+        Some(value) => (value, true),
+        // 朙月拼音的多音字权重是「90.38%」这类百分比、大量行干脆没有第三列；
+        // 这些都不是语料词频，按缺省值处理并标记为非明确数值。
+        None => (100, false),
+    }
 }
 
 struct ParseResult {
@@ -414,6 +422,7 @@ fn make_entry(
     reading: String,
     abbrev: String,
     raw_freq: u64,
+    explicit_freq: bool,
     kind: u8,
 ) -> Option<Entry> {
     if !is_clean_word(&word, source.format != Format::RimeEn) || !is_clean_ascii_reading(&reading) {
@@ -422,14 +431,25 @@ fn make_entry(
     if abbrev.len() > MAX_ABBREV_BYTES {
         return None;
     }
+    // 单字必须有真实字频才能占 tier1：朙月拼音的单字权重是「90.38%」这类
+    // 逐读音百分比或干脆缺省，全部归一化后会齐刷刷落在 tier1 顶部，把
+    // rime-ice 8105 的真实字频（著/注/珠/逐…）压到单字候选上限之外。
+    // 这类单字降到 tier2 仍会编译进词库（默认 max-tier=2），只是排在
+    // 有真实字频的单字之后；繁简转换后仍能覆盖繁体字形。
+    let tier = if source.tier == 1 && !explicit_freq && word.chars().count() == 1 {
+        2
+    } else {
+        source.tier
+    };
     Some(Entry {
         word,
         reading,
         abbrev,
         raw_freq,
+        explicit_freq,
         freq: 0,
         kind,
-        tier: source.tier,
+        tier,
         exact_only: source.format == Format::RimeAutoLiterary,
         source: source.id.clone(),
     })
@@ -467,26 +487,29 @@ fn parse_source(
         match source.format {
             Format::Tsv => {
                 let reading = normalized_reading(second);
-                let raw_freq = parse_u64(fields.get(2));
+                let (raw_freq, explicit_freq) = parse_u64(fields.get(2));
                 let kind = fields.get(3).map(|value| kind_from(value)).unwrap_or(0);
                 let abbrev = fields
                     .get(4)
                     .map(|value| normalized_reading(value))
                     .unwrap_or_default();
-                if let Some(entry) = make_entry(source, word, reading, abbrev, raw_freq, kind) {
+                if let Some(entry) =
+                    make_entry(source, word, reading, abbrev, raw_freq, explicit_freq, kind)
+                {
                     entries.push(entry);
                 }
             }
             Format::Rime => {
                 // 词\t拼音（空格分隔）\t权重；无权重行默认 100。
                 let (reading, abbrev) = rime_pinyin(second);
-                let raw_freq = parse_u64(fields.get(2));
+                let (raw_freq, explicit_freq) = parse_u64(fields.get(2));
                 if let Some(entry) = make_entry(
                     source,
                     word,
                     reading,
                     abbrev,
                     raw_freq,
+                    explicit_freq,
                     word_kind,
                 ) {
                     entries.push(entry);
@@ -504,7 +527,9 @@ fn parse_source(
                     && !reading.is_empty()
                     && reading.len() > 1
                 {
-                    if let Some(entry) = make_entry(source, word, reading, String::new(), 100, 1) {
+                    if let Some(entry) =
+                        make_entry(source, word, reading, String::new(), 100, false, 1)
+                    {
                         entries.push(entry);
                     }
                 }
@@ -512,13 +537,14 @@ fn parse_source(
             Format::RimePhrase => {
                 // custom_phrase.txt: 词\t自定义编码\t权重；编码可非拼音（u / ig / sig）。
                 let reading = normalized_reading(second);
-                let raw_freq = parse_u64(fields.get(2));
+                let (raw_freq, explicit_freq) = parse_u64(fields.get(2));
                 if let Some(entry) = make_entry(
                     source,
                     word,
                     reading.clone(),
                     reading,
                     raw_freq,
+                    explicit_freq,
                     word_kind,
                 ) {
                     entries.push(entry);
@@ -533,6 +559,7 @@ fn parse_source(
                     reading,
                     String::new(),
                     100,
+                    false,
                     word_kind,
                 ) {
                     entries.push(entry);
@@ -551,7 +578,10 @@ fn parse_source(
                     Some(value) => value,
                     None => continue,
                 };
-                let raw_freq = second.parse::<u64>().unwrap_or(100);
+                let (raw_freq, explicit_freq) = match second.parse::<u64>() {
+                    Ok(value) => (value, true),
+                    Err(_) => (100, false),
+                };
                 if !is_clean_word(&word, true) {
                     continue;
                 }
@@ -579,6 +609,7 @@ fn parse_source(
                     reading,
                     String::new(),
                     raw_freq,
+                    explicit_freq,
                     word_kind,
                 ) {
                     entries.push(entry);
@@ -789,6 +820,18 @@ fn compile(options: &Options) -> Result<(Vec<Entry>, Vec<SourceStat>), String> {
     all.sort_by(|a, b| {
         a.tier
             .cmp(&b.tier)
+            // 单字优先保留「有明确数值权重」的源：rime-ice 8105 是真实字频，
+            // 朙月拼音的多音字权重却是 90.38% 这类百分比/缺省 100。
+            // 不处理会让 8105 的真实高频字（著、注、珠、逐…）被朙月的扁平权重
+            // 压到单字上限之外，只剩少数几个字能翻到。
+            .then_with(|| {
+                let single = a.word.chars().count() == 1 && b.word.chars().count() == 1;
+                if single {
+                    b.explicit_freq.cmp(&a.explicit_freq)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
             .then_with(|| b.freq.cmp(&a.freq))
             .then_with(|| a.reading.cmp(&b.reading))
             .then_with(|| a.word.cmp(&b.word))

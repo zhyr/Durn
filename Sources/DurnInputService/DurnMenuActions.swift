@@ -848,6 +848,11 @@ public enum DurnDataPaths {
     }
 
     public static var logFile: URL {
+        // 诊疗/单测可把事件日志重定向到临时文件，避免污染用户真实日志。
+        if let raw = getenv("DURN_EVENT_LOG_PATH"), let path = String(validatingUTF8: raw),
+           !path.isEmpty {
+            return URL(fileURLWithPath: path)
+        }
         let base = URL(fileURLWithPath: root, isDirectory: true)
         return base.appendingPathComponent("logs/durn.log", isDirectory: false)
     }
@@ -858,6 +863,25 @@ public enum DurnDataPaths {
 enum DurnEventLog {
     private static let lock = NSLock()
     private static var didLogIdentity = false
+    private static var preparedPaths = Set<String>()
+    private static var recordCount = 0
+    /// 日志按大小轮转，避免长期运行把单个文件写到几十 MB。
+    /// DURN_EVENT_LOG_MAX_BYTES 可覆盖，默认 16MB。
+    private static let maxLogBytes: Int64 = {
+        if let raw = getenv("DURN_EVENT_LOG_MAX_BYTES"),
+           let value = String(validatingUTF8: raw), let bytes = Int64(value) {
+            return bytes
+        }
+        return 16 * 1024 * 1024
+    }()
+    /// 轮转检查间隔；DURN_EVENT_LOG_ROTATE_EVERY 可覆盖，便于诊断自测。
+    private static let rotateEvery: Int = {
+        if let raw = getenv("DURN_EVENT_LOG_ROTATE_EVERY"),
+           let value = String(validatingUTF8: raw), let count = Int(value), count > 0 {
+            return count
+        }
+        return 64
+    }()
     private static let processID = getpid()
     private static let build = DurnBuildInfo.current
     private static let bundleID = Bundle.main.bundleIdentifier ?? "unknown"
@@ -880,21 +904,41 @@ enum DurnEventLog {
         lock.lock()
         defer { lock.unlock() }
         let url = DurnDataPaths.logFile
-        do {
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        } catch {
-            logFailure(error)
-            return
-        }
-        if !FileManager.default.fileExists(atPath: url.path) {
-            append("# Durn 事件日志 · 只记录动作，不含输入内容\n", to: url)
+        if !preparedPaths.contains(url.path) {
+            do {
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            } catch {
+                logFailure(error)
+                return
+            }
+            if !FileManager.default.fileExists(atPath: url.path) {
+                append("# Durn 事件日志 · 只记录动作，不含输入内容\n", to: url)
+            }
+            preparedPaths.insert(url.path)
         }
         if !didLogIdentity {
             didLogIdentity = true
             append("\(timestamp()) \(prefix) build-identity \(buildIdentity())\n", to: url)
         }
         append("\(timestamp()) \(prefix) \(String(sanitized.prefix(512)))\n", to: url)
+        recordCount += 1
+        if recordCount % rotateEvery == 0 { rotateIfNeeded(url) }
+    }
+
+    /// 每 `rotateEvery` 条检查一次大小；轮转后下一条会重新写文件头和构建标识。
+    /// O_APPEND 写入与 rename 都是原子操作，多进程并发不会丢整行；极少数在途
+    /// 写入可能落到轮转后的 .1 文件，但不会撕裂当前文件。
+    private static func rotateIfNeeded(_ url: URL) {
+        guard maxLogBytes > 0 else { return }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        guard let size = (attributes?[.size] as? NSNumber)?.int64Value,
+              size > maxLogBytes else { return }
+        let backup = url.appendingPathExtension("1")
+        try? FileManager.default.removeItem(at: backup)
+        try? FileManager.default.moveItem(at: url, to: backup)
+        preparedPaths.remove(url.path)
+        didLogIdentity = false
     }
 
     private static func buildIdentity() -> String {
@@ -980,10 +1024,15 @@ enum DurnEventLog {
         NSWorkspace.shared.open(url)
     }
 
-    private static func timestamp() -> String {
+    /// DateFormatter 创建成本高，缓存复用；所有调用都在 `lock` 内，线程安全。
+    private static let timestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        return "[" + formatter.string(from: Date()) + "]"
+        return formatter
+    }()
+
+    private static func timestamp() -> String {
+        "[" + timestampFormatter.string(from: Date()) + "]"
     }
 }
