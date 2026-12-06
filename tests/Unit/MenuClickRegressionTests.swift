@@ -203,5 +203,13 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
             try expectEqual(actual, expected, "分组 \(parentTitle) 子项必须与完整树一致")
             try expect(sectionMenu.delegate != nil, "分组菜单必须有 delegate 刷新勾选态")
         }
+    },
+
+    TestCase(name: "payload_required_action_rejected_without_item") {
+        // 与 payload-free 白名单相对：setCandidateCount 依赖 representedObject，且多个
+        // 候选数选项共用同一 selector，系统不带 NSMenuItem 时反查歧义 → 必须拒绝，
+        // 证明分组动作的 payload-free 放行没有误伤这些真正需要 payload 的动作。
+        let sent = DurnIMKMenuCommandRouter.handle(NSSelectorFromString("setCandidateCount:"), info: [:])
+        try expect(!sent, "依赖 payload 的动作在系统无 item 且歧义时必须拒绝（白名单不得误伤）")
     }
 ])

@@ -21,6 +21,19 @@ import DurnProtocol
 /// 10 个模糊音共用 `toggleFuzzyRule:`，于是点「声母 n/l」会错改「平翘舌」。
 /// 现在只在 selector 在整棵菜单树里唯一时才允许反查，歧义时记日志并拒绝执行。
 public enum DurnIMKMenuCommandRouter {
+    /// 不读 representedObject、系统不带 NSMenuItem 时也可直接执行的动作。
+    /// 四个分组入口与功能菜单只在 `.systemInput` 树，反查完整功能树本查不到，
+    /// 但它们只负责弹出菜单、不需要 payload，故允许以 nil sender 直接 sendAction。
+    /// 依赖 representedObject 的动作（setCandidateCount/toggleFuzzyRule/插件开关等）
+    /// 不在此列，仍强制要求真实 item，杜绝歧义误改配置。
+    private static let payloadFreeSelectors: Set<Selector> = [
+        #selector(DurnMenuActions.openFunctionMenu(_:)),
+        #selector(DurnMenuActions.openAIMenu(_:)),
+        #selector(DurnMenuActions.openPluginsMenu(_:)),
+        #selector(DurnMenuActions.openDataPersonalizationMenu(_:)),
+        #selector(DurnMenuActions.openAboutMenu(_:)),
+    ]
+
     /// 返回是否由本路由器消费。false 时必须交回 `super.doCommand(by:command:)`。
     @discardableResult
     public static func handle(_ selector: Selector?, info: [AnyHashable: Any]?) -> Bool {
@@ -43,6 +56,15 @@ public enum DurnIMKMenuCommandRouter {
             return false
         }
         guard let item else {
+            // 分组/功能菜单打开动作不读 representedObject，系统不带 NSMenuItem 时
+            // 也能直接弹出（它们只在 .systemInput 树，反查完整功能树本就查不到）。
+            if Self.payloadFreeSelectors.contains(selector) {
+                let sent = NSApplication.shared.sendAction(selector, to: target, from: nil)
+                DurnEventLog.record(sent
+                    ? "menu action (payload-free, no-item): \(NSStringFromSelector(selector)) \(context)"
+                    : "menu action failed (payload-free, no-item): \(NSStringFromSelector(selector)) \(context)")
+                return sent
+            }
             DurnEventLog.record("imk menu action without payload \(selector)")
             DurnEventLog.record("menu route rejected reason=no-menu-item \(context)")
             return false

@@ -306,7 +306,21 @@ public final class DurnLocalASRBackend: DurnASRBackend {
             onError?("本地模型启动失败：\(error.localizedDescription)")
             return ("", "localFailed")
         }
-        process.waitUntilExit()
+        // 有界等待：whisper 异常（模型损坏 / 推理死循环）时 waitUntilExit 会把 IMK
+        // 主线程无限卡死。改为轮询 + 超时强制终止；正常推理在窗口内完成、不受影响。
+        // 只改 backend 内部等待方式，不改签名与 exitVoiceMode 等调用点。
+        let deadline = Date().addingTimeInterval(120)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        if process.isRunning {
+            // 超时仍未退出：强制终止并按失败返回。此时进程可能尚未退出，
+            // 不能读 terminationStatus（未退出会抛异常），直接走失败路径。
+            process.terminate()
+            errorHandle.readabilityHandler = nil
+            onError?("本地模型推理超时（120s）未退出，已强制终止；录音已保存，可手动编辑")
+            return ("", "localFailed")
+        }
         errorHandle.readabilityHandler = nil
         guard process.terminationStatus == 0 else {
             lock.lock(); let message = String(data: captured, encoding: .utf8) ?? ""; lock.unlock()

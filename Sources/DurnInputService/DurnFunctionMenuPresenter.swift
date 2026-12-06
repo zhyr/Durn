@@ -23,6 +23,13 @@ public final class DurnFunctionMenuPresenter: NSObject {
     /// 用于系统菜单里「智能优化 / 插件 / 数据与个性化 / 关于」一级项的分组展开。
     public func present(settings: DurnSettings, target: AnyObject?,
                         section: DurnMenuActions.FunctionMenuSection? = nil) {
+        // popUp 是同步嵌套事件循环；target/action 与 doCommand 可能双投，或菜单
+        // 跟踪期间再次触发分组动作。已在跟踪时直接拒绝重入，避免内层覆盖并清空
+        // 外层的 activeMenu 强引用（外层菜单会在跟踪期被释放 / 状态错乱）。
+        guard activeMenu == nil else {
+            DurnEventLog.record("function menu present ignored reason=already-presented")
+            return
+        }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         let menu = DurnMenuActions.makeMenu(
             settings: settings,
@@ -40,12 +47,12 @@ public final class DurnFunctionMenuPresenter: NSObject {
         }
 
         activeMenu = menu
+        defer { activeMenu = nil }
         DurnEventLog.record(
             "function menu show at x=\(Int(point.x)) y=\(Int(point.y)) "
                 + "target=\(target.map { String(describing: type(of: $0)) } ?? "nil")"
         )
         _ = menu.popUp(positioning: nil, at: point, in: nil)
-        activeMenu = nil
         DurnEventLog.record("function menu dismissed")
     }
 
