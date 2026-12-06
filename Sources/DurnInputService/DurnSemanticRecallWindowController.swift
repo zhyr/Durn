@@ -101,7 +101,7 @@ public final class DurnSemanticRecallWindowController: NSObject,
 
     private func reloadDocuments() {
         var documents: [SemanticDocument] = []
-        if let runtime = try? DurnRuntime() {
+        if let runtime = DurnRuntime.shared {
             if let prompts = try? runtime.promptRepository.all(limit: 2000) {
                 documents += prompts.map {
                     SemanticDocument(id: $0.id, title: $0.name,

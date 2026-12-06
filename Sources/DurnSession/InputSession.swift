@@ -1602,7 +1602,7 @@ public final class InputSession {
         compositionEdited = true
         // 部分上屏已经产生学习反馈；残余组合必须重新召回，不能复用上屏前缓存。
         engineQueryCache.removeAll(keepingCapacity: true)
-        providerQueryCache.removeAll(keepingCapacity: true)
+        invalidateProviderCache()
         lastEditAt = now.timeIntervalSinceReferenceDate
         keyTimestamps.removeAll()
         return committed
@@ -2072,33 +2072,90 @@ public final class InputSession {
     }
 
     /// 同一次组合内，回退链与首音节池会反复查询相同前缀的 Provider。
-    /// SQLite 单次很快，但长串每键 8–12 次叠加会把 p99 推到 15ms；
-    /// 缓存键含输入 / limit / 模式 / Provider 白名单，提交或重置时清空，
-    /// 保证候选内容与「每次重新查库」完全一致。
-    private var providerQueryCache: [String: [Candidate]] = [:]
+    /// 现在优先读缓存；未命中用同组最长前缀先顶上并异步刷新，避免每个按键同步查 SQLite。
+    private let providerCache = DurnProviderResultCache()
+    private let providerRefreshLock = NSLock()
+    private var providerRefreshInFlight: Set<String> = []
+    /// 部分上屏 / 配置变化后旧异步结果必须作废，不能把上一轮候选写回缓存。
+    private var providerCacheGeneration = 0
+
+    private func providerGroup(limit: Int) -> String {
+        let providers = configuration.enabledProviderIDs?
+            .sorted().joined(separator: ",") ?? "*"
+        return "\(configuration.mode.rawValue)|\(limit)|\(providers)"
+    }
 
     /// 带缓存的 Provider 召回；只在一次组合周期内复用，不跨上屏。
     private func cachedProviderCandidates(_ request: MatchRequest, limit: Int) -> [Candidate] {
-        let providers = configuration.enabledProviderIDs?
-            .sorted().joined(separator: ",") ?? "*"
-        let key = "\(configuration.mode.rawValue)|\(request.input)|\(limit)|\(providers)"
-        if let cached = providerQueryCache[key] { return cached }
+        let group = providerGroup(limit: limit)
+        if let cached = providerCache.cached(group: group, input: request.input) {
+            return cached
+        }
+        if let stale = providerCache.staleExact(group: group, input: request.input) {
+            // 同一前缀的旧结果过期：先返回旧候选保持流畅，后台用当前数据刷新。
+            scheduleProviderRefresh(request, limit: limit, group: group)
+            return stale
+        }
+        // 冷缓存必须同步召回一次，否则首次输入会丢候选（AI 语料 / 个人词库会像丢功能）。
+        // 命中缓存或已有同前缀旧结果后，后续查询全部走「缓存 + 异步刷新」。
         let hits = candidateManager.query(
             request, limit: limit,
             allowedProviders: configuration.enabledProviderIDs
         ).candidates
-        if providerQueryCache.count >= 128 {
-            providerQueryCache.removeAll(keepingCapacity: true)
-        }
-        providerQueryCache[key] = hits
+        providerCache.store(hits, group: group, input: request.input)
         return hits
+    }
+
+    private func scheduleProviderRefresh(_ request: MatchRequest,
+                                         limit: Int,
+                                         group: String) {
+        let key = group + "|" + request.input
+        providerRefreshLock.lock()
+        let shouldStart = !providerRefreshInFlight.contains(key)
+        if shouldStart { providerRefreshInFlight.insert(key) }
+        providerRefreshLock.unlock()
+        guard shouldStart else { return }
+        let manager = candidateManager
+        let allowed = configuration.enabledProviderIDs
+        let cache = providerCache
+        let input = request.input
+        let generation = providerCacheGeneration
+        Task.detached(priority: .utility) { [weak self] in
+            let hits = manager.query(request, limit: limit,
+                                     allowedProviders: allowed).candidates
+            guard let self else { return }
+            guard self.providerRefreshIsCurrent(generation) else { return }
+            cache.store(hits, group: group, input: input)
+            self.finishProviderRefresh(key)
+        }
+    }
+
+    private func providerRefreshIsCurrent(_ generation: Int) -> Bool {
+        providerRefreshLock.lock()
+        defer { providerRefreshLock.unlock() }
+        return generation == providerCacheGeneration
+    }
+
+    private func invalidateProviderCache() {
+        providerCache.clear()
+        providerRefreshLock.lock()
+        providerCacheGeneration &+= 1
+        providerRefreshInFlight.removeAll()
+        providerRefreshLock.unlock()
+    }
+
+    private func finishProviderRefresh(_ key: String) {
+        providerRefreshLock.lock()
+        providerRefreshInFlight.remove(key)
+        providerRefreshLock.unlock()
     }
 
     private func resetComposition() {
         composition = ""
         rawComposition = ""
         engineQueryCache.removeAll(keepingCapacity: true)
-        providerQueryCache.removeAll(keepingCapacity: true)
+        // 跨组合保留 Provider 缓存（键含输入，不会串词），只清理过期项。
+        providerCache.prune()
         candidates = []
         allCandidates = []
         selectedIndex = 0
@@ -2154,5 +2211,71 @@ public final class InputSession {
     private func detail(for candidate: Candidate) -> CandidateDetail {
         candidateManager.expand(candidateID: candidate.candidateID)
             ?? CandidateDetail(candidate: candidate, availableActions: candidate.actions)
+    }
+}
+
+/// Provider 召回缓存：按键热路径优先读缓存；未命中时用「同一组合的较短前缀」
+/// 结果先顶上，并异步刷新当前前缀，避免每次按键同步查 SQLite。
+/// 线程安全：缓存只存值类型数组，读写都在锁内。
+public final class DurnProviderResultCache {
+    private struct Entry {
+        let hits: [Candidate]
+        let storedAt: Date
+    }
+
+    private var groups: [String: [String: Entry]] = [:]
+    private let lock = NSLock()
+    private let ttl: TimeInterval
+    private let maxEntries: Int
+
+    public init(ttl: TimeInterval = 20, maxEntries: Int = 512) {
+        self.ttl = ttl
+        self.maxEntries = maxEntries
+    }
+
+    public func cached(group: String, input: String) -> [Candidate]? {
+        lock.lock(); defer { lock.unlock() }
+        guard let entry = groups[group]?[input], isFresh(entry) else { return nil }
+        return entry.hits
+    }
+
+    /// 同一输入键的过期旧结果；用于 stale-while-revalidate：先返回，再异步刷新。
+    public func staleExact(group: String, input: String) -> [Candidate]? {
+        lock.lock(); defer { lock.unlock() }
+        return groups[group]?[input]?.hits
+    }
+
+    public func store(_ hits: [Candidate], group: String, input: String) {
+        lock.lock(); defer { lock.unlock() }
+        var entries = groups[group] ?? [:]
+        entries[input] = Entry(hits: hits, storedAt: Date())
+        groups[group] = entries
+        let total = groups.values.reduce(0) { $0 + $1.count }
+        guard total > maxEntries else { return }
+        let oldest = groups.flatMap { group, entries in
+            entries.map { (group, $0.key, $0.value.storedAt) }
+        }.sorted { $0.2 < $1.2 }
+        for item in oldest.prefix(total - maxEntries) {
+            groups[item.0]?.removeValue(forKey: item.1)
+        }
+    }
+
+    public func prune() {
+        lock.lock(); defer { lock.unlock() }
+        let snapshot = groups
+        groups.removeAll(keepingCapacity: true)
+        for (group, entries) in snapshot {
+            let fresh = entries.filter { isFresh($0.value) }
+            if !fresh.isEmpty { groups[group] = fresh }
+        }
+    }
+
+    public func clear() {
+        lock.lock(); defer { lock.unlock() }
+        groups.removeAll(keepingCapacity: true)
+    }
+
+    private func isFresh(_ entry: Entry) -> Bool {
+        Date().timeIntervalSince(entry.storedAt) <= ttl
     }
 }

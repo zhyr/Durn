@@ -13,6 +13,13 @@ public enum DurnQuickTranslateActions {
     public static let showNotification = Notification.Name("com.durn.quickTranslate.show")
 }
 
+private struct DurnQuickTranslateAnalysis {
+    let ok: Bool
+    let image: CGImage?
+    let savedPath: String?
+    let ocr: DurnCaptureOCR.Result?
+}
+
 public struct DurnQuickTranslateResult: Codable, Equatable {
     public var action: String
     public var source: String
@@ -39,6 +46,13 @@ public final class DurnQuickTranslateCenter {
     private var clipboardBaseline: Int?
     private var pendingReading: DurnSelectedTextReading?
     private var isRunning = false
+    private var runtimeEnabled = true
+
+    /// 插件禁用/启用：禁用后不再发布任何迟到结果，运行时状态由 PluginRuntimeCenter 上报。
+    public func setRuntimeEnabled(_ enabled: Bool) {
+        runtimeEnabled = enabled
+        if !enabled { clear() }
+    }
     /// 偏好设置里改了快捷键后，Carbon 注册必须跟着换键；只在按键集合真的变化时重注册，
     /// 避免普通开关（每页候选数、主题等）也反复抢占系统热键。
     private var shortcutObservers: [NSObjectProtocol] = []
@@ -107,6 +121,7 @@ public final class DurnQuickTranslateCenter {
                     source: DurnQuickTranslateSource = .menu,
                     reading: DurnSelectedTextReading? = nil,
                     imageOverride: CGImage? = nil) async {
+        guard runtimeEnabled else { return }
         pendingReading = action == .selection
             ? (reading ?? DurnSelectedTextReader.read(baseline: clipboardBaseline)) : nil
         lastDecision = .consumeAndTranslate
@@ -119,9 +134,15 @@ public final class DurnQuickTranslateCenter {
     private func execute(action: DurnQuickTranslateAction,
                          source: DurnQuickTranslateSource,
                          imageOverride: CGImage?) async {
-        guard !isRunning else { return }
+        guard !isRunning, runtimeEnabled else { return }
         isRunning = true
-        defer { isRunning = false }
+        DurnPluginRuntimeCenter.shared.report(.translation, .running, "翻译链路执行中")
+        defer {
+            isRunning = false
+            if runtimeEnabled {
+                DurnPluginRuntimeCenter.shared.report(.translation, .idle, "翻译链路结束")
+            }
+        }
 
         var original = ""
         var steps: [DurnQuickTranslateStep] = []
@@ -139,36 +160,35 @@ public final class DurnQuickTranslateCenter {
                 detail: reading.detail))
         } else {
             // 真抓屏；诊断只替换输入图，权限预检 / OCR / 翻译仍是真 API。
-            let image: CGImage?
-            if let imageOverride {
-                image = imageOverride
+            // 抓屏、PNG 落盘、Vision OCR 全部在后台完成，主线程只接收结果并刷新 UI。
+            let analysis = await analyzeScreenshot(imageOverride: imageOverride,
+                                                   root: settingsRoot)
+            if imageOverride != nil {
                 steps.append(DurnQuickTranslateStep(
                     stage: "capture", status: "diagnosticImage",
                     detail: "诊断使用程序生成的白底黑字真图，不抓用户桌面"))
             } else {
-                image = DurnScreenCapture.captureDisplay()
                 steps.append(DurnQuickTranslateStep(
                     stage: "capture",
-                    status: image == nil ? "screenCaptureDenied" : "ok",
-                    detail: image == nil
-                        ? "屏幕录制权限未授予或抓屏失败，绝不使用空白图冒充"
-                        : "CGDisplayCreateImage 真实抓屏"))
+                    status: analysis.ok ? "ok" : "screenCaptureDenied",
+                    detail: analysis.ok
+                        ? "helper 进程真实抓屏（主进程不执行 CGDisplayCreateImage）"
+                        : "抓屏 helper 失败：屏幕录制权限未授予或进程不可用"))
             }
-            guard let image else {
+            guard analysis.ok, let ocr = analysis.ocr else {
                 publish(action: action, source: source, original: "", translated: "",
                         channel: "none", steps: steps, savedPath: "",
                         trusted: false, textChannel: "none",
                         status: "截屏失败：请到「系统设置 → 隐私与安全性 → 屏幕录制」授权启椟 Durn")
                 return
             }
-            savedPath = saveScreenshot(image) ?? ""
-            let ocr = DurnCaptureOCR.recognize(image)
+            savedPath = analysis.savedPath ?? ""
             original = ocr.text
             steps.append(DurnQuickTranslateStep(
                 stage: "ocr", status: ocr.lines.isEmpty ? "noText" : "ok",
                 detail: ocr.lines.isEmpty
                     ? "Vision OCR 未识别到文字，不回填原文、不伪造译文"
-                    : "Vision OCR 识别到 \(ocr.lines.count) 行文字"))
+                    : "Vision OCR 识别到 \(ocr.lines.count) 行文字（后台执行）"))
         }
 
         guard !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -249,6 +269,7 @@ public final class DurnQuickTranslateCenter {
                          original: String, translated: String, channel: String,
                          steps: [DurnQuickTranslateStep], savedPath: String,
                          trusted: Bool, textChannel: String, status: String) {
+        guard runtimeEnabled else { return }
         result = DurnQuickTranslateResult(
             action: action.rawValue, source: source.rawValue,
             originalText: original, translatedText: translated,
@@ -303,15 +324,43 @@ public final class DurnQuickTranslateCenter {
         DurnEventLog.record("global hotkeys re-registered signature=\(signature)")
     }
 
-    private func saveScreenshot(_ image: CGImage) -> String? {
-        // 诊断传了隔离 root，截图也必须落在该临时目录，绝不污染用户真实数据目录；
-        // 生产路径尊重用户在「截图 / 翻译 / 录屏」窗口里选择的保存目录。
-        let paths = settingsRoot.map { DurnCapturePaths(root: $0 + "/capture") }
+    /// 抓屏 + 落盘 + OCR：生产走隔离 helper，诊断注入图仍走本进程插件队列。
+    private func analyzeScreenshot(imageOverride: CGImage?,
+                                   root: String?) async -> DurnQuickTranslateAnalysis {
+        if let imageOverride {
+            let result = try? await DurnPluginRuntimeCenter.shared.perform(.translation) {
+                let paths = root.map { DurnCapturePaths(root: $0 + "/capture") }
+                    ?? DurnCapturePaths.resolved()
+                _ = paths.ensureDirectories()
+                let url = DurnScreenCapture.timestampedURL(directory: paths.screenshots,
+                                                           prefix: "quick-translate", extension: "png")
+                let saved = DurnScreenCapture.writePNG(imageOverride, to: url) ? url.path : nil
+                let ocr = DurnCaptureOCR.recognize(imageOverride)
+                return DurnQuickTranslateAnalysis(
+                    ok: true, image: imageOverride, savedPath: saved, ocr: ocr)
+            }
+            return result
+                ?? DurnQuickTranslateAnalysis(ok: false, image: nil, savedPath: nil, ocr: nil)
+        }
+        let paths = root.map { DurnCapturePaths(root: $0 + "/capture") }
             ?? DurnCapturePaths.resolved()
-        _ = paths.ensureDirectories()
+        guard paths.ensureDirectories() else {
+            return DurnQuickTranslateAnalysis(ok: false, image: nil, savedPath: nil, ocr: nil)
+        }
         let url = DurnScreenCapture.timestampedURL(directory: paths.screenshots,
                                                    prefix: "quick-translate", extension: "png")
-        return DurnScreenCapture.writePNG(image, to: url) ? url.path : nil
+        do {
+            let result = try await DurnPluginWorkerHost.shared(.translation)
+                .requestScreenshot(
+                    DurnPluginWorkerScreenshotPayload(
+                        outputPath: url.path, runOCR: true),
+                    timeout: 30)
+            return DurnQuickTranslateAnalysis(
+                ok: true, image: nil, savedPath: result.path,
+                ocr: DurnCaptureOCR.Result(lines: result.ocrLines))
+        } catch {
+            return DurnQuickTranslateAnalysis(ok: false, image: nil, savedPath: nil, ocr: nil)
+        }
     }
 
     // MARK: - 结果动作（全部是真动作）

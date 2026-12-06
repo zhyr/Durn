@@ -29,7 +29,13 @@ public protocol DurnASRBackend: AnyObject {
         onError: @escaping (String) -> Void,
         onLevel: @escaping (Float) -> Void
     ) throws -> URL
-    func stop() -> (transcript: String, asrStatus: String)
+    /// 停止录音 / 识别。系统 ASR 很快；本地离线模型可能推理数秒，
+    /// 因此统一改为 `async`，调用线程在等待期间不被阻塞。
+    @MainActor
+    func stop() async -> (transcript: String, asrStatus: String)
+    /// 放弃本次输入：停止麦克风并真正终止正在进行的离线推理（helper 进程 + whisper 子进程）。
+    @MainActor
+    func cancel()
 }
 
 // MARK: - 系统 ASR 后端（macOS 首选）
@@ -80,9 +86,15 @@ public final class DurnSystemASRBackend: DurnASRBackend {
         return try session.start(noteID: noteID, store: store, capability: capability)
     }
 
-    public func stop() -> (transcript: String, asrStatus: String) {
+    @MainActor
+    public func stop() async -> (transcript: String, asrStatus: String) {
         let result = session.stop()
         return (result.transcript, result.asrStatus)
+    }
+
+    @MainActor
+    public func cancel() {
+        _ = session.stop()
     }
 }
 
@@ -111,6 +123,8 @@ public final class DurnLocalASRBackend: DurnASRBackend {
     private var onFinal: ((String) -> Void)?
     private var onError: ((String) -> Void)?
     private var onLevel: ((Float) -> Void)?
+    /// 正在 helper 中执行的 whisper 请求；退出语音模式时据此真正取消推理。
+    private var activeRequestID: String?
 
     public init() {}
 
@@ -264,12 +278,10 @@ public final class DurnLocalASRBackend: DurnASRBackend {
         return url
     }
 
-    public func stop() -> (transcript: String, asrStatus: String) {
+    @MainActor
+    public func stop() async -> (transcript: String, asrStatus: String) {
         guard isRunning else { return ("", "localUnavailable") }
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
-        audioFile = nil           // 关闭 wav，确保 header 与数据完整落盘
-        isRunning = false
+        stopAudioEngine()
         let url = audioURL
         let binary = binaryURL
         let model = modelURL
@@ -280,61 +292,71 @@ public final class DurnLocalASRBackend: DurnASRBackend {
             return ("", "localUnavailable")
         }
         let outputPrefix = url.deletingPathExtension().appendingPathExtension("local").path
-        let process = Process()
-        process.executableURL = binary
-        process.arguments = [
-            "-m", model.path, "-f", url.path, "-l", "zh",
-            "--no-timestamps", "-otxt", "-of", outputPrefix,
-        ]
-        let stderr = Pipe()
-        process.standardError = stderr
-        // stdout 继承父进程（whisper 的进度日志），避免管道缓冲把 waitUntilExit 卡死；
-        // stderr 用 readabilityHandler 异步收集，同样不产生死锁。
-        process.standardOutput = nil
-        let errorHandle = stderr.fileHandleForReading
-        var captured = Data()
-        let lock = NSLock()
-        errorHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
-            lock.lock(); captured.append(chunk); lock.unlock()
-        }
+        let requestID = UUID().uuidString
+        activeRequestID = requestID
+        defer { if activeRequestID == requestID { activeRequestID = nil } }
         do {
-            try process.run()
+            // whisper 的启动 / 推理 / 超时 / 强杀全部在 `.voiceInput` helper 内完成，
+            // 主进程只 await 一个可取消的请求；推理期间输入法主线程保持可响应。
+            let result = try await DurnPluginWorkerHost.shared(.voiceInput).transcribe(
+                DurnPluginWorkerASRPayload(
+                    binaryPath: binary.path, modelPath: model.path,
+                    audioPath: url.path, outputPrefix: outputPrefix, language: "zh"))
+            let cleaned = DurnASRTextSanitizer.sanitizeOfflineLine(result.text).text
+            if cleaned.isEmpty {
+                onError?("本地模型未输出可识别文本；录音已保存，可手动编辑")
+                return ("", "localEmpty")
+            }
+            onFinal?(cleaned)
+            return (cleaned, "localOnDevice")
         } catch {
-            errorHandle.readabilityHandler = nil
-            onError?("本地模型启动失败：\(error.localizedDescription)")
-            return ("", "localFailed")
+            guard let workerError = error as? DurnPluginWorkerError else {
+                onError?("本地模型推理失败：\(error.localizedDescription)")
+                return ("", "localFailed")
+            }
+            switch workerError {
+            case .cancelled:
+                onError?("已取消本地识别")
+                return ("", "localCancelled")
+            case .disabled:
+                onError?("本地 ASR 插件已禁用；录音已保存，可手动编辑")
+                return ("", "localUnavailable")
+            case .timeout:
+                onError?("本地模型推理超时（120s）未退出，已强制终止；录音已保存，可手动编辑")
+                return ("", "localFailed")
+            case .executableMissing:
+                onError?("缺少 durn-plugin-worker，本地识别无法执行；录音已保存，可手动编辑")
+                return ("", "localFailed")
+            case .helperError(let message):
+                onError?("本地模型推理失败：\(message)")
+                return ("", "localFailed")
+            case .helperCrashed(let message):
+                onError?("本地识别进程异常退出：\(message)；录音已保存，可手动编辑")
+                return ("", "localFailed")
+            default:
+                onError?("本地模型推理失败：\(workerError.localizedDescription)")
+                return ("", "localFailed")
+            }
         }
-        // 有界等待：whisper 异常（模型损坏 / 推理死循环）时 waitUntilExit 会把 IMK
-        // 主线程无限卡死。改为轮询 + 超时强制终止；正常推理在窗口内完成、不受影响。
-        // 只改 backend 内部等待方式，不改签名与 exitVoiceMode 等调用点。
-        let deadline = Date().addingTimeInterval(120)
-        while process.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.1)
+    }
+
+    /// 放弃本次输入：关闭麦克风，并终止 helper 中正在进行的 whisper 推理。
+    @MainActor
+    public func cancel() {
+        stopAudioEngine()
+        audioURL = nil
+        if let requestID = activeRequestID {
+            DurnPluginWorkerHost.shared(.voiceInput).cancel(requestID: requestID)
+            activeRequestID = nil
         }
-        if process.isRunning {
-            // 超时仍未退出：强制终止并按失败返回。此时进程可能尚未退出，
-            // 不能读 terminationStatus（未退出会抛异常），直接走失败路径。
-            process.terminate()
-            errorHandle.readabilityHandler = nil
-            onError?("本地模型推理超时（120s）未退出，已强制终止；录音已保存，可手动编辑")
-            return ("", "localFailed")
-        }
-        errorHandle.readabilityHandler = nil
-        guard process.terminationStatus == 0 else {
-            lock.lock(); let message = String(data: captured, encoding: .utf8) ?? ""; lock.unlock()
-            onError?("本地模型推理失败，exit \(process.terminationStatus)：\(message.prefix(180))")
-            return ("", "localFailed")
-        }
-        let text = (try? String(contentsOfFile: outputPrefix + ".txt", encoding: .utf8)) ?? ""
-        let cleaned = DurnASRTextSanitizer.sanitizeOfflineLine(text).text
-        if cleaned.isEmpty {
-            onError?("本地模型未输出可识别文本；录音已保存，可手动编辑")
-            return ("", "localEmpty")
-        }
-        onFinal?(cleaned)
-        return (cleaned, "localOnDevice")
+    }
+
+    private func stopAudioEngine() {
+        guard isRunning else { return }
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        audioFile = nil           // 关闭 wav，确保 header 与数据完整落盘
+        isRunning = false
     }
 }
 

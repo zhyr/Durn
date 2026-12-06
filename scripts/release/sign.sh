@@ -27,8 +27,19 @@ sign_app() {
   local resolved
   resolved="$(durn_codesign_identity "$DURN_SIGN_IDENTITY")"
   durn_log "Developer ID Application 签名: $DURN_SIGN_IDENTITY ($resolved)"
-  # Durn.app 内只有一个主可执行文件（无嵌套 framework / helper），
-  # 一次签名即可；--deep 与 entitlements 同用会污染嵌套签名，不使用。
+  # Durn.app 内除主可执行文件外，还有插件隔离 helper（Contents/MacOS/durn-plugin-worker）。
+  # 辅助可执行文件必须先用同一身份与 entitlements 单独签名，再签外层 app；
+  # 否则 helper 无签名，TCC 屏幕录制/麦克风权限也不会稳定归属 Durn。
+  local helper="$APP/Contents/MacOS/durn-plugin-worker"
+  if [[ -f "$helper" ]]; then
+    codesign --force --sign "$resolved" \
+      --options runtime --timestamp \
+      --entitlements "$ENTITLEMENTS" \
+      "$helper"
+    codesign --verify --strict --verbose=2 "$helper"
+  else
+    durn_die "缺少插件隔离 helper: $helper"
+  fi
   codesign --force --sign "$resolved" \
     --options runtime --timestamp \
     --entitlements "$ENTITLEMENTS" \

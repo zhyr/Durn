@@ -59,18 +59,18 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
         }
         let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
         // 一级项就是各分组的正式入口，不再有「功能菜单…」这类山寨转发项。
-        try expectEqual(titles, ["偏好设置…", "智能优化", "插件", "数据与个性化", "关于启椟 Durn"],
+        try expectEqual(titles, ["偏好设置…", "智能与个性化", "插件", "数据", "关于启椟 Durn"],
                         "系统输入菜单必须精简为一级分组入口")
         try expect(menu.items.allSatisfy { $0.submenu == nil },
                    "系统输入菜单不能依赖子菜单：TextInputMenuAgent 不会回投二级项")
         try expect(!titles.contains("功能菜单…"), "不应再有「功能菜单…」转发项")
         // 每个一级项必须绑定偏好设置的对应 tab 导航动作：点击直接打开偏好设置窗口
-        // 并定位到该 tab（智能优化→候选与扩展、插件→插件、数据与个性化→数据、关于→关于）。
+        // 并定位到该 tab（智能与个性化→候选与扩展、插件→插件、数据→数据管理、关于→关于）。
         let sectionActions: [(String, String)] = [
             ("偏好设置…", "openSettings:"),
-            ("智能优化", "openAIOptimizationSettings:"),
+            ("智能与个性化", "openAIOptimizationSettings:"),
             ("插件", "openPlugins:"),
-            ("数据与个性化", "openDataPersonalizationSettings:"),
+            ("数据", "openDataPersonalizationSettings:"),
             ("关于启椟 Durn", "showAbout:"),
         ]
         for (title, selector) in sectionActions {

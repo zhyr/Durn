@@ -100,7 +100,7 @@ public final class DurnSnippetLibraryWindowController: NSObject, NSSearchFieldDe
 
     private func ensureLibrary() -> DurnSnippetLibrary? {
         if let library { return library }
-        guard let runtime = try? DurnRuntime() else {
+        guard let runtime = DurnRuntime.shared else {
             lastError = "本机数据库不可用，路径 ~/Library/Application Support/Durn/database/durn.sqlite"
             return nil
         }

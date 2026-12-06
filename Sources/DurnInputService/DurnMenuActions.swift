@@ -298,6 +298,8 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     @objc public func performScreenshotHotKey(_ sender: Any? = nil) {
         let outcome = DurnCaptureHotKeyActions.perform(.screenshot)
         DurnEventLog.record("menu screenshot ok=\(outcome.ok)")
+        // 抓屏已异步化：立即结果为空，由后台完成回调统一提示。
+        guard !outcome.note.isEmpty else { return }
         DurnNoticeCenter.shared.show(DurnNotice(
             kind: .inferred(from: outcome.ok ? "截图已保存" : outcome.note),
             title: outcome.note,
@@ -612,7 +614,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 每个配置项在整棵菜单树里只有一处；勾选态由 `state(for:)` 从同一份偏好推导。
     /// `settings` 是构造时的快照（IMK 控制器传入 store.load()，测试可显式构造），
     /// 真正的实时同步由 `menuNeedsUpdate` 负责。
-    /// `scope = .systemInput` 时返回精简一级入口（偏好设置 / 智能优化 / 插件 / 数据与个性化 / 关于），
+    /// `scope = .systemInput` 时返回精简一级入口（偏好设置 / 智能与个性化 / 插件 / 数据 / 关于），
     /// 因为 TextInputMenuAgent 只可靠回投一级项；每个一级项点击后直接打开偏好设置窗口并
     /// 定位到对应 tab（复用 show(tab:) 动作），不弹任何游离的自有菜单。
     /// 默认 `.functionPanel` 保留完整分组树，供进程内诊断/测试复用。
@@ -682,15 +684,15 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         if scope == .systemInput {
             // 系统宿主只可靠回投一级项：这里绝不能挂 submenu。
             // 一级项是偏好设置的正式页面导航：点击直接打开偏好设置窗口并定位到对应
-            // tab（智能优化→候选与扩展、插件→插件、数据与个性化→数据、关于→关于），
+            // tab（智能与个性化→候选与扩展、插件→插件、数据→数据管理、关于→关于），
             // 复用已有的 show(tab:) 动作，不弹任何游离的自有菜单。
             menu.addItem(item("偏好设置…", #selector(DurnMenuActions.openSettings(_:)), ","))
-            menu.addItem(item("智能优化", #selector(DurnMenuActions.openAIOptimizationSettings(_:)),
-                              tip: "打开偏好设置 → 候选与扩展：AI 优化与候选配置"))
+            menu.addItem(item("智能与个性化", #selector(DurnMenuActions.openAIOptimizationSettings(_:)),
+                              tip: "打开偏好设置 → 候选与扩展：AI 优化与个性化候选配置"))
             menu.addItem(item("插件", #selector(DurnMenuActions.openPlugins(_:)),
                               tip: "打开偏好设置 → 插件：语音、截图、录屏等启停与授权"))
-            menu.addItem(item("数据与个性化", #selector(DurnMenuActions.openDataPersonalizationSettings(_:)),
-                              tip: "打开偏好设置 → 数据与个性化：词库、剪贴板与同步"))
+            menu.addItem(item("数据", #selector(DurnMenuActions.openDataPersonalizationSettings(_:)),
+                              tip: "打开偏好设置 → 数据管理：词库、剪贴板与同步"))
             menu.addItem(.separator())
             menu.addItem(item("关于启椟 Durn", #selector(DurnMenuActions.showAbout(_:)),
                               tip: "版本、更新、社区与帮助"))

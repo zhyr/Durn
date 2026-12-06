@@ -180,7 +180,7 @@ public enum DurnStartupDiagnostics {
 
     private static func measurePipeline(engine: DurnNativeEngine) -> Pipeline {
         let runtimeStart = CFAbsoluteTimeGetCurrent()
-        let runtime = try? DurnRuntime()
+        let runtime = DurnRuntime.shared
         let runtimeMs = (CFAbsoluteTimeGetCurrent() - runtimeStart) * 1000
 
         let sessionStart = CFAbsoluteTimeGetCurrent()

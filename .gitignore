@@ -3,6 +3,7 @@
 .swiftpm/
 build/
 dist/
+docs/运营增长/*
 *.xcodeproj
 *.xcworkspace
 DerivedData/

@@ -15,6 +15,8 @@ build_executable DurnIMK durn-imk DurnInputService DurnSync DurnPlugins DurnRunt
   -- -framework AppKit -framework InputMethodKit -framework Carbon -framework MultipeerConnectivity \
      -framework CoreBluetooth -framework CoreWLAN -framework CoreLocation
 build_executable DurnCoreService durn-core-service DurnRuntime DurnIPC DurnStorage DurnSession DurnCore DurnEngines DurnProtocol
+build_executable DurnPluginWorker durn-plugin-worker DurnProtocol \
+  -- -framework AppKit -framework Vision -framework CoreGraphics -framework ImageIO
 build_executable DurnReplayCLI durn-replay DurnRuntime DurnSession DurnStorage DurnCore DurnEngines DurnProtocol
 build_executable DurnDataCLI durn-data DurnStorage DurnProtocol
 

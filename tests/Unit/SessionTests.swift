@@ -681,5 +681,31 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         let committed = session.handle(KeyInput(key: "space"))
         print("[evidence] native session commit nihao -> \(committed.committedText ?? "nil")")
         try expectEqual(committed.committedText, "你好")
+    },
+
+    TestCase(name: "provider_cache_prefers_fresh_then_serves_stale_exact_for_async_refresh") {
+        let freshCache = DurnProviderResultCache(ttl: 5)
+        let staleCache = DurnProviderResultCache(ttl: 0)
+        let candidate = Candidate(
+            sessionID: "cache-test", type: .word,
+            content: CandidateContent(primary: "你好"),
+            metadata: CandidateMetadata(source: "test"),
+            match: CandidateMatch(strategy: .prefix, trigger: "ni", score: 1))
+        for cache in [freshCache, staleCache] {
+            cache.store([candidate], group: "zh|20|*", input: "ni")
+        }
+        try expectEqual(freshCache.cached(group: "zh|20|*", input: "ni")?.count, 1)
+        try expect(freshCache.cached(group: "zh|20|*", input: "nih") == nil,
+                   "不同输入不能伪装成精确缓存")
+        try expect(staleCache.cached(group: "zh|20|*", input: "ni") == nil,
+                   "过期缓存不能作为 fresh 命中")
+        try expectEqual(staleCache.staleExact(group: "zh|20|*", input: "ni")?.count, 1,
+                        "过期同前缀必须能作为 stale-while-revalidate 的即时结果")
+        staleCache.store([], group: "zh|20|*", input: "ni")
+        try expect(staleCache.staleExact(group: "zh|20|*", input: "ni")?.isEmpty == true,
+                   "异步刷新后必须用当前数据覆盖")
+        freshCache.store([], group: "zh|20|*", input: "ni")
+        try expect(freshCache.cached(group: "zh|20|*", input: "ni")?.isEmpty == true,
+                   "刷新后的新数据应成为 fresh 命中")
     }
 ])

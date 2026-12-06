@@ -5,16 +5,16 @@
 Architectures in the fat file: /Users/zhyr/work/Durn/.build/manual/bin/durn-replay are: x86_64 arm64 
 IME_BENCH_ENGINE durn.native
 == durn-replay bench ==
-pinyin_engine_query_cold_path n=60 p50=0.011ms p90=0.011ms p95=0.011ms p99=0.020ms max=0.020ms
-durn_native_engine_query_nihao n=60 p50=0.026ms p90=0.027ms p95=0.030ms p99=0.058ms max=0.058ms
-candidate_manager_sqlite_lookup n=60 p50=0.608ms p90=0.672ms p95=0.704ms p99=0.875ms max=0.875ms
-english_engine_query_h n=60 p50=0.013ms p90=0.013ms p95=0.015ms p99=0.020ms max=0.020ms
-english_engine_query_he n=60 p50=0.321ms p90=0.337ms p95=0.342ms p99=0.359ms max=0.359ms
-english_engine_query_hel n=60 p50=0.050ms p90=0.055ms p95=0.056ms p99=0.085ms max=0.085ms
-english_engine_query_hello n=60 p50=0.019ms p90=0.019ms p95=0.019ms p99=0.019ms max=0.019ms
-fts5_search n=60 p50=0.038ms p90=0.044ms p95=0.051ms p99=0.122ms max=0.122ms
-session_full_pinyin_11_chars_commit n=20 p50=59.534ms p90=61.105ms p95=61.481ms p99=61.481ms max=61.481ms
-ime_candidate_refresh_per_key n=60 p50=23.324ms p90=25.119ms p95=29.681ms p99=40.846ms max=40.846ms
-ime_text_commit n=20 p50=0.045ms p90=0.058ms p95=0.072ms p99=0.072ms max=0.072ms
-durn_native_engine_query_typo_dna n=60 p50=0.024ms p90=0.024ms p95=0.025ms p99=0.031ms max=0.031ms
+pinyin_engine_query_cold_path n=60 p50=0.011ms p90=0.012ms p95=0.012ms p99=0.021ms max=0.021ms
+durn_native_engine_query_nihao n=60 p50=0.027ms p90=0.028ms p95=0.028ms p99=0.033ms max=0.033ms
+candidate_manager_sqlite_lookup n=60 p50=0.638ms p90=0.845ms p95=1.235ms p99=1.346ms max=1.346ms
+english_engine_query_h n=60 p50=0.013ms p90=0.013ms p95=0.013ms p99=0.013ms max=0.013ms
+english_engine_query_he n=60 p50=0.341ms p90=0.465ms p95=0.599ms p99=0.657ms max=0.657ms
+english_engine_query_hel n=60 p50=0.053ms p90=0.054ms p95=0.085ms p99=0.271ms max=0.271ms
+english_engine_query_hello n=60 p50=0.019ms p90=0.020ms p95=0.020ms p99=0.020ms max=0.020ms
+fts5_search n=60 p50=0.039ms p90=0.052ms p95=0.102ms p99=0.162ms max=0.162ms
+session_full_pinyin_11_chars_commit n=20 p50=41.633ms p90=47.349ms p95=48.599ms p99=48.599ms max=48.599ms
+ime_candidate_refresh_per_key n=60 p50=16.251ms p90=19.855ms p95=22.612ms p99=31.302ms max=31.302ms
+ime_text_commit n=20 p50=0.055ms p90=0.070ms p95=0.100ms p99=0.100ms max=0.100ms
+durn_native_engine_query_typo_dna n=60 p50=0.025ms p90=0.025ms p95=0.025ms p99=0.025ms max=0.025ms
 [durn-replay] report written to /Users/zhyr/work/Durn/dist/bench-report.json

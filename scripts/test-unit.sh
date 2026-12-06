@@ -14,6 +14,10 @@ if [[ -x "$TOOL" ]]; then
     --output "$ROOT_DIR/dist/durn-minimal.ddb" --verify >/dev/null
 fi
 build_all_modules
+# 插件隔离单测需要真实 helper 可执行文件；只构建到 BIN_DIR，不打包、不安装。
+build_executable DurnPluginWorker durn-plugin-worker DurnProtocol \
+  -- -framework AppKit -framework Vision -framework CoreGraphics -framework ImageIO
+export DURN_PLUGIN_WORKER="$BIN_DIR/durn-plugin-worker"
 # K-040：图标单测要读与打包产物同一份 dist/icons 资源，诊断脚本已有相同约定。
 export DURN_PROJECT_ROOT="$ROOT_DIR"
 build_test_binary durn-tests-unit \

@@ -128,6 +128,65 @@ let voiceInputSuite = TestSuite(name: "VoiceInput", cases: [
         }
     },
 
+    TestCase(name: "asr_helper_runs_whisper_without_blocking_caller") {
+        // 本地离线 ASR 的启动 / 等待现在都在 `.voiceInput` helper 内；这里用真实
+        // 可执行桩证明：调用线程在推理期间仍持续运行 RunLoop，结果从 helper 返回。
+        guard let executable = DurnPluginWorkerHost.defaultExecutableURL() else {
+            try expect(false, "durn-plugin-worker 未构建；test-unit.sh 应产出 helper")
+            return
+        }
+        let host = DurnPluginWorkerHost(pluginID: .voiceInput, executableURL: executable)
+        defer { host.shutdown(reason: "test end") }
+        let root = NSTemporaryDirectory() + "/durn-asr-helper-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let binary = root + "/fake-whisper.sh"
+        let model = root + "/fake-model.bin"
+        let audio = root + "/fake.wav"
+        let prefix = root + "/out"
+        try """
+        #!/bin/bash
+        of=""
+        while [[ $# -gt 0 ]]; do
+          case "$1" in
+            -of) of="$2"; shift 2;;
+            *) shift;;
+          esac
+        done
+        sleep 1.0
+        printf '测试文本' > "$of.txt"
+        """.write(toFile: binary, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: binary)
+        FileManager.default.createFile(atPath: model, contents: Data())
+        FileManager.default.createFile(atPath: audio, contents: Data())
+
+        let started = Date()
+        var result: DurnPluginWorkerASRResult?
+        var failure: Error?
+        var done = false
+        var ticks = 0
+        Task {
+            do {
+                result = try await host.transcribe(DurnPluginWorkerASRPayload(
+                    binaryPath: binary, modelPath: model,
+                    audioPath: audio, outputPrefix: prefix, language: "zh"))
+            } catch { failure = error }
+            done = true
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while !done && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            ticks += 1
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        if let failure { throw failure }
+        try expect(done, "helper ASR 必须在 10s 内返回")
+        try expectEqual(result?.text, "测试文本")
+        try expect(elapsed >= 0.5, "必须真实等待子进程，实际 \(elapsed)s")
+        try expect(ticks >= 5, "ASR 推理期间调用线程必须可运行，实际 tick=\(ticks)")
+    },
+
     TestCase(name: "voice_session_scopes_transcript_to_one_open_session") {
         let session = DurnVoiceInputSession.shared
         session.exitVoiceMode()

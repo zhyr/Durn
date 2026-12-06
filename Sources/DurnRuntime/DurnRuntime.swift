@@ -31,6 +31,40 @@ public final class StorageErrorLog {
 /// 组合根：把 SQLite 数据层接入统一的 Candidate 链路。
 /// Input Service、Core Service 与 Replay CLI 共享同一组合方式，避免多套接线逻辑。
 public final class DurnRuntime {
+    /// 进程内唯一默认 runtime：IMK 会为每个输入客户端创建 Controller，
+    /// 但 SQLite 连接 / 迁移 / Provider 组装没有必要每个客户端重做一次。
+    private static let sharedLock = NSLock()
+    private static var sharedStorage: DurnRuntime?
+    private static var sharedPathsOverride: DurnPaths?
+
+    /// 单测/诊断用：切换共享实例的数据目录；传 nil 恢复默认目录。
+    public static func configureSharedForDiagnostics(paths: DurnPaths?) {
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        sharedPathsOverride = paths
+        sharedStorage = nil
+    }
+
+    /// 默认数据目录的进程内共享实例；首次访问时创建，失败返回 nil。
+    public static var shared: DurnRuntime? {
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        if let sharedStorage { return sharedStorage }
+        let created = try? DurnRuntime(paths: sharedPathsOverride ?? .applicationSupport())
+        sharedStorage = created
+        return created
+    }
+
+    /// 数据导入 / 迁移后重建共享实例；旧 Controller 可继续使用旧句柄直至重启。
+    @discardableResult
+    public static func reloadShared() -> DurnRuntime? {
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        let created = try? DurnRuntime(paths: sharedPathsOverride ?? .applicationSupport())
+        sharedStorage = created
+        return created
+    }
+
     public let paths: DurnPaths
     public let database: DurnDatabase
     public let dictionaryRepository: DictionaryRepository

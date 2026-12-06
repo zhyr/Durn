@@ -205,6 +205,14 @@ public enum DurnBuiltInPlugins {
 
 // MARK: - 注册表
 
+public enum DurnPluginActions {
+    /// 插件启用状态真实变化（含 runtimeState 适配器）。宿主监听后必须真正启动/停止运行时。
+    public static let didChangeEnabledNotification =
+        Notification.Name("com.durn.plugin.didChangeEnabled")
+    public static let pluginIDKey = "pluginID"
+    public static let enabledKey = "enabled"
+}
+
 /// 部分插件的真实开关不在偏好文件里（例如本地同步由 DurnSync 的 SyncState.enabled 控制）。
 /// 宿主注入这个适配器后，注册表就不再把状态写进 roadmapFeatures 假装生效。
 /// 返回 nil / false 表示该插件仍由 roadmapFeatures 管理。
@@ -241,10 +249,22 @@ public final class DurnPluginRegistry {
     public func setEnabled(_ id: String, _ enabled: Bool) {
         guard let descriptor = DurnBuiltInPlugins.descriptor(id: id),
               descriptor.availability != .planned else { return }
-        if runtimeState?.runtimeSetEnabled(id, enabled) == true { return }
+        if runtimeState?.runtimeSetEnabled(id, enabled) == true {
+            postEnabledChange(id: id, enabled: enabled)
+            return
+        }
         var value = store.load()
         value.roadmapFeatures[id] = enabled
         store.save(value)
+        postEnabledChange(id: id, enabled: enabled)
+    }
+
+    private func postEnabledChange(id: String, enabled: Bool) {
+        NotificationCenter.default.post(
+            name: DurnPluginActions.didChangeEnabledNotification,
+            object: nil,
+            userInfo: [DurnPluginActions.pluginIDKey: id,
+                       DurnPluginActions.enabledKey: enabled])
     }
 
     /// 计算最终允许参与召回的 Provider 集合。

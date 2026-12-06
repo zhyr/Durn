@@ -32,39 +32,84 @@ public enum DurnCaptureHotKeyActions {
                                center: DurnCaptureCenter = .shared) -> DurnCaptureHotKeyOutcome {
         switch id {
         case .screenshot:
-            guard let url = center.capture() else {
-                return DurnCaptureHotKeyOutcome(
-                    action: id.rawValue, consumed: true, path: "", bytes: 0,
-                    note: center.lastError.isEmpty ? "截图失败" : center.lastError, ok: false)
-            }
-            let bytes = DurnCaptureOutputStore.fileSize(url.path)
+            // 抓屏 / PNG 编码放到后台 Task；热键回调立即消费按键并返回。
+            screenshotInBackground(center: center, source: "hotkey-screenshot")
             return DurnCaptureHotKeyOutcome(
-                action: id.rawValue, consumed: true, path: url.path, bytes: bytes,
-                note: "截图已保存到本机", ok: bytes > 0)
+                action: id.rawValue, consumed: true, path: "", bytes: 0,
+                note: "", ok: true)
 
         case .screenRecording:
             if center.recording.isRecording {
-                let result = center.stopRecording()
-                let path = center.lastRecordingURL?.path ?? ""
+                guard !center.recording.isStopping else {
+                    return DurnCaptureHotKeyOutcome(
+                        action: id.rawValue, consumed: true,
+                        path: center.lastRecordingURL?.path ?? "", bytes: 0,
+                        note: "正在停止录屏并封装 MOV…", ok: true)
+                }
+                // 停止录屏需要等系统进程退出并封装 MOV。这里立即返回「已消费按键」，
+                // 真正的等待、文件校验与结果提示在后台 Task 中完成，绝不让菜单 /
+                // Carbon 热键回调在输入法主线程上阻塞数秒。
+                stopRecordingInBackground(center: center, source: "hotkey-recording")
                 return DurnCaptureHotKeyOutcome(
-                    action: id.rawValue, consumed: true, path: path,
-                    bytes: result.bytes,
-                    note: result.exists
-                        ? "停止录屏，MOV 已保存到本机"
-                        : (center.lastError.isEmpty ? "录屏停止但没有有效文件" : center.lastError),
-                    ok: result.exists)
+                    action: id.rawValue, consumed: true,
+                    path: center.lastRecordingURL?.path ?? "", bytes: 0,
+                    note: "", ok: true)
             }
-            guard let url = center.startRecording() else {
-                return DurnCaptureHotKeyOutcome(
-                    action: id.rawValue, consumed: true, path: "", bytes: 0,
-                    note: center.lastError.isEmpty ? "录屏启动失败" : center.lastError, ok: false)
-            }
+            // 启动录屏同样交给后台 Task：helper 进程负责 spawn screencapture，
+            // 热键回调立即消费按键并返回，绝不在输入法主线程等待进程启动。
+            startRecordingInBackground(center: center, source: "hotkey-recording")
             return DurnCaptureHotKeyOutcome(
-                action: id.rawValue, consumed: true, path: url.path, bytes: 0,
-                note: "录屏已开始，再按一次快捷键停止并保存", ok: true)
+                action: id.rawValue, consumed: true, path: "", bytes: 0,
+                note: "", ok: true)
 
         case .copyTranslate, .screenshotTranslate:
             return .idle(id.rawValue, note: "该动作由快速翻译链路处理")
+        }
+    }
+
+    /// 异步截图：调用方立即返回，完成后再上报真实路径与失败原因。
+    private static func screenshotInBackground(center: DurnCaptureCenter, source: String) {
+        Task { @MainActor in
+            let url = await center.captureAsync()
+            let bytes = url.map { DurnCaptureOutputStore.fileSize($0.path) } ?? 0
+            DurnEventLog.record("screenshot ok=\(url != nil) bytes=\(bytes)")
+            DurnNoticeCenter.shared.show(DurnNotice(
+                kind: url != nil ? .success : .error,
+                title: url != nil ? "截图已保存到本机"
+                    : (center.lastError.isEmpty ? "截图失败" : center.lastError),
+                detail: url?.path,
+                source: source))
+        }
+    }
+
+    /// 异步开始录屏：helper 真实拉起 screencapture 后，再把结果提示给用户。
+    private static func startRecordingInBackground(center: DurnCaptureCenter,
+                                                    source: String) {
+        Task { @MainActor in
+            let url = await center.startRecording()
+            DurnEventLog.record("screen recording start ok=\(url != nil)")
+            DurnNoticeCenter.shared.show(DurnNotice(
+                kind: url != nil ? .success : .error,
+                title: url != nil ? "录屏已开始，再按一次快捷键停止并保存"
+                    : (center.lastError.isEmpty ? "录屏启动失败" : center.lastError),
+                detail: url?.path,
+                source: source))
+        }
+    }
+
+    /// 异步停止录屏：调用方立即返回，完成后再上报真实路径与失败原因。
+    private static func stopRecordingInBackground(center: DurnCaptureCenter,
+                                                   source: String) {        Task { @MainActor in
+            let result = await center.stopRecording()
+            let path = center.lastRecordingURL?.path ?? ""
+            DurnEventLog.record("screen recording stop ok=\(result.exists) bytes=\(result.bytes)")
+            DurnNoticeCenter.shared.show(DurnNotice(
+                kind: result.exists ? .success : .error,
+                title: result.exists
+                    ? "停止录屏，MOV 已保存到本机"
+                    : (center.lastError.isEmpty ? "录屏停止但没有有效文件" : center.lastError),
+                detail: path.isEmpty ? nil : path,
+                source: source))
         }
     }
 }

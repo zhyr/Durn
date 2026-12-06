@@ -162,6 +162,124 @@ let captureSuite = TestSuite(name: "Capture", cases: [
             ["-v", output.path], "过小的选区不应传 -R")
     },
 
+    TestCase(name: "screenshot_and_ocr_run_off_main_thread") {
+        let (paths, root) = captureTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(data: nil, width: 8, height: 8,
+                                      bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: colorSpace,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            try expect(false, "无法创建测试图片上下文")
+            return
+        }
+        guard let image = context.makeImage() else {
+            try expect(false, "无法创建测试图片")
+            return
+        }
+        // 注入慢抓屏 + 慢 OCR，模拟真实整屏抓取与 Vision 识别耗时。
+        let center = DurnCaptureCenter(
+            paths: paths,
+            screenCapture: {
+                Thread.sleep(forTimeInterval: 0.4)
+                return image
+            },
+            ocr: { _ in
+                Thread.sleep(forTimeInterval: 0.4)
+                return DurnCaptureOCR.Result(lines: ["hello"])
+            })
+
+        let started = Date()
+        var finished = false
+        var ticks = 0
+        Task {
+            _ = await center.captureAsync()
+            _ = await center.runOCRAsync()
+            finished = true
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while !finished && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            ticks += 1
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        try expect(finished, "异步截图 + OCR 必须在 5s 内完成")
+        try expect(elapsed >= 0.7, "抓屏与 OCR 应真实耗时，实际 \(elapsed)s")
+        try expect(ticks >= 10,
+                   "抓屏/OCR 期间主线程必须可运行，实际 RunLoop tick=\(ticks)")
+        try expectEqual(center.ocrText, "hello")
+        try expect(center.currentImage != nil, "异步截图结果必须进入 Center 状态")
+    },
+
+    TestCase(name: "recording_stop_awaits_without_blocking_caller") {
+        let (_, root) = captureTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // 桩进程忽略 SIGINT：模拟 screencapture 正在封装 MOV 的真实等待窗口。
+        // 先写 READY 标记再等待，避免测试在 Perl 安装好信号处理器之前就发 SIGINT。
+        let script = root.appendingPathComponent("slow-recorder.pl")
+        let ready = root.appendingPathComponent("slow-recorder.ready")
+        try """
+        #!/usr/bin/perl
+        $SIG{INT} = 'IGNORE';
+        (my $ready = $0) =~ s/[^\\/]+$/slow-recorder.ready/;
+        open(my $fh, '>', $ready) or exit 3;
+        close($fh);
+        select(undef, undef, undef, 1.0);
+        exit 0;
+        """
+            .write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let session = DurnRecordingSession(recorderPath: script.path, preflight: { true })
+        let directory = root.appendingPathComponent("recordings", isDirectory: true).path
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        var startedURL: URL?
+        var startError: Error?
+        var startDone = false
+        Task {
+            do { startedURL = try await session.start(rect: nil, includeAudio: false,
+                                                      directory: directory) }
+            catch { startError = error }
+            startDone = true
+        }
+        let startDeadline = Date().addingTimeInterval(5)
+        while !startDone && Date() < startDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        if let startError { throw startError }
+        guard let url = startedURL else {
+            try expect(false, "录屏启动必须在 5s 内返回")
+            return
+        }
+        // 预先放入真实字节，跳过「系统临时 MOV 恢复」的 3s 窗口，专注验证等待方式。
+        try Data([0x01, 0x02, 0x03, 0x04]).write(to: url)
+        // 等桩进程真正装好 SIGINT handler，保证 stop() 的 interrupt 不会直接杀死它。
+        let readyDeadline = Date().addingTimeInterval(2)
+        while !FileManager.default.fileExists(atPath: ready.path), Date() < readyDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        try expect(FileManager.default.fileExists(atPath: ready.path), "桩进程未就绪")
+
+        let started = Date()
+        var finished = false
+        var ticks = 0
+        Task {
+            _ = await session.stop()
+            finished = true
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while !finished && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            ticks += 1
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        try expect(finished, "停止录屏必须在 5s 内完成")
+        try expect(elapsed >= 0.5, "桩进程应真实等待约 0.6s，实际 \(elapsed)s")
+        try expect(ticks >= 5,
+                   "await stop 期间调用线程必须持续可运行，实际 RunLoop tick=\(ticks)")
+        try expect(!session.isRecording && !session.isStopping, "停止后状态必须复位")
+    },
+
     TestCase(name: "language_pair_and_outcome_never_fake_success") {
         try expectEqual(DurnTranslationProviders.languagePair(for: "这是一段中文").target, "en")
         try expectEqual(DurnTranslationProviders.languagePair(for: "Hello World").target, "zh-Hans")
@@ -236,8 +354,23 @@ let captureSuite = TestSuite(name: "Capture", cases: [
         let (paths, root) = captureTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
         let center = DurnCaptureCenter(paths: paths)
-        // 没有录制时取消必须是显式失败，而不是假装成功。
-        try expectEqual(center.cancelRecording(), false)
+        // 没有录制时取消必须是显式失败，而不是假装成功。cancel 已异步化：
+        // 用 RunLoop 驱动 MainActor/Task，同时证明调用线程没有被同步等待卡住。
+        var cancelResult: Bool?
+        var cancelFinished = false
+        var ticks = 0
+        Task {
+            cancelResult = await center.cancelRecording()
+            cancelFinished = true
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while !cancelFinished && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            ticks += 1
+        }
+        try expect(cancelFinished, "cancel 必须在 2s 内返回")
+        try expect(ticks > 0, "cancel 期间调用线程不应被阻塞")
+        try expectEqual(cancelResult ?? true, false)
         try expect(!center.lastError.isEmpty, "没有录制时取消必须给出明确原因")
         // screencapture -R 收屏幕点坐标（左上原点、不乘 Retina），与截图像素坐标不同。
         let screenRect = DurnCaptureCenter.screenRect(
@@ -268,5 +401,35 @@ let captureSuite = TestSuite(name: "Capture", cases: [
             try expectEqual(descriptor?.availability, .requiresSetup)
             try expectEqual(descriptor?.permission, .screenCapture)
         }
+    },
+
+    TestCase(name: "plugin_runtime_queue_reports_and_disable_stops_runtime") {
+        let runtime = DurnPluginRuntimeCenter.shared
+        runtime.applyPluginEnabled(pluginID: "translation", enabled: false)
+        try expectEqual(runtime.health(.translation).state, .disabled,
+                        "插件禁用必须把运行时标成 disabled")
+        runtime.applyPluginEnabled(pluginID: "translation", enabled: true)
+        try expectEqual(runtime.health(.translation).state, .idle)
+
+        let started = Date()
+        var finished = false
+        var ticks = 0
+        Task {
+            _ = try? await runtime.perform(.screenshot) {
+                Thread.sleep(forTimeInterval: 0.3)
+                return 1
+            }
+            finished = true
+        }
+        let deadline = Date().addingTimeInterval(3)
+        while !finished && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            ticks += 1
+        }
+        try expect(finished, "插件队列任务必须在 3s 内完成")
+        try expect(Date().timeIntervalSince(started) >= 0.25, "插件工作必须真实执行")
+        try expect(ticks >= 5, "插件执行期间主线程必须可运行，实际 tick=\(ticks)")
+        try expectEqual(runtime.health(.screenshot).state, .idle,
+                        "任务完成后必须单向回报 idle")
     }
 ])

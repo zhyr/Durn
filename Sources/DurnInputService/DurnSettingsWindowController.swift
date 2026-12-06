@@ -572,7 +572,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         pages.removeAll()
         brandImageView = nil
         tabView.tabViewItems.forEach { tabView.removeTabViewItem($0) }
-        runtime = try? DurnRuntime()
+        runtime = DurnRuntime.shared
         for tab in DurnSettingsTab.allCases {
             let page = SettingsPage(width: 720)
             build(tab, into: page)
@@ -946,7 +946,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     /// 清空本机 ai_corpus：不影响原生词库与个人词典。
     @objc private func clearAICorpusClicked(_ sender: Any) {
-        if runtime == nil { runtime = try? DurnRuntime() }
+        if runtime == nil { runtime = DurnRuntime.shared }
         let removed = runtime?.aiCorpus.clear() ?? 0
         aiCorpusStatusLabel?.stringValue = "已清空 AI 语料（删除 \(removed) 条）"
     }
@@ -2008,7 +2008,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             // didAcceptTransferNotification 执行，这里只触发确认，避免两份实现。
             self.syncCoordinator().confirmPending(accept: true)
             if request.kind == "sync" {
-                self.runtime = try? DurnRuntime()
+                self.runtime = DurnRuntime.reloadShared()
                 self.loadDataRows()
                 self.tableView.reloadData()
             }
@@ -2064,6 +2064,12 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.paragraph("浅色用黑色图标，深色用白色图标。")
         page.section("数据与偏好")
         page.paragraph("偏好：\(DurnSettingsStore.settingsFileDisplayPath)\n数据：~/Library/Application Support/Durn/")
+        page.section("数据隐私和安全")
+        page.paragraph("数据源：基础词库、个人词库、自定义短语、提示词、候选调频与负反馈、剪贴板历史保存在本机 ~/Library/Application Support/Durn/；语音转写只保留在本次会话内。基础输入不联网，只有你主动使用 AI、设备同步或隔空传送时才产生网络请求。")
+        page.paragraph("代码安全：源码随仓库提供，可自行审计；官方发布包由 Developer ID 签名并经 Apple 公证，更新只走官方通道。第三方插件只读取本机 plugin.json 声明式清单，不执行任意脚本。")
+        page.paragraph("AI 安全：请求只发往你在「AI API 配置」中填写的端点，不经过 Durn 的中间服务器，且只发送当次需要的拼音串或候选词。API Key 以 0600 权限保存在本机，不写日志与诊断摘要；推荐使用本地模型，使用云端端点时内容受该厂商隐私政策约束。")
+        page.paragraph("隐私保护：不内置遥测与崩溃上报，不上传输入内容；durn.log 只记录菜单与配置动作，不含上屏文字、候选或剪贴板内容。剪贴板历史与设备同步都需要你手动开启，可随时暂停。")
+        page.paragraph("你的权利与义务：可随时在「数据管理」查看、删除或回滚本机数据，在数据目录自行备份，并关闭 AI、同步、剪贴板或语音功能。请妥善保管 API Key 与设备串码，同步前确认接收设备，使用云端 AI 时自行评估对方的处理条款。")
         page.section("快捷键")
         page.paragraph("Caps Lock 中英切换 · Shift+Ctrl+. 全/半角 · Shift+Ctrl+- 删除选中候选 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消")
         let open = NSButton(title: "打开数据目录…", target: DurnMenuActions.shared, action: #selector(DurnMenuActions.openDataFolder(_:)))
@@ -2409,7 +2415,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     }
 
     @objc private func refreshData() {
-        runtime = try? DurnRuntime()
+        runtime = DurnRuntime.shared
         loadDataRows()
         tableView.reloadData()
     }
@@ -2502,7 +2508,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             let manager = try DeploymentManager(paths: DurnPaths.applicationSupport())
             let record = try manager.importAndActivate(fileURL: url, kind: kind, format: format)
             manager.close()
-            runtime = try? DurnRuntime()
+            runtime = DurnRuntime.shared
             loadDataRows()
             tableView.reloadData()
             statusLabel.stringValue = "已部署版本 \(record.id)"
@@ -2544,7 +2550,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                 let manager = try DeploymentManager(paths: DurnPaths.applicationSupport())
                 let record = try manager.rollback()
                 manager.close()
-                self.runtime = try? DurnRuntime()
+                self.runtime = DurnRuntime.reloadShared()
                 self.loadDataRows()
                 self.tableView.reloadData()
                 self.statusLabel.stringValue = "已回滚到 \(record.id)"

@@ -25,6 +25,10 @@ public final class DurnVoiceInputSession {
 
     public private(set) var isActive = false
     public private(set) var isRecording = false
+    /// 已发出停止、正在等待 ASR 收尾（本地离线模型可能推理数秒）。
+    public private(set) var isStopping = false
+    /// 每次退出语音模式递增，用于丢弃旧 stop 任务/回调的迟到结果。
+    private var sessionGeneration = 0
     public private(set) var liveText = ""
     public private(set) var level: Float = 0
     public private(set) var elapsed: TimeInterval = 0
@@ -67,16 +71,26 @@ public final class DurnVoiceInputSession {
     }
 
     public func exitVoiceMode() {
-        stopRecording()
-        timer?.invalidate()
-        timer = nil
+        let backend = self.backend
+        let wasRecording = isRecording
+        let wasStopping = isStopping
+        sessionGeneration &+= 1
         isActive = false
         isRecording = false
+        isStopping = false
+        timer?.invalidate()
+        timer = nil
         liveText = ""
         level = 0
         elapsed = 0
         transcript.clear()
-        backend = nil
+        self.backend = nil
+        // 退出是「丢弃本次输入」：停止麦克风，并真正取消 helper 中正在进行的离线推理。
+        // 绝不阻塞菜单/面板主线程，也不把迟到的转写结果写进下一次会话。
+        if wasRecording || wasStopping {
+            Task { @MainActor in backend?.cancel() }
+        }
+        DurnPluginRuntimeCenter.shared.report(.voiceInput, .idle, "语音输入已退出")
         notify()
     }
 
@@ -99,11 +113,17 @@ public final class DurnVoiceInputSession {
     // MARK: - 录音
 
     public func toggleRecording() {
-        if isRecording { stopRecording() } else { startRecording() }
+        guard !isStopping else { return }
+        if isRecording {
+            // 停止等待 ASR 收尾（本地模型可能较慢），立即返回给菜单/面板。
+            Task { @MainActor [weak self] in await self?.stopRecording() }
+        } else {
+            startRecording()
+        }
     }
 
     public func startRecording() {
-        guard isActive, !isRecording else { return }
+        guard isActive, !isRecording, !isStopping else { return }
         refreshResolution()
         errorMessage = ""
         didAppendFinal = false
@@ -153,11 +173,14 @@ public final class DurnVoiceInputSession {
             )
             isRecording = true
             asrStatus = "recording"
+            DurnPluginRuntimeCenter.shared.report(.voiceInput, .running, "语音录制中")
             startTimer()
         } catch {
             errorMessage = error.localizedDescription
             asrStatus = "error"
             backend = nil
+            DurnPluginRuntimeCenter.shared.report(.voiceInput, .failed,
+                                                  error.localizedDescription)
             DurnNoticeCenter.shared.show(DurnNotice(kind: .error,
                                                     title: "语音输入启动失败",
                                                     detail: error.localizedDescription,
@@ -166,14 +189,30 @@ public final class DurnVoiceInputSession {
         notify()
     }
 
-    public func stopRecording() {
+    @MainActor
+    public func stopRecording() async {
         guard isRecording, let backend else { return }
-        let result = backend.stop()
+        let generation = sessionGeneration
         isRecording = false
+        isStopping = true
         timer?.invalidate()
         timer = nil
         level = 0
         flush(force: true)
+        asrStatus = "stopping"
+        DurnPluginRuntimeCenter.shared.report(.voiceInput, .stopping, "正在等待语音转写收尾")
+        notify()
+        let result = await backend.stop()
+        // 等待期间用户可能退出语音模式；旧任务不得再污染新会话状态。
+        guard generation == sessionGeneration else { return }
+        isStopping = false
+        self.backend = nil
+        guard isActive else { notify(); return }
+        DurnPluginRuntimeCenter.shared.report(
+            .voiceInput,
+            result.asrStatus.hasPrefix("localFailed") || result.asrStatus == "error"
+                ? .failed : .idle,
+            result.asrStatus)
         // 系统 ASR 的 final 回调走主队列、可能晚于 stop()；此时 flush(force:) 已经把
         // 当前句写进右栏，不能再把整段全文 append 一次，否则会重复。
         // 离线后端在 stop() 内部同步给 onFinal，didAppendFinal 会先置位。
@@ -181,7 +220,6 @@ public final class DurnVoiceInputSession {
             appendFinalText(result.transcript)
         }
         asrStatus = result.asrStatus
-        self.backend = nil
         notify()
     }
 
@@ -200,6 +238,7 @@ public final class DurnVoiceInputSession {
     // MARK: - 流式结果处理
 
     private func handlePartial(_ hypothesis: String) {
+        guard isActive, !isStopping else { return }
         let folded = DurnASRStreamMerger.pickMonotonicPartial(fullHypothesis, hypothesis)
         guard folded != fullHypothesis || !hypothesis.isEmpty else { return }
         fullHypothesis = folded
@@ -211,6 +250,7 @@ public final class DurnVoiceInputSession {
     }
 
     private func handleFinal(_ text: String) {
+        guard isActive else { return }
         fullHypothesis = DurnASRStreamMerger.pickMonotonicPartial(fullHypothesis, text)
         flush(force: true)
         if !text.isEmpty {

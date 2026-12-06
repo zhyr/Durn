@@ -5,6 +5,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import Vision
+import DurnProtocol
 
 // K-034：截图 / 标注 / 录屏核心。
 // 算法语义移植自 vendor/socorin（Apache-2.0，Copyright 2026 Socorin）：
@@ -210,6 +211,12 @@ public enum DurnScreenCapture {
         return CGImageDestinationFinalize(destination)
     }
 
+    public static func loadPNG(atPath path: String) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(
+            URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
     public static func timestampedURL(directory: String, prefix: String, extension ext: String) -> URL {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
@@ -224,6 +231,7 @@ public enum DurnCaptureOCR {
     public struct Result: Equatable {
         public var lines: [String]
         public var text: String { lines.joined(separator: "\n") }
+        public init(lines: [String]) { self.lines = lines }
     }
 
     /// Vision 真识别；识别不到就是空，绝不回填输入或伪造文本。
@@ -405,6 +413,9 @@ public enum DurnAnnotationRenderer {
 
 public final class DurnRecordingSession {
     public private(set) var isRecording = false
+    /// 已发出 SIGINT、正在等待系统进程退出并封装 MOV。
+    /// 状态与 isRecording 分开：录制尚未真正结束前，新按键不能误触发「开始录屏」。
+    public private(set) var isStopping = false
     public private(set) var outputURL: URL?
     public private(set) var startedAt: Date?
     /// screencapture 的真实 stdout / stderr。落盘失败时必须能看到系统说了什么，
@@ -423,8 +434,22 @@ public final class DurnRecordingSession {
     private var errorHandle: FileHandle?
     private var outputLogPath = ""
     private var errorLogPath = ""
+    /// 生产固定用系统 screencapture；单测可注入一段忽略 SIGINT 的桩进程，
+    /// 验证「await 停止时不阻塞调用线程」而不依赖真实屏幕录制权限。
+    private let recorderPath: String
+    private let preflight: () -> Bool
+    /// 生产路径把 screencapture 的启动 / 等待 / 强杀全部交给隔离 helper；
+    /// 测试注入自定义 recorderPath 时仍走进程内实现，便于无权限环境验证等待语义。
+    private let usesWorker: Bool
+    /// helper 上报的 screencapture 子进程 PID，取消时可兜底强杀。
+    private var workerChildPID: Int32?
 
-    public init() {}
+    public init(recorderPath: String = DurnCaptureConfig.screenRecorderPath,
+                preflight: (() -> Bool)? = nil) {
+        self.recorderPath = recorderPath
+        self.preflight = preflight ?? { DurnScreenCaptureSymbols.preflight() }
+        self.usesWorker = recorderPath == DurnCaptureConfig.screenRecorderPath
+    }
 
     /// 参数构造与 socorin record.rs 同源：系统 screencapture -v，可选 -R 区域与 -g 麦克风。
     public static func arguments(output: URL, rect: CGRect?, includeAudio: Bool) -> [String] {
@@ -438,15 +463,35 @@ public final class DurnRecordingSession {
         return args
     }
 
-    public func start(rect: CGRect?, includeAudio: Bool, directory: String) throws -> URL {
-        guard !isRecording else { throw DurnRecordingError.alreadyRecording }
-        guard FileManager.default.isExecutableFile(atPath: DurnCaptureConfig.screenRecorderPath) else {
+    public func start(rect: CGRect?, includeAudio: Bool, directory: String) async throws -> URL {
+        guard !isRecording, !isStopping else { throw DurnRecordingError.alreadyRecording }
+        lastDiagnostic = ""
+        stopDetail = ""
+        let url = DurnScreenCapture.timestampedURL(directory: directory, prefix: "record", extension: "mov")
+        if usesWorker {
+            let workerRect = rect.map {
+                DurnPluginWorkerRect(x: Int($0.origin.x), y: Int($0.origin.y),
+                                     width: Int($0.size.width), height: Int($0.size.height))
+            }
+            do {
+                let result = try await DurnPluginWorkerHost.shared(.screenRecording)
+                    .startRecording(DurnPluginWorkerRecordingStartPayload(
+                        outputPath: url.path, rect: workerRect, includeAudio: includeAudio))
+                workerChildPID = result.childPID
+                outputURL = url
+                startedAt = Date()
+                isRecording = true
+                return url
+            } catch {
+                throw Self.recordingError(from: error)
+            }
+        }
+        guard FileManager.default.isExecutableFile(atPath: recorderPath) else {
             throw DurnRecordingError.recorderMissing
         }
-        guard DurnScreenCaptureSymbols.preflight() else { throw DurnRecordingError.permissionDenied }
-        let url = DurnScreenCapture.timestampedURL(directory: directory, prefix: "record", extension: "mov")
+        guard preflight() else { throw DurnRecordingError.permissionDenied }
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: DurnCaptureConfig.screenRecorderPath)
+        task.executableURL = URL(fileURLWithPath: recorderPath)
         task.arguments = Self.arguments(output: url, rect: rect, includeAudio: includeAudio)
         let token = UUID().uuidString
         let outPath = NSTemporaryDirectory() + "durn-record-\(token).stdout"
@@ -463,8 +508,6 @@ public final class DurnRecordingSession {
         errorHandle = errHandle
         outputLogPath = outPath
         errorLogPath = errPath
-        lastDiagnostic = ""
-        stopDetail = ""
         do {
             try task.run()
         } catch {
@@ -486,98 +529,200 @@ public final class DurnRecordingSession {
     }
 
     /// SIGINT 让 screencapture 结束并封装 MOV；返回真实文件状态，不假装成功。
+    /// 全程 `async`：进程退出等待用 `Task.sleep` 让出执行权，日志读取与系统临时
+    /// MOV 恢复放到 detached 任务，调用线程（IMK 主线程）在停止期间保持可响应。
     @discardableResult
-    public func stop() -> (url: URL?, exists: Bool, bytes: Int64) {
-        guard isRecording else { return (outputURL, false, 0) }
-        let task = process
-        task?.interrupt()
-        let deadline = Date().addingTimeInterval(8)
-        while task?.isRunning == true, Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.05)
+    @MainActor
+    public func stop() async -> (url: URL?, exists: Bool, bytes: Int64) {
+        guard isRecording, !isStopping else { return (outputURL, false, 0) }
+        isStopping = true
+        if usesWorker {
+            let url = outputURL
+            do {
+                let result = try await DurnPluginWorkerHost.shared(.screenRecording).stopRecording()
+                workerChildPID = nil
+                lastDiagnostic = result.diagnostic
+                if let path = result.path { outputURL = URL(fileURLWithPath: path) }
+                isRecording = false
+                isStopping = false
+                let systemOutput = lastDiagnostic.isEmpty
+                    ? "系统未输出任何 stdout/stderr" : lastDiagnostic
+                stopDetail = result.forcedTermination
+                    ? "SIGINT 后 8s screencapture 仍未退出，已强制终止；\(systemOutput)；最终 MOV \(result.bytes) 字节"
+                    : "SIGINT 后 screencapture 已退出；\(systemOutput)；最终 MOV \(result.bytes) 字节"
+                return (outputURL, result.exists, result.bytes)
+            } catch {
+                // helper 崩溃 / 超时：它拉起的 screencapture 已被强杀，最终文件状态以磁盘为准。
+                workerChildPID = nil
+                lastDiagnostic = error.localizedDescription
+                isRecording = false
+                isStopping = false
+                stopDetail = "录屏 helper 停止失败：\(error.localizedDescription)"
+                let bytes = url.map(Self.fileBytes) ?? 0
+                return (url, bytes > 0, bytes)
+            }
         }
-        let forcedTermination = task?.isRunning == true
-        if forcedTermination { task?.terminate() }
+        let task = process
+        let url = outputURL
+        let started = startedAt
+        let outPath = outputLogPath
+        let errPath = errorLogPath
+        task?.interrupt()
+        let exited = await Self.waitForExit(task, timeout: 8)
+        let forcedTermination = !exited
+        if forcedTermination {
+            // SIGTERM 后仍给系统 1s 收尾；依旧不阻塞调用线程。
+            task?.terminate()
+            _ = await Self.waitForExit(task, timeout: 1)
+        }
         process = nil
-        isRecording = false
-        // 读真实 stdout / stderr：macOS 26 的 screencapture -v 会先写到系统
-        // ScreenRecordings 目录，再移动到最终路径；被沙箱 / TCC 拦截时会明确输出
-        // "Failed to save to final location"，这条信息必须在 UI 与诊断里可见。
-        // 关闭自己持有的写端后直接读文件：没有 EOF 等待，绝不会卡住输入法进程。
+        // 关闭自己持有的写端后直接读文件：没有 EOF 等待，也不会占用主线程。
         outputHandle?.closeFile()
         errorHandle?.closeFile()
         outputHandle = nil
         errorHandle = nil
-        let outData = outputLogPath.isEmpty ? Data()
-            : ((try? Data(contentsOf: URL(fileURLWithPath: outputLogPath))) ?? Data())
-        let errData = errorLogPath.isEmpty ? Data()
-            : ((try? Data(contentsOf: URL(fileURLWithPath: errorLogPath))) ?? Data())
-        lastDiagnostic = [outData, errData]
+        outputLogPath = ""
+        errorLogPath = ""
+        // 日志读取 + 3s 有界恢复窗口可能包含大文件复制，放到 detach 的任务执行。
+        let finalized = await Task.detached(priority: .userInitiated) {
+            await Self.finalize(url: url, startedAt: started,
+                                outPath: outPath, errPath: errPath)
+        }.value
+        lastDiagnostic = finalized.diagnostic
+        isRecording = false
+        isStopping = false
+        // 如实写收尾事实：显示器休眠 / 无 GUI 录制会话时，系统进程会忽略 SIGINT
+        // 并停在事件循环里，这里必须明确写出「已强制终止」，绝不伪装成录屏成功。
+        let systemOutput = lastDiagnostic.isEmpty
+            ? "系统未输出任何 stdout/stderr" : lastDiagnostic
+        stopDetail = forcedTermination
+            ? "SIGINT 后 8s 进程仍未退出，已发送 SIGTERM 强制终止；\(systemOutput)；最终 MOV \(finalized.bytes) 字节"
+            : "SIGINT 后进程已退出；\(systemOutput)；最终 MOV \(finalized.bytes) 字节"
+        return (url, finalized.bytes > 0, finalized.bytes)
+    }
+
+    /// 取消录屏：终止系统进程，并且**删除**本次尚未完成的文件。
+    /// 与 stop() 的区别是「用户明确不要这次结果」，因此绝不留下一个看起来成功的 MOV。
+    /// 同样异步等待进程退出，文件删除在后台执行，不阻塞菜单 / 快捷键主线程。
+    @discardableResult
+    @MainActor
+    public func cancel() async -> Bool {
+        guard isRecording, !isStopping else { return false }
+        isStopping = true
+        if usesWorker {
+            let url = outputURL
+            do {
+                _ = try await DurnPluginWorkerHost.shared(.screenRecording).cancelRecording()
+            } catch {
+                // helper 已崩溃时 cancel 请求没有接收者；主进程仍要兜底强杀已知子进程并删除文件。
+                lastDiagnostic = error.localizedDescription
+                if let pid = workerChildPID { kill(pid, SIGKILL) }
+            }
+            workerChildPID = nil
+            if let url {
+                await Task.detached(priority: .utility) {
+                    try? FileManager.default.removeItem(at: url)
+                }.value
+            }
+            outputURL = nil
+            isRecording = false
+            isStopping = false
+            stopDetail = "用户取消录屏：已终止并删除本次文件"
+            lastDiagnostic = ""
+            return true
+        }
+        let task = process
+        let url = outputURL
+        let outPath = outputLogPath
+        let errPath = errorLogPath
+        task?.interrupt()
+        let exited = await Self.waitForExit(task, timeout: 5)
+        if !exited {
+            task?.terminate()
+            _ = await Self.waitForExit(task, timeout: 1)
+        }
+        process = nil
+        outputHandle?.closeFile()
+        errorHandle?.closeFile()
+        outputHandle = nil
+        errorHandle = nil
+        outputLogPath = ""
+        errorLogPath = ""
+        await Task.detached(priority: .utility) {
+            if !outPath.isEmpty { try? FileManager.default.removeItem(atPath: outPath) }
+            if !errPath.isEmpty { try? FileManager.default.removeItem(atPath: errPath) }
+            if let url { try? FileManager.default.removeItem(at: url) }
+        }.value
+        outputURL = nil
+        isRecording = false
+        isStopping = false
+        stopDetail = "用户取消录屏：已终止并删除本次文件"
+        lastDiagnostic = ""
+        return true
+    }
+
+    private static func fileBytes(_ url: URL) -> Int64 {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    private static func recordingError(from error: Error) -> DurnRecordingError {
+        guard let worker = error as? DurnPluginWorkerError else {
+            return .launchFailed(error.localizedDescription)
+        }
+        switch worker {
+        case .executableMissing:
+            return .helperUnavailable("缺少 durn-plugin-worker；请重新安装 Durn")
+        case .disabled:
+            return .helperUnavailable("录屏插件已禁用")
+        default:
+            return .launchFailed(worker.localizedDescription)
+        }
+    }
+
+    /// 非阻塞等待进程退出：轮询间隔只让出当前任务，不 Sleep 调用线程。
+    private static func waitForExit(_ task: Process?, timeout: TimeInterval) async -> Bool {        guard let task else { return true }
+        let deadline = Date().addingTimeInterval(timeout)
+        while task.isRunning, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return !task.isRunning
+    }
+
+    /// 读 screencapture 的真实 stdout/stderr，并在最终路径为空时尝试恢复系统
+    /// 临时 MOV。整个函数在后台任务执行，3s 恢复窗口使用 async sleep。
+    private static func finalize(url: URL?, startedAt: Date?,
+                                 outPath: String, errPath: String) async
+        -> (diagnostic: String, bytes: Int64) {
+        let outData = outPath.isEmpty ? Data()
+            : ((try? Data(contentsOf: URL(fileURLWithPath: outPath))) ?? Data())
+        let errData = errPath.isEmpty ? Data()
+            : ((try? Data(contentsOf: URL(fileURLWithPath: errPath))) ?? Data())
+        let diagnostic = [outData, errData]
             .compactMap { String(data: $0, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " | ")
-        if !outputLogPath.isEmpty { try? FileManager.default.removeItem(atPath: outputLogPath) }
-        if !errorLogPath.isEmpty { try? FileManager.default.removeItem(atPath: errorLogPath) }
-        outputLogPath = ""
-        errorLogPath = ""
-        let url = outputURL
         let attributes = url.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path) }
         var bytes = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
         // macOS 26 的 screencapture -v 先把 MOV 写到系统 ScreenRecordings 目录，
         // 再「移动」到目标路径。沙箱 / TCC 只允许复制、不允许删除或改名时，
         // 系统会输出 "Failed to save to final location" 并留下真实 MOV。
-        // 主动把本次录制的那份复制过来，让「文件默认保存在本地」真的成立。
         // 封装是异步的：给 3s 有界窗口反复检查，既不把「还没写完」误判成永久失败，
         // 也不会像旧 Pipe + readDataToEndOfFile() 那样无限等待。
         if bytes == 0, let url, let startedAt {
             let settleDeadline = Date().addingTimeInterval(3)
             while bytes == 0 && Date() < settleDeadline {
                 bytes = recoverRecording(into: url, since: startedAt)
-                if bytes == 0 { Thread.sleep(forTimeInterval: 0.25) }
+                if bytes == 0 { try? await Task.sleep(nanoseconds: 250_000_000) }
             }
         }
-        // 如实写收尾事实：显示器休眠 / 无 GUI 录制会话时，系统进程会忽略 SIGINT
-        // 并停在事件循环里，这里必须明确写出「已强制终止」，绝不伪装成录屏成功。
-        let systemOutput = lastDiagnostic.isEmpty
-            ? "系统未输出任何 stdout/stderr" : lastDiagnostic
-        stopDetail = forcedTermination
-            ? "SIGINT 后 8s 进程仍未退出，已发送 SIGTERM 强制终止；\(systemOutput)；最终 MOV \(bytes) 字节"
-            : "SIGINT 后进程已退出；\(systemOutput)；最终 MOV \(bytes) 字节"
-        return (url, bytes > 0, bytes)
+        if !outPath.isEmpty { try? FileManager.default.removeItem(atPath: outPath) }
+        if !errPath.isEmpty { try? FileManager.default.removeItem(atPath: errPath) }
+        return (diagnostic, bytes)
     }
 
-    /// 取消录屏：终止系统进程，并且**删除**本次尚未完成的文件。
-    /// 与 stop() 的区别是「用户明确不要这次结果」，因此绝不留下一个看起来成功的 MOV。
-    @discardableResult
-    public func cancel() -> Bool {
-        guard isRecording else { return false }
-        let task = process
-        task?.interrupt()
-        let deadline = Date().addingTimeInterval(5)
-        while task?.isRunning == true, Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        if task?.isRunning == true { task?.terminate() }
-        process = nil
-        isRecording = false
-        outputHandle?.closeFile()
-        errorHandle?.closeFile()
-        outputHandle = nil
-        errorHandle = nil
-        if !outputLogPath.isEmpty { try? FileManager.default.removeItem(atPath: outputLogPath) }
-        if !errorLogPath.isEmpty { try? FileManager.default.removeItem(atPath: errorLogPath) }
-        outputLogPath = ""
-        errorLogPath = ""
-        if let url = outputURL {
-            try? FileManager.default.removeItem(at: url)
-        }
-        outputURL = nil
-        stopDetail = "用户取消录屏：已终止并删除本次文件"
-        lastDiagnostic = ""
-        return true
-    }
-
-    private func recoverRecording(into url: URL, since: Date) -> Int64 {
+    private static func recoverRecording(into url: URL, since: Date) -> Int64 {
         let directory = NSHomeDirectory()
             + "/Library/Group Containers/group.com.apple.screencapture/ScreenRecordings"
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return 0 }
@@ -607,6 +752,7 @@ public enum DurnRecordingError: Error, Equatable, CustomStringConvertible {
     case alreadyRecording
     case recorderMissing
     case permissionDenied
+    case helperUnavailable(String)
     case launchFailed(String)
 
     public var description: String {
@@ -614,6 +760,7 @@ public enum DurnRecordingError: Error, Equatable, CustomStringConvertible {
         case .alreadyRecording: return "已经在录制中"
         case .recorderMissing: return "缺少系统 /usr/sbin/screencapture"
         case .permissionDenied: return "屏幕录制权限未授予"
+        case .helperUnavailable(let message): return "录屏隔离进程不可用：\(message)"
         case .launchFailed(let message): return "录屏启动失败：\(message)"
         }
     }

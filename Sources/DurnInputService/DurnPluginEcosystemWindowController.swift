@@ -152,7 +152,7 @@ public final class DurnPluginEcosystemWindowController: NSObject,
             statusLabel.stringValue = "「\(manifest.name)」不是提示词包，不能导入提示词"
             return
         }
-        guard let runtime = try? DurnRuntime() else {
+        guard let runtime = DurnRuntime.shared else {
             statusLabel.stringValue = "无法打开本机数据库"
             return
         }

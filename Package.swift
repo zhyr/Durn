@@ -18,6 +18,7 @@ let package = Package(
         .library(name: "DurnInputService", targets: ["DurnInputService"]),
         .executable(name: "durn-imk", targets: ["DurnIMK"]),
         .executable(name: "durn-core-service", targets: ["DurnCoreService"]),
+        .executable(name: "durn-plugin-worker", targets: ["DurnPluginWorker"]),
         .executable(name: "durn-replay", targets: ["DurnReplayCLI"]),
         .executable(name: "durn-data", targets: ["DurnDataCLI"])
     ],
@@ -76,6 +77,16 @@ let package = Package(
             ]
         ),
         .executableTarget(name: "DurnCoreService", dependencies: ["DurnIPC", "DurnRuntime", "DurnCore", "DurnStorage", "DurnEngines", "DurnSession", "DurnProtocol"]),
+        .executableTarget(
+            name: "DurnPluginWorker",
+            dependencies: ["DurnProtocol"],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("Vision"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("ImageIO")
+            ]
+        ),
         .executableTarget(name: "DurnReplayCLI", dependencies: ["DurnSession", "DurnRuntime", "DurnStorage", "DurnCore", "DurnEngines", "DurnProtocol"]),
         .executableTarget(name: "DurnDataCLI", dependencies: ["DurnStorage", "DurnProtocol"])
     ]

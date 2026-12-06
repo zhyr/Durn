@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import DurnProtocol
 
 // K-034：截图 / 标注 / OCR / 翻译 / 录屏的唯一状态真源。
 // UI 只调用这里的动作；诊断与单测也直接调用同一套动作，不存在「界面能点、逻辑没做」的假实现。
@@ -34,11 +35,20 @@ public final class DurnCaptureCenter {
 
     public let recording = DurnRecordingSession()
     private var configObserver: NSObjectProtocol?
+    private let screenCapturer: () -> CGImage?
+    private let ocrRunner: (CGImage) -> DurnCaptureOCR.Result
+    /// 单测注入抓屏实现时跳过真实 TCC 预检，避免测试机未授权导致无法验证异步边界。
+    private let bypassPermissionCheck: Bool
 
-    public init(paths: DurnCapturePaths = .applicationSupport()) {
+    public init(paths: DurnCapturePaths = .applicationSupport(),
+                screenCapture: (() -> CGImage?)? = nil,
+                ocr: ((CGImage) -> DurnCaptureOCR.Result)? = nil) {
         self.paths = paths
         self.capability = DurnCaptureEnvironment.snapshot(paths: paths)
         self.llmConfig = DurnLLMConfigStore.load(paths: paths)
+        self.screenCapturer = screenCapture ?? { DurnScreenCapture.captureDisplay() }
+        self.ocrRunner = ocr ?? { DurnCaptureOCR.recognize($0) }
+        self.bypassPermissionCheck = screenCapture != nil
         // K-036：统一 AI 配置窗口保存后，K-034 三通道必须立刻读到新配置，
         // 不能还用启动时的缓存，否则「改了配置不生效」就是假实现。
         configObserver = NotificationCenter.default.addObserver(
@@ -134,6 +144,97 @@ public final class DurnCaptureCenter {
         capture(rectInPixels: Self.pixelRect(fromAppKitRect: appKitRect))
     }
 
+    /// 异步截图：CGDisplayCreateImage / 裁剪 / PNG 编码全部在后台队列，
+    /// 完成后回主线程更新窗口状态。窗口在抓屏期间仍可拖动、切页和响应输入。
+    @discardableResult
+    @MainActor
+    public func captureAsync(rectInPixels: CGRect? = nil) async -> URL? {
+        lastError = ""
+        if !bypassPermissionCheck {
+            guard capability.canScreenshot else {
+                lastError = capability.note
+                statusText = "截图失败：\(lastError)"
+                return nil
+            }
+            return await captureViaWorker(rectInPixels: rectInPixels)
+        }
+        let capturer = screenCapturer
+        let captured: CGImage? = (try? await DurnPluginRuntimeCenter.shared.perform(.screenshot) {
+            capturer()
+        }) ?? nil
+        guard let full = captured else {
+            lastError = "屏幕录制权限未授予或系统拒绝抓屏"
+            statusText = "截图失败：\(lastError)"
+            return nil
+        }
+        let image: CGImage?
+        let label: String
+        if let rectInPixels {
+            image = (try? await DurnPluginRuntimeCenter.shared.perform(.screenshot) {
+                DurnScreenCapture.crop(full, to: rectInPixels)
+            }) ?? nil
+            label = "区域截图 · \(Int(rectInPixels.width))×\(Int(rectInPixels.height)) px"
+        } else {
+            image = full
+            label = "全屏截图 · \(full.width)×\(full.height) px"
+        }
+        guard let image else {
+            lastError = "选区无效或超出屏幕范围"
+            statusText = "截图失败：\(lastError)"
+            return nil
+        }
+        return await persistAsync(image, label: label)
+    }
+
+    @discardableResult
+    @MainActor
+    private func captureViaWorker(rectInPixels: CGRect?) async -> URL? {
+        guard paths.ensureDirectories() else {
+            lastError = "本机保存目录不可写：\(paths.screenshots)"
+            statusText = "保存失败：\(lastError)"
+            return nil
+        }
+        let url = DurnScreenCapture.timestampedURL(directory: paths.screenshots,
+                                                   prefix: "shot", extension: "png")
+        let rect = rectInPixels.map {
+            DurnPluginWorkerRect(x: Int($0.origin.x), y: Int($0.origin.y),
+                                 width: Int($0.width), height: Int($0.height))
+        }
+        let payload = DurnPluginWorkerScreenshotPayload(
+            outputPath: url.path, rect: rect, runOCR: false)
+        do {
+            let result = try await DurnPluginWorkerHost.shared(.screenshot)
+                .requestScreenshot(payload, timeout: 15)
+            let loaded: CGImage?
+            if let path = result.path {
+                loaded = await Task.detached(priority: .userInitiated) {
+                    DurnScreenCapture.loadPNG(atPath: path)
+                }.value
+            } else {
+                loaded = nil
+            }
+            guard let image = loaded else {
+                lastError = "helper 未返回可读取的 PNG"
+                statusText = "截图失败：\(lastError)"
+                return nil
+            }
+            let label = rectInPixels == nil
+                ? "全屏截图 · \(result.width)×\(result.height) px"
+                : "区域截图 · \(result.width)×\(result.height) px"
+            return adopt(image, label: label, url: url)
+        } catch {
+            lastError = error.localizedDescription
+            statusText = "截图失败：\(lastError)"
+            return nil
+        }
+    }
+
+    @discardableResult
+    @MainActor
+    public func captureRegionAsync(appKitRect: CGRect) async -> URL? {
+        await captureAsync(rectInPixels: Self.pixelRect(fromAppKitRect: appKitRect))
+    }
+
     /// AppKit 全局点坐标 → 系统 screencapture -R 的屏幕点坐标（左上原点，不乘 Retina 缩放）。
     /// 区域录屏必须与区域截图分开换算：-R 收的是点，CGDisplayCreateImage 收的是像素。
     public static func screenRect(fromAppKitRect rect: CGRect,
@@ -171,6 +272,31 @@ public final class DurnCaptureCenter {
             statusText = "保存失败：\(lastError)"
             return nil
         }
+        return adopt(image, label: label, url: url)
+    }
+
+    /// 后台完成 PNG 编码后，回主线程把结果写进唯一状态源。
+    @MainActor
+    private func persistAsync(_ image: CGImage, label: String) async -> URL? {
+        guard paths.ensureDirectories() else {
+            lastError = "本机保存目录不可写：\(paths.screenshots)"
+            statusText = "保存失败：\(lastError)"
+            return nil
+        }
+        let url = DurnScreenCapture.timestampedURL(directory: paths.screenshots,
+                                                   prefix: "shot", extension: "png")
+        let written = (try? await DurnPluginRuntimeCenter.shared.perform(.screenshot) {
+            DurnScreenCapture.writePNG(image, to: url)
+        }) ?? false
+        guard written else {
+            lastError = "PNG 写入失败：\(url.lastPathComponent)"
+            statusText = "保存失败：\(lastError)"
+            return nil
+        }
+        return adopt(image, label: label, url: url)
+    }
+
+    private func adopt(_ image: CGImage, label: String, url: URL) -> URL? {
         currentImage = image
         imageLabel = label
         annotations = []
@@ -308,7 +434,49 @@ public final class DurnCaptureCenter {
             statusText = "OCR：\(lastError)"
             return ""
         }
-        let result = DurnCaptureOCR.recognize(currentImage)
+        let result = ocrRunner(currentImage)
+        ocrText = result.text
+        statusText = result.lines.isEmpty
+            ? "OCR 完成：这张图里没有识别到文字，不会填充占位内容"
+            : "OCR 完成：识别到 \(result.lines.count) 行文字"
+        lastError = ""
+        return ocrText
+    }
+
+    /// 异步 OCR：Vision 识别放到后台，完成后再回主线程更新右栏与状态。
+    @discardableResult
+    @MainActor
+    public func runOCRAsync() async -> String {
+        guard let currentImage else {
+            ocrText = ""
+            lastError = "还没有截图，无法识别文字"
+            statusText = "OCR：\(lastError)"
+            return ""
+        }
+        if !bypassPermissionCheck, let path = lastSavedURL?.path {
+            statusText = "OCR 识别中…"
+            do {
+                let result = try await DurnPluginWorkerHost.shared(.screenshot)
+                    .requestScreenshot(
+                        DurnPluginWorkerScreenshotPayload(inputPath: path, runOCR: true),
+                        timeout: 30)
+                ocrText = result.ocrText
+                statusText = result.ocrLines.isEmpty
+                    ? "OCR 完成：这张图里没有识别到文字，不会填充占位内容"
+                    : "OCR 完成：识别到 \(result.ocrLines.count) 行文字"
+                lastError = ""
+                return ocrText
+            } catch {
+                lastError = error.localizedDescription
+                statusText = "OCR 失败：\(lastError)"
+                return ""
+            }
+        }
+        let recognizer = ocrRunner
+        statusText = "OCR 识别中…"
+        let result = (try? await DurnPluginRuntimeCenter.shared.perform(.translation) {
+            recognizer(currentImage)
+        }) ?? DurnCaptureOCR.Result(lines: [])
         ocrText = result.text
         statusText = result.lines.isEmpty
             ? "OCR 完成：这张图里没有识别到文字，不会填充占位内容"
@@ -375,7 +543,7 @@ public final class DurnCaptureCenter {
     // MARK: - 录屏
 
     @discardableResult
-    public func startRecording(appKitRect: CGRect? = nil) -> URL? {
+    public func startRecording(appKitRect: CGRect? = nil) async -> URL? {
         lastError = ""
         guard capability.canRecord else {
             lastError = capability.note
@@ -384,26 +552,31 @@ public final class DurnCaptureCenter {
         }
         do {
             let screenRect = appKitRect.map { Self.screenRect(fromAppKitRect: $0) }
-            let url = try recording.start(rect: screenRect, includeAudio: includeAudio,
-                                          directory: paths.recordings)
+            let url = try await recording.start(rect: screenRect, includeAudio: includeAudio,
+                                                directory: paths.recordings)
             lastRecordingURL = url
             lastRecordingBytes = 0
             statusText = "录制中 → \(url.lastPathComponent)，再点一次停止"
+            DurnPluginRuntimeCenter.shared.report(.screenRecording, .running, "录屏进行中")
             return url
         } catch let error as DurnRecordingError {
             lastError = error.description
             statusText = "录屏失败：\(lastError)"
+            DurnPluginRuntimeCenter.shared.report(.screenRecording, .failed, lastError)
             return nil
         } catch {
             lastError = error.localizedDescription
             statusText = "录屏失败：\(lastError)"
+            DurnPluginRuntimeCenter.shared.report(.screenRecording, .failed, lastError)
             return nil
         }
     }
 
     @discardableResult
-    public func stopRecording() -> (exists: Bool, bytes: Int64) {
-        let result = recording.stop()
+    @MainActor
+    public func stopRecording() async -> (exists: Bool, bytes: Int64) {
+        DurnPluginRuntimeCenter.shared.report(.screenRecording, .stopping, "正在停止并封装 MOV")
+        let result = await recording.stop()
         // K-039：系统 stdout/stderr 常常为空（显示器休眠时尤其如此），把录屏会话的
         // 真实收尾事实并进诊断，用户在窗口里能看到「为什么没有 MOV」，而不是空话。
         recordingDiagnostic = [recording.lastDiagnostic, recording.stopDetail]
@@ -425,18 +598,24 @@ public final class DurnCaptureCenter {
                      note: result.exists
                         ? "录屏停止并封装 MOV"
                         : "录屏停止后最终路径无有效文件：\(recordingDiagnostic)")
+        DurnPluginRuntimeCenter.shared.report(
+            .screenRecording,
+            result.exists ? .idle : .failed,
+            result.exists ? "录屏完成" : (lastError.isEmpty ? "录屏失败" : lastError))
         return (result.exists, result.bytes)
     }
 
     /// 取消录屏：不保存任何文件，并在输出账本里如实记一条 ok=false。
     @discardableResult
-    public func cancelRecording() -> Bool {
-        guard recording.isRecording else {
+    @MainActor
+    public func cancelRecording() async -> Bool {
+        guard recording.isRecording, !recording.isStopping else {
             lastError = "当前没有正在进行的录屏"
             statusText = "取消录屏：\(lastError)"
             return false
         }
-        let cancelled = recording.cancel()
+        DurnPluginRuntimeCenter.shared.report(.screenRecording, .stopping, "正在取消录屏")
+        let cancelled = await recording.cancel()
         lastRecordingURL = nil
         lastRecordingBytes = 0
         recordingDiagnostic = recording.stopDetail
@@ -444,6 +623,7 @@ public final class DurnCaptureCenter {
         lastError = ""
         recordOutput(action: "screenRecording", url: nil, ok: false,
                      note: "用户取消录屏，不保留文件")
+        DurnPluginRuntimeCenter.shared.report(.screenRecording, .idle, "录屏已取消")
         return cancelled
     }
 

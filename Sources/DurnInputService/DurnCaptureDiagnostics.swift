@@ -231,10 +231,10 @@ public enum DurnCaptureDiagnostics {
         if capability.canRecord {
             let live = DurnRecordingSession()
             let started = Date()
-            if let liveURL = try? live.start(rect: nil, includeAudio: false,
-                                             directory: paths.recordings) {
+            if let liveURL = try? await live.start(rect: nil, includeAudio: false,
+                                                   directory: paths.recordings) {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
-                let result = live.stop()
+                let result = await live.stop()
                 recordingLiveDiagnostic = [live.lastDiagnostic, live.stopDetail]
                     .filter { !$0.isEmpty }
                     .joined(separator: " | ")

@@ -327,7 +327,7 @@ public extension AICorpusOptimizer {
         sharedLock.lock()
         defer { sharedLock.unlock() }
         if let existing = sharedInstance { return existing }
-        guard let runtime = try? DurnRuntime() else { return nil }
+        guard let runtime = DurnRuntime.shared else { return nil }
         let optimizer = AICorpusOptimizer(repository: runtime.aiCorpus)
         sharedInstance = optimizer
         return optimizer

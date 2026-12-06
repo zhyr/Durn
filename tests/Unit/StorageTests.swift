@@ -1,5 +1,6 @@
 import Foundation
 import DurnStorage
+import DurnRuntime
 
 private func makeTestRoot(_ label: String) -> String {
     let path = NSTemporaryDirectory() + "/durn-unit-" + label + "-" + UUID().uuidString
@@ -172,5 +173,19 @@ let storageSuite = TestSuite(name: "Storage", cases: [
         try expectThrows(SQLiteError.self, "corrupt database must be rejected") {
             _ = try DurnDatabase(path: path)
         }
+    },
+
+    TestCase(name: "runtime_shared_reuses_single_instance_per_process") {
+        let root = makeTestRoot("shared-runtime")
+        defer {
+            DurnRuntime.configureSharedForDiagnostics(paths: nil)
+            removeTestRoot(root)
+        }
+        DurnRuntime.configureSharedForDiagnostics(paths: DurnPaths(root: root))
+        guard let first = DurnRuntime.shared, let second = DurnRuntime.shared else {
+            try expect(false, "共享 runtime 必须可创建")
+            return
+        }
+        try expect(first === second, "同一进程内默认 runtime 必须是同一个实例，不能每客户端重开库")
     }
 ])

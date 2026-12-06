@@ -22,7 +22,7 @@ import DurnProtocol
 /// 现在只在 selector 在整棵菜单树里唯一时才允许反查，歧义时记日志并拒绝执行。
 public enum DurnIMKMenuCommandRouter {
     /// 不读 representedObject、系统不带 NSMenuItem 时也可直接执行的动作。
-    /// 系统一级菜单的偏好设置 tab 导航入口（偏好设置/智能优化/插件/数据与个性化/关于），
+    /// 系统一级菜单的偏好设置 tab 导航入口（偏好设置/智能与个性化/插件/数据/关于），
     /// 只负责打开偏好设置窗口并切到对应 tab，不需要 payload，故允许 nil sender 直接 sendAction。
     /// 依赖 representedObject 的动作（setCandidateCount/toggleFuzzyRule/插件开关等）
     /// 不在此列，仍强制要求真实 item，杜绝歧义误改配置。

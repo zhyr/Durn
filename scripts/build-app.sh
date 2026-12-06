@@ -24,6 +24,16 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp "$BIN_DIR/durn-imk" "$APP/Contents/MacOS/Durn"
+# 插件隔离 helper：截图/OCR/录屏/本地 ASR 在独立进程执行，崩溃不带走输入法主进程。
+# helper 与 app 一起签名，TCC（屏幕录制 / 麦克风）才会记在 Durn 这个责任进程上；
+# 缺失 helper 时必须让打包失败，不能产出「功能静默消失」的 app。
+HELPER="$APP/Contents/MacOS/durn-plugin-worker"
+if [[ ! -x "$BIN_DIR/durn-plugin-worker" ]]; then
+  echo "错误：缺少 $BIN_DIR/durn-plugin-worker，无法生成插件隔离能力" >&2
+  exit 1
+fi
+cp "$BIN_DIR/durn-plugin-worker" "$HELPER"
+chmod +x "$HELPER"
 # 交付新鲜度 stamp：签名会改写二进制末尾的 CodeDirectory，导致 app 内 Durn
 # 与 durn-imk 的 hash 永远不同；因此签名前记录「源二进制 hash」到 bundle 内，
 # 由 verify-app-freshness.sh 比对 stamp 与当前 durn-imk，判断 app 是否过期。
@@ -125,14 +135,23 @@ if [[ -n "${DURN_SIGN_IDENTITY:-}" && -f "$ENTITLEMENTS" ]] && \
    security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$DURN_SIGN_IDENTITY"; then
   RESOLVED_SIGN_ID="$(durn_codesign_identity "$DURN_SIGN_IDENTITY")"
   log "使用 Developer ID 签名: $DURN_SIGN_IDENTITY ($RESOLVED_SIGN_ID)"
+  # 嵌套 helper 必须先单独签名：app bundle 的签名只会封装资源，不会替
+  # Contents/MacOS 下的辅助可执行文件生成签名。未签名的 helper 会让
+  # codesign --verify 失败，也会让 TCC 把屏幕录制权限记到一个临时身份上。
+  codesign --force --sign "$RESOLVED_SIGN_ID" \
+    --options runtime --timestamp \
+    --entitlements "$ENTITLEMENTS" \
+    "$HELPER"
   codesign --force --sign "$RESOLVED_SIGN_ID" \
     --options runtime --timestamp \
     --entitlements "$ENTITLEMENTS" \
     "$APP"
 else
   log "未配置 Developer ID 身份，使用 ad-hoc 签名（仅本机验证）"
-  codesign --force --sign - --timestamp=none "$APP"
+  codesign --force --sign - --timestamp=none --entitlements "$ENTITLEMENTS" "$HELPER"
+  codesign --force --sign - --timestamp=none --entitlements "$ENTITLEMENTS" "$APP"
 fi
+codesign --verify --strict --verbose=2 "$HELPER"
 codesign --verify --strict --verbose=2 "$APP"
 
 log "app bundle ready: $APP (version=$DURN_VERSION build=$DURN_BUILD_NUMBER channel=$DURN_CHANNEL)"

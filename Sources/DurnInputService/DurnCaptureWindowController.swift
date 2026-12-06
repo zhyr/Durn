@@ -603,11 +603,13 @@ public final class DurnCaptureWindowController: NSObject {
         capabilityLabel.stringValue = text
         saveDirectoryLabel.stringValue = "默认保存目录：\(state.paths.root)"
         imageInfoLabel.stringValue = state.imageLabel
-        recordingLabel.stringValue = state.recording.isRecording
-            ? "● 录制中 · \(state.lastRecordingURL?.lastPathComponent ?? "")"
-            : (state.lastRecordingBytes > 0
-               ? "上次录制文件 \(state.lastRecordingBytes) 字节"
-               : "未开始录制")
+        recordingLabel.stringValue = state.recording.isStopping
+            ? "● 正在停止并封装 MOV…"
+            : (state.recording.isRecording
+               ? "● 录制中 · \(state.lastRecordingURL?.lastPathComponent ?? "")"
+               : (state.lastRecordingBytes > 0
+                  ? "上次录制文件 \(state.lastRecordingBytes) 字节"
+                  : "未开始录制"))
 
         if let image = state.displayImage {
             let size = NSSize(width: image.width, height: image.height)
@@ -667,17 +669,29 @@ public final class DurnCaptureWindowController: NSObject {
     }
 
     @objc private func captureFullscreen(_ sender: Any?) {
-        _ = center.capture()
-        render()
-        notifyCaptureResult()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.center.captureAsync()
+            self.render()
+            self.notifyCaptureResult()
+        }
     }
 
     @objc private func captureRegion(_ sender: Any?) {
         DurnRegionSelector.shared.select { [weak self] rect in
             guard let self else { return }
-            if let rect { _ = self.center.captureRegion(appKitRect: rect) }
-            self.render()
-            self.notifyCaptureResult()
+            guard let rect else {
+                self.center.noteEmptyResult("区域截图")
+                self.render()
+                self.notifyCaptureResult()
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.center.captureRegionAsync(appKitRect: rect)
+                self.render()
+                self.notifyCaptureResult()
+            }
         }
     }
 
@@ -749,34 +763,50 @@ public final class DurnCaptureWindowController: NSObject {
     }
 
     @objc private func startRecording(_ sender: Any?) {
-        _ = center.startRecording()
-        render()
-        notifyCaptureResult()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.center.startRecording()
+            self.render()
+            self.notifyCaptureResult()
+        }
     }
 
     @objc private func startRegionRecording(_ sender: Any?) {
         DurnRegionSelector.shared.select { [weak self] rect in
             guard let self else { return }
             if let rect {
-                _ = self.center.startRecording(appKitRect: rect)
+                Task { @MainActor in
+                    _ = await self.center.startRecording(appKitRect: rect)
+                    self.render()
+                    self.notifyCaptureResult()
+                }
             } else {
                 self.center.noteEmptyResult("区域录屏")
+                self.render()
+                self.notifyCaptureResult()
             }
+        }
+    }
+
+    @objc private func stopRecording(_ sender: Any?) {
+        guard !center.recording.isStopping else { return }
+        // 停止要等系统进程封装 MOV，改为后台等待；窗口在停止期间仍可拖动 / 重绘。
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.center.stopRecording()
             self.render()
             self.notifyCaptureResult()
         }
     }
 
-    @objc private func stopRecording(_ sender: Any?) {
-        _ = center.stopRecording()
-        render()
-        notifyCaptureResult()
-    }
-
     @objc private func cancelRecording(_ sender: Any?) {
-        _ = center.cancelRecording()
-        render()
-        notifyCaptureResult()
+        guard !center.recording.isStopping else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.center.cancelRecording()
+            self.render()
+            self.notifyCaptureResult()
+        }
     }
 
     @objc private func selectTool(_ sender: NSButton) {
@@ -795,9 +825,12 @@ public final class DurnCaptureWindowController: NSObject {
     @objc private func copyImage(_ sender: Any?) { _ = center.copyImageToPasteboard(); render(); notifyCaptureResult() }
 
     @objc private func runOCR(_ sender: Any?) {
-        _ = center.runOCR()
-        render()
-        notifyCaptureResult()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.center.runOCRAsync()
+            self.render()
+            self.notifyCaptureResult()
+        }
     }
 
     /// 截图 / OCR / 翻译 / 上屏的显式结果进入全局提示；纯渲染刷新不弹提示。
@@ -900,7 +933,11 @@ public final class DurnCaptureWindowController: NSObject {
         canvas.onDrawRect?(rect)
     }
 
-    public func runOCRForDiagnostics() { runOCR(nil) }
+    @MainActor
+    public func runOCRForDiagnostics() async {
+        _ = await center.runOCRAsync()
+        render()
+    }
 
     /// 诊断也是全异步：主线程不阻塞，Apple Translation / FoundationModels 若 hop 回
     /// MainActor 才不会与 semaphore 互相等待。调用的仍是 UI 同一条 runTranslations。

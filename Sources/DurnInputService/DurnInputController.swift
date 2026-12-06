@@ -89,7 +89,9 @@ public final class DurnInputController: IMKInputController {
         let store = DurnSettingsStore()
         let loaded = store.load()
         let runtimeStart = CFAbsoluteTimeGetCurrent()
-        let runtime = try? DurnRuntime()
+        let runtime = DurnRuntime.shared
+        // 插件运行时状态中心必须尽早实例化，才能监听插件禁用并真正停止运行时。
+        _ = DurnPluginRuntimeCenter.shared
         let runtimeMs = (CFAbsoluteTimeGetCurrent() - runtimeStart) * 1000
         let glossary = DurnInputController.makeGlossary(store: store, settings: loaded)
 
@@ -487,7 +489,7 @@ public final class DurnInputController: IMKInputController {
     }
 
     private func reloadRuntime() {
-        runtime = try? DurnRuntime()
+        runtime = DurnRuntime.reloadShared()
         rebuildSession()
     }
 
@@ -504,7 +506,7 @@ public final class DurnInputController: IMKInputController {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
         // 系统输入法菜单由 TextInputMenuAgent 跨进程托管，只可靠回投一级项；
         // 因此交给系统的菜单必须保持单层，一级项就是偏好设置的正式页面导航入口。
-        // 点击「智能优化 / 插件 / 数据与个性化 / 关于」时直接打开偏好设置窗口并定位到
+        // 点击「智能与个性化 / 插件 / 数据 / 关于」时直接打开偏好设置窗口并定位到
         // 对应 tab，不弹任何游离的自有菜单，也不依赖系统宿主回投二级子菜单。
         DurnMenuActions.shared.noteMenuOwner(self)
         let menu = DurnMenuActions.makeMenu(
