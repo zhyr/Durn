@@ -108,6 +108,10 @@ interface AsrStatus {
   detail: string;
   permissionGranted: boolean;
   modelDir: string;
+  modelId: string;
+  modelEnabled: boolean;
+  modelDownloadedBytes: number;
+  modelTotalBytes: number;
 }
 
 interface AsrResult {
@@ -152,6 +156,15 @@ interface AirTarget {
   peerKey: string;
 }
 
+interface AirPickedFile {
+  name: string;
+  size: number;
+  path: string;
+}
+
+/** 隔空传送一次最多同时发送的文件数。 */
+const MAX_AIR_FILES = 5;
+
 interface AirState {
   sendingName: string;
   sentChunks: number;
@@ -164,6 +177,8 @@ interface AirState {
 const DurnAsr = NativeModules.DurnAsr as {
   getStatus(): Promise<AsrStatus>;
   ensureModel(): Promise<string>;
+  setModelEnabled(enabled: boolean): Promise<string>;
+  deleteModel(): Promise<string>;
   startRecording(noteId: string): Promise<string>;
   stopRecording(): Promise<AsrResult>;
   cancelRecording(): void;
@@ -209,14 +224,15 @@ const DurnSync = NativeModules.DurnSync as {
   getClipboardState(): Promise<ClipboardState>;
   setClipboardAutoSync(enabled: boolean): void;
   copyClipboard(text: string): void;
-  sendClipboard(text: string): Promise<string>;
+  sendClipboard(text: string, deviceID: string | null): Promise<string>;
+  deleteClipboardEntry(id: string): Promise<string>;
   confirmPendingTransfer(accept: boolean): Promise<string>;
   listAirTargets(): Promise<AirTarget[]>;
   getAirState(): Promise<AirState>;
   sendAirText(text: string, deviceID: string | null): Promise<string>;
   sendAirFile(path: string, deviceID: string | null): Promise<string>;
   confirmPendingFile(accept: boolean): Promise<string>;
-  pickFile(): Promise<{ name: string; size: number; path: string } | null>;
+  pickFile(): Promise<AirPickedFile[] | null>;
 };
 
 const PAGES: { id: ScreenId; title: string; desc: string }[] = [
@@ -284,6 +300,8 @@ export default function App() {
           <ClipboardScreen theme={theme} onBack={goBack} />
         ) : current === 'airdrop' ? (
           <AirTransferScreen theme={theme} onBack={goBack} />
+        ) : current === 'models' ? (
+          <ModelScreen theme={theme} onBack={goBack} />
         ) : (
           <PlaceholderScreen theme={theme} screen={current} onBack={goBack} />
         )}
@@ -429,11 +447,151 @@ function PlaceholderScreen({
   );
 }
 
+/** 模型管理：本地识别模型的下载、启用/停用与删除。 */
+function ModelScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void }) {
+  const [status, setStatus] = useState<AsrStatus | null>(null);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const refresh = useCallback(() => {
+    DurnAsr.getStatus()
+      .then(setStatus)
+      .catch(err => setError(String(err?.message || err)));
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    // 下载进度等状态变化时实时刷新。
+    const sub = DeviceEventEmitter.addListener('onAsrState', refresh);
+    return () => sub.remove();
+  }, [refresh]);
+
+  const download = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setMessage(await DurnAsr.ensureModel());
+    } catch (e) {
+      setError((e as Error).message || '模型下载失败');
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
+
+  const toggleEnabled = async (enabled: boolean) => {
+    setError(null);
+    try {
+      setMessage(await DurnAsr.setModelEnabled(enabled));
+    } catch (e) {
+      setError((e as Error).message || '操作失败');
+    } finally {
+      refresh();
+    }
+  };
+
+  const removeModel = async () => {
+    setError(null);
+    try {
+      setMessage(await DurnAsr.deleteModel());
+    } catch (e) {
+      setError((e as Error).message || '删除失败');
+    } finally {
+      refresh();
+    }
+  };
+
+  const mb = (bytes: number) => (bytes / 1048576).toFixed(1);
+  const downloading = busy && !!status && !status.modelReady;
+
+  return (
+    <View style={styles.flex}>
+      <Header theme={theme} title="模型管理" onBack={onBack} />
+      <ScrollView style={styles.flex} contentContainerStyle={styles.content}>
+        {error ? <Text style={[styles.statusText, { color: theme.warning }]}>{error}</Text> : null}
+        {message ? (
+          <Text style={[styles.statusText, { color: theme.accent }]}>{message}</Text>
+        ) : null}
+
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Text style={[styles.cardTitle, { color: theme.text }]}>中文语音识别模型</Text>
+          <Text style={[styles.hint, { color: theme.subtext }]}>
+            sherpa-onnx 流式 Zipformer（14M · int8 量化）{'\n'}用于语音输入与 AI 录音笔转写，完全本地推理，不上传音频。
+          </Text>
+          <Text style={[styles.phraseMeta, { color: theme.subtext, marginTop: 8 }]}>
+            {status?.modelId ?? '…'}
+          </Text>
+          <Text style={[styles.statLabel, { color: theme.text, marginTop: 10 }]}>
+            {status?.modelDetail ?? '正在读取状态…'}
+          </Text>
+          <Text style={[styles.hint, { color: theme.subtext, marginTop: 4 }]}>
+            已下载 {mb(status?.modelDownloadedBytes ?? 0)} MB / 共 {mb(status?.modelTotalBytes ?? 0)} MB
+          </Text>
+
+          {status && !status.modelReady && status.modelProgress > 0 ? (
+            <View style={[styles.progressTrack, { backgroundColor: theme.border, marginTop: 8 }]}>
+              <View
+                style={[
+                  styles.progressFill,
+                  { backgroundColor: theme.primary, width: `${status.modelProgress}%` },
+                ]}
+              />
+            </View>
+          ) : null}
+
+          {!status?.modelReady ? (
+            <TouchableOpacity
+              disabled={busy}
+              onPress={download}
+              style={[
+                styles.primaryBtn,
+                { backgroundColor: busy ? theme.border : theme.primary, marginTop: 12 },
+              ]}>
+              <Text style={styles.primaryBtnText}>
+                {downloading ? '正在下载…' : '下载模型（约 25 MB）'}
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <>
+              <View style={[styles.switchRow, { marginTop: 12 }]}>
+                <View style={styles.flex}>
+                  <Text style={[styles.statLabel, { color: theme.text }]}>启用识别模型</Text>
+                  <Text style={[styles.hint, { color: theme.subtext, marginTop: 4 }]}>
+                    关闭后语音输入与录音转写不可用，模型文件保留。
+                  </Text>
+                </View>
+                <Switch value={status.modelEnabled} onValueChange={toggleEnabled} />
+              </View>
+              <View style={[styles.diagnosticRow, { marginTop: 8 }]}>
+                <TouchableOpacity onPress={removeModel}>
+                  <Text style={[styles.diagnosticBtn, { color: theme.warning }]}>
+                    删除模型文件（释放 {mb(status.modelDownloadedBytes)} MB）
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </>
+          )}
+        </View>
+
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Text style={[styles.cardTitle, { color: theme.text }]}>存储位置</Text>
+          <Text style={[styles.hint, { color: theme.subtext }]} selectable>
+            {status?.modelDir ?? '…'}
+          </Text>
+          <Text style={[styles.hint, { color: theme.subtext, marginTop: 6 }]}>
+            下载源：hf-mirror.com（失败自动回退 huggingface.co）；所有文件经 SHA-256 校验后启用。
+          </Text>
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
 function DevicesScreen({
   theme,
   onBack,
-}: {
-  theme: DurnTheme;
+}: {  theme: DurnTheme;
   onBack: () => void;
 }) {
   const [peers, setPeers] = useState<Peer[]>([]);
@@ -1088,6 +1246,7 @@ function formatTime(seconds: number): string {
 
 function ClipboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void }) {
   const [state, setState] = useState<ClipboardState | null>(null);
+  const [targets, setTargets] = useState<AirTarget[]>([]);
   const [message, setMessage] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -1095,22 +1254,35 @@ function ClipboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => vo
     DurnSync.getClipboardState()
       .then(setState)
       .catch(err => setError(String(err?.message || err)));
+    DurnSync.listAirTargets().then(setTargets).catch(() => {});
   }, []);
 
   useEffect(() => {
     refresh();
     const subs: EmitterSubscription[] = [
       DeviceEventEmitter.addListener('onClipboardChanged', refresh),
+      DeviceEventEmitter.addListener('onPeersChanged', refresh),
+      DeviceEventEmitter.addListener('onPairedChanged', refresh),
     ];
     return () => subs.forEach(s => s.remove());
   }, [refresh]);
 
-  const sendToDesktop = async (text: string) => {
+  const sendToDevice = async (text: string, deviceID: string) => {
     setError(null);
     try {
-      setMessage(await DurnSync.sendClipboard(text));
+      setMessage(await DurnSync.sendClipboard(text, deviceID));
     } catch (e) {
       setError((e as Error).message || '发送失败');
+    }
+  };
+
+  const removeEntry = async (id: string) => {
+    setError(null);
+    try {
+      await DurnSync.deleteClipboardEntry(id);
+      refresh();
+    } catch (e) {
+      setError((e as Error).message || '删除失败');
     }
   };
 
@@ -1161,7 +1333,7 @@ function ClipboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => vo
             <View style={styles.flex}>
               <Text style={[styles.statLabel, { color: theme.text }]}>自动同步剪贴板</Text>
               <Text style={[styles.hint, { color: theme.subtext, marginTop: 4 }]}>
-                默认关闭。开启后本机复制会自动发到在线已配对设备；桌面也开启时接收免确认。
+                默认开启。本机复制会自动发到在线已配对设备；桌面也开启时接收免确认。
               </Text>
             </View>
             <Switch
@@ -1174,7 +1346,9 @@ function ClipboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => vo
           </View>
         </View>
 
-        <Text style={[styles.sectionTitle, { color: theme.subtext }]}>最近复制</Text>
+        <Text style={[styles.sectionTitle, { color: theme.subtext }]}>
+          最近复制（最多 99 条）
+        </Text>
         {(state?.entries.length ?? 0) === 0 ? (
           <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <Text style={[styles.muted, { color: theme.subtext }]}>
@@ -1182,7 +1356,7 @@ function ClipboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => vo
             </Text>
           </View>
         ) : (
-          state!.entries.map(e => (
+          state!.entries.slice(0, 99).map(e => (
             <View
               key={e.id}
               style={[styles.phraseCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -1195,13 +1369,24 @@ function ClipboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => vo
                 {e.source} · {formatTime(e.updatedAt)}
               </Text>
               <View style={styles.diagnosticRow}>
-                <TouchableOpacity onPress={() => DurnSync.copyClipboard(e.text)}>
-                  <Text style={[styles.diagnosticBtn, { color: theme.primary }]}>复制</Text>
+                <TouchableOpacity onPress={() => removeEntry(e.id)}>
+                  <Text style={[styles.diagnosticBtn, { color: theme.warning }]}>删除</Text>
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => sendToDesktop(e.text)}>
-                  <Text style={[styles.diagnosticBtn, { color: theme.primary }]}>发送到桌面</Text>
-                </TouchableOpacity>
+                {targets.map(t => (
+                  <TouchableOpacity
+                    key={t.deviceID}
+                    onPress={() => sendToDevice(e.text, t.deviceID)}>
+                    <Text style={[styles.diagnosticBtn, { color: theme.primary }]}>
+                      发送到 {t.name}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
               </View>
+              {targets.length === 0 ? (
+                <Text style={[styles.hint, { color: theme.subtext }]}>
+                  没有在线的已配对设备，暂时无法发送。
+                </Text>
+              ) : null}
             </View>
           ))
         )}
@@ -1212,10 +1397,11 @@ function ClipboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => vo
 
 function AirTransferScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void }) {
   const [targets, setTargets] = useState<AirTarget[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [text, setText] = useState('');
-  const [picked, setPicked] = useState<{ name: string; size: number; path: string } | null>(null);
+  const [pickedFiles, setPickedFiles] = useState<AirPickedFile[]>([]);
   const [progress, setProgress] = useState({ sent: 0, total: 0, name: '' });
+  const [fileIndex, setFileIndex] = useState({ index: 0, total: 0 });
   const [air, setAir] = useState<AirState | null>(null);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1225,9 +1411,11 @@ function AirTransferScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => 
   const refresh = useCallback(() => {
     DurnSync.listAirTargets().then(list => {
       setTargets(list);
-      setSelected(prev => prev && list.some(t => t.deviceID === prev)
-        ? prev
-        : list[0]?.deviceID ?? null);
+      // 保留仍在线的选中设备；一个都没选中时默认选第一台，支持同时发往多台。
+      setSelectedIds(prev => {
+        const kept = prev.filter(id => list.some(t => t.deviceID === id));
+        return kept.length > 0 ? kept : list.slice(0, 1).map(t => t.deviceID);
+      });
     }).catch(() => {});
     DurnSync.getAirState().then(setAir).catch(() => {});
   }, []);
@@ -1260,13 +1448,27 @@ function AirTransferScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => 
       setError('请输入要传送的文本');
       return;
     }
+    if (selectedTargets.length === 0) {
+      setError('请先选择接收设备');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      setMessage(await DurnSync.sendAirText(text.trim(), selected));
-      setText('');
-    } catch (e) {
-      setError((e as Error).message || '发送失败');
+      // 逐台发送，单台失败不影响其它设备。
+      let ok = 0;
+      const failures: string[] = [];
+      for (const t of selectedTargets) {
+        try {
+          await DurnSync.sendAirText(text.trim(), t.deviceID);
+          ok += 1;
+        } catch (e) {
+          failures.push(`${t.name}：${(e as Error).message || '发送失败'}`);
+        }
+      }
+      setMessage(`已向 ${ok}/${selectedTargets.length} 台设备发送文本`);
+      if (failures.length > 0) setError(failures.join('；'));
+      if (ok > 0) setText('');
     } finally {
       setBusy(false);
     }
@@ -1275,34 +1477,60 @@ function AirTransferScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => 
   const chooseFile = async () => {
     setError(null);
     try {
-      const file = await DurnSync.pickFile();
-      if (file) setPicked(file);
+      const files = await DurnSync.pickFile();
+      if (!files || files.length === 0) return;
+      if (files.length > MAX_AIR_FILES) {
+        setError(`最多同时选择 ${MAX_AIR_FILES} 个文件，已取前 ${MAX_AIR_FILES} 个`);
+      }
+      setPickedFiles(files.slice(0, MAX_AIR_FILES));
     } catch (e) {
       setError((e as Error).message || '选择文件失败');
     }
   };
 
-  const sendFile = async () => {
-    if (!picked) {
+  const sendFiles = async () => {
+    if (pickedFiles.length === 0) {
       setError('请先选择文件');
+      return;
+    }
+    if (selectedTargets.length === 0) {
+      setError('请先选择接收设备');
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      setProgress({ sent: 0, total: 0, name: picked.name });
-      setMessage(await DurnSync.sendAirFile(picked.path, selected));
-      setPicked(null);
+      // 文件 × 设备逐个发送：进度条对应当前文件，单条失败不中断其余发送。
+      let ok = 0;
+      let total = 0;
+      const failures: string[] = [];
+      setFileIndex({ index: 0, total: pickedFiles.length });
+      for (let i = 0; i < pickedFiles.length; i++) {
+        const file = pickedFiles[i];
+        setFileIndex({ index: i + 1, total: pickedFiles.length });
+        setProgress({ sent: 0, total: 0, name: file.name });
+        for (const t of selectedTargets) {
+          total += 1;
+          try {
+            await DurnSync.sendAirFile(file.path, t.deviceID);
+            ok += 1;
+          } catch (e) {
+            failures.push(`${file.name} → ${t.name}：${(e as Error).message || '发送失败'}`);
+          }
+        }
+      }
+      setMessage(`文件发送完成：成功 ${ok}/${total} 次`);
+      if (failures.length > 0) setError(failures.join('；'));
+      setPickedFiles([]);
+      setFileIndex({ index: 0, total: 0 });
       refresh();
-    } catch (e) {
-      setError((e as Error).message || '文件发送失败');
     } finally {
       setBusy(false);
     }
   };
 
   const pairWithCode = async () => {
-    const target = targets.find(t => t.deviceID === selected);
+    const target = targets.find(t => t.deviceID === selectedIds[0]);
     if (!target) {
       setError('请先选择在线设备');
       return;
@@ -1330,7 +1558,12 @@ function AirTransferScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => 
     }
   };
 
-  const target = targets.find(t => t.deviceID === selected) ?? null;
+  const selectedTargets = targets.filter(t => selectedIds.includes(t.deviceID));
+  const targetSummary = selectedTargets.length === 0
+    ? '目标设备'
+    : selectedTargets.length === 1
+      ? selectedTargets[0].name
+      : `${selectedTargets.length} 台设备`;
 
   return (
     <View style={styles.flex}>
@@ -1349,86 +1582,134 @@ function AirTransferScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => 
             </Text>
           </View>
         ) : (
-          targets.map(t => (
-            <TouchableOpacity
-              key={t.deviceID}
-              onPress={() => setSelected(t.deviceID)}
-              style={[
-                styles.card,
-                {
-                  backgroundColor: theme.surface,
-                  borderColor: selected === t.deviceID ? theme.primary : theme.border,
-                  marginBottom: 8,
-                },
-              ]}>
-              <Text style={[styles.cardTitle, { color: theme.text }]}>
-                {t.name}
-                {selected === t.deviceID ? ' · 已选择' : ''}
-              </Text>
-              <Text style={[styles.hint, { color: theme.subtext }]}>
-                {t.model || '未知型号'} · {t.channel.toUpperCase()}
-              </Text>
-            </TouchableOpacity>
-          ))
+          targets.map(t => {
+            const checked = selectedIds.includes(t.deviceID);
+            return (
+              <TouchableOpacity
+                key={t.deviceID}
+                onPress={() =>
+                  setSelectedIds(prev =>
+                    prev.includes(t.deviceID)
+                      ? prev.filter(id => id !== t.deviceID)
+                      : [...prev, t.deviceID],
+                  )
+                }
+                style={[
+                  styles.card,
+                  {
+                    backgroundColor: theme.surface,
+                    borderColor: checked ? theme.primary : theme.border,
+                    marginBottom: 8,
+                  },
+                ]}>
+                <Text style={[styles.cardTitle, { color: theme.text }]}>
+                  {t.name}
+                  {checked ? ' · 已选择' : ''}
+                </Text>
+                <Text style={[styles.hint, { color: theme.subtext }]}>
+                  {t.model || '未知型号'} · {t.channel.toUpperCase()}
+                </Text>
+              </TouchableOpacity>
+            );
+          })
         )}
 
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <Text style={[styles.cardTitle, { color: theme.text }]}>发送文本</Text>
-          <TextInput
-            value={text}
-            onChangeText={setText}
-            placeholder="输入要传送到桌面的文本"
-            placeholderTextColor={theme.subtext}
-            multiline
-            style={[styles.codeInput, styles.textarea, { color: theme.text, borderColor: theme.border }]}
-          />
-          <TouchableOpacity
-            disabled={busy || !target}
-            onPress={sendText}
-            style={[
-              styles.primaryBtn,
-              { backgroundColor: target ? theme.primary : theme.border, marginTop: 10 },
-            ]}>
-            <Text style={styles.primaryBtnText}>发送到 {target?.name ?? '目标设备'}</Text>
-          </TouchableOpacity>
+          <View style={styles.textareaWrap}>
+            <TextInput
+              value={text}
+              onChangeText={setText}
+              placeholder="输入要传送到桌面的文本"
+              placeholderTextColor={theme.subtext}
+              multiline
+              style={[
+                styles.codeInput,
+                styles.textarea,
+                styles.textareaWithSend,
+                { color: theme.text, borderColor: theme.border, marginBottom: 0 },
+              ]}
+            />
+            <TouchableOpacity
+              disabled={busy || selectedTargets.length === 0}
+              onPress={sendText}
+              style={[
+                styles.textareaSendBtn,
+                { borderColor: selectedTargets.length > 0 ? theme.primary : theme.border },
+              ]}>
+              <Text
+                style={[
+                  styles.textareaSendText,
+                  { color: selectedTargets.length > 0 ? theme.primary : theme.subtext },
+                ]}>
+                发送到 {targetSummary}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <Text style={[styles.cardTitle, { color: theme.text }]}>发送文件</Text>
-          <Text style={[styles.hint, { color: theme.subtext }]}>
-            512KB 分块传输；接收端保存到「下载/Durn」。
-          </Text>
-          {picked ? (
-            <Text style={[styles.phrasePreview, { color: theme.text }]}>
-              {picked.name} · {(picked.size / 1024).toFixed(1)} KB
-            </Text>
-          ) : null}
-          {progress.total > 0 ? (
-            <>
-              <View style={[styles.progressTrack, { backgroundColor: theme.border, marginTop: 8 }]}>
-                <View
-                  style={[
-                    styles.progressFill,
-                    {
-                      backgroundColor: theme.primary,
-                      width: `${Math.round((progress.sent / Math.max(1, progress.total)) * 100)}%`,
-                    },
-                  ]}
-                />
-              </View>
-              <Text style={[styles.hint, { color: theme.subtext }]}>
-                {progress.name} · {progress.sent}/{progress.total} 块
-              </Text>
-            </>
-          ) : null}
-          <View style={styles.diagnosticRow}>
+          {/* 与发送文本同款大框：左上选择文件，右下角小号描边发送按钮。 */}
+          <View style={[styles.codeInput, styles.filePickBox, { borderColor: theme.border }]}>
             <TouchableOpacity onPress={chooseFile}>
               <Text style={[styles.diagnosticBtn, { color: theme.primary }]}>
-                {picked ? '重新选择' : '选择文件'}
+                {pickedFiles.length > 0 ? '重新选择' : '选择文件'}
               </Text>
             </TouchableOpacity>
-            <TouchableOpacity disabled={busy || !picked || !target} onPress={sendFile}>
-              <Text style={[styles.diagnosticBtn, { color: theme.primary }]}>发送文件</Text>
+            {pickedFiles.length === 0 ? (
+              <Text style={[styles.hint, { color: theme.subtext, marginTop: 6 }]}>
+                最多 {MAX_AIR_FILES} 个文件 · 512KB 分块传输；接收端保存到「下载/Durn」。
+              </Text>
+            ) : (
+              pickedFiles.map(f => (
+                <Text
+                  key={f.path}
+                  numberOfLines={1}
+                  style={[styles.filePickItem, { color: theme.text }]}>
+                  {f.name} · {(f.size / 1024).toFixed(1)} KB
+                </Text>
+              ))
+            )}
+            {progress.total > 0 ? (
+              <>
+                <View style={[styles.progressTrack, { backgroundColor: theme.border, marginTop: 8 }]}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        backgroundColor: theme.primary,
+                        width: `${Math.round((progress.sent / Math.max(1, progress.total)) * 100)}%`,
+                      },
+                    ]}
+                  />
+                </View>
+                <Text style={[styles.hint, { color: theme.subtext }]}>
+                  {fileIndex.total > 1 ? `(${fileIndex.index}/${fileIndex.total}) ` : ''}
+                  {progress.name} · {progress.sent}/{progress.total} 块
+                </Text>
+              </>
+            ) : null}
+            <TouchableOpacity
+              disabled={busy || pickedFiles.length === 0 || selectedTargets.length === 0}
+              onPress={sendFiles}
+              style={[
+                styles.textareaSendBtn,
+                {
+                  borderColor:
+                    pickedFiles.length > 0 && selectedTargets.length > 0 ? theme.primary : theme.border,
+                },
+              ]}>
+              <Text
+                style={[
+                  styles.textareaSendText,
+                  {
+                    color:
+                      pickedFiles.length > 0 && selectedTargets.length > 0 ? theme.primary : theme.subtext,
+                  },
+                ]}>
+                发送文件
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -2003,6 +2284,23 @@ const styles = StyleSheet.create({
   phrasePreview: { fontSize: 13, marginBottom: 6 },
   phraseMeta: { fontSize: 11 },
   textarea: { minHeight: 88, textAlignVertical: 'top' },
+  // 隔空传送：发送按钮缩小后贴在多行输入框右下角（蓝色描边、透明填充）。
+  textareaWrap: { position: 'relative', marginBottom: 16 },
+  textareaWithSend: { paddingBottom: 44 },
+  textareaSendBtn: {
+    position: 'absolute',
+    right: 8,
+    bottom: 8,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    backgroundColor: 'transparent',
+  },
+  textareaSendText: { fontSize: 12, fontWeight: '600' },
+  // 发送文件：与发送文本同款的框内布局（左上选择、右下发送）。
+  filePickBox: { position: 'relative', minHeight: 88, paddingBottom: 44, marginBottom: 0 },
+  filePickItem: { fontSize: 13, marginTop: 6 },
   pendingCard: {
     borderWidth: 1,
     borderRadius: 10,

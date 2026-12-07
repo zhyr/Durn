@@ -19,6 +19,8 @@ object AsrModelManager {
     const val MODEL_ID = "sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23"
     private const val REPO = "csukuangfj/$MODEL_ID"
     private const val MARKER = "verified.1"
+    private const val PREFS = "durn_asr_model"
+    private const val KEY_ENABLED = "model_enabled"
 
     private val BASES = listOf(
         "https://hf-mirror.com",
@@ -49,6 +51,9 @@ object AsrModelManager {
         val progress: Int,
         val detail: String,
         val modelDir: String,
+        val enabled: Boolean,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
     )
 
     private val lock = Any()
@@ -63,6 +68,42 @@ object AsrModelManager {
 
     fun fileNames(): List<String> = specs.map { it.name }
 
+    /** 模型启用开关：关闭后语音输入/录音转写不再使用该模型（文件保留）。 */
+    fun isEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ENABLED, true)
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
+    }
+
+    /** 已下载且大小匹配的文件字节数（用于模型管理页显示占用）。 */
+    fun downloadedBytes(context: Context): Long {
+        val dir = modelDir(context)
+        return specs.sumOf { spec ->
+            val f = File(dir, spec.name)
+            if (f.exists()) f.length() else 0L
+        }
+    }
+
+    fun totalBytes(): Long = specs.sumOf { it.size }
+
+    /** 删除模型文件（含校验标记与半成品 .part），之后可重新下载。 */
+    fun deleteModel(context: Context): Boolean {
+        synchronized(lock) {
+            if (downloading) return false
+            val dir = modelDir(context)
+            specs.forEach { spec ->
+                File(dir, spec.name).delete()
+                File(dir, "${spec.name}.part").delete()
+            }
+            File(dir, MARKER).delete()
+            return true
+        }
+    }
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
     fun isReady(context: Context): Boolean {
         val dir = modelDir(context)
         if (!File(dir, MARKER).exists()) return false
@@ -74,12 +115,17 @@ object AsrModelManager {
 
     fun status(context: Context): Status {
         val ready = isReady(context)
+        val enabled = isEnabled(context)
         val detail = when {
+            ready && !enabled -> "已停用 · 模型文件保留，可在模型管理中重新启用"
             ready -> "已就绪 · 14M 中文量化模型 · 完全本地推理"
             downloading -> "下载中 $progress% · 约 25MB"
             else -> "未下载 · 约 25MB · 仅首次需要联网"
         }
-        return Status(ready, downloading, progress, detail, modelDir(context).absolutePath)
+        return Status(
+            ready, downloading, progress, detail, modelDir(context).absolutePath,
+            enabled, downloadedBytes(context), totalBytes(),
+        )
     }
 
     /** 阻塞式确保模型可用（在后台线程调用）。失败返回 false 并回传用户可读原因。 */

@@ -90,6 +90,7 @@ object DurnAsrBackend {
             model.downloading -> "首次准备：${model.detail}"
             recording -> "正在听…"
             processing -> "正在识别…"
+            model.ready && !model.enabled -> "识别模型已停用，请在模型管理中启用"
             model.ready -> "sherpa-onnx · 中文量化模型 · 本地推理"
             else -> "模型未下载"
         }
@@ -123,6 +124,12 @@ object DurnAsrBackend {
             if (!hasMicPermission(context)) {
                 onStarted(null, "缺少麦克风权限：请先在启椟 App 中授予麦克风权限")
                 onState("error", "缺少麦克风权限", 0)
+                return@execute
+            }
+            if (!AsrModelManager.isEnabled(context)) {
+                val message = "识别模型已停用：请在「模型管理」中启用后再使用语音输入"
+                onState("error", message, 0)
+                onStarted(null, message)
                 return@execute
             }
             if (!AsrModelManager.isReady(context)) {
@@ -365,6 +372,11 @@ object DurnAsrBackend {
     fun transcribeWav(context: Context, path: String, callback: (Result) -> Unit) {
         executor.execute {
             val start = SystemClock.uptimeMillis()
+            if (!AsrModelManager.isEnabled(context)) {
+                callback(Result("", "modelDisabled", path, 0, SystemClock.uptimeMillis() - start))
+                Log.e(TAG, "model disabled by user")
+                return@execute
+            }
             if (!AsrModelManager.isReady(context)) {
                 val (ok, message) = AsrModelManager.ensure(context) { _, _ -> }
                 if (!ok) {

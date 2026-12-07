@@ -57,22 +57,35 @@ class DurnSyncModule(reactContext: ReactApplicationContext) :
         if (requestCode != REQUEST_PICK_FILE) return
         val promise = pickFilePromise ?: return
         pickFilePromise = null
-        if (resultCode != Activity.RESULT_OK || data?.data == null) {
+        if (resultCode != Activity.RESULT_OK || data == null) {
             promise.resolve(null)
             return
         }
-        val uri: Uri = data.data!!
+        // 多选走 clipData，单选走 data；统一成 uri 列表后逐个复制到缓存。
+        val uris = ArrayList<Uri>()
+        data.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
+        }
+        if (uris.isEmpty()) data.data?.let { uris.add(it) }
+        if (uris.isEmpty()) {
+            promise.resolve(null)
+            return
+        }
         try {
-            val name = queryName(uri)
-            val out = java.io.File(AirTransfer.outgoingDir(reactApplicationContext), AirTransfer.sanitize(name))
-            reactApplicationContext.contentResolver.openInputStream(uri)?.use { input ->
-                out.outputStream().use { output -> input.copyTo(output) }
-            } ?: throw IllegalStateException("无法读取所选文件")
-            promise.resolve(Arguments.createMap().apply {
-                putString("name", out.name)
-                putDouble("size", out.length().toDouble())
-                putString("path", out.absolutePath)
-            })
+            val arr = Arguments.createArray()
+            for (uri in uris) {
+                val name = queryName(uri)
+                val out = java.io.File(AirTransfer.outgoingDir(reactApplicationContext), AirTransfer.sanitize(name))
+                reactApplicationContext.contentResolver.openInputStream(uri)?.use { input ->
+                    out.outputStream().use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("无法读取所选文件")
+                arr.pushMap(Arguments.createMap().apply {
+                    putString("name", out.name)
+                    putDouble("size", out.length().toDouble())
+                    putString("path", out.absolutePath)
+                })
+            }
+            promise.resolve(arr)
         } catch (e: Exception) {
             promise.reject("AIR_PICK_ERROR", e)
         }
@@ -417,11 +430,20 @@ class DurnSyncModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun sendClipboard(text: String, promise: Promise) {
+    fun sendClipboard(text: String, deviceID: String?, promise: Promise) {
         try {
-            promise.resolve(coordinator.sendClipboard(text))
+            promise.resolve(coordinator.sendClipboard(text, deviceID))
         } catch (e: Exception) {
             promise.reject("CLIPBOARD_SEND_ERROR", e)
+        }
+    }
+
+    @ReactMethod
+    fun deleteClipboardEntry(id: String, promise: Promise) {
+        try {
+            promise.resolve(coordinator.deleteClipboardEntry(id))
+        } catch (e: Exception) {
+            promise.reject("CLIPBOARD_DELETE_ERROR", e)
         }
     }
 
@@ -503,7 +525,7 @@ class DurnSyncModule(reactContext: ReactApplicationContext) :
         }
     }
 
-    /** 系统文件选择器；选择成功后返回应用缓存副本（可直接发送）。 */
+    /** 系统文件选择器（支持多选）；选择成功后返回应用缓存副本数组（可直接发送）。 */
     @ReactMethod
     fun pickFile(promise: Promise) {
         val activity: Activity? = reactApplicationContext.currentActivity
@@ -515,6 +537,7 @@ class DurnSyncModule(reactContext: ReactApplicationContext) :
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
         activity.startActivityForResult(intent, REQUEST_PICK_FILE)
     }

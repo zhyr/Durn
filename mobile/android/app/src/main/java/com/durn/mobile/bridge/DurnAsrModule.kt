@@ -43,6 +43,13 @@ class DurnAsrModule(reactContext: ReactApplicationContext) :
                     DurnAsrBackend.hasMicPermission(reactApplicationContext),
                 )
                 putString("modelDir", AsrModelManager.modelDir(reactApplicationContext).absolutePath)
+                putString("modelId", AsrModelManager.MODEL_ID)
+                putBoolean("modelEnabled", AsrModelManager.isEnabled(reactApplicationContext))
+                putDouble(
+                    "modelDownloadedBytes",
+                    AsrModelManager.downloadedBytes(reactApplicationContext).toDouble(),
+                )
+                putDouble("modelTotalBytes", AsrModelManager.totalBytes().toDouble())
             })
         } catch (e: Exception) {
             promise.reject("ASR_STATUS_ERROR", e)
@@ -65,6 +72,33 @@ class DurnAsrModule(reactContext: ReactApplicationContext) :
                     promise.reject("MODEL_DOWNLOAD_FAILED", message)
                 }
             }
+        }
+    }
+
+    /** 启用 / 停用识别模型（不删除文件；停用后语音输入与录音转写被拒绝）。 */
+    @ReactMethod
+    fun setModelEnabled(enabled: Boolean, promise: Promise) {
+        try {
+            AsrModelManager.setEnabled(reactApplicationContext, enabled)
+            promise.resolve(if (enabled) "模型已启用" else "模型已停用")
+        } catch (e: Exception) {
+            promise.reject("MODEL_ENABLE_ERROR", e)
+        }
+    }
+
+    /** 删除模型文件，释放存储；之后可重新下载。 */
+    @ReactMethod
+    fun deleteModel(promise: Promise) {
+        try {
+            if (DurnAsrBackend.status(reactApplicationContext).recording) {
+                promise.reject("MODEL_DELETE_ERROR", "正在录音，请先停止后再删除模型")
+                return
+            }
+            val ok = AsrModelManager.deleteModel(reactApplicationContext)
+            if (ok) promise.resolve("模型文件已删除")
+            else promise.reject("MODEL_DELETE_ERROR", "模型正在下载，请稍后再试")
+        } catch (e: Exception) {
+            promise.reject("MODEL_DELETE_ERROR", e)
         }
     }
 

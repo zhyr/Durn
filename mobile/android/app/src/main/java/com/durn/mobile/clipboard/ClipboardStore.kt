@@ -12,14 +12,15 @@ data class ClipboardEntry(
 )
 
 /**
- * 手机端剪贴板历史（应用私有 SharedPreferences，最多保留 100 条）。
+ * 手机端剪贴板历史（应用私有 SharedPreferences，最多保留 99 条）。
  * 只存文本；与桌面剪贴板历史一样按时间倒序展示。
+ * 自动同步默认开启，可在剪贴板历史页关闭。
  */
 object ClipboardStore {
     private const val PREFS = "durn_clipboard"
     private const val KEY_ITEMS = "items"
     private const val KEY_AUTO = "auto_sync"
-    private const val MAX_ITEMS = 100
+    private const val MAX_ITEMS = 99
 
     private var cache: MutableList<ClipboardEntry>? = null
 
@@ -76,7 +77,16 @@ object ClipboardStore {
         persist(context, emptyList())
     }
 
-    fun autoSync(context: Context): Boolean = prefs(context).getBoolean(KEY_AUTO, false)
+    /** 删除一条历史记录；返回是否找到并删除。 */
+    @Synchronized
+    fun remove(context: Context, id: String): Boolean {
+        val list = items(context)
+        if (list.none { it.id == id }) return false
+        persist(context, list.filterNot { it.id == id })
+        return true
+    }
+
+    fun autoSync(context: Context): Boolean = prefs(context).getBoolean(KEY_AUTO, true)
 
     fun setAutoSync(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO, enabled).apply()

@@ -621,21 +621,36 @@ class DurnSyncCoordinator(private val context: Context) {
         main.post { writeSystemClipboard(text, suppressEcho = false) }
     }
 
-    /** 手动把文本发到在线已配对设备（桌面端按确认策略接收）。 */
-    fun sendClipboard(text: String): String {
+    /** 手动把文本发到在线已配对设备；deviceID 非空时只发给该设备（桌面端按确认策略接收）。 */
+    fun sendClipboard(text: String, deviceID: String? = null): String {
         val targets = onlinePairedPeers()
         if (text.isBlank()) return "没有可发送的文本"
         if (targets.isEmpty()) return "没有在线的已配对设备"
+        if (!deviceID.isNullOrEmpty() && !targets.containsKey(deviceID)) {
+            return "目标设备不在线或未配对"
+        }
         var sent = 0
-        for ((deviceID, peer) in targets) {
-            val paired = PairedDeviceStore.all(context).firstOrNull { it.deviceID == deviceID }
+        var lastName = ""
+        for ((id, peer) in targets) {
+            if (!deviceID.isNullOrEmpty() && id != deviceID) continue
+            val paired = PairedDeviceStore.all(context).firstOrNull { it.deviceID == id }
                 ?: continue
             sendTransferRequest(peer, paired, text, MANUAL_CLIPBOARD_NOTE)
             sent += 1
+            lastName = paired.name
         }
-        val msg = "已向 $sent 台设备发送剪贴板文本"
+        val msg = if (!deviceID.isNullOrEmpty() && sent == 1) "已发送到 $lastName"
+        else "已向 $sent 台设备发送剪贴板文本"
         listener?.onClipboardChanged()
         return msg
+    }
+
+    /** 删除一条剪贴板历史并通知 UI 刷新。 */
+    fun deleteClipboardEntry(id: String): String {
+        return if (ClipboardStore.remove(context, id)) {
+            listener?.onClipboardChanged()
+            "已删除"
+        } else "记录不存在"
     }
 
     /** 确认或忽略「接收前确认」下的剪贴板传送。 */
