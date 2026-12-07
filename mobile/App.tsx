@@ -19,6 +19,7 @@ import {
   DeviceEventEmitter,
   EmitterSubscription,
   Linking,
+  AppState,
   useColorScheme,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -1487,6 +1488,11 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
 
   useEffect(() => {
     refresh();
+    // 从系统输入法设置 / 其它页面返回时重新读取，避免状态停留在进入时的快照。
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') refresh();
+    });
+    return () => sub.remove();
   }, [refresh]);
 
   return (

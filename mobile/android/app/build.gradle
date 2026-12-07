@@ -85,20 +85,10 @@ android {
         versionCode 1
         versionName "1.0"
 
-        // 桌面端同源 C++17 输入内核（音节切分 / 组词 / 学习）。
-        externalNativeBuild {
-            cmake {
-                arguments "-DANDROID_STL=c++_shared"
-            }
-        }
+        // 桌面端同源 C++17 输入内核由独立模块 :durn-engine 构建；
+        // 本模块不能再声明 externalNativeBuild，否则会顶掉 RN 新架构的自动原生构建。
         ndk {
             abiFilters "arm64-v8a", "armeabi-v7a"
-        }
-    }
-    externalNativeBuild {
-        cmake {
-            path "src/main/cpp/CMakeLists.txt"
-            version "3.22.1"
         }
     }
     signingConfigs {
@@ -129,6 +119,8 @@ dependencies {
 
     // 启椟同步协议原生模块（Kotlin）：信封编解码 / checksum / 配对安全 / TCP 传输 / Bonjour 发现
     implementation project(':durn-sync')
+    // 桌面同源 C++17 输入内核（libdurnengine.so，由独立模块构建后随 APK 打包）
+    implementation project(':durn-engine')
     // 加密存储：设备私钥写入 EncryptedSharedPreferences（Android Keystore）
     implementation "androidx.security:security-crypto:1.1.0-alpha06"
 

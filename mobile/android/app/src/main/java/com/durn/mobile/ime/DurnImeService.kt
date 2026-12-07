@@ -184,16 +184,34 @@ class DurnImeService : InputMethodService() {
 
     /** 打开启椟 App 键盘设置页；深链不可用时回退到 App 主界面。 */
     private fun openSettings() {
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("durn://keyboard")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        Log.i("DurnIme", "openSettings: tap")
+        val deepLink = Intent(Intent.ACTION_VIEW, Uri.parse("durn://keyboard")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            // 限定只跳本应用，避免未知 scheme 被系统选择器或其它应用接住后静默失败。
+            setPackage(packageName)
+        }
+        val resolved = packageManager.queryIntentActivities(deepLink, 0)
+        Log.i("DurnIme", "openSettings: deep link targets=${resolved.map { it.activityInfo.name }}")
+        val launched = runCatching {
+            startActivity(deepLink)
+            true
+        }.getOrElse {
+            Log.w("DurnIme", "openSettings: deep link failed", it)
+            false
+        }
+        if (launched) return
+        runCatching {
+            val fallback = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
-            startActivity(intent)
-        } catch (e: Exception) {
-            packageManager.getLaunchIntentForPackage(packageName)?.let {
-                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(it)
+            if (fallback == null) {
+                Log.e("DurnIme", "openSettings: no launch intent for $packageName")
+                return@runCatching
             }
+            startActivity(fallback)
+            Log.i("DurnIme", "openSettings: fallback launched")
+        }.onFailure {
+            Log.e("DurnIme", "openSettings: fallback failed", it)
         }
     }
 
@@ -910,10 +928,9 @@ class DurnImeService : InputMethodService() {
                     else "$query · 无匹配，空格上屏原文",
                 ),
             )
-            else -> candidates.forEachIndexed { index, candidate ->
-                val label = if (index < 9) "${index + 1} ${candidate.text}" else candidate.text
+            else -> candidates.forEach { candidate ->
                 val tv = TextView(this).apply {
-                    text = label
+                    text = candidate.text
                     textSize = 17f
                     setTextColor(if (candidate.isPhrase) accent else keyText)
                     gravity = Gravity.CENTER
