@@ -779,11 +779,9 @@ class DurnImeService : InputMethodService() {
     /** 把当前键入的拼音/数字实时写入输入框（composing 下划线），上屏时替换为中文。 */
     private fun syncComposing() {
         val ic = currentInputConnection ?: return
-        if (composing.isEmpty()) {
-            ic.finishComposingText()
-        } else {
-            ic.setComposingText(composing, 1)
-        }
+        // 空串同样写回，确保退格删掉最后一个拼音字母时不会把它提交成正文。
+        ic.setComposingText(composing, 1)
+        if (composing.isEmpty()) ic.finishComposingText()
     }
 
     private fun onLetter(ch: Char) {
