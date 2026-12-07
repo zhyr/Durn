@@ -12,6 +12,9 @@ public struct DurnRecorderNote: Codable, Equatable, Identifiable {
     public var transcript: String
     /// onDevice / unavailable / manual / partial
     public var asrStatus: String
+    /// 来源设备 ID；本地新建为 nil，跨设备同步落地时由桥接写入记录的 deviceID，
+    /// 用于在录音笔窗口标注「来自他端」。可选字段缺失时解码为 nil，向后兼容。
+    public var sourceDeviceID: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -20,7 +23,8 @@ public struct DurnRecorderNote: Codable, Equatable, Identifiable {
         duration: TimeInterval = 0,
         audioFileName: String = "",
         transcript: String = "",
-        asrStatus: String = "manual"
+        asrStatus: String = "manual",
+        sourceDeviceID: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -29,6 +33,7 @@ public struct DurnRecorderNote: Codable, Equatable, Identifiable {
         self.audioFileName = audioFileName
         self.transcript = transcript
         self.asrStatus = asrStatus
+        self.sourceDeviceID = sourceDeviceID
     }
 
     /// 列表副标题：只展示长度与状态，不把转写内容塞进窄边栏。
@@ -36,12 +41,17 @@ public struct DurnRecorderNote: Codable, Equatable, Identifiable {
         let minutes = Int(duration) / 60
         let seconds = Int(duration) % 60
         let clock = String(format: "%02d:%02d", minutes, seconds)
+        let base: String
         switch asrStatus {
-        case "onDevice": return "本机转写 · \(clock)"
-        case "partial": return "转写中断 · \(clock)"
-        case "unavailable": return "仅音频 · \(clock)"
-        default: return "手动记录 · \(clock)"
+        case "onDevice": base = "本机转写 · \(clock)"
+        case "partial": base = "转写中断 · \(clock)"
+        case "unavailable": base = "仅音频 · \(clock)"
+        default: base = "手动记录 · \(clock)"
         }
+        if let sourceDeviceID, !sourceDeviceID.isEmpty {
+            return "来自他端 · \(base)"
+        }
+        return base
     }
 }
 

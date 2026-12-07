@@ -175,6 +175,8 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     /// UI 回调：发现设备、状态变化、收到需要人工确认的请求。
     public var onChange: (() -> Void)?
     public var onPendingRequest: ((SyncPendingRequest) -> Void)?
+    /// 同步记录落地到 records.json 后回调（如录音笔记等需要物化到各自存储的 scope）。
+    public var onRecordsApplied: (([SyncRecord]) -> Void)?
     public private(set) var pending: SyncPendingRequest?
     public private(set) var lastOutcome = SyncOutcome(kind: .info, message: "尚未启动同步")
     /// 结果版本号：每发布一次结果 +1，UI 据此识别「是否是新事件」，
@@ -1116,6 +1118,8 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         let result = store.apply(remote: records, peerName: peerName,
                                  channel: channel, confirmed: confirmed)
         store.updateState { $0.lastSyncAt = Date().timeIntervalSince1970 }
+        // 通知需要物化到各自存储的 scope（如 .recorder → DurnRecorderStore）。
+        onRecordsApplied?(records)
         publishOutcome("应用 \(result.appliedRemote) 条，冲突 \(result.conflicts.count) 条，两份均已保留",
              kind: result.conflicts.isEmpty ? .success : .warning)
         return result

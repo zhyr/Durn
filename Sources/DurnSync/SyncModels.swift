@@ -9,6 +9,7 @@ public enum SyncScope: String, Codable, CaseIterable, Equatable {
     case preferences
     case clipboard
     case glossary
+    case recorder
 
     public var displayName: String {
         switch self {
@@ -18,6 +19,7 @@ public enum SyncScope: String, Codable, CaseIterable, Equatable {
         case .preferences: return "偏好设置"
         case .clipboard: return "剪贴板条目"
         case .glossary: return "中英对照词表"
+        case .recorder: return "录音笔记"
         }
     }
 }
@@ -127,6 +129,29 @@ public struct SyncEnvelope: Codable, Equatable {
         self.checksum = SyncChecksum.compute(kind: kind, deviceID: deviceID, records: records, scopes: scopes, note: note, timestamp: timestamp)
         self.senderPublicKey = senderPublicKey
         self.auth = auth
+    }
+
+    /// 宽容解码：`scopes` 里若出现本端不认识的 scope（对端是更高版本、
+    /// 新增了 scope，例如未来的 futureScope），静默过滤而非抛异常导致整包丢弃。
+    /// 其余字段保持与合成编码一致，确保线格式与往返不变。
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        protocolVersion = try c.decode(Int.self, forKey: .protocolVersion)
+        messageID = try c.decode(String.self, forKey: .messageID)
+        kind = try c.decode(SyncMessageKind.self, forKey: .kind)
+        deviceID = try c.decode(String.self, forKey: .deviceID)
+        deviceName = try c.decode(String.self, forKey: .deviceName)
+        deviceModel = try c.decodeIfPresent(String.self, forKey: .deviceModel)
+        pairDigest = try c.decode(String.self, forKey: .pairDigest)
+        channel = try c.decode(SyncChannel.self, forKey: .channel)
+        let scopeStrings = try c.decodeIfPresent([String].self, forKey: .scopes) ?? []
+        scopes = scopeStrings.compactMap { SyncScope(rawValue: $0) }
+        records = try c.decode([SyncRecord].self, forKey: .records)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        timestamp = try c.decode(Double.self, forKey: .timestamp)
+        checksum = try c.decode(UInt64.self, forKey: .checksum)
+        senderPublicKey = try c.decodeIfPresent(String.self, forKey: .senderPublicKey)
+        auth = try c.decodeIfPresent(String.self, forKey: .auth)
     }
 
     /// 对端型号显示名；旧版本或字段缺失时返回 nil，绝不编造。
@@ -260,7 +285,7 @@ public struct SyncState: Codable, Equatable {
         bluetoothEnabled: Bool = true,
         autoSync: Bool = false,
         requireReceiveConfirmation: Bool = true,
-        scopes: Set<SyncScope> = [.dictionary, .phrases, .prompts, .preferences],
+        scopes: Set<SyncScope> = [.dictionary, .phrases, .prompts, .preferences, .recorder],
         pairedDevices: [PairedDevice] = [],
         lastSyncAt: Double? = nil,
         clipboardHistoryAutoSync: Bool = false,
@@ -288,7 +313,7 @@ public struct SyncState: Codable, Equatable {
         bluetoothEnabled = try c.decodeIfPresent(Bool.self, forKey: .bluetoothEnabled) ?? true
         autoSync = try c.decodeIfPresent(Bool.self, forKey: .autoSync) ?? false
         requireReceiveConfirmation = try c.decodeIfPresent(Bool.self, forKey: .requireReceiveConfirmation) ?? true
-        scopes = try c.decodeIfPresent(Set<SyncScope>.self, forKey: .scopes) ?? [.dictionary, .phrases, .prompts, .preferences]
+        scopes = try c.decodeIfPresent(Set<SyncScope>.self, forKey: .scopes) ?? [.dictionary, .phrases, .prompts, .preferences, .recorder]
         pairedDevices = try c.decodeIfPresent([PairedDevice].self, forKey: .pairedDevices) ?? []
         lastSyncAt = try c.decodeIfPresent(Double.self, forKey: .lastSyncAt)
         clipboardHistoryAutoSync = try c.decodeIfPresent(Bool.self, forKey: .clipboardHistoryAutoSync) ?? false

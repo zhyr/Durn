@@ -51,6 +51,8 @@ public final class DurnRecorderWindowController: NSObject {
     private let workspacePage = RecorderFlippedView()
     private let store = DurnRecorderStore()
     private let session = DurnRecorderSession()
+    /// 跨设备同步落地录音笔记后刷新列表的观察者（主线程）。
+    private var syncedNotesObserver: NSObjectProtocol?
 
     // 界面 1
     private let checklistLabels: [NSTextField] = (0..<4).map { _ in NSTextField(labelWithString: "") }
@@ -369,6 +371,12 @@ public final class DurnRecorderWindowController: NSObject {
 
     public func show() {
         buildIfNeeded()
+        if syncedNotesObserver == nil {
+            syncedNotesObserver = NotificationCenter.default.addObserver(
+                forName: DurnRecorderSyncBridge.didApplySyncedNotes, object: nil, queue: .main) { [weak self] _ in
+                self?.reloadNotes()
+            }
+        }
         refreshCapability()
         reloadNotes()
         showPrepare()

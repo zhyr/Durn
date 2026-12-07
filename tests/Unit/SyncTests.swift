@@ -213,5 +213,87 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
         try expectEqual(disconnected?.title, "同步连接已断开")
         try expect(DurnSyncNoticePolicy.disconnectedNotice([]) == nil,
                    "没有断开通道时不得产生提示")
+    },
+
+    // Task 6 / TR-6.1：新增 recorder scope 必须可用、可编解码，并进入默认同步范围。
+    TestCase(name: "recorder_scope_is_known_and_codable") {
+        try expect(SyncScope.allCases.contains(.recorder), "SyncScope 必须包含 recorder")
+        try expectEqual(SyncScope.recorder.rawValue, "recorder")
+        try expectEqual(SyncScope.recorder.displayName, "录音笔记")
+        let data = try JSONEncoder().encode([SyncScope.recorder])
+        let decoded = try JSONDecoder().decode([SyncScope].self, from: data)
+        try expectEqual(decoded, [.recorder])
+        try expect(SyncState.default.scopes.contains(.recorder),
+                   "新安装默认同步范围必须包含录音笔记")
+    },
+
+    // Task 6 / TR-6.2：接入一条 .recorder 同步记录 → DurnRecorderStore 必须出现该笔记，
+    // 转写文本落地、来源设备被标注。
+    TestCase(name: "recorder_bridge_materializes_incoming_record") {
+        let root = tempRoot()
+        let store = DurnRecorderStore(rootURL: root)
+        try expect(store.load().isEmpty, "初始存储应为空")
+
+        let note = DurnRecorderNote(id: "n1", title: "手机会议", createdAt: 1000,
+                                    duration: 42, transcript: "这是手机转写的文本",
+                                    asrStatus: "onDevice")
+        let outgoing = DurnRecorderSyncBridge.records(from: [note], deviceID: "phone-1")
+        try expectEqual(outgoing.count, 1)
+        try expectEqual(outgoing.first?.scope, .recorder)
+
+        // 模拟对端（手机）发来的记录：content 是 note JSON。
+        let incoming = outgoing.map { SyncRecord(id: $0.id, scope: $0.scope, content: $0.content,
+                                                 updatedAt: $0.updatedAt, deviceID: "phone-1") }
+        let landed = DurnRecorderSyncBridge.apply(records: incoming, to: store)
+        try expectEqual(landed.count, 1, "接入后 DurnRecorderStore 必须出现该笔记")
+
+        let loaded = store.load()
+        try expectEqual(loaded.first?.id, "n1")
+        try expectEqual(loaded.first?.transcript, "这是手机转写的文本", "转写文本必须落地")
+        try expectEqual(loaded.first?.sourceDeviceID, "phone-1", "必须标注来源设备")
+        try expect(loaded.first?.subtitle.contains("来自他端") == true,
+                   "副标题必须标注来自他端")
+
+        // 幂等：再次 apply 同一记录不应产生重复。
+        _ = DurnRecorderSyncBridge.apply(records: incoming, to: store)
+        try expectEqual(store.load().count, 1, "重复接入同一条记录不得产生重复")
+    },
+
+    // Task 6 / TR-6.3：信封 scopes 出现本端不认识的未来 scope 时，过滤而非抛异常/崩溃，
+    // 已知 scope 与校验仍成立。
+    TestCase(name: "envelope_filters_unknown_scope_without_crashing") {
+        let record = SyncRecord(id: "r1", scope: .recorder, content: "x", deviceID: "dev-a")
+        let envelope = SyncEnvelope(kind: .snapshot, deviceID: "dev-a", deviceName: "A",
+                                    pairDigest: "d", channel: .lan,
+                                    scopes: [.recorder], records: [record])
+        let data = try JSONEncoder().encode(envelope)
+        guard var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "信封必须能解析为字典"])
+        }
+        json["scopes"] = ["recorder", "futureScope"]
+        let mutated = try JSONSerialization.data(withJSONObject: json)
+        let decoded = try JSONDecoder().decode(SyncEnvelope.self, from: mutated)
+        try expect(!decoded.scopes.contains(where: { $0.rawValue == "futureScope" }),
+                   "未知 scope 必须被过滤，不能进入 scopes")
+        try expect(decoded.scopes.contains(.recorder), "已知 scope 必须保留")
+        try expect(decoded.isValid, "过滤未知 scope 后校验仍应成立")
+    },
+
+    // Task 3 / TR-3.3：桌面端收到手机侧未知 Android 型号标识时（手机 hardwareModel = Build.MODEL，
+    // 如 "SM-F926U1"），DeviceModel 必须返回非空通用展示且不崩溃。
+    TestCase(name: "device_model_unknown_android_identifier_falls_back_without_crashing") {
+        let unknown = "SM-F926U1"
+        let resolved = DeviceModel.resolve(identifier: unknown)
+        try expect(!resolved.displayName.isEmpty, "未知型号 displayName 不得为空")
+        try expectEqual(resolved.marketingName, unknown, "未知型号应回退展示原始标识")
+
+        // 模拟来自手机的信封：deviceModel 为未知 Android 标识，展示名必须可用且不崩溃。
+        let record = SyncRecord(id: "r1", scope: .recorder, content: "x", deviceID: "phone-1")
+        let envelope = SyncEnvelope(kind: .snapshot, deviceID: "phone-1",
+                                    deviceName: "samsung SM-F926U1", deviceModel: unknown,
+                                    pairDigest: "d", channel: .lan,
+                                    scopes: [.recorder], records: [record])
+        let display = envelope.remoteModelDisplay ?? ""
+        try expect(!display.isEmpty, "信封对未知 deviceModel 的展示名不得为空，亦不得崩溃")
     }
 ])

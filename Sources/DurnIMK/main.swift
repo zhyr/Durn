@@ -6,6 +6,9 @@ import InputMethodKit
 import DurnCore
 import DurnInputService
 import DurnProtocol
+import DurnRuntime
+import DurnStorage
+import DurnSync
 
 /// 行为策略自检报告：只打印参数与统计，不打印用户输入内容、词库或凭据。
 struct DurnBehaviorConfigReport: Codable {
@@ -113,6 +116,245 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
                     print(text)
                 }
                 exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case "--sync-serve":
+        // 无界面同步节点：用真实身份 / 真实状态文件 / 真实 Bonjour + TCP 起一个桌面端，
+        // 供手机端联调。与设置页里点开「同步」标签走的是同一套 LocalSyncCoordinator，
+        // 不做任何 mock；每 2 秒把发现到的对端与配对结果以 JSON 行打到 stdout。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        let coordinator = LocalSyncCoordinator()
+        func emitStatus(_ tag: String) {
+            let state = coordinator.syncStore.state()
+            let stats = coordinator.lanFrameStats()
+            let payload: [String: Any] = [
+                "event": tag,
+                "deviceID": coordinator.deviceID,
+                "deviceCode": coordinator.deviceCode,
+                "deviceName": coordinator.deviceName,
+                "port": coordinator.lanListenPortForDiagnostics,
+                "lanAccepted": stats.accepted,
+                "lanFrames": stats.frames,
+                "lanReadFailures": stats.readFailures,
+                "lanDecodeFailures": stats.decodeFailures,
+                "outcome": coordinator.lastOutcome.message,
+                "peers": coordinator.discoveredPeers.map { peer -> [String: Any] in
+                    ["deviceID": peer.deviceID, "name": peer.name,
+                     "endpoint": peer.endpoint, "channel": peer.channel.rawValue,
+                     "digest": peer.pairDigest ?? ""]
+                },
+                "paired": state.pairedDevices.map { device -> [String: Any] in
+                    ["deviceID": device.deviceID, "name": device.name,
+                     "hasKey": !(device.securityKey ?? "").isEmpty]
+                },
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+               let line = String(data: data, encoding: .utf8) {
+                print(line)
+                fflush(stdout)
+            }
+        }
+        coordinator.onChange = { emitStatus("change") }
+        coordinator.onPendingRequest = { request in
+            // 联调节点没有窗口可点：用生产接口 confirmPending 自动确认接收请求，
+            // 等价于用户在设置页点「信任」。配对结果仍写真实状态文件。
+            print("{\"event\":\"pending\",\"kind\":\"\(request.kind)\",\"name\":\"\(request.deviceName)\"}")
+            fflush(stdout)
+            coordinator.confirmPending(accept: true)
+        }
+        // 与设置窗口相同的物化接线：同步落地后把 recorder 记录写入真实录音笔存储，
+        // 使无界面联调节点也能验证「手机录音 → 桌面录音笔」的完整链路。
+        coordinator.onRecordsApplied = { records in
+            _ = DurnRecorderSyncBridge.apply(records: records, to: DurnRecorderStore())
+        }
+        // 联调节点挂真实剪贴板中心，但只接「接收」侧：收到传送后写系统剪贴板 + 历史库。
+        // 不启动 0.5s 轮询监听（无界面节点里 ImageIO 解码图片会异常退出），
+        // 桌面→手机请用生产 `sendtext` 手动传送路径验证。
+        let clipboardCenter = DurnClipboardHistoryCenter(
+            root: DurnClipboardHistoryPaths.root,
+            syncCoordinator: nil
+        )
+        NotificationCenter.default.addObserver(
+            forName: LocalSyncCoordinator.didAcceptTransferNotification,
+            object: nil,
+            queue: .main
+        ) { note in
+            let info = note.userInfo ?? [:]
+            guard let text = info["text"] as? String, !text.isEmpty else { return }
+            let from = info["from"] as? String ?? "设备"
+            clipboardCenter.applyReceivedClipboard(text: text, from: from)
+        }
+        coordinator.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { emitStatus("started") }
+        let heartbeat = Timer(timeInterval: 2.0, repeats: true) { _ in emitStatus("tick") }
+        RunLoop.main.add(heartbeat, forMode: .common)
+        // stdin 命令通道（联调用）：每行一条命令，执行结果以 JSON 行打到 stdout。
+        //   status | pair <deviceID|key> <code> | code | connect <airTransferCode>
+        //   sendtext <deviceID> <text> | syncnow
+        //   bridge（把真实 SQLite 语料灌入 SyncStore）| records（按 scope 统计）
+        //   editrecord <id> <content...>（模拟桌面本机编辑一条记录，用于冲突复现）
+        //   addphrase <title> <content> <trigger>（在真实 SQLite 新建短语并 bridge）
+        DispatchQueue.global().async {
+            func runCommands() {
+                while let line = readLine(strippingNewline: true) {
+                    let parts = line.split(separator: " ").map(String.init)
+                    guard let command = parts.first, !command.isEmpty else { continue }
+                    DispatchQueue.main.async {
+                        func reply(_ event: String, _ extra: [String: Any] = [:]) {
+                            var payload: [String: Any] = ["event": event]
+                            payload.merge(extra) { _, new in new }
+                            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+                               let text = String(data: data, encoding: .utf8) {
+                                print(text)
+                                fflush(stdout)
+                            }
+                        }
+                        switch command {
+                        case "status":
+                            emitStatus("status")
+                        case "pair" where parts.count >= 3:
+                            let target = parts[1]
+                            let code = parts[2]
+                            // 发现是异步的：命令可能先于 Bonjour 解析到达，最多等 12 秒。
+                            func attempt(_ triesLeft: Int) {
+                                if let peer = coordinator.discoveredPeers.first(
+                                    where: { $0.deviceID == target || $0.key == target }) {
+                                    coordinator.pair(peerKey: peer.key, code: code)
+                                    reply("pair-sent", ["peer": peer.name, "deviceID": peer.deviceID])
+                                } else if triesLeft > 0 {
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { attempt(triesLeft - 1) }
+                                } else {
+                                    reply("error", ["message": "peer not found: \(target)"])
+                                }
+                            }
+                            attempt(12)
+                        case "code":
+                            let issued = coordinator.issueAirTransferCode()
+                            reply("air-code", ["code": issued.code])
+                        case "connect" where parts.count >= 2:
+                            let result = coordinator.connect(withAirTransferCode: parts[1])
+                            reply("connect", ["result": String(describing: result)])
+                        case "sendtext" where parts.count >= 3:
+                            coordinator.sendText(parts.dropFirst(2).joined(separator: " "), to: parts[1],
+                                                 note: "隔空传送")
+                            reply("sendtext", ["deviceID": parts[1]])
+                        case "sendfile" where parts.count >= 3:
+                            let path = parts.dropFirst(2).joined(separator: " ")
+                            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+                                reply("error", ["message": "file not readable: \(path)"])
+                                break
+                            }
+                            let sent = coordinator.sendFile(
+                                data, name: URL(fileURLWithPath: path).lastPathComponent,
+                                to: parts[1])
+                            reply("sendfile", ["sent": sent, "bytes": data.count])
+                        case "syncnow":
+                            coordinator.syncNow()
+                            reply("syncnow")
+                        case "bridge":
+                            // 与设置页「立即同步」同一份生产映射：真实 SQLite 词库/短语/提示词
+                            // + 真实偏好 + 真实录音笔记 → SyncStore。
+                            guard let runtime = DurnRuntime.shared else {
+                                reply("error", ["message": "DurnRuntime unavailable"])
+                                break
+                            }
+                            let records = DurnLocalSyncBridge.records(
+                                runtime: runtime,
+                                deviceID: coordinator.deviceID,
+                                settings: DurnSettingsStore().load()
+                            )
+                            coordinator.ingestLocal(records)
+                            reply("bridge", ["count": records.count])
+                        case "records":
+                            let all = coordinator.syncStore.records()
+                            var byScope: [String: Int] = [:]
+                            for record in all { byScope[record.scope.rawValue, default: 0] += 1 }
+                            reply("records", [
+                                "count": all.count,
+                                "byScope": byScope,
+                                "ids": all.map(\.id).sorted(),
+                            ])
+                        case "addphrase" where parts.count >= 4:
+                            // 诊断：通过真实 PhraseRepository 新建桌面短语，再走同一份语料映射。
+                            guard let runtime = DurnRuntime.shared else {
+                                reply("error", ["message": "DurnRuntime unavailable"])
+                                break
+                            }
+                            let entry = PhraseEntry(
+                                title: parts[1],
+                                content: parts[2],
+                                triggerCode: parts[3]
+                            )
+                            do {
+                                try runtime.phraseRepository.upsert(entry)
+                                let records = DurnLocalSyncBridge.records(
+                                    runtime: runtime,
+                                    deviceID: coordinator.deviceID,
+                                    settings: DurnSettingsStore().load()
+                                )
+                                coordinator.ingestLocal(records)
+                                reply("addphrase", ["id": entry.id, "title": entry.title])
+                            } catch {
+                                reply("error", ["message": "addphrase failed: \(error)"])
+                            }
+                        case "editrecord" where parts.count >= 3:
+                            // 诊断：以桌面本机身份修改一条同步记录（等价用户在桌面端编辑），
+                            // 用于复现「两端同窗修改同一条记录」的冲突合并。
+                            let recordID = parts[1]
+                            let content = parts.dropFirst(2).joined(separator: " ")
+                            guard var existing = coordinator.syncStore.records().first(
+                                where: { $0.id == recordID }) else {
+                                reply("error", ["message": "record not found: \(recordID)"])
+                                break
+                            }
+                            existing.content = content
+                            existing.updatedAt = Date().timeIntervalSince1970
+                            existing.deviceID = coordinator.deviceID
+                            coordinator.ingestLocal([existing])
+                            reply("editrecord", ["id": recordID, "updatedAt": existing.updatedAt])
+                        case "probe" where parts.count >= 2:
+                            // 诊断：用与 LANTransport 相同的 POSIX 路径直连一次，报告 errno。
+                            let endpoint = parts[1]
+                            let halves = endpoint.split(separator: ":", maxSplits: 1,
+                                                        omittingEmptySubsequences: false)
+                            guard halves.count == 2, let port = UInt16(halves[1]) else {
+                                reply("probe", ["ok": false, "error": "bad endpoint"])
+                                break
+                            }
+                            var hints = addrinfo()
+                            hints.ai_family = AF_INET
+                            hints.ai_socktype = SOCK_STREAM
+                            var res: UnsafeMutablePointer<addrinfo>?
+                            let gai = getaddrinfo(String(halves[0]), String(port), &hints, &res)
+                            guard gai == 0, let addr = res else {
+                                reply("probe", ["ok": false, "error": "getaddrinfo=\(gai)"])
+                                break
+                            }
+                            defer { freeaddrinfo(res) }
+                            let fd = socket(addr.pointee.ai_family, addr.pointee.ai_socktype,
+                                            addr.pointee.ai_protocol)
+                            let rc = Darwin.connect(fd, addr.pointee.ai_addr, addr.pointee.ai_addrlen)
+                            let err = errno
+                            if fd >= 0 { close(fd) }
+                            reply("probe", ["ok": rc == 0, "errno": Int(err)])
+                        default:
+                            reply("error", ["message": "unknown command: \(line)"])
+                        }
+                    }
+                }
+            }
+            // FIFO 写端关闭会读到 EOF；重新打开继续等待下一条命令（联调脚本逐条 echo）。
+            while true {
+                runCommands()
+                let fd = open("/tmp/durn-sync.fifo", O_RDONLY)
+                if fd < 0 { break }
+                dup2(fd, STDIN_FILENO)
+                close(fd)
+                // stdio 在上一轮 EOF 后仍带 EOF 标志，不清除会立即再次返回 nil。
+                clearerr(stdin)
             }
         }
         application.run()

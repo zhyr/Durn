@@ -20,7 +20,8 @@ let package = Package(
         .executable(name: "durn-core-service", targets: ["DurnCoreService"]),
         .executable(name: "durn-plugin-worker", targets: ["DurnPluginWorker"]),
         .executable(name: "durn-replay", targets: ["DurnReplayCLI"]),
-        .executable(name: "durn-data", targets: ["DurnDataCLI"])
+        .executable(name: "durn-data", targets: ["DurnDataCLI"]),
+        .executable(name: "durn-protocol-vectors", targets: ["DurnProtocolVectors"])
     ],
     targets: [
         .target(
@@ -88,6 +89,7 @@ let package = Package(
             ]
         ),
         .executableTarget(name: "DurnReplayCLI", dependencies: ["DurnSession", "DurnRuntime", "DurnStorage", "DurnCore", "DurnEngines", "DurnProtocol"]),
-        .executableTarget(name: "DurnDataCLI", dependencies: ["DurnStorage", "DurnProtocol"])
+        .executableTarget(name: "DurnDataCLI", dependencies: ["DurnStorage", "DurnProtocol"]),
+        .executableTarget(name: "DurnProtocolVectors", dependencies: ["DurnSync"])
     ]
 )

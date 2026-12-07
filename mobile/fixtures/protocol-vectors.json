@@ -1,0 +1,146 @@
+{
+  "digest" : {
+    "digest_hex" : "3bcfc3184416399a",
+    "fnv_hex" : "3bcfc3184416399a",
+    "input" : "DURN-ABCD-EFGH",
+    "input_normalized" : "DURNABCDEFGH"
+  },
+  "double_formatting" : {
+    "fnv_record_content_decimal" : "8618312879776256743",
+    "fnv_record_content_hex" : "779a65e7023cd2e7",
+    "record_updatedAt_str" : "1700000001.0",
+    "timestamp_str" : "1700000000.0"
+  },
+  "double_samples" : [
+    {
+      "str" : "0.0"
+    },
+    {
+      "str" : "1.0"
+    },
+    {
+      "str" : "-1.0"
+    },
+    {
+      "str" : "5.0"
+    },
+    {
+      "str" : "100.0"
+    },
+    {
+      "str" : "0.5"
+    },
+    {
+      "str" : "1700000000.0"
+    },
+    {
+      "str" : "1700000001.0"
+    },
+    {
+      "str" : "1700000000.5"
+    },
+    {
+      "str" : "1700000000.123456"
+    },
+    {
+      "str" : "1700000000.1234567"
+    },
+    {
+      "str" : "0.1"
+    },
+    {
+      "str" : "0.01"
+    },
+    {
+      "str" : "0.001"
+    },
+    {
+      "str" : "0.0001"
+    },
+    {
+      "str" : "1e-05"
+    },
+    {
+      "str" : "1e-06"
+    },
+    {
+      "str" : "1e-07"
+    },
+    {
+      "str" : "1e-08"
+    },
+    {
+      "str" : "1e-09"
+    },
+    {
+      "str" : "10000000.0"
+    },
+    {
+      "str" : "10000000.5"
+    },
+    {
+      "str" : "1000000000000000.0"
+    },
+    {
+      "str" : "1e+16"
+    },
+    {
+      "str" : "1e+17"
+    },
+    {
+      "str" : "1e+18"
+    },
+    {
+      "str" : "1e+19"
+    },
+    {
+      "str" : "1e+20"
+    },
+    {
+      "str" : "1234567890123456.0"
+    },
+    {
+      "str" : "9007199254740992.0"
+    },
+    {
+      "str" : "-1700000000.5"
+    },
+    {
+      "str" : "3.141592653589793"
+    }
+  ],
+  "envelope" : {
+    "auth_b64" : "AcSfbFqhzv\/mnzNnpUg7z42J8VLiBg\/K3V4G0pEh6\/k=",
+    "canonicalPayload_hex" : "311f66697865642d6d6573736167652d69642d303030311f70616972526571756573741f6465766963652d414141411f50686f6e6520411f506978656c1f356663313934353039623839653663371f6c616e1f64696374696f6e6172792c706872617365731f666978747572652d6e6f74651f343164393534666334303030303030301f1f7265632d313a636c6970626f6172643a343164393534666334303430303030303a6465766963652d414141413a303a37373961363565373032336364326537",
+    "checksum" : 5902400292707297470,
+    "checksum_hex" : "51e989cb40fae8be",
+    "isValid" : true,
+    "json" : "{\"channel\":\"lan\",\"checksum\":5902400292707297470,\"deviceID\":\"device-AAAA\",\"deviceModel\":\"Pixel\",\"deviceName\":\"Phone A\",\"kind\":\"pairRequest\",\"messageID\":\"fixed-message-id-0001\",\"note\":\"fixture-note\",\"pairDigest\":\"5fc194509b89e6c7\",\"protocolVersion\":1,\"records\":[{\"content\":\"hello world\",\"deleted\":false,\"deviceID\":\"device-AAAA\",\"id\":\"rec-1\",\"scope\":\"clipboard\",\"updatedAt\":1700000001}],\"scopes\":[\"dictionary\",\"phrases\"],\"timestamp\":1700000000}",
+    "messageID" : "fixed-message-id-0001",
+    "record_updatedAt_bitPattern_hex" : "41d954fc40400000",
+    "roundtrip_valid" : true,
+    "tampered_isValid" : false,
+    "timestamp" : 1700000000,
+    "timestamp_bitPattern_hex" : "41d954fc40000000",
+    "verify_correct_key" : true,
+    "verify_wrong_key" : true
+  },
+  "envelope_with_nils_json" : "{\"channel\":\"lan\",\"checksum\":11593828869488898701,\"deviceID\":\"device-AAAA\",\"deviceName\":\"Phone A\",\"kind\":\"hello\",\"messageID\":\"nil-fields-msg\",\"pairDigest\":\"\",\"protocolVersion\":1,\"records\":[],\"scopes\":[],\"timestamp\":1700000003}",
+  "fnv" : {
+    "empty_hex" : "cbf29ce484222325",
+    "hello_decimal" : "11831194018420276491",
+    "hello_hex" : "a430d84680aabd0b"
+  },
+  "keys" : {
+    "idA" : "device-AAAA",
+    "idB" : "device-BBBB",
+    "privA_b64" : "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+    "privB_b64" : "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=",
+    "pubA_b64" : "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9\/AsrhtHHw=",
+    "pubB_b64" : "WGmv9FBUlzLLqu1eXfmzCm2jHLDldCutWtShp2jxpns=",
+    "sharedKey_A_b64" : "ppUfyu6+NoVXMg7fFAgUz5MO07H2NMvsfc7DAWSuPVA=",
+    "sharedKey_B_b64" : "ppUfyu6+NoVXMg7fFAgUz5MO07H2NMvsfc7DAWSuPVA=",
+    "sharedKeysEqual" : true
+  },
+  "scopes_sorted_joined" : "dictionary,phrases"
+}

@@ -290,6 +290,13 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         instance.onPendingRequest = { [weak self] request in
             DispatchQueue.main.async { self?.presentSyncRequest(request) }
         }
+        // 录音笔记跨设备落地：同步记录写入 records.json 后，把 .recorder 记录物化到
+        // DurnRecorderStore（后台线程，避免阻塞 LAN 接收线程），窗口监听刷新通知。
+        instance.onRecordsApplied = { records in
+            DispatchQueue.global(qos: .utility).async {
+                _ = DurnRecorderSyncBridge.apply(records: records, to: DurnRecorderStore())
+            }
+        }
         coordinator = instance
         // 剪贴板历史中心共用同一协调器：负责接收文本写剪贴板/入库、
         // 以及自动同步开启时监听本机剪贴板变化并广播给对端。
@@ -1790,38 +1797,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     /// 把本地 SQLite / 偏好 / 自定义词表映射成通用同步记录，交给 SyncStore。
     private func bridgeLocalData() {
         guard let runtime = runtime else { return }
-        let deviceID = syncCoordinator().deviceID
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        func stamp(_ raw: String) -> Double {
-            formatter.date(from: raw)?.timeIntervalSince1970 ?? Date().timeIntervalSince1970
-        }
-        func encode<T: Encodable>(_ value: T) -> String {
-            (try? JSONEncoder().encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        }
-
-        var records: [SyncRecord] = []
-        if let entries = try? runtime.dictionaryRepository.all() {
-            for entry in entries {
-                records.append(SyncRecord(id: "dict:\(entry.id)", scope: .dictionary,
-                                          content: encode(entry), updatedAt: stamp(entry.updatedAt), deviceID: deviceID))
-            }
-        }
-        if let entries = try? runtime.phraseRepository.all() {
-            for entry in entries {
-                records.append(SyncRecord(id: "phrase:\(entry.id)", scope: .phrases,
-                                          content: encode(entry), updatedAt: stamp(entry.updatedAt), deviceID: deviceID))
-            }
-        }
-        if let entries = try? runtime.promptRepository.all() {
-            for entry in entries {
-                records.append(SyncRecord(id: "prompt:\(entry.id)", scope: .prompts,
-                                          content: encode(entry), updatedAt: stamp(entry.updatedAt), deviceID: deviceID))
-            }
-        }
-        records.append(SyncRecord(id: "preferences:\(deviceID)", scope: .preferences,
-                                  content: encode(store.load()), updatedAt: Date().timeIntervalSince1970,
-                                  deviceID: deviceID))
+        let records = DurnLocalSyncBridge.records(
+            runtime: runtime,
+            deviceID: syncCoordinator().deviceID,
+            settings: store.load()
+        )
         syncCoordinator().ingestLocal(records)
     }
 
