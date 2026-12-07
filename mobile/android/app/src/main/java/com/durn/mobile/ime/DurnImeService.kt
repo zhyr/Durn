@@ -302,7 +302,7 @@ class DurnImeService : InputMethodService() {
                     t9KeyView("4", "ghi") { onT9Digit('4') },
                     t9KeyView("5", "jkl") { onT9Digit('5') },
                     t9KeyView("6", "mno") { onT9Digit('6') },
-                    keyView("空格", 1f, 15f) { onSpace() },
+                    keyView("空格", 1f, 15f, sound = AudioManager.FX_KEYPRESS_SPACEBAR) { onSpace() },
                 ),
             ),
         )
@@ -312,7 +312,7 @@ class DurnImeService : InputMethodService() {
                     t9KeyView("7", "pqrs") { onT9Digit('7') },
                     t9KeyView("8", "tuv") { onT9Digit('8') },
                     t9KeyView("9", "wxyz") { onT9Digit('9') },
-                    keyView("↵", 1f, 20f) { onEnter() },
+                    keyView("↵", 1f, 20f, sound = AudioManager.FX_KEYPRESS_RETURN) { onEnter() },
                 ),
             ),
         )
@@ -495,7 +495,7 @@ class DurnImeService : InputMethodService() {
             refreshCandidates()
         }
         row.addView(layoutKey)
-        row.addView(keyView("空格", 3.36f, 15f) { onSpace() })
+        row.addView(keyView("空格", 3.36f, 15f, sound = AudioManager.FX_KEYPRESS_SPACEBAR) { onSpace() })
         micKey = keyView("语音", 2.44f, 14f, isFunction = true) { onMic() }
         row.addView(micKey)
         // 回车键统一收进底部功能行（九宫格已在网格内自带 ↵）。
@@ -505,14 +505,15 @@ class DurnImeService : InputMethodService() {
 
     /** 回车键（底部功能行），与普通键同色。 */
     private fun enterKey(weight: Float): TextView {
-        val tv = TextView(this).apply {
+        val tv = KeyTextView(this).apply {
             text = "↵"
             gravity = Gravity.CENTER
             setTextColor(keyText)
             textSize = 24f
             isClickable = true
             isFocusable = false
-            isSoundEffectsEnabled = true
+            // 与其它按键一致：统一由 playKeyFeedback 播放，避免系统默认音叠音。
+            isSoundEffectsEnabled = false
             isHapticFeedbackEnabled = true
             elevation = dp(1).toFloat()
             background = RippleDrawable(
@@ -521,12 +522,12 @@ class DurnImeService : InputMethodService() {
                 null,
             )
             setOnClickListener {
-                playKeyFeedback()
+                playKeyFeedback(AudioManager.FX_KEYPRESS_RETURN)
                 onEnter()
             }
         }
         tv.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight).apply {
-            setMargins(dp(3), dp(3), dp(3), dp(3))
+            setMargins(dp(2), dp(2), dp(2), dp(2))
         }
         return tv
     }
@@ -703,21 +704,36 @@ class DurnImeService : InputMethodService() {
         super.onDestroy()
     }
 
+    /** 按压时轻微缩放，给出手指按下/抬起的即时视觉反馈（配合声音与触感）。 */
+    private inner class KeyTextView(context: android.content.Context) : TextView(context) {
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN ->
+                    animate().scaleX(0.95f).scaleY(0.95f).setDuration(55).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    animate().scaleX(1f).scaleY(1f).setDuration(55).start()
+            }
+            return super.onTouchEvent(event)
+        }
+    }
+
     private fun keyView(
         label: CharSequence,
         weight: Float,
         textSize: Float = 20f,
         isFunction: Boolean = false,
+        sound: Int = AudioManager.FX_KEYPRESS_STANDARD,
         onTap: () -> Unit,
     ): TextView {
-        val tv = TextView(this).apply {
+        val tv = KeyTextView(this).apply {
             text = label
             gravity = Gravity.CENTER
             setTextColor(keyText)
             this.textSize = textSize
             isClickable = true
             isFocusable = false
-            isSoundEffectsEnabled = true
+            // 关闭系统默认点击音，改由 playKeyFeedback 按按键类型播放，避免叠音。
+            isSoundEffectsEnabled = false
             isHapticFeedbackEnabled = true
             elevation = dp(1).toFloat()
             // Gboard 最佳实践：字母/数字用主色，功能键用灰色分层。
@@ -727,19 +743,21 @@ class DurnImeService : InputMethodService() {
                 null,
             )
             setOnClickListener {
-                playKeyFeedback()
+                playKeyFeedback(sound)
                 onTap()
             }
         }
         tv.layoutParams = LinearLayout.LayoutParams(0, dp(52), weight).apply {
-            setMargins(dp(3), dp(3), dp(3), dp(3))
+            setMargins(dp(2), dp(2), dp(2), dp(2))
         }
         return tv
     }
 
     /** 删除键：功能键样式，长按连续删除。 */
     private fun backspaceKey(weight: Float): TextView {
-        val tv = keyView("⌫", weight, 22f, isFunction = true) { onBackspace() }
+        val tv = keyView("⌫", weight, 22f, isFunction = true, sound = AudioManager.FX_KEYPRESS_DELETE) {
+            onBackspace()
+        }
         val repeat = object : Runnable {
             override fun run() {
                 onBackspace()
@@ -759,10 +777,10 @@ class DurnImeService : InputMethodService() {
         return tv
     }
 
-    /** 按键反馈默认开启：系统按键音（FX_KEYPRESS_STANDARD）+ 键盘触感。 */
-    private fun playKeyFeedback() {
+    /** 按键反馈默认开启：按按键类型播放系统按键音 + 键盘触感。 */
+    private fun playKeyFeedback(sound: Int = AudioManager.FX_KEYPRESS_STANDARD) {
         if (prefs.getBoolean("key_sound", true)) {
-            audio?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD)
+            audio?.playSoundEffect(sound)
         }
         if (prefs.getBoolean("key_haptic", true)) {
             rootView?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -853,6 +871,7 @@ class DurnImeService : InputMethodService() {
     private fun commitCandidate(candidate: ImeCandidate) {
         currentInputConnection?.commitText(candidate.commitText, 1)
         ImeUsageStore.bump(this, candidate.commitText)
+        ImeLexicon.learn(this, candidate.commitText)
         composing.setLength(0)
         candidates = emptyList()
         refreshCandidates()
@@ -885,7 +904,12 @@ class DurnImeService : InputMethodService() {
                     candidateBar.addView(hint("启椟拼音 · 输入拼音后点击候选上屏"))
                 }
             }
-            candidates.isEmpty() -> candidateBar.addView(hint("$query · 无匹配，空格上屏原文"))
+            candidates.isEmpty() -> candidateBar.addView(
+                hint(
+                    if (!ImeLexicon.isReady && !isT9Mode()) "$query · 词典加载中…"
+                    else "$query · 无匹配，空格上屏原文",
+                ),
+            )
             else -> candidates.forEachIndexed { index, candidate ->
                 val label = if (index < 9) "${index + 1} ${candidate.text}" else candidate.text
                 val tv = TextView(this).apply {

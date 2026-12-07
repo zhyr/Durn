@@ -23,6 +23,7 @@ data class ImeCandidate(
     val hint: String,
     val isPhrase: Boolean,
     val score: Int,
+    val reading: String = "",
 )
 
 /**
