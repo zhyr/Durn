@@ -1,0 +1,61 @@
+# 启椟 Durn 领域词表：金融产业与学术名词（v1）
+# 来源：央行/金融监管机构公开术语、CFA/金融学教材通用词；人工整理。
+# 取舍：只收长期稳定的金融工具、报表指标与监管概念；不收录短期行情词和具体产品名。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+股票	gupiao	9000	word	gp
+债券	zhaiquan	9000	word	zq
+基金	jijin	9000	word	jj
+期货	qihuo	9000	word	qh
+期权	qiquan	9000	word	qq
+外汇	waihui	9000	word	wh
+汇率	huilv	9000	word	hl
+利率	lilv	9000	word	ll
+存款	cunkuan	9000	word	ck
+贷款	daikuan	9000	word	dk
+信贷	xindai	9000	word	xd
+抵押贷款	diyadaikuan	9000	phrase	dydk
+信用贷款	xinyongdaikuan	9000	phrase	xydk
+资产	zichan	9000	word	zc
+负债	fuzhai	9000	word	fz
+所有者权益	suoyouzhequanyi	8800	phrase	syzqy
+资产负债表	zichanfuzhaibiao	8800	phrase	zcfzb
+利润表	lirunbiao	9000	phrase	lrb
+现金流量表	xianjinliuliangbiao	8800	phrase	xjllb
+市盈率	shiyinglv	9000	phrase	syl
+市净率	shijinglv	9000	phrase	sjl
+净资产收益率	jingzichanshouyilv	8800	phrase	jzcsyl
+毛利率	maolilv	9000	phrase	mll
+净利率	jinglilv	9000	phrase	jll
+资产负债率	zichanfuzhailv	8800	phrase	zcfzl
+流动比率	liudongbilv	9000	phrase	ldbl
+速动比率	sudongbilv	9000	phrase	sdbl
+风险投资	fengxiantouzi	9000	phrase	fxtz
+私募股权	simuguquan	9000	phrase	smgq
+首次公开募股	shoucigongkaimugu	8800	phrase	scgkmg
+并购	binggou	9000	word	bg
+杠杆	ganggan	9000	word	gg
+对冲	duichong	9000	word	dc
+衍生品	yanshengpin	9000	phrase	ysp
+量化交易	lianghuajiaoyi	9000	phrase	lhjy
+资产配置	zichanpeizhi	9000	phrase	zcpz
+投资组合	touzizuhe	9000	phrase	tzzh
+风险管理	fengxianguanli	9000	phrase	fxgl
+信用评级	xinyongpingji	9000	phrase	xypj
+中央银行	zhongyangyinhang	9000	phrase	zyyh
+商业银行	shangyeyinhang	9000	phrase	syyh
+投资银行	touziyinhang	9000	phrase	tzyh
+保险公司	baoxiangongsi	9000	phrase	bxgs
+证券公司	zhengquangongsi	9000	phrase	zqgs
+基金管理公司	jijinguanligongsi	8800	phrase	jjglgs
+信托公司	xintuogongsi	9000	phrase	xtgs
+金融监管	jinrongjianguan	9000	phrase	jrjg
+货币政策	huobizhengce	9000	phrase	hbzc
+财政政策	caizhengzhengce	9000	phrase	czzc
+通货膨胀	tonghuopengzhang	9000	phrase	thpz
+通货紧缩	tonghuojinsuo	9000	phrase	thjs
+经济周期	jingjizhouqi	9000	phrase	jjzq
+系统性风险	xitongxingfengxian	8800	phrase	xtxfx

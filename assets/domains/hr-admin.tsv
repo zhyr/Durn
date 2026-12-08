@@ -1,0 +1,49 @@
+# 启椟 Durn 领域词表：人事/行政（v1）
+# 来源：企业人力资源与行政管理通用流程名、公开劳动法规术语；人工整理。
+# 取舍：只收跨企业通用的流程与表单名；不收录单一公司的内部系统名和短期制度名。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+招聘渠道	zhaopinqudao	9000	phrase	zpqd
+职位描述	zhiweimiaoshu	9000	phrase	zwms
+任职资格	renzhizige	9000	phrase	rzzg
+简历	jianli	9000	word	jl
+面试	mianshi	9000	word	ms
+录用	luyong	9000	word	ly
+入职	ruzhi	9000	word	rz
+离职	lizhi	9000	word	lz
+转正	zhuanzheng	9000	word	zz
+调岗	diaogang	9000	word	dg
+晋升	jinsheng	9000	word	js
+绩效考核	jixiaokaohe	9000	phrase	jxkh
+关键绩效指标	guanjianjixiaozhibiao	8800	phrase	gjjxzb
+目标管理	mubiaoguanli	9000	phrase	mbgl
+薪酬体系	xinchoutixi	9000	phrase	xctx
+基本工资	jibengongzi	9000	phrase	jbgz
+绩效工资	jixiaogongzi	9000	phrase	jxgz
+奖金	jiangjin	9000	word	jj
+津贴	jintie	9000	word	jt
+补贴	butie	9000	word	bt
+五险一金	wuxianyijin	9000	phrase	wxyj
+养老保险	yanglaobaoxian	9000	phrase	ylbx
+医疗保险	yiliaobaoxian	9000	phrase	ylbx
+失业保险	shiyebaoxian	9000	phrase	sybx
+工伤保险	gongshangbaoxian	9000	phrase	gsbx
+生育保险	shengyubaoxian	9000	phrase	sybx
+住房公积金	zhufanggongjijin	8800	phrase	zfgjj
+员工手册	yuangongshouce	9000	phrase	ygsc
+考勤管理	kaoqinguanli	9000	phrase	kqgl
+请假条	qingjiatiao	9000	phrase	qjt
+加班申请	jiabanshenqing	9000	phrase	jbsq
+报销流程	baoxiaoliucheng	9000	phrase	bxlc
+用印申请	yongyinshenqing	9000	phrase	yysq
+合同审批	hetongshenpi	9000	phrase	htsp
+会议安排	huiyianpai	9000	phrase	hyap
+差旅安排	chalvanpai	9000	phrase	clap
+办公用品	bangongyongpin	9000	phrase	bgyp
+固定资产管理	gudingzichanguanli	8800	phrase	gdzcgl
+档案管理	danganguanli	9000	phrase	dagl
+行政接待	xingzhengjiedai	9000	phrase	xzjd
+公文流转	gongwenliuzhuan	9000	phrase	gwlz

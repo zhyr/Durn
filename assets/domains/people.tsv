@@ -1,0 +1,81 @@
+# 启椟 Durn 领域词表：人物：科学家/创新者/公众人物/政治家/企业家（v1）
+# 来源：公开传记、诺奖/图灵奖/国家最高科技奖等长期记录中的代表性人物；人工整理。
+# 取舍：只收历史地位稳定、跨语种可识别的人物；不收录短期舆论热点人物和未定论事件当事人。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+爱因斯坦	aiyinsitan	9000	phrase	ayst
+牛顿	niudun	9000	word	nd
+达尔文	daerwen	9000	phrase	dew
+居里夫人	julifuren	9000	phrase	jlfr
+尼古拉特斯拉	nigulatesila	8800	phrase	ngltsl
+麦克斯韦	maikesiwei	9000	phrase	mksw
+玻尔	boer	9000	word	be
+海森堡	haisenbao	9000	phrase	hsb
+薛定谔	xuedinge	9000	phrase	xde
+霍金	huojin	9000	word	hj
+图灵	tuling	9000	word	tl
+冯诺依曼	fengnuoyiman	9000	phrase	fnym
+香农	xiangnong	9000	word	xn
+高德纳	gaodena	9000	phrase	gdn
+费曼	feiman	9000	word	fm
+杨振宁	yangzhenning	9000	phrase	yzn
+李政道	lizhengdao	9000	phrase	lzd
+屠呦呦	tuyouyou	9000	phrase	tyy
+袁隆平	yuanlongping	9000	phrase	ylp
+钱学森	qianxuesen	9000	phrase	qxs
+华罗庚	hualuogeng	9000	phrase	hlg
+陈景润	chenjingrun	9000	phrase	cjr
+史蒂夫乔布斯	shidifuqiaobusi	8800	phrase	sdfqbs
+比尔盖茨	biergaici	9000	phrase	begc
+马克扎克伯格	makezhakeboge	8800	phrase	mkzkbg
+埃隆马斯克	ailongmasike	8800	phrase	almsk
+杰夫贝索斯	jiefubeisuosi	8800	phrase	jfbss
+拉里佩奇	lalipeiqi	9000	phrase	llpq
+谢尔盖布林	xieergaibulin	8800	phrase	xegbl
+山姆奥特曼	shanmuaoteman	8800	phrase	smatm
+黄仁勋	huangrenxun	9000	phrase	hrx
+苏姿丰	suzifeng	9000	phrase	szf
+任正非	renzhengfei	9000	phrase	rzf
+马云	mayun	9000	word	my
+马化腾	mahuateng	9000	phrase	mht
+李彦宏	liyanhong	9000	phrase	lyh
+雷军	leijun	9000	word	lj
+张一鸣	zhangyiming	9000	phrase	zym
+王传福	wangchuanfu	9000	phrase	wcf
+曾毓群	zengyuqun	9000	phrase	zyq
+毛泽东	maozedong	9000	phrase	mzd
+周恩来	zhouenlai	9000	phrase	zel
+邓小平	dengxiaoping	9000	phrase	dxp
+习近平	xijinping	9000	phrase	xjp
+李光耀	liguangyao	9000	phrase	lgy
+曼德拉	mandela	9000	phrase	mdl
+甘地	gandi	9000	word	gd
+林肯	linken	9000	word	lk
+华盛顿	huashengdun	9000	phrase	hsd
+罗斯福	luosifu	9000	phrase	lsf
+丘吉尔	qiujier	9000	phrase	qje
+戴高乐	daigaole	9000	phrase	dgl
+默克尔	mokeer	9000	phrase	mke
+普京	pujing	9000	word	pj
+奥巴马	aobama	9000	phrase	abm
+特朗普	telangpu	9000	phrase	tlp
+拜登	baideng	9000	word	bd
+泽连斯基	zeliansiji	9000	phrase	zlsj
+马克龙	makelong	9000	phrase	mkl
+苏纳克	sunake	9000	phrase	snk
+莫迪	modi	9000	word	md
+安倍晋三	anbeijinsan	9000	phrase	abjs
+岸田文雄	antianwenxiong	9000	phrase	atwx
+泰勒斯威夫特	taileisiweifute	8800	phrase	tlswft
+成龙	chenglong	9000	word	cl
+李小龙	lixiaolong	9000	phrase	lxl
+姚明	yaoming	9000	word	ym
+刘翔	liuxiang	9000	word	lx
+郎朗	langlang	9000	word	ll
+张艺谋	zhangyimou	9000	phrase	zym
+宫崎骏	gongqijun	9000	phrase	gqj
+斯皮尔伯格	sipierboge	8800	phrase	spebg
+奥普拉	aopula	9000	phrase	apl

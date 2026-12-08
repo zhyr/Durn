@@ -1,0 +1,58 @@
+# 启椟 Durn 领域词表：职业/技能（v1）
+# 来源：人社部《职业分类大典》通用职业名、公开招聘岗位名与办公通用技能名；人工整理。
+# 取舍：只收长期稳定的通用职业/技能，不收集短期培训课程名、平台专属新词和个人头衔。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+会计	kuaiji	9000	word	kj
+出纳	chuna	9000	word	cn
+审计师	shenjishi	9000	phrase	sjs
+税务师	shuiwushi	9000	phrase	sws
+律师	lvshi	9000	word	ls
+法务	fawu	9000	word	fw
+人力资源	renliziyuan	9000	phrase	rlzy
+行政	xingzheng	9000	word	xz
+前台	qiantai	9000	word	qt
+文员	wenyuan	9000	word	wy
+秘书	mishu	9000	word	ms
+助理	zhuli	9000	word	zl
+销售	xiaoshou	9000	word	xs
+市场专员	shichangzhuanyuan	9000	phrase	sczy
+产品经理	chanpinjingli	9000	phrase	cpjl
+程序员	chengxuyuan	9000	phrase	cxy
+软件工程师	ruanjiangongchengshi	8800	phrase	rjgcs
+数据分析师	shujufenxishi	8800	phrase	sjfxs
+数据科学家	shujukexuejia	8800	phrase	sjkxj
+算法工程师	suanfagongchengshi	8800	phrase	sfgcs
+运维工程师	yunweigongchengshi	8800	phrase	ywgcs
+测试工程师	ceshigongchengshi	8800	phrase	csgcs
+网络安全工程师	wangluoanquangongchengshi	8800	phrase	wlaqgcs
+架构师	jiagoushi	9000	phrase	jgs
+设计师	shejishi	9000	phrase	sjs
+交互设计师	jiaohushejishi	8800	phrase	jhsjs
+用户体验设计师	yonghutiyanshejishi	8800	phrase	yhtysjs
+项目经理	xiangmujingli	9000	phrase	xmjl
+咨询顾问	zixunguwen	9000	phrase	zxgw
+财务分析	caiwufenxi	9000	phrase	cwfx
+预算编制	yusuanbianzhi	9000	phrase	ysbz
+成本核算	chengbenhesuan	9000	phrase	cbhs
+薪酬管理	xinchouguanli	9000	phrase	xcgl
+绩效管理	jixiaoguanli	9000	phrase	jxgl
+招聘	zhaopin	9000	word	zp
+培训	peixun	9000	word	px
+员工关系	yuangongguanxi	9000	phrase	yggx
+劳动合同	laodonghetong	9000	phrase	ldht
+社会保险	shehuibaoxian	9000	phrase	shbx
+住房公积金	zhufanggongjijin	8800	phrase	zfgjj
+办公软件	bangongruanjian	9000	phrase	bgrj
+电子表格	dianzibiaoge	9000	phrase	dzbg
+演示文稿	yanshiwengao	9000	phrase	yswg
+文字处理	wenzichuli	9000	phrase	wzcl
+打字	dazi	9000	word	dz
+速记	suji	9000	word	sj
+档案管理	danganguanli	9000	phrase	dagl
+会议记录	huiyijilu	9000	phrase	hyjl
+公文写作	gongwenxiezuo	9000	phrase	gwxz
+商务礼仪	shangwuliyi	9000	phrase	swly

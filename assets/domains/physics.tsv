@@ -1,0 +1,56 @@
+# 启椟 Durn 领域词表：物理（v1）
+# 来源：全国科学技术名词审定委员会物理名词、基础物理教材与公开科普标准译名；人工整理。
+# 取舍：只收经典/量子/相对论/粒子物理等多字概念；单字术语（熵/焓）由基础字表覆盖，不在本表重复提权。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+力学	lixue	9000	word	lx
+运动学	yundongxue	9000	phrase	ydx
+动力学	donglixue	9000	phrase	dlx
+静力学	jinglixue	9000	phrase	jlx
+牛顿定律	niudundinglv	9000	phrase	nddl
+万有引力	wanyouyinli	9000	phrase	wyyl
+动量	dongliang	9000	word	dl
+能量	nengliang	9000	word	nl
+功率	gonglv	9000	word	gl
+机械能	jixieneng	9000	phrase	jxn
+势能	shineng	9000	word	sn
+动能	dongneng	9000	word	dn
+热力学	relixue	9000	phrase	rlx
+温度	wendu	9000	word	wd
+热量	reliang	9000	word	rl
+电磁学	diancixue	9000	phrase	dcx
+电场	dianchang	9000	word	dc
+磁场	cichang	9000	word	cc
+电荷	dianhe	9000	word	dh
+电流	dianliu	9000	word	dl
+电压	dianya	9000	word	dy
+电阻	dianzu	9000	word	dz
+电容	dianrong	9000	word	dr
+电感	diangan	9000	word	dg
+电磁波	diancibo	9000	phrase	dcb
+光学	guangxue	9000	word	gx
+折射	zheshe	9000	word	zs
+反射	fanshe	9000	word	fs
+干涉	ganshe	9000	word	gs
+衍射	yanshe	9000	word	ys
+偏振	pianzhen	9000	word	pz
+激光	jiguang	9000	word	jg
+量子力学	liangzilixue	9000	phrase	lzlx
+波函数	bohanshu	9000	phrase	bhs
+不确定性原理	buquedingxingyuanli	8800	phrase	bqdxyl
+薛定谔方程	xuedingefangcheng	8800	phrase	xdefc
+相对论	xiangduilun	9000	phrase	xdl
+狭义相对论	xiayixiangduilun	8800	phrase	xyxdl
+广义相对论	guangyixiangduilun	8800	phrase	gyxdl
+核物理	hewuli	9000	phrase	hwl
+粒子物理	liziwuli	9000	phrase	lzwl
+标准模型	biaozhunmoxing	9000	phrase	bzmx
+暗物质	anwuzhi	9000	phrase	awz
+暗能量	annengliang	9000	phrase	anl
+宇宙学	yuzhouxue	9000	phrase	yzx
+大爆炸	dabaozha	9000	phrase	dbz
+黑洞	heidong	9000	word	hd
+引力波	yinlibo	9000	phrase	ylb

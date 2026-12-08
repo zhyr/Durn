@@ -1,0 +1,64 @@
+# 启椟 Durn 领域词表：全球知名城市与地区（v1）
+# 来源：联合国/各国官方城市名与长期稳定的全球城市清单；人工整理。
+# 取舍：只收国际认知长期稳定的城市/地区；不收录短期更名城市和旅游热点小岛。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+纽约	niuyue	9000	word	ny
+洛杉矶	luoshanji	9000	phrase	lsj
+旧金山	jiujinshan	9000	phrase	jjs
+硅谷	guigu	9000	word	gg
+西雅图	xiyatu	9000	phrase	xyt
+波士顿	boshidun	9000	phrase	bsd
+华盛顿	huashengdun	9000	phrase	hsd
+芝加哥	zhijiage	9000	phrase	zjg
+伦敦	lundun	9000	word	ld
+巴黎	bali	9000	word	bl
+柏林	bolin	9000	word	bl
+慕尼黑	munihei	9000	phrase	mnh
+法兰克福	falankefu	9000	phrase	flkf
+阿姆斯特丹	amusitedan	8800	phrase	amstd
+布鲁塞尔	bulusaier	9000	phrase	blse
+日内瓦	rineiwa	9000	phrase	rnw
+苏黎世	sulishi	9000	phrase	sls
+维也纳	weiyena	9000	phrase	wyn
+罗马	luoma	9000	word	lm
+米兰	milan	9000	word	ml
+马德里	madeli	9000	phrase	mdl
+巴塞罗那	basailuona	9000	phrase	bsln
+里斯本	lisiben	9000	phrase	lsb
+莫斯科	mosike	9000	phrase	msk
+圣彼得堡	shengbidebao	9000	phrase	sbdb
+东京	dongjing	9000	word	dj
+大阪	daban	9000	word	db
+京都	jingdu	9000	word	jd
+首尔	shouer	9000	word	se
+釜山	fushan	9000	word	fs
+新加坡	xinjiapo	9000	phrase	xjp
+曼谷	mangu	9000	word	mg
+吉隆坡	jilongpo	9000	phrase	jlp
+雅加达	yajiada	9000	phrase	yjd
+马尼拉	manila	9000	phrase	mnl
+河内	henei	9000	word	hn
+胡志明市	huzhimingshi	9000	phrase	hzms
+孟买	mengmai	9000	word	mm
+新德里	xindeli	9000	phrase	xdl
+迪拜	dibai	9000	word	db
+阿布扎比	abuzhabi	9000	phrase	abzb
+伊斯坦布尔	yisitanbuer	8800	phrase	ystbe
+开罗	kailuo	9000	word	kl
+约翰内斯堡	yuehanneisibao	8800	phrase	yhnsb
+内罗毕	neiluobi	9000	phrase	nlb
+悉尼	xini	9000	word	xn
+墨尔本	moerben	9000	phrase	meb
+奥克兰	aokelan	9000	phrase	akl
+多伦多	duolunduo	9000	phrase	dld
+温哥华	wengehua	9000	phrase	wgh
+蒙特利尔	mengtelier	9000	phrase	mtle
+墨西哥城	moxigecheng	9000	phrase	mxgc
+圣保罗	shengbaoluo	9000	phrase	sbl
+里约热内卢	liyuereneilu	8800	phrase	lyrnl
+布宜诺斯艾利斯	buyinuosiailisi	8800	phrase	bynsals
+圣地亚哥	shengdiyage	9000	phrase	sdyg

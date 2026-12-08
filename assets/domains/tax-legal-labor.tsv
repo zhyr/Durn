@@ -1,0 +1,50 @@
+# 启椟 Durn 领域词表：税务/法务/劳务合规（v1）
+# 来源：现行税法、劳动合同法/社会保险法/数据安全法等公开法律文本与征管通用词；人工整理。
+# 取舍：只收现行有效的税种、程序、合同与合规概念；不收录地方性短期优惠政策和个案裁判观点。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+增值税	zengzhishui	9000	phrase	zzs
+企业所得税	qiyesuodeshui	8800	phrase	qysds
+个人所得税	gerensuodeshui	8800	phrase	grsds
+印花税	yinhuashui	9000	phrase	yhs
+消费税	xiaofeishui	9000	phrase	xfs
+关税	guanshui	9000	word	gs
+房产税	fangchanshui	9000	phrase	fcs
+城镇土地使用税	chengzhentudishiyongshui	8800	phrase	cztdsys
+城市维护建设税	chengshiweihujiansheshui	8800	phrase	cswhjss
+教育费附加	jiaoyufeifujia	8800	phrase	jyffj
+地方教育附加	difangjiaoyufujia	8800	phrase	dfjyfj
+发票	fapiao	9000	word	fp
+增值税专用发票	zengzhishuizhuanyongfapiao	8800	phrase	zzszyfp
+增值税普通发票	zengzhishuiputongfapiao	8800	phrase	zzsptfp
+进项税额	jinxiangshuie	9000	phrase	jxse
+销项税额	xiaoxiangshuie	9000	phrase	xxse
+纳税申报	nashuishenbao	9000	phrase	nssb
+汇算清缴	huisuanqingjiao	9000	phrase	hsqj
+税收筹划	shuishouchouhua	9000	phrase	ssch
+税务稽查	shuiwujicha	9000	phrase	swjc
+劳动合同法	laodonghetongfa	8800	phrase	ldhtf
+劳动法	laodongfa	9000	phrase	ldf
+社会保险法	shehuibaoxianfa	8800	phrase	shbxf
+劳动争议	laodongzhengyi	9000	phrase	ldzy
+劳动仲裁	laodongzhongcai	9000	phrase	ldzc
+工伤认定	gongshangrending	9000	phrase	gsrd
+经济补偿金	jingjibuchangjin	8800	phrase	jjbcj
+赔偿金	peichangjin	9000	phrase	pcj
+竞业限制	jingyexianzhi	9000	phrase	jyxz
+保密协议	baomixieyi	9000	phrase	bmxy
+试用期	shiyongqi	9000	phrase	syq
+年休假	nianxiujia	9000	phrase	nxj
+加班费	jiabanfei	9000	phrase	jbf
+最低工资	zuidigongzi	9000	phrase	zdgz
+劳务派遣	laowupaiqian	9000	phrase	lwpq
+劳务合同	laowuhetong	9000	phrase	lwht
+合规	hegui	9000	word	hg
+反垄断	fanlongduan	9000	phrase	fld
+反不正当竞争	fanbuzhengdangjingzheng	8800	phrase	fbzdjz
+数据安全法	shujuanquanfa	8800	phrase	sjaqf
+个人信息保护法	gerenxinxibaohufa	8800	phrase	grxxbhf
+网络安全法	wangluoanquanfa	8800	phrase	wlaqf

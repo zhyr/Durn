@@ -1,0 +1,49 @@
+# 启椟 Durn 领域词表：生物（v1）
+# 来源：全国科学技术名词审定委员会生物学名词、普通生物学教材通用词；人工整理。
+# 取舍：只收细胞/遗传/生态/进化等多字基础概念；单字术语（如酶）由基础字表覆盖，不在本表重复提权。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+细胞	xibao	9000	word	xb
+细胞膜	xibaomo	9000	phrase	xbm
+细胞核	xibaohe	9000	phrase	xbh
+线粒体	xianliti	9000	phrase	xlt
+叶绿体	yelvti	9000	phrase	ylt
+核糖体	hetangti	9000	phrase	htt
+内质网	neizhiwang	9000	phrase	nzw
+高尔基体	gaoerjiti	9000	phrase	gejt
+溶酶体	rongmeiti	9000	phrase	rmt
+脱氧核糖核酸	tuoyanghetanghesuan	8800	phrase	tyhths
+核糖核酸	hetanghesuan	9000	phrase	hths
+基因	jiyin	9000	word	jy
+基因组	jiyinzu	9000	phrase	jyz
+染色体	ranseti	9000	phrase	rst
+蛋白质	danbaizhi	9000	phrase	dbz
+氨基酸	anjisuan	9000	phrase	ajs
+激素	jisu	9000	word	js
+免疫系统	mianyixitong	9000	phrase	myxt
+抗体	kangti	9000	word	kt
+抗原	kangyuan	9000	word	ky
+疫苗	yimiao	9000	word	ym
+病毒	bingdu	9000	word	bd
+细菌	xijun	9000	word	xj
+真菌	zhenjun	9000	word	zj
+微生物	weishengwu	9000	phrase	wsw
+生态系统	shengtaixitong	9000	phrase	stxt
+生物多样性	shengwuduoyangxing	8800	phrase	swdyx
+自然选择	ziranxuanze	9000	phrase	zrxz
+进化	jinhua	9000	word	jh
+遗传	yichuan	9000	word	yc
+变异	bianyi	9000	word	by
+光合作用	guanghezuoyong	9000	phrase	ghzy
+呼吸作用	huxizuoyong	9000	phrase	hxzy
+细胞分裂	xibaofenlie	9000	phrase	xbfl
+有丝分裂	yousifenlie	9000	phrase	ysfl
+减数分裂	jianshufenlie	9000	phrase	jsfl
+基因表达	jiyinbiaoda	9000	phrase	jybd
+基因编辑	jiyinbianji	9000	phrase	jybj
+聚合酶链式反应	juhemeilianshifanying	8800	phrase	jhmlsfy
+生物信息学	shengwuxinxixue	8800	phrase	swxxx
+合成生物学	hechengshengwuxue	8800	phrase	hcswx

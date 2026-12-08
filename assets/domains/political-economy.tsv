@@ -1,0 +1,40 @@
+# 启椟 Durn 领域词表：政治经济学（v1）
+# 来源：政治经济学教材、国家统计局/世界银行公开术语与经典理论名；人工整理。
+# 取舍：只收长期稳定的理论、政策与统计概念；不收录短期政策口号和个案。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+政治经济学	zhengzhijingjixue	8800	phrase	zzjjx
+古典经济学	gudianjingjixue	8800	phrase	gdjjx
+新古典经济学	xingudianjingjixue	8800	phrase	xgdjjx
+凯恩斯主义	kaiensizhuyi	8800	phrase	keszy
+货币主义	huobizhuyi	9000	phrase	hbzy
+制度经济学	zhidujingjixue	8800	phrase	zdjjx
+发展经济学	fazhanjingjixue	8800	phrase	fzjjx
+劳动价值论	laodongjiazhilun	8800	phrase	ldjzl
+剩余价值	shengyujiazhi	9000	phrase	syjz
+资本积累	zibenjilei	9000	phrase	zbjl
+利润率	lirunlv	9000	phrase	lrl
+再生产	zaishengchan	9000	phrase	zsc
+生产关系	shengchanguanxi	9000	phrase	scgx
+生产力	shengchanli	9000	phrase	scl
+上层建筑	shangcengjianzhu	9000	phrase	scjz
+经济基础	jingjijichu	9000	phrase	jjjc
+阶级斗争	jiejidouzheng	9000	phrase	jjdz
+全球化	quanqiuhua	9000	phrase	qqh
+国际贸易	guojimaoyi	9000	phrase	gjmy
+比较优势	bijiaoyoushi	9000	phrase	bjys
+绝对优势	jueduiyoushi	9000	phrase	jdys
+关税同盟	guanshuitongmeng	9000	phrase	gstm
+自由贸易	ziyoumaoyi	9000	phrase	zymy
+保护主义	baohuzhuyi	9000	phrase	bhzy
+产业政策	chanyezhengce	9000	phrase	cyzc
+供给侧改革	gongjicegaige	8800	phrase	gjcgg
+需求侧管理	xuqiuceguanli	8800	phrase	xqcgl
+共同富裕	gongtongfuyu	9000	phrase	gtfy
+三次分配	sancifenpei	9000	phrase	scfp
+国内大循环	guoneidaxunhuan	8800	phrase	gndxh
+双循环	shuangxunhuan	9000	phrase	sxh
+高质量发展	gaozhiliangfazhan	8800	phrase	gzlfz

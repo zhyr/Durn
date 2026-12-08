@@ -1,0 +1,48 @@
+# 启椟 Durn 领域词表：职位（v1）
+# 来源：国务院机构名录、企业通用职级体系与公开组织架构常用职位名；人工整理。
+# 取舍：只收跨行业长期存在的职位名；不收集单一公司的内部职级缩写和短期项目头衔。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+首席执行官	shouxizhixingguan	8800	phrase	sxzxg
+首席技术官	shouxijishuguan	8800	phrase	sxjsg
+首席财务官	shouxicaiwuguan	8800	phrase	sxcwg
+首席运营官	shouxiyunyingguan	8800	phrase	sxyyg
+首席信息官	shouxixinxiguan	8800	phrase	sxxxg
+首席人力资源官	shouxirenliziyuanguan	8800	phrase	sxrlzyg
+总裁	zongcai	9000	word	zc
+副总裁	fuzongcai	9000	phrase	fzc
+董事长	dongshizhang	9000	phrase	dsz
+董事	dongshi	9000	word	ds
+监事会主席	jianshihuizhuxi	8800	phrase	jshzx
+总经理	zongjingli	9000	phrase	zjl
+副总经理	fuzongjingli	9000	phrase	fzjl
+部门经理	bumenjingli	9000	phrase	bmjl
+项目经理	xiangmujingli	9000	phrase	xmjl
+产品经理	chanpinjingli	9000	phrase	cpjl
+技术总监	jishuzongjian	9000	phrase	jszj
+财务总监	caiwuzongjian	9000	phrase	cwzj
+运营总监	yunyingzongjian	9000	phrase	yyzj
+市场总监	shichangzongjian	9000	phrase	sczj
+人力资源总监	renliziyuanzongjian	8800	phrase	rlzyzj
+行政主管	xingzhengzhuguan	9000	phrase	xzzg
+办公室主任	bangongshizhuren	8800	phrase	bgszr
+科长	kezhang	9000	word	kz
+处长	chuzhang	9000	word	cz
+局长	juzhang	9000	word	jz
+部长	buzhang	9000	word	bz
+司长	sizhang	9000	word	sz
+省长	shengzhang	9000	word	sz
+市长	shizhang	9000	word	sz
+县长	xianzhang	9000	word	xz
+镇长	zhenzhang	9000	word	zz
+村长	cunzhang	9000	word	cz
+书记	shuji	9000	word	sj
+副书记	fushuji	9000	phrase	fsj
+秘书长	mishuzhang	9000	phrase	msz
+发言人	fayanren	9000	phrase	fyr
+公务员	gongwuyuan	9000	phrase	gwy
+事业单位	shiyedanwei	9000	phrase	sydw
+编制	bianzhi	9000	word	bz

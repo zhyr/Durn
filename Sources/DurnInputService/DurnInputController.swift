@@ -41,7 +41,10 @@ public final class DurnInputController: IMKInputController {
     private var glossaryToken: String = ""
     private let panel = CandidatePanel()
     private let dispatcher = ActionDispatcher()
-    private var lastCaretRect: NSRect?
+    /// 当前宿主可信插入点。瞬时取不到时沿用上一次可信位置，避免面板跳回固定锚点。
+    private var caretAnchor = DurnCaretAnchorState()
+    /// 只在插入点查询结果发生切换时写一条本地日志，避免每次按键刷盘。
+    private var lastCaretAnchorOutcome: DurnCaretAnchorState.Update?
     private var observers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
     /// 前台 App 切换观察者注册在 NSWorkspace 通知中心，必须按同一个中心注销。
@@ -317,6 +320,8 @@ public final class DurnInputController: IMKInputController {
                     DurnEventLog.record("host app changed; composer dismissed")
                 }
                 self.dismissComposer()
+                // 不在这里清空可信光标：用户可能马上切回同一宿主继续输入。
+                // 真正换了应用时，下一次 update 会按 hostKey 自动丢弃旧光标。
             }
         })
         // 系统级输入源切换信号：部分宿主（Electron / WebView）不会准时回调
@@ -334,6 +339,8 @@ public final class DurnInputController: IMKInputController {
             }
             self.isInputContextActive = false
             self.session.reset()
+            self.caretAnchor.reset()
+            self.lastCaretAnchorOutcome = nil
             self.dismissComposer()
         })
     }
@@ -603,7 +610,10 @@ public final class DurnInputController: IMKInputController {
         resetAIState()
         passwordPassthrough = false
         cliPassthroughActive = false
-        lastCaretRect = nil
+        // 切换宿主时不能沿用上一个应用的光标；同一宿主重新聚焦则保留上一次可信位置，
+        // 等第一次按键拿到新矩形后自然覆盖。
+        caretAnchor.beginContext(hostKey: caretHostKey(for: sender as? IMKTextInput))
+        lastCaretAnchorOutcome = nil
         // Durn 激活时 Caps Lock 可能已经是亮的；把它作为电平基线记下来，
         // 否则系统紧接着投递的一次 flagsChanged 会被误判成「刚按下」而切错模式。
         let currentFlags = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -637,7 +647,10 @@ public final class DurnInputController: IMKInputController {
         // 切走时释放这一轮输入占用的异步 AI 请求、缓存与提示窗，
         // 避免下一个输入状态继承旧候选、旧任务或残留 toast。
         resetAIState()
-        lastCaretRect = nil
+        // 不在这里立即丢弃可信光标：deactivate → activate 常发生在同一宿主内换输入框，
+        // 若第一帧取矩形失败，保留上一次位置比跳回屏幕中部更稳。真正跨应用时
+        // activateServer / update 会按 hostKey 清空；输入源切走 / 宿主退出另有 reset。
+        lastCaretAnchorOutcome = nil
         DurnNoticeCenter.shared.hide()
         dismissComposer()
         // 习惯模型与选词策略改为后台合并写盘：失活时同步落盘一次，
@@ -663,6 +676,8 @@ public final class DurnInputController: IMKInputController {
 
     public override func inputControllerWillClose() {
         isInputContextActive = false
+        caretAnchor.reset()
+        lastCaretAnchorOutcome = nil
         dismissComposer()
         ContinuousInputStore.flush()
         SelectionRankingStore.flush()
@@ -1196,8 +1211,13 @@ public final class DurnInputController: IMKInputController {
         )
         // 必须在 marked text 写进宿主之后再取插入点：组合串刚变长时，
         // 宿主的真实光标已经移到新串末尾，候选窗才不会落后一个字符。
-        // 拿不到就清空，绝不沿用上一个宿主 / 上一个输入框的旧矩形。
-        lastCaretRect = caretRect(for: textClient)
+        // 瞬时拿不到（窗口未 key / 宿主尚未布局）时沿用同一宿主上一次可信矩形，
+        // 只有真正没有活动上下文或宿主从未提供光标时才回退到固定锚点。
+        let caretOutcome = caretAnchor.update(
+            hostKey: caretHostKey(for: textClient),
+            rect: caretRect(for: textClient)
+        )
+        logCaretAnchorOutcome(caretOutcome)
 
         // 语音模式下宿主仍可正常打字上屏，但 composer 不能被普通候选列表覆盖。
         if voiceSession.isActive { return }
@@ -1260,7 +1280,7 @@ public final class DurnInputController: IMKInputController {
             detail: detail,
             glossary: glossary,
             appearance: appearance,
-            caretRect: lastCaretRect,
+            caretRect: caretAnchor.rect,
             focus: output.focus,
             relatedCandidates: output.relatedCandidates,
             relatedSelectedIndex: output.relatedSelectedIndex,
@@ -1597,6 +1617,31 @@ public final class DurnInputController: IMKInputController {
         }
     }
 
+    /// 宿主身份用于判断「是否换了应用」。bundleIdentifier 在同一宿主内稳定；
+    /// 没有 bundle 的宿主退回输入客户端对象身份，避免跨应用误共用旧光标。
+    /// 不用 uniqueClientIdentifierString 做键——它是全局唯一串，不适合当稳定身份。
+    private func caretHostKey(for textClient: IMKTextInput?) -> String? {
+        guard let textClient else { return nil }
+        if let bundle = textClient.bundleIdentifier(), !bundle.isEmpty { return bundle }
+        return "client:\(ObjectIdentifier(textClient as AnyObject))"
+    }
+
+    /// 只记录「为什么这次没拿到光标」的状态切换，不写任何输入内容。
+    /// resolved → kept-last 表示瞬时失败已用上一次可信位置兜住；
+    /// unavailable 才意味着本轮会回退到固定锚点。
+    private func logCaretAnchorOutcome(_ outcome: DurnCaretAnchorState.Update) {
+        guard outcome != lastCaretAnchorOutcome else { return }
+        lastCaretAnchorOutcome = outcome
+        switch outcome {
+        case .resolved:
+            DurnEventLog.record("caret anchor resolved")
+        case .keptLast:
+            DurnEventLog.record("caret anchor kept last trusted rect (transient query failure)")
+        case .unavailable:
+            DurnEventLog.record("caret anchor unavailable; panel uses fallback anchor")
+        }
+    }
+
     private func caretRect(for textClient: IMKTextInput) -> NSRect? {
         var rect = NSRect.zero
         // IMK 协议规定：有组合串（inline session）时 index 相对组合串；
@@ -1615,6 +1660,10 @@ public final class DurnInputController: IMKInputController {
         guard attributes != nil else { return nil }
         // 协议保证这是「1 像素宽 + 行高」的插入点矩形；宽度异常说明宿主返回的不是
         // 插入点，统一按不可用处理并回退到默认锚点，绝不让候选窗跳到错误位置。
-        return DurnPanelCaretAnchor.validated(rect)
+        guard let caret = DurnPanelCaretAnchor.validated(rect) else { return nil }
+        // 瞬时坐标落在所有屏幕之外（全屏切换 / 窗口尚未 key）同样视为本次无效，
+        // 由 DurnCaretAnchorState 继续使用同一宿主上一次可信位置。
+        guard DurnPanelCaretAnchor.visibleFrame(for: caret) != nil else { return nil }
+        return caret
     }
 }

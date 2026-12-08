@@ -1456,6 +1456,46 @@ final class CandidatePanel: NSPanel {
         setFrameOrigin(origin)
     }
 
+    /// 面板最终采用的定位来源。只写本地日志，帮助定位「为什么这次没跟光标」。
+    private enum AnchorDecision: String {
+        case caret
+        case fallbackNoCaret = "fallback-no-caret"
+        case fallbackCaretOffscreen = "fallback-caret-offscreen"
+        case fallbackCustomDrag = "fallback-custom-drag"
+        case fallbackScreenCenter = "fallback-screen-center"
+    }
+    /// 只在定位来源切换时写一条日志，避免连续按键刷盘；不记录任何输入内容。
+    private static var lastAnchorDecision: AnchorDecision?
+    private func logAnchorDecision(_ decision: AnchorDecision) {
+        guard CandidatePanel.lastAnchorDecision != decision else { return }
+        CandidatePanel.lastAnchorDecision = decision
+        DurnEventLog.record("panel anchor=\(decision.rawValue)")
+    }
+
+    /// 回退锚点：用户拖拽位置 > 屏幕中央 > 底部居中（均为原有策略）。
+    private func fallbackOrigin(screen: NSRect,
+                                size: NSSize,
+                                appearance: CandidatePanelAppearance) -> NSPoint {
+        var defaultOrigin = NSPoint(
+            x: screen.midX - size.width / 2,
+            y: screen.minY + appearance.panelBottomInset
+        )
+        if appearance.panelAnchor == .screenCenter {
+            defaultOrigin.y = screen.midY - size.height / 2
+        }
+        var origin = DurnPanelPosition.shared.origin(
+            for: screen,
+            defaultOrigin: defaultOrigin,
+            panelSize: size
+        )
+        let minY = screen.minY + 4
+        let maxY = max(minY, screen.maxY - size.height - 4)
+        origin.x = min(max(origin.x, screen.minX + 4),
+                       max(screen.minX + 4, screen.maxX - size.width - 4))
+        origin.y = min(max(origin.y, minY), maxY)
+        return origin
+    }
+
     @objc private func pageButtonTapped(_ sender: NSButton) {
         onPageChange?(sender.tag < 0 ? -1 : 1)
     }
@@ -1685,35 +1725,36 @@ final class CandidatePanel: NSPanel {
         // 定位优先级：用户拖拽过的位置 > 宿主真实插入点 > 现有默认锚点。
         // caretRect 来自 IMKTextInput 的 lineHeightRectangle（屏幕坐标），原生输入框 /
         // 浏览器 / Electron / 终端都走同一条 NSTextInputClient 路径，不做鼠标位置估算。
-        // 拿不到或矩形不可信时，完整回退到原有「底部居中 / 屏幕中央 / 拖拽」策略。
+        // 只有当前上下文确实没有可信插入点时才回退；瞬时失败由控制器保留上一次位置。
         let fallbackScreen = NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let panelSize = NSSize(width: contentWidth, height: contentHeight)
-        if !DurnPanelPosition.shared.hasCustomPosition,
-           appearance.panelAnchor != .screenCenter,
-           let caret = DurnPanelCaretAnchor.validated(caretRect),
-           let caretScreen = DurnPanelCaretAnchor.visibleFrame(for: caret) {
-            movePanel(to: DurnPanelCaretAnchor.origin(
-                caret: caret, panelSize: panelSize, screen: caretScreen))
-        } else {
-            var defaultOrigin = NSPoint(
-                x: fallbackScreen.midX - contentWidth / 2,
-                y: fallbackScreen.minY + appearance.panelBottomInset
-            )
-            if appearance.panelAnchor == .screenCenter {
-                defaultOrigin.y = fallbackScreen.midY - contentHeight / 2
+        if DurnPanelPosition.shared.hasCustomPosition {
+            logAnchorDecision(.fallbackCustomDrag)
+            movePanel(to: fallbackOrigin(screen: fallbackScreen,
+                                         size: panelSize,
+                                         appearance: appearance))
+        } else if appearance.panelAnchor == .screenCenter {
+            logAnchorDecision(.fallbackScreenCenter)
+            movePanel(to: fallbackOrigin(screen: fallbackScreen,
+                                         size: panelSize,
+                                         appearance: appearance))
+        } else if let caret = DurnPanelCaretAnchor.validated(caretRect) {
+            if let caretScreen = DurnPanelCaretAnchor.visibleFrame(for: caret) {
+                logAnchorDecision(.caret)
+                movePanel(to: DurnPanelCaretAnchor.origin(
+                    caret: caret, panelSize: panelSize, screen: caretScreen))
+            } else {
+                logAnchorDecision(.fallbackCaretOffscreen)
+                movePanel(to: fallbackOrigin(screen: fallbackScreen,
+                                             size: panelSize,
+                                             appearance: appearance))
             }
-            var origin = DurnPanelPosition.shared.origin(
-                for: fallbackScreen,
-                defaultOrigin: defaultOrigin,
-                panelSize: panelSize
-            )
-            let minY = fallbackScreen.minY + 4
-            let maxY = max(minY, fallbackScreen.maxY - contentHeight - 4)
-            origin.x = min(max(origin.x, fallbackScreen.minX + 4),
-                           max(fallbackScreen.minX + 4, fallbackScreen.maxX - contentWidth - 4))
-            origin.y = min(max(origin.y, minY), maxY)
-            movePanel(to: origin)
+        } else {
+            logAnchorDecision(.fallbackNoCaret)
+            movePanel(to: fallbackOrigin(screen: fallbackScreen,
+                                         size: panelSize,
+                                         appearance: appearance))
         }
         orderFrontRegardless()
     }

@@ -1,0 +1,65 @@
+# 启椟 Durn 领域词表：动植物中英文名（v1）
+# 来源：《中国动物志》《中国植物志》通用中文名、IUCN 常见物种名与公开百科稳定条目；人工整理。
+# 取舍：只收广泛分布的常见物种/作物/模式生物；不收录亚种细分的生僻学名；与办公高频词同音的观赏植物不强行提权。第 6 列为英文名，英文输入沿用既有英文词库。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev \t english
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+大熊猫	daxiongmao	9000	phrase	dxm	giant panda
+小熊猫	xiaoxiongmao	9000	phrase	xxm	red panda
+东北虎	dongbeihu	9000	phrase	dbh	Siberian tiger
+华南虎	huananhu	9000	phrase	hnh	South China tiger
+雪豹	xuebao	9000	word	xb	snow leopard
+亚洲象	yazhouxiang	9000	phrase	yzx	Asian elephant
+非洲象	feizhouxiang	9000	phrase	fzx	African elephant
+长颈鹿	changjinglu	9000	phrase	cjl	giraffe
+斑马	banma	9000	word	bm	zebra
+狮子	shizi	9000	word	sz	lion
+老虎	laohu	9000	word	lh	tiger
+猎豹	liebao	9000	word	lb	cheetah
+棕熊	zongxiong	9000	word	zx	brown bear
+北极熊	beijixiong	9000	phrase	bjx	polar bear
+帝企鹅	diqie	9000	phrase	dqe	emperor penguin
+海豚	haitun	9000	word	ht	dolphin
+蓝鲸	lanjing	9000	word	lj	blue whale
+座头鲸	zuotoujing	9000	phrase	ztj	humpback whale
+鲨鱼	shayu	9000	word	sy	shark
+金丝猴	jinsihou	9000	phrase	jsh	golden snub-nosed monkey
+朱鹮	zhuhuan	9000	word	zh	crested ibis
+丹顶鹤	dandinghe	9000	phrase	ddh	red-crowned crane
+扬子鳄	yangzie	9000	phrase	yze	Chinese alligator
+中华鲟	zhonghuaxun	9000	phrase	zhx	Chinese sturgeon
+白鳍豚	baiqitun	9000	phrase	bqt	baiji
+银杏	yinxing	9000	word	yx	ginkgo
+水杉	shuishan	9000	word	ss	dawn redwood
+珙桐	gongtong	9000	word	gt	dove tree
+红豆杉	hongdoushan	9000	phrase	hds	yew
+兰花	lanhua	9000	word	lh	orchid
+牡丹	mudan	9000	word	md	peony
+梅花	meihua	9000	word	mh	plum blossom
+菊花	juhua	9000	word	jh	chrysanthemum
+荷花	hehua	9000	word	hh	lotus
+玫瑰	meigui	9000	word	mg	rose
+月季	yueji	9000	word	yj	Chinese rose
+杜鹃	dujuan	9000	word	dj	rhododendron
+山茶	shancha	9000	word	sc	camellia
+梧桐	wutong	9000	word	wt	plane tree
+香樟	xiangzhang	9000	word	xz	camphor tree
+松树	songshu	9000	word	ss	pine
+柏树	baishu	9000	word	bs	cypress
+竹子	zhuzi	9000	word	zz	bamboo
+小麦	xiaomai	9000	word	xm	wheat
+水稻	shuidao	9000	word	sd	rice
+玉米	yumi	9000	word	ym	maize
+大豆	dadou	9000	word	dd	soybean
+马铃薯	malingshu	9000	phrase	mls	potato
+番茄	fanqie	9000	word	fq	tomato
+黄瓜	huanggua	9000	word	hg	cucumber
+白菜	baicai	9000	word	bc	Chinese cabbage
+拟南芥	ninanjie	9000	phrase	nnj	thale cress
+酵母	jiaomu	9000	word	jm	yeast
+大肠杆菌	dachangganjun	9000	phrase	dcgj	E. coli
+乳酸菌	rusuanjun	9000	phrase	rsj	lactic acid bacteria
+蓝细菌	lanxijun	9000	phrase	lxj	cyanobacteria
+藻类	zaolei	9000	word	zl	algae

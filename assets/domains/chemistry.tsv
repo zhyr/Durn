@@ -1,0 +1,44 @@
+# 启椟 Durn 领域词表：化学（v1）
+# 来源：IUPAC 中文命名、全国科学技术名词审定委员会化学名词与基础教材；人工整理。
+# 取舍：只收多字基础概念；单字术语（酸/碱/盐/烃/醇/醛/酮/酯/胺）和通用材料词（纤维）由基础词库覆盖，不在本表重复提权。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+原子	yuanzi	9000	word	yz
+分子	fenzi	9000	word	fz
+离子	lizi	9000	word	lz
+电子	dianzi	9000	word	dz
+质子	zhizi	9000	word	zz
+中子	zhongzi	9000	word	zz
+化学键	huaxuejian	9000	phrase	hxj
+共价键	gongjiajian	9000	phrase	gjj
+离子键	lizijian	9000	phrase	lzj
+元素	yuansu	9000	word	ys
+化合物	huahewu	9000	phrase	hhw
+混合物	hunhewu	9000	phrase	hhw
+纯净物	chunjingwu	9000	phrase	cjw
+氧化物	yanghuawu	9000	phrase	yhw
+溶液	rongye	9000	word	ry
+溶剂	rongji	9000	word	rj
+溶质	rongzhi	9000	word	rz
+浓度	nongdu	9000	word	nd
+摩尔	moer	9000	word	me
+氧化还原	yanghuahuanyuan	9000	phrase	yhhy
+催化剂	cuihuaji	9000	phrase	chj
+反应速率	fanyingsulv	9000	phrase	fysl
+化学平衡	huaxuepingheng	9000	phrase	hxph
+热化学	rehuaxue	9000	phrase	rhx
+电化学	dianhuaxue	9000	phrase	dhx
+有机化学	youjihuaxue	9000	phrase	yjhx
+无机化学	wujihuaxue	9000	phrase	wjhx
+分析化学	fenxihuaxue	9000	phrase	fxhx
+物理化学	wulihuaxue	9000	phrase	wlhx
+高分子化学	gaofenzihuaxue	8800	phrase	gfzhx
+聚合物	juhewu	9000	phrase	jhw
+塑料	suliao	9000	word	sl
+橡胶	xiangjiao	9000	word	xj
+碳水化合物	tanshuihuahewu	8800	phrase	tshhw
+羧酸	suosuan	9000	word	ss
+酰胺	xianan	9000	word	xa

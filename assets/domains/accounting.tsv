@@ -1,0 +1,48 @@
+# 启椟 Durn 领域词表：财务/会计（v1）
+# 来源：《企业会计准则》公开科目与报表项目、会计从业通用术语；人工整理。
+# 取舍：只收准则和实务中长期稳定的科目/报表/流程名；不收录单一 ERP 产品的字段名。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+会计科目	kuaijikemu	9000	phrase	kjkm
+记账凭证	jizhangpingzheng	9000	phrase	jzpz
+原始凭证	yuanshipingzheng	9000	phrase	yspz
+总账	zongzhang	9000	word	zz
+明细账	mingxizhang	9000	phrase	mxz
+日记账	rijizhang	9000	phrase	rjz
+银行对账单	yinhangduizhangdan	8800	phrase	yhdzd
+应收账款	yingshouzhangkuan	9000	phrase	yszk
+应付账款	yingfuzhangkuan	9000	phrase	yfzk
+预付账款	yufuzhangkuan	9000	phrase	yfzk
+预收账款	yushouzhangkuan	9000	phrase	yszk
+存货	cunhuo	9000	word	ch
+固定资产	gudingzichan	9000	phrase	gdzc
+无形资产	wuxingzichan	9000	phrase	wxzc
+累计折旧	leijizhejiu	9000	phrase	ljzj
+摊销	tanxiao	9000	word	tx
+成本核算	chengbenhesuan	9000	phrase	cbhs
+费用报销	feiyongbaoxiao	9000	phrase	fybx
+差旅费	chailvfei	9000	phrase	clf
+业务招待费	yewuzhaodaifei	8800	phrase	ywzdf
+管理费用	guanlifeiyong	9000	phrase	glfy
+销售费用	xiaoshoufeiyong	9000	phrase	xsfy
+财务费用	caiwufeiyong	9000	phrase	cwfy
+营业外收入	yingyewaishouru	8800	phrase	yywsr
+营业外支出	yingyewaizhichu	8800	phrase	yywzc
+利润总额	lirunzonge	9000	phrase	lrze
+净利润	jinglirun	9000	phrase	jlr
+未分配利润	weifenpeilirun	8800	phrase	wfplr
+盈余公积	yingyugongji	9000	phrase	yygj
+实收资本	shishouziben	9000	phrase	sszb
+资本公积	zibengongji	9000	phrase	zbgj
+财务报表	caiwubaobiao	9000	phrase	cwbb
+合并报表	hebingbaobiao	9000	phrase	hbbb
+审计报告	shenjibaogao	9000	phrase	sjbg
+内部控制	neibukongzhi	9000	phrase	nbkz
+预算管理	yusuanguanli	9000	phrase	ysgl
+成本控制	chengbenkongzhi	9000	phrase	cbkz
+财务分析	caiwufenxi	9000	phrase	cwfx
+管理会计	guanlikuaiji	9000	phrase	glkj
+财务会计	caiwukuaiji	9000	phrase	cwkj

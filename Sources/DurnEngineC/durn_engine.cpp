@@ -216,7 +216,8 @@ bool shouldIndexCompletionPrefix(std::string_view input) {
     return syllableViews().count(input) != 0;
 }
 
-void splitDFS(const std::string &input,
+void splitDFS(const std::unordered_set<std::string> &table,
+              const std::string &input,
               size_t position,
               std::vector<std::string> &current,
               std::vector<std::vector<std::string>> &results) {
@@ -229,20 +230,77 @@ void splitDFS(const std::string &input,
     // 长音节优先：xian 先按 xian 切，再考虑 xi/an，符合用户直觉。
     for (size_t length = upper; length >= 1; --length) {
         std::string syllable = input.substr(position, length);
-        if (syllables().count(syllable) == 0) continue;
+        if (table.count(syllable) == 0) continue;
         current.push_back(syllable);
-        splitDFS(input, position + length, current, results);
+        splitDFS(table, input, position + length, current, results);
         current.pop_back();
         if (results.size() >= kMaxSplitResults) return;
     }
 }
 
-std::vector<std::vector<std::string>> splitAll(const std::string &input) {
+std::vector<std::vector<std::string>> splitWithTable(
+    const std::unordered_set<std::string> &table, const std::string &input) {
     std::vector<std::vector<std::string>> results;
     if (input.empty() || input.size() > kMaxCompositionLength) return results;
     std::vector<std::string> current;
-    splitDFS(input, 0, current, results);
+    splitDFS(table, input, 0, current, results);
     return results;
+}
+
+std::vector<std::vector<std::string>> splitAll(const std::string &input) {
+    return splitWithTable(syllables(), input);
+}
+
+// 正字法切分表：标准音节 + 每个音节的正字法变体（jue→jve、liu→liou、
+// gui→guei、lun→luen、yue→ve……）。用户可能直接敲变体拼法（celue/lue/jve/
+// liou），只靠标准音节表会把 celue 切成 ce/lu/e，与词条读音 celve 的音节数
+// 对不上，合法等价会被误判为跨音节。扩展表让变体拼法按单个音节对齐。
+const std::unordered_set<std::string> &orthographicSyllableTable() {
+    static const std::unordered_set<std::string> table = [] {
+        std::unordered_set<std::string> set = syllables();
+        std::vector<std::string> variants;
+        variants.reserve(set.size());
+        for (const auto &syllable : set) {
+            std::string key = orthographicKey(syllable);
+            if (key != syllable) variants.push_back(std::move(key));
+        }
+        set.insert(variants.begin(), variants.end());
+        return set;
+    }();
+    return table;
+}
+
+// 回滚开关：DURN_ENGINE_ORTHO_FLAT=1 退回旧的扁平音韵键行为（不校验音节边界），
+// 仅用于线上排查等价召回异常，默认开启边界校验。
+bool orthographicBoundaryEnabled() {
+    static const bool enabled = getenv("DURN_ENGINE_ORTHO_FLAT") == nullptr;
+    return enabled;
+}
+
+// 正字法等价必须在音节边界上对齐：输入与词条读音各自按扩展音节表切分，
+// 只要存在一对切分满足「音节数相同且逐音节音韵键相等」即视为等价。
+// 跨音节近似（zhangwei: zhang+wei vs zhangui: zhan+gui）会被拒绝；
+// 任一侧无法切分时退回扁平 key 行为，避免误伤无法标准切分的合法写法。
+bool orthographicSyllablesEquivalent(const std::vector<std::vector<std::string>> &inputSplits,
+                                     std::string_view reading) {
+    if (!orthographicBoundaryEnabled()) return true;
+    if (inputSplits.empty()) return true;
+    const auto readingSplits = splitWithTable(orthographicSyllableTable(), std::string(reading));
+    if (readingSplits.empty()) return true;
+    for (const auto &input : inputSplits) {
+        for (const auto &candidate : readingSplits) {
+            if (input.size() != candidate.size()) continue;
+            bool same = true;
+            for (size_t i = 0; i < input.size(); ++i) {
+                if (orthographicKey(input[i]) != orthographicKey(candidate[i])) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return true;
+        }
+    }
+    return false;
 }
 
 std::string initialsOf(const std::string &reading) {
@@ -1066,12 +1124,17 @@ static void queryPlain(durn_engine *engine, const std::string &input,
                                       });
         int added = 0;
         if (ortho != engine->orthographicIndex.end() && ortho->first == orthoView) {
+            // 音节边界校验只需计算一次：所有命中的词条读音都对照同一份输入切分。
+            const auto inputSplits = splitWithTable(orthographicSyllableTable(), input);
             for (auto it = ortho;
                  it != engine->orthographicIndex.end() && it->first == orthoView; ++it) {
                 const uint32_t index = it->second;
                 if (index >= engine->entries.size() || added >= 6) break;
                 const auto &entry = engine->entries[index];
                 if (entry.reading == input) continue;
+                // 扁平音韵键相同不代表等价：zhangwei 与 zhangui 都归一为
+                // zhanguei，但前者是 zhang+wei、后者是 zhan+gui，不能互相召回。
+                if (!orthographicSyllablesEquivalent(inputSplits, entry.reading)) continue;
                 const double userCount = userCountFor(engine, std::string(entry.word));
                 appendCandidate(out, engine, entry, input, DURN_STRATEGY_FUZZY,
                                 userCount, 1);

@@ -1,0 +1,40 @@
+# 启椟 Durn 领域词表：全球重要会议/国际组织（v1）
+# 来源：联合国、WTO、IMF、G20、APEC 等公开的常设组织与年度会议机制；人工整理。
+# 取舍：只收常设或定期举办的机制性会议；不收录一次性峰会、商业发布会和短期论坛。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+联合国大会	lianheguodahui	8800	phrase	lhgdh
+联合国安理会	lianheguoanlihui	8800	phrase	lhgalh
+世界贸易组织	shijiemaoyizuzhi	8800	phrase	sjmyzz
+国际货币基金组织	guojihuobijijinzuzhi	8600	sentence	gjhbjjzz
+世界银行	shijieyinhang	9000	phrase	sjyh
+二十国集团	ershiguojituan	8800	phrase	esgjt
+亚太经合组织	yataijinghezuzhi	8800	phrase	ytjhzz
+金砖国家	jinzhuanguojia	9000	phrase	jzgj
+世界经济论坛	shijiejingjiluntan	8800	phrase	sjjjlt
+达沃斯论坛	dawosiluntan	8800	phrase	dwslt
+博鳌亚洲论坛	boaoyazhouluntan	8800	phrase	bayzlt
+联合国气候变化大会	lianheguoqihoubianhuadahui	8600	sentence	lhgqhbhdh
+世界卫生大会	shijieweishengdahui	8800	phrase	sjwsdh
+国际奥委会	guojiaoweihui	8800	phrase	gjawh
+奥林匹克运动会	aolinpikeyundonghui	8800	phrase	alpkydh
+冬季奥林匹克运动会	dongjiaolinpikeyundonghui	8600	sentence	djalpkydh
+世界杯足球赛	shijiebeizuqiusai	8800	phrase	sjbzqs
+世界博览会	shijiebolanhui	8800	phrase	sjblh
+中国国际进口博览会	zhongguoguojijinkoubolanhui	8600	sentence	zggjjkblh
+广交会	guangjiaohui	9000	phrase	gjh
+世界人工智能大会	shijierengongzhinengdahui	8600	sentence	sjrgzndh
+国际消费类电子产品展览会	guojixiaofeileidianzichanpinzhanlanhui	8600	sentence	gjxfldzcpzlh
+中国发展高层论坛	zhongguofazhangaocengluntan	8600	sentence	zgfzgclt
+两会	lianghui	9000	word	lh
+全国人民代表大会	quanguorenmindaibiaodahui	8600	sentence	qgrmdbdh
+中国人民政治协商会议	zhongguorenminzhengzhixieshanghuiyi	8600	sentence	zgrmzzxshy
+上海合作组织	shanghaihezuozuzhi	8800	phrase	shhzzz
+东盟峰会	dongmengfenghui	9000	phrase	dmfh
+七国集团	qiguojituan	9000	phrase	qgjt
+北约峰会	beiyuefenghui	9000	phrase	byfh
+世界互联网大会	shijiehulianwangdahui	8800	phrase	sjhlwdh
+全球数字经济大会	quanqiushuzijingjidahui	8600	sentence	qqszjjdh

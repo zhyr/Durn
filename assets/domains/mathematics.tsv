@@ -1,0 +1,40 @@
+# 启椟 Durn 领域词表：数学（v1）
+# 来源：全国科学技术名词审定委员会数学名词、数学学科目录与基础教材；人工整理。
+# 取舍：只收基础分支与核心概念；不收录奥赛题名和具体猜想的人名别名。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+算术	suanshu	9000	word	ss
+代数	daishu	9000	word	ds
+几何	jihe	9000	word	jh
+微积分	weijifen	9000	phrase	wjf
+线性代数	xianxingdaishu	9000	phrase	xxds
+概率论	gailvlun	9000	phrase	gll
+数理统计	shulitongji	9000	phrase	sltj
+拓扑学	tuopuxue	9000	phrase	tpx
+数论	shulun	9000	word	sl
+组合数学	zuheshuxue	9000	phrase	zhsx
+图论	tulun	9000	word	tl
+微分方程	weifenfangcheng	9000	phrase	wffc
+偏微分方程	pianweifenfangcheng	8800	phrase	pwffc
+常微分方程	changweifenfangcheng	8800	phrase	cwffc
+复分析	fufenxi	9000	phrase	ffx
+实分析	shifenxi	9000	phrase	sfx
+泛函分析	fanhanfenxi	9000	phrase	fhfx
+数值分析	shuzhifenxi	9000	phrase	szfx
+优化理论	youhualilun	9000	phrase	yhll
+矩阵	juzhen	9000	word	jz
+向量	xiangliang	9000	word	xl
+行列式	hanglieshi	9000	phrase	hls
+特征值	tezhengzhi	9000	phrase	tzz
+特征向量	tezhengxiangliang	9000	phrase	tzxl
+导数	daoshu	9000	word	ds
+积分	jifen	9000	word	jf
+极限	jixian	9000	word	jx
+连续函数	lianxuhanshu	9000	phrase	lxhs
+集合论	jihelun	9000	phrase	jhl
+布尔代数	buerdaishu	9000	phrase	beds
+密码学	mimaxue	9000	phrase	mmx
+离散数学	lisanshuxue	9000	phrase	lssx

@@ -1,0 +1,74 @@
+# 启椟 Durn 领域词表：热门公司名（v1）
+# 来源：公开长期经营的大型上市公司与知名科技/制造/金融/医药企业中文名；人工整理。
+# 取舍：以成立十年以上、业务长期稳定的企业为主；不收录短期热点公司、币圈项目和已更名品牌；与高频通用词同音的公司名不强行提权。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+腾讯	tengxun	9000	word	tx
+阿里巴巴	alibaba	9000	phrase	albb
+字节跳动	zijietiaodong	9000	phrase	zjtd
+华为	huawei	9000	word	hw
+小米	xiaomi	9000	word	xm
+百度	baidu	9000	word	bd
+京东	jingdong	9000	word	jd
+美团	meituan	9000	word	mt
+拼多多	pinduoduo	9000	phrase	pdd
+网易	wangyi	9000	word	wy
+新浪	xinlang	9000	word	xl
+搜狐	souhu	9000	word	sh
+携程	xiecheng	9000	word	xc
+滴滴出行	didichuxing	9000	phrase	ddcx
+比亚迪	biyadi	9000	phrase	byd
+宁德时代	ningdeshidai	9000	phrase	ndsd
+台积电	taijidian	9000	phrase	tjd
+中芯国际	zhongxinguoji	9000	phrase	zxgj
+联想	lianxiang	9000	word	lx
+海尔	haier	9000	word	he
+格力	geli	9000	word	gl
+美的	meide	9000	word	md
+万科	wanke	9000	word	wk
+碧桂园	biguiyuan	9000	phrase	bgy
+中国平安	zhongguopingan	9000	phrase	zgpa
+招商银行	zhaoshangyinhang	9000	phrase	zsyh
+工商银行	gongshangyinhang	9000	phrase	gsyh
+建设银行	jiansheyinhang	9000	phrase	jsyh
+农业银行	nongyeyinhang	9000	phrase	nyyh
+中国银行	zhongguoyinhang	9000	phrase	zgyh
+交通银行	jiaotongyinhang	9000	phrase	jtyh
+微软	weiruan	9000	word	wr
+苹果	pingguo	9000	word	pg
+谷歌	guge	9000	word	gg
+亚马逊	yamaxun	9000	phrase	ymx
+英伟达	yingweida	9000	phrase	ywd
+英特尔	yingteer	9000	phrase	yte
+超威半导体	chaoweibandaoti	8800	phrase	cwbdt
+高通	gaotong	9000	word	gt
+博通	botong	9000	word	bt
+三星	sanxing	9000	word	sx
+索尼	suoni	9000	word	sn
+丰田	fengtian	9000	word	ft
+本田	bentian	9000	word	bt
+大众	dazhong	9000	word	dz
+宝马	baoma	9000	word	bm
+奔驰	benchi	9000	word	bc
+特斯拉	tesila	9000	phrase	tsl
+波音	boyin	9000	word	by
+空中客车	kongzhongkeche	9000	phrase	kzkc
+西门子	ximenzi	9000	phrase	xmz
+通用电气	tongyongdianqi	9000	phrase	tydq
+强生	qiangsheng	9000	word	qs
+辉瑞	huirui	9000	word	hr
+诺华	nuohua	9000	word	nh
+阿斯利康	asilikang	9000	phrase	aslk
+摩根大通	mogendatong	9000	phrase	mgdt
+高盛	gaosheng	9000	word	gs
+花旗银行	huaqiyinhang	9000	phrase	hqyh
+麦肯锡	maikenxi	9000	phrase	mkx
+波士顿咨询	boshidunzixun	8800	phrase	bsdzx
+贝恩咨询	beienzixun	9000	phrase	bezx
+德勤	deqin	9000	word	dq
+普华永道	puhuayongdao	9000	phrase	phyd
+安永	anyong	9000	word	ay
+毕马威	bimawei	9000	phrase	bmw

@@ -1,0 +1,38 @@
+# 启椟 Durn 领域词表：哲学与伦理学（v1）
+# 来源：哲学学科目录、伦理学教材与公开经典书目；人工整理。
+# 取舍：只收长期稳定的学派/分支/核心概念；不收录短期学术争论标签。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+哲学	zhexue	9000	word	zx
+形而上学	xingershangxue	9000	phrase	xesx
+认识论	renshilun	9000	phrase	rsl
+伦理学	lunlixue	9000	phrase	llx
+美学	meixue	9000	word	mx
+逻辑学	luojixue	9000	phrase	ljx
+辩证唯物主义	bianzhengweiwuzhuyi	8800	phrase	bzwwzy
+历史唯物主义	lishiweiwuzhuyi	8800	phrase	lswwzy
+唯心主义	weixinzhuyi	9000	phrase	wxzy
+二元论	eryuanlun	9000	phrase	eyl
+一元论	yiyuanlun	9000	phrase	yyl
+存在主义	cunzaizhuyi	9000	phrase	czzy
+虚无主义	xuwuzhuyi	9000	phrase	xwzy
+实用主义	shiyongzhuyi	9000	phrase	syzy
+结构主义	jiegouzhuyi	9000	phrase	jgzy
+解构主义	jiegouzhuyi	9000	phrase	jgzy
+现象学	xianxiangxue	9000	phrase	xxx
+分析哲学	fenxizhexue	9000	phrase	fxzx
+功利主义	gonglizhuyi	9000	phrase	glzy
+义务论	yiwulun	9000	phrase	ywl
+美德伦理学	meidelunlixue	8800	phrase	mdllx
+契约论	qiyuelun	9000	phrase	qyl
+正义论	zhengyilun	9000	phrase	zyl
+自由意志	ziyouyizhi	9000	phrase	zyyz
+决定论	juedinglun	9000	phrase	jdl
+因果性	yinguoxing	9000	phrase	ygx
+意识	yishi	9000	word	ys
+心灵哲学	xinlingzhexue	9000	phrase	xlzx
+语言哲学	yuyanzhexue	9000	phrase	yyzx
+科学哲学	kexuezhexue	9000	phrase	kxzx

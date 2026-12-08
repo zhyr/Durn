@@ -433,7 +433,7 @@
 短语	duanyu	3000	word
 句子	juzi	2900	word
 常用语	changyongyu	2800	phrase
-人工智能	rengongzhineng	4200	phrase
+人工智能	rengongzhineng	4200	phrase	rgzn
 转型	zhuanxing	3400	word
 企业	qiye	3800	word
 研究	yanjiu	3600	word
@@ -444,7 +444,7 @@
 架构	jiagou	3400	word
 方案	fangan	3600	word
 数据	shuju	4000	word
-数据库	shujuku	3200	word
+数据库	shujuku	3200	word	sjk
 本地	bendi	3400	word
 优先	youxian	3000	word
 意图	yitu	3200	word

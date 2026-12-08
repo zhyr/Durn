@@ -1,0 +1,79 @@
+# 启椟 Durn 领域词表：景点/人文景观/人文地理/文化古籍（v1）
+# 来源：联合国教科文组织世界遗产名录、国家级文保单位与公开经典书目；人工整理。
+# 取舍：只收长期存在的世界遗产、国家级景观和公认经典；不收录短期网红打卡点和商业乐园。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+故宫	gugong	9000	word	gg
+长城	changcheng	9000	word	cc
+天安门	tiananmen	9000	phrase	tam
+颐和园	yiheyuan	9000	phrase	yhy
+天坛	tiantan	9000	word	tt
+兵马俑	bingmayong	9000	phrase	bmy
+敦煌莫高窟	dunhuangmogaoku	8800	phrase	dhmgk
+布达拉宫	budalagong	9000	phrase	bdlg
+西湖	xihu	9000	word	xh
+黄山	huangshan	9000	word	hs
+泰山	taishan	9000	word	ts
+华山	huashan	9000	word	hs
+峨眉山	emeishan	9000	phrase	ems
+九寨沟	jiuzhaigou	9000	phrase	jzg
+张家界	zhangjiajie	9000	phrase	zjj
+桂林山水	guilinshanshui	9000	phrase	glss
+丽江古城	lijianggucheng	9000	phrase	ljgc
+平遥古城	pingyaogucheng	9000	phrase	pygc
+苏州园林	suzhouyuanlin	9000	phrase	szyl
+圆明园	yuanmingyuan	9000	phrase	ymy
+十三陵	shisanling	9000	phrase	ssl
+中山陵	zhongshanling	9000	phrase	zsl
+外滩	waitan	9000	word	wt
+东方明珠	dongfangmingzhu	9000	phrase	dfmz
+埃菲尔铁塔	aifeiertieta	8800	phrase	afett
+卢浮宫	lufugong	9000	phrase	lfg
+凡尔赛宫	fanersaigong	9000	phrase	fesg
+大英博物馆	dayingbowuguan	8800	phrase	dybwg
+自由女神像	ziyounvshenxiang	8800	phrase	zynsx
+帝国大厦	diguodasha	9000	phrase	dgds
+金门大桥	jinmendaqiao	9000	phrase	jmdq
+尼亚加拉瀑布	niyajialapubu	8800	phrase	nyjlpb
+黄石国家公园	huangshiguojiagongyuan	8800	phrase	hsgjgy
+大峡谷	daxiagu	9000	phrase	dxg
+金字塔	jinzita	9000	phrase	jzt
+狮身人面像	shishenrenmianxiang	8800	phrase	ssrmx
+泰姬陵	taijiling	9000	phrase	tjl
+吴哥窟	wugeku	9000	phrase	wgk
+富士山	fushishan	9000	phrase	fss
+清水寺	qingshuisi	9000	phrase	qss
+悉尼歌剧院	xinigejuyuan	8800	phrase	xngjy
+圣托里尼	shengtuolini	9000	phrase	stln
+马丘比丘	maqiubiqiu	9000	phrase	mqbq
+复活节岛	fuhuojiedao	9000	phrase	fhjd
+大堡礁	dabaojiao	9000	phrase	dbj
+撒哈拉沙漠	sahalashamo	8800	phrase	shlsm
+亚马逊雨林	yamaxunyulin	8800	phrase	ymxyl
+北极圈	beijiquan	9000	phrase	bjq
+南极洲	nanjizhou	9000	phrase	njz
+论语	lunyu	9000	word	ly
+道德经	daodejing	9000	phrase	ddj
+诗经	shijing	9000	word	sj
+楚辞	chuci	9000	word	cc
+孟子	mengzi	9000	word	mz
+庄子	zhuangzi	9000	word	zz
+大学	daxue	9000	word	dx
+中庸	zhongyong	9000	word	zy
+史记	shiji	9000	word	sj
+资治通鉴	zizhitongjian	9000	phrase	zztj
+红楼梦	hongloumeng	9000	phrase	hlm
+西游记	xiyouji	9000	phrase	xyj
+水浒传	shuihuzhuan	9000	phrase	shz
+三国演义	sanguoyanyi	9000	phrase	sgyy
+本草纲目	bencaogangmu	9000	phrase	bcgm
+天工开物	tiangongkaiwu	9000	phrase	tgkw
+梦溪笔谈	mengxibitan	9000	phrase	mxbt
+徐霞客游记	xuxiakeyouji	8800	phrase	xxkyj
+四书五经	sishuwujing	9000	phrase	sswj
+唐诗宋词	tangshisongci	9000	phrase	tssc
+孙子兵法	sunzibingfa	9000	phrase	szbf
+三十六计	sanshiliuji	9000	phrase	sslj

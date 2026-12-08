@@ -1,0 +1,67 @@
+# 启椟 Durn 领域词表：IT/软件/互联网/大数据/AI 学术与产业名词（v1）
+# 来源：全国科学技术名词审定委员会术语、ISO/IEC 与主流教材/产业白皮书通用译名；人工整理。
+# 取舍：只收稳定术语；不收录单一产品版本号、短期营销词和纯英文缩写（英文输入走既有英文词库）。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+人工智能	rengongzhineng	9000	phrase	rgzn
+机器学习	jiqixuexi	9000	phrase	jqxx
+深度学习	shenduxuexi	9000	phrase	sdxx
+强化学习	qianghuaxuexi	9000	phrase	qhxx
+迁移学习	qianyixuexi	9000	phrase	qyxx
+监督学习	jianduxuexi	9000	phrase	jdxx
+无监督学习	wujianduxuexi	8800	phrase	wjdxx
+半监督学习	banjianduxuexi	8800	phrase	bjdxx
+自监督学习	zijianduxuexi	8800	phrase	zjdxx
+神经网络	shenjingwangluo	9000	phrase	sjwl
+卷积神经网络	juanjishenjingwangluo	8800	phrase	jjsjwl
+循环神经网络	xunhuanshenjingwangluo	8800	phrase	xhsjwl
+变换器	bianhuanqi	9000	phrase	bhq
+注意力机制	zhuyilijizhi	8800	phrase	zyljz
+大语言模型	dayuyanmoxing	8800	phrase	dyymx
+生成式人工智能	shengchengshirengongzhineng	8800	phrase	scsrgzn
+自然语言处理	ziranyuyanchuli	8800	phrase	zryycl
+计算机视觉	jisuanjishijue	8800	phrase	jsjsj
+语音识别	yuyinshibie	9000	phrase	yysb
+语音合成	yuyinhecheng	9000	phrase	yyhc
+推荐系统	tuijianxitong	9000	phrase	tjxt
+知识图谱	zhishitupu	9000	phrase	zstp
+数据挖掘	shujuwajue	9000	phrase	sjwj
+数据仓库	shujucangku	9000	phrase	sjck
+数据湖	shujuhu	9000	phrase	sjh
+大数据	dashuju	9000	phrase	dsj
+云计算	yunjisuan	9000	phrase	yjs
+边缘计算	bianyuanjisuan	9000	phrase	byjs
+雾计算	wujisuan	9000	phrase	wjs
+量子计算	liangzijisuan	9000	phrase	lzjs
+分布式系统	fenbushixitong	8800	phrase	fbsxt
+微服务	weifuwu	9000	phrase	wfw
+容器化	rongqihua	9000	phrase	rqh
+虚拟化	xunihua	9000	phrase	xnh
+数据库	shujuku	9000	phrase	sjk
+关系型数据库	guanxixingshujuku	8800	phrase	gxxsjk
+非关系型数据库	feiguanxixingshujuku	8800	phrase	fgxxsjk
+数据治理	shujuzhili	9000	phrase	sjzl
+数据质量	shujuzhiliang	9000	phrase	sjzl
+数据安全	shujuanquan	9000	phrase	sjaq
+网络安全	wangluoanquan	9000	phrase	wlaq
+隐私计算	yinsijisuan	9000	phrase	ysjs
+联邦学习	lianbangxuexi	9000	phrase	lbxx
+区块链	qukuailian	9000	phrase	qkl
+物联网	wulianwang	9000	phrase	wlw
+工业互联网	gongyehulianwang	8800	phrase	gyhlw
+数字化转型	shuzihuazhuanxing	8800	phrase	szhzx
+软件工程	ruanjiangongcheng	9000	phrase	rjgc
+操作系统	caozuoxitong	9000	phrase	czxt
+编译器	bianyiqi	9000	phrase	byq
+编程语言	bianchengyuyan	9000	phrase	bcyy
+算法	suanfa	9000	word	sf
+数据结构	shujujiegou	9000	phrase	sjjg
+应用程序接口	yingyongchengxujiekou	8800	phrase	yycxjk
+开源软件	kaiyuanruanjian	9000	phrase	kyrj
+敏捷开发	minjiekaifa	9000	phrase	mjkf
+持续集成	chixujicheng	9000	phrase	cxjc
+持续交付	chixujiaofu	9000	phrase	cxjf
+测试驱动开发	ceshiqudongkaifa	8800	phrase	csqdkf

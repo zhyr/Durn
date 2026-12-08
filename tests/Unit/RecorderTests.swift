@@ -207,6 +207,70 @@ let recorderSuite = TestSuite(name: "Recorder", cases: [
             NSRect(x: 10, y: 10, width: 500, height: 20)) == nil, "整行矩形不能当成插入点")
     },
 
+    TestCase(name: "candidate_panel_keeps_last_caret_on_transient_failure") {
+        var state = DurnCaretAnchorState()
+        let first = NSRect(x: 100, y: 200, width: 1, height: 20)
+        try expectEqual(state.update(hostKey: "com.app.a", rect: first), .resolved)
+        try expectEqual(state.rect, first)
+
+        // 同一宿主瞬时查询失败（窗口未 key / 宿主尚未布局）：沿用上一次可信位置。
+        try expectEqual(state.update(hostKey: "com.app.a", rect: nil), .keptLast)
+        try expectEqual(state.rect, first, "瞬时失败必须保留上一次光标，不能回退到中部")
+
+        // 恢复后覆盖旧值。
+        let moved = NSRect(x: 300, y: 400, width: 1, height: 20)
+        try expectEqual(state.update(hostKey: "com.app.a", rect: moved), .resolved)
+        try expectEqual(state.rect, moved)
+
+        // 切换宿主：不能沿用上一个应用的光标。
+        try expectEqual(state.update(hostKey: "com.app.b", rect: nil), .unavailable)
+        try expect(state.rect == nil, "换应用后不得沿用旧光标")
+        try expectEqual(state.update(hostKey: "com.app.b", rect: first), .resolved)
+
+        // 失活 / 输入源切走：清空。
+        state.reset()
+        try expect(state.rect == nil && state.hostKey == nil, "失活后必须清空")
+    },
+
+    TestCase(name: "candidate_panel_does_not_jump_to_fallback_after_transient_failure") {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let panel = NSSize(width: 320, height: 240)
+        let caret = NSRect(x: 700, y: 300, width: 1, height: 20)
+        var state = DurnCaretAnchorState()
+        _ = state.update(hostKey: "com.app.a", rect: caret)
+        let followed = DurnPanelCaretAnchor.origin(
+            caret: state.rect!, panelSize: panel, screen: screen)
+
+        // 组合串仍在、宿主仍是同一个，只是这一帧没取到矩形。
+        _ = state.update(hostKey: "com.app.a", rect: nil)
+        let afterFailure = DurnPanelCaretAnchor.origin(
+            caret: state.rect!, panelSize: panel, screen: screen)
+        try expectEqual(afterFailure, followed,
+                        "瞬时失败后必须继续用上一次光标，不能重新定位")
+        let fallback = NSPoint(x: screen.midX - panel.width / 2, y: screen.minY + 123)
+        try expect(afterFailure != fallback, "候选窗不能飘回屏幕中部回退锚点")
+    },
+
+    TestCase(name: "candidate_panel_reacquires_caret_after_same_host_refocus") {
+        var state = DurnCaretAnchorState()
+        let caret = NSRect(x: 120, y: 300, width: 1, height: 20)
+        _ = state.update(hostKey: "com.app.a", rect: caret)
+        state.beginContext(hostKey: "com.app.a")
+        try expectEqual(state.rect, caret, "同一宿主重新聚焦保留上一次可信光标")
+        state.beginContext(hostKey: "com.app.b")
+        try expect(state.rect == nil, "切换宿主必须丢弃旧光标")
+    },
+
+    TestCase(name: "candidate_panel_screen_tolerates_edge_transients") {
+        let frames = [NSRect(x: 0, y: 0, width: 1440, height: 900)]
+        try expectEqual(DurnPanelCaretAnchor.screenIndex(
+            for: NSRect(x: 1444, y: 500, width: 1, height: 20), screenFrames: frames), 0,
+            "跨屏 / 贴边瞬间允许少量误差，不能误判为无屏幕")
+        try expect(DurnPanelCaretAnchor.screenIndex(
+            for: NSRect(x: 5000, y: 5000, width: 1, height: 20), screenFrames: frames) == nil,
+            "远离所有屏幕的矩形仍应判为不可用")
+    },
+
     TestCase(name: "recorder_send_notification_is_text_only") {
         try expectEqual(DurnRecorderActions.sendTextNotification.rawValue,
                         "com.durn.recorder.sendText")

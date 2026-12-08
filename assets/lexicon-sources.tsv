@@ -22,6 +22,27 @@
 durn.base	durn	self-authored	tsv	0	assets/durn-base.tsv	Durn 自建：常用字/词/短语/句子/Prompt/自定义缩写，权重最高
 durn.personal	durn	self-authored	tsv	0	assets/personal-frequency.tsv	用户个性化调频词表：专有名词 / 常用词的 tier0 提权，运行期还可动态注入
 durn.office	durn	self-authored	tsv	1	assets/office-domain.tsv	办公场景领域词表：公文用语 / 单位机构 / 表格字段 / 金额大写，tier1 只补召回不抢 tier0 通用词
+durn.domain.occupations	durn	self-authored	tsv	1	assets/domains/occupations.tsv	职业/技能：通用职业名与办公技能
+durn.domain.positions	durn	self-authored	tsv	1	assets/domains/positions.tsv	职位：企业职级与公共机构职位
+durn.domain.companies	durn	self-authored	tsv	1	assets/domains/companies.tsv	热门公司名：长期稳定的大型企业中文名
+durn.domain.people	durn	self-authored	tsv	1	assets/domains/people.tsv	人物：科学家/创新者/公众人物/政治家/企业家
+durn.domain.it_ai	durn	self-authored	tsv	1	assets/domains/it-ai.tsv	IT/软件/互联网/大数据/AI 学术与产业名词
+durn.domain.finance	durn	self-authored	tsv	1	assets/domains/finance.tsv	金融产业与学术名词
+durn.domain.government	durn	self-authored	tsv	1	assets/domains/government.tsv	政府部门名称与通用简称
+durn.domain.tax_legal_labor	durn	self-authored	tsv	1	assets/domains/tax-legal-labor.tsv	税务/法务/劳务合规
+durn.domain.accounting	durn	self-authored	tsv	1	assets/domains/accounting.tsv	财务/会计科目与报表
+durn.domain.hr_admin	durn	self-authored	tsv	1	assets/domains/hr-admin.tsv	人事/行政流程与表单
+durn.domain.china_places	durn	self-authored	tsv	1	assets/domains/china-places.tsv	中国省级行政区与主要城市
+durn.domain.world_cities	durn	self-authored	tsv	1	assets/domains/world-cities.tsv	全球知名城市与地区
+durn.domain.landmarks	durn	self-authored	tsv	1	assets/domains/landmarks-humanities.tsv	景点/人文景观/人文地理/文化古籍
+durn.domain.conferences	durn	self-authored	tsv	1	assets/domains/conferences.tsv	全球重要会议与国际组织
+durn.domain.fauna_flora	durn	self-authored	tsv	1	assets/domains/fauna-flora.tsv	动植物中英文名（第 6 列英文名）
+durn.domain.biology	durn	self-authored	tsv	1	assets/domains/biology.tsv	生物基础名词
+durn.domain.chemistry	durn	self-authored	tsv	1	assets/domains/chemistry.tsv	化学基础名词
+durn.domain.physics	durn	self-authored	tsv	1	assets/domains/physics.tsv	物理基础名词
+durn.domain.mathematics	durn	self-authored	tsv	1	assets/domains/mathematics.tsv	数学基础名词
+durn.domain.philosophy	durn	self-authored	tsv	1	assets/domains/philosophy-ethics.tsv	哲学与伦理学
+durn.domain.political_economy	durn	self-authored	tsv	1	assets/domains/political-economy.tsv	政治经济学
 squirrel.luna	rime/squirrel + rime-luna-pinyin	GPL-3.0	rime	1	vendor/lexicons/squirrel/luna_pinyin.dict.yaml	朙月拼音，hallelujahIM 拼音模式同源基础数据
 squirrel.essay	rime/rime-essay	GPL-3.0	rime-freq	2	vendor/lexicons/squirrel/essay.txt	八股文词频，只给已有词条加权，不新增词条
 durn.chinese_freq	jieba + THUOCL	MIT / THUOCL	rime-freq	2	assets/chinese-frequency.tsv	jieba 34.9 万词 + THUOCL 成语词频；只给已有词条加权，不新增词条；由 scripts/data/build-chinese-frequency.py 生成

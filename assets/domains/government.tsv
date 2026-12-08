@@ -1,0 +1,63 @@
+# 启椟 Durn 领域词表：政府部门名称（v1）
+# 来源：国务院机构名录、地方政府门户公开机构名与《行政区划代码》常用简称；人工整理。
+# 取舍：只收公开、长期存在的机构全称和通用简称；不收录临时议事协调机构和短期专项办公室。
+# 层级：tier1；只补召回，不抢 tier0 通用词。
+# 列：word \t reading \t freq \t type \t abbrev
+# 说明：reading 按普通话读音并人工校对；abbrev 为按汉字读音逐字取首字母，
+#       显式写入以避免引擎按最长音节贪心切分。
+
+国务院	guowuyuan	9000	phrase	gwy
+外交部	waijiaobu	9000	phrase	wjb
+国防部	guofangbu	9000	phrase	gfb
+教育部	jiaoyubu	9000	phrase	jyb
+科学技术部	kexuejishubu	8800	phrase	kxjsb
+工业和信息化部	gongyehexinxihuabu	8800	phrase	gyhxxhb
+公安部	gonganbu	9000	phrase	gab
+民政部	minzhengbu	9000	phrase	mzb
+司法部	sifabu	9000	phrase	sfb
+财政部	caizhengbu	9000	phrase	czb
+人力资源和社会保障部	renliziyuanheshehuibaozhangbu	8600	sentence	rlzyhshbzb
+自然资源部	ziranziyuanbu	8800	phrase	zrzyb
+生态环境部	shengtaihuanjingbu	8800	phrase	sthjb
+住房和城乡建设部	zhufanghechengxiangjianshebu	8600	sentence	zfhcxjsb
+交通运输部	jiaotongyunshubu	8800	phrase	jtysb
+水利部	shuilibu	9000	phrase	slb
+农业农村部	nongyenongcunbu	8800	phrase	nyncb
+商务部	shangwubu	9000	phrase	swb
+文化和旅游部	wenhuahelvyoubu	8800	phrase	whhlyb
+国家卫生健康委员会	guojiaweishengjiankangweiyuanhui	8600	sentence	gjwsjkwyh
+退役军人事务部	tuiyijunrenshiwubu	8800	phrase	tyjrswb
+应急管理部	yingjiguanlibu	8800	phrase	yjglb
+中国人民银行	zhongguorenminyinhang	8800	phrase	zgrmyh
+审计署	shenjishu	9000	phrase	sjs
+国家税务总局	guojiashuiwuzongju	8800	phrase	gjswzj
+国家市场监督管理总局	guojiashichangjianduguanlizongju	8600	sentence	gjscjdglzj
+海关总署	haiguanzongshu	9000	phrase	hgzs
+国家统计局	guojiatongjiju	8800	phrase	gjtjj
+国家知识产权局	guojiazhishichanquanju	8800	phrase	gjzscqj
+国家医疗保障局	guojiayiliaobaozhangju	8800	phrase	gjylbzj
+国家发展和改革委员会	guojiafazhanhegaigeweiyuanhui	8600	sentence	gjfzhggwyh
+省委	shengwei	9000	word	sw
+省政府	shengzhengfu	9000	phrase	szf
+市委	shiwei	9000	word	sw
+市政府	shizhengfu	9000	phrase	szf
+县委	xianwei	9000	word	xw
+县政府	xianzhengfu	9000	phrase	xzf
+财政局	caizhengju	9000	phrase	czj
+税务局	shuiwuju	9000	phrase	swj
+人社局	rensheju	9000	phrase	rsj
+教育局	jiaoyuju	9000	phrase	jyj
+公安局	gonganju	9000	phrase	gaj
+民政局	minzhengju	9000	phrase	mzj
+司法局	sifaju	9000	phrase	sfj
+卫健委	weijianwei	9000	phrase	wjw
+医保局	yibaoju	9000	phrase	ybj
+市场监管局	shichangjianguanju	8800	phrase	scjgj
+住建局	zhujianju	9000	phrase	zjj
+交通局	jiaotongju	9000	phrase	jtj
+水利局	shuiliju	9000	phrase	slj
+农业农村局	nongyenongcunju	8800	phrase	nyncj
+文旅局	wenlvju	9000	phrase	wlj
+应急管理局	yingjiguanliju	8800	phrase	yjglj
+统计局	tongjiju	9000	phrase	tjj
+审计局	shenjiju	9000	phrase	sjj

@@ -92,9 +92,11 @@ public enum DurnPanelCaretAnchor {
     }
 
     /// 返回插入点落在哪一块屏幕（`screenFrames` 应与 NSScreen.screens 一一对应）。
-    /// 退化矩形用中心点判定；跨屏时取与插入点相交面积最大的屏幕。
+    /// 退化矩形用中心点判定；跨屏时取与插入点相交面积最大的屏幕；
+    /// 贴边 / 屏幕切换瞬间允许 `tolerance` 点的误差，避免瞬时判成「不在任何屏幕」。
     public static func screenIndex(for caret: NSRect,
-                                   screenFrames: [NSRect]) -> Int? {
+                                   screenFrames: [NSRect],
+                                   tolerance: CGFloat = 16) -> Int? {
         guard !screenFrames.isEmpty else { return nil }
         let probe = NSRect(x: caret.midX, y: caret.midY, width: 1, height: 1)
         var best: (index: Int, area: CGFloat)?
@@ -107,10 +109,24 @@ public enum DurnPanelCaretAnchor {
             }
         }
         if let best { return best.index }
-        // 半像素 / 贴边误差：允许 1pt 外扩再判一次。
-        return screenFrames.firstIndex { frame in
-            frame.insetBy(dx: -1, dy: -1).contains(NSPoint(x: caret.midX, y: caret.midY))
+        // 贴边 / 半像素误差：允许外扩后再判一次。
+        let probePoint = NSPoint(x: caret.midX, y: caret.midY)
+        if let index = screenFrames.firstIndex(where: {
+            $0.insetBy(dx: -tolerance, dy: -tolerance).contains(probePoint)
+        }) {
+            return index
         }
+        // 屏幕切换瞬间可能短暂落在两块屏幕的缝隙里：取最近的屏幕（仍限误差范围）。
+        var nearest: (index: Int, distance: CGFloat)?
+        for (index, frame) in screenFrames.enumerated() {
+            let dx = max(frame.minX - caret.maxX, caret.minX - frame.maxX, 0)
+            let dy = max(frame.minY - caret.maxY, caret.minY - frame.maxY, 0)
+            let distance = (dx * dx + dy * dy).squareRoot()
+            if distance <= tolerance, distance < (nearest?.distance ?? .greatestFiniteMagnitude) {
+                nearest = (index, distance)
+            }
+        }
+        return nearest?.index
     }
 
     /// 计算候选窗原点：默认放在插入点右下方；右侧不够翻到左侧，下方不够翻到上方，
@@ -151,5 +167,57 @@ public enum DurnPanelCaretAnchor {
             return nil
         }
         return screens[index].visibleFrame
+    }
+}
+
+/// 插入点的「可信状态」：同一宿主内瞬时取不到矩形时沿用上一次可信位置，
+/// 避免候选窗在打字过程中突然跳回固定锚点；切换宿主 / 失活时立即清空，
+/// 绝不让新应用沿用上一个应用的光标。
+public struct DurnCaretAnchorState {
+    public enum Update: String, Equatable {
+        /// 本次拿到了新的可信矩形。
+        case resolved
+        /// 本次查询失败，但同一宿主还有上一次可信矩形，继续使用。
+        case keptLast = "kept-last"
+        /// 当前上下文没有任何可信矩形，只能回退到固定锚点。
+        case unavailable
+    }
+
+    public private(set) var rect: NSRect?
+    public private(set) var hostKey: String?
+
+    public init(rect: NSRect? = nil, hostKey: String? = nil) {
+        self.rect = rect
+        self.hostKey = hostKey
+    }
+
+    /// 激活 / 重新聚焦宿主。同一宿主保留上一次光标；宿主变化立即丢弃。
+    public mutating func beginContext(hostKey newHostKey: String?) {
+        if hostKey != newHostKey { rect = nil }
+        hostKey = newHostKey
+    }
+
+    /// 输入源切走 / 宿主进程退出 / 显式重置：没有活动上下文，不能再用旧光标。
+    public mutating func reset() {
+        rect = nil
+        hostKey = nil
+    }
+
+    /// 采样一次宿主给出的插入点。`nil` 表示本次查询失败或宿主不提供该能力。
+    public mutating func update(hostKey newHostKey: String?, rect newRect: NSRect?) -> Update {
+        guard let newHostKey else {
+            reset()
+            return .unavailable
+        }
+        if hostKey != newHostKey {
+            // 换了应用：上一次光标属于别的宿主，绝不能沿用。
+            hostKey = newHostKey
+            rect = nil
+        }
+        if let newRect {
+            rect = newRect
+            return .resolved
+        }
+        return rect == nil ? .unavailable : .keptLast
     }
 }
