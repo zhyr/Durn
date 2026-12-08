@@ -1834,7 +1834,8 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
         <Text style={[styles.sectionTitle, { color: theme.subtext }]}>输入能力</Text>
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <Text style={[styles.hint, { color: theme.text, lineHeight: 22 }]}>
-            · 拼音候选：输入 nihao，点击「1 你好」上屏。{'\n'}
+            · 拼音候选：输入拼音后点击候选或按空格上屏；右侧 › 可翻页看更多候选。{'\n'}
+            · 连续输入：整句拼音优先整词；选择前缀候选后剩余拼音自动续拼。{'\n'}
             · 同步短语：输入短语触发码（如 duban），点击候选上屏。{'\n'}
             · 中英切换：底部「中 / EN」键；英文模式直接上屏字母。{'\n'}
             · 候选排序：完全匹配优先，并结合桌面词库频次/权重与本机使用次数。

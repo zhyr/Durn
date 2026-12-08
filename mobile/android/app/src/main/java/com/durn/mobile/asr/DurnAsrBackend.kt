@@ -84,6 +84,20 @@ object DurnAsrBackend {
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
+    /**
+     * 后台预热：模型就绪且启用时提前加载 recognizer，使首次点语音时麦克风能几乎
+     * 即时启动，避免「正在听」提示出现前的模型加载阶段导致前几秒语音丢失。
+     * 已加载 / 未就绪 / 已停用 时立即返回，可安全重复调用。
+     */
+    fun warmUp(context: Context) {
+        executor.execute {
+            if (synchronized(lock) { recognizer } != null) return@execute
+            if (!AsrModelManager.isEnabled(context)) return@execute
+            if (!AsrModelManager.isReady(context)) return@execute
+            ensureRecognizer(context)
+        }
+    }
+
     fun status(context: Context): Status {
         val model = AsrModelManager.status(context)
         val detail = when {

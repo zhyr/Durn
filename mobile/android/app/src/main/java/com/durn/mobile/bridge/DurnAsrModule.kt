@@ -65,6 +65,8 @@ class DurnAsrModule(reactContext: ReactApplicationContext) :
             }
             main.post {
                 if (ok) {
+                    // 模型下载完成后后台预热 recognizer，后续录音可即时启动。
+                    DurnAsrBackend.warmUp(reactApplicationContext)
                     emitState("ready", message, 100)
                     promise.resolve(message)
                 } else {
@@ -80,6 +82,8 @@ class DurnAsrModule(reactContext: ReactApplicationContext) :
     fun setModelEnabled(enabled: Boolean, promise: Promise) {
         try {
             AsrModelManager.setEnabled(reactApplicationContext, enabled)
+            // 启用后若模型就绪，后台预热 recognizer。
+            if (enabled) DurnAsrBackend.warmUp(reactApplicationContext)
             promise.resolve(if (enabled) "模型已启用" else "模型已停用")
         } catch (e: Exception) {
             promise.reject("MODEL_ENABLE_ERROR", e)

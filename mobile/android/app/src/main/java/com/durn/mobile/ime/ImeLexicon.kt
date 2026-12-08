@@ -38,15 +38,14 @@ object ImeLexicon {
     /** 原生引擎是否已加载完成（用于区分「加载中」与真正的「无匹配」）。 */
     val isReady: Boolean get() = handle != 0L
 
-    fun candidates(context: Context, input: String, limit: Int = 24): List<ImeCandidate> {
+    fun candidates(context: Context, input: String, limit: Int = 40): List<ImeCandidate> {
         val engine = ensureEngine(context)
         if (engine != 0L) {
-            val native = synchronized(this) {
+            val mapped = synchronized(this) {
                 refreshUserEntries(context, engine)
-                runCatching { DurnEngineBridge.nativeQuery(engine, input, limit * 2) }.getOrNull()
+                runCatching { queryWithPrefixFallback(engine, input) }.getOrNull()
             }
-            val mapped = native?.mapNotNull(::toCandidate).orEmpty()
-            if (mapped.isNotEmpty()) return orderForContinuousInput(mapped, input).take(limit)
+            if (!mapped.isNullOrEmpty()) return mapped.take(limit)
         }
         return kotlinFallback(context, input, limit)
     }
@@ -91,19 +90,61 @@ object ImeLexicon {
     }
 
     /**
-     * 连续输入排序：完整覆盖输入串（reading == input）的候选优先，
-     * 避免长串输入时单字（如 wo → 我）抢占第一位；其余保持引擎原序。
+     * 连续输入召回与排序（以「最少删减改写拼音、最长连续匹配、最快上屏」为目标）：
+     *
+     * 1. 整串完全匹配（reading == 输入）的高频候选永远在最前 —— 默认选中即可上屏；
+     * 2. 其余整串召回（简拼 / 前缀扩展）保持引擎原序；
+     * 3. 音节前缀逐级回退：zhulianbang → zhulian → zhu，每级只取「完全匹配该前缀」
+     *    的高频词追加到后面。这样即使词库没有整词「竹联帮」，用户也能先选「竹联」
+     *    再续拼 bang 选「帮」，不必逐字删减重写拼音。
+     *
+     * 所有候选按词文本去重；回退级保持引擎分数排序（高频优先），与桌面学习同源。
      */
-    private fun orderForContinuousInput(
-        candidates: List<ImeCandidate>,
-        input: String,
-    ): List<ImeCandidate> {
+    private fun queryWithPrefixFallback(engine: Long, input: String): List<ImeCandidate> {
         val query = PinyinEngine.normalize(input)
-        if (query.length <= 1) return candidates
-        val covered = candidates.filter { it.reading == query }
-        if (covered.isEmpty()) return candidates
-        val rest = candidates.filter { it.reading != query }
-        return covered + rest
+        if (query.isEmpty()) return emptyList()
+        val ordered = LinkedHashMap<String, ImeCandidate>()
+
+        val full = runCatching { DurnEngineBridge.nativeQuery(engine, query, 48) }
+            .getOrNull()?.mapNotNull(::toCandidate).orEmpty()
+        // 1. 整串完全匹配的高频候选最前（默认选中即可上屏）。
+        for (c in full.filter { it.reading == query }) ordered.putIfAbsent(c.commitText, c)
+        val rest = full.filter { it.reading != query }
+
+        // 2. 音节前缀逐级回退：zhulianbang → zhulian → zhu。
+        //    整串召回里属于某级前缀完全匹配的候选归到对应级（而非整串段），
+        //    保证「长前缀词 → 短前缀字」的可预测顺序；每级高频优先。
+        val syllables = if (query.length > 1) bestSyllables(query) else emptyList()
+        for (length in syllables.size - 1 downTo 1) {
+            val prefix = syllables.take(length).joinToString("")
+            if (prefix.isEmpty() || prefix == query) continue
+            for (c in rest.filter { it.reading == prefix }) ordered.putIfAbsent(c.commitText, c)
+            val rows = runCatching { DurnEngineBridge.nativeQuery(engine, prefix, 24) }
+                .getOrNull()
+            for (row in rows.orEmpty()) {
+                val c = toCandidate(row) ?: continue
+                if (c.reading != prefix) continue
+                ordered.putIfAbsent(c.commitText, c)
+            }
+        }
+
+        // 3. 其余整串召回（简拼 / 前缀扩展等）保持引擎原序垫底。
+        for (c in rest) ordered.putIfAbsent(c.commitText, c)
+        return ordered.values.toList()
+    }
+
+    /**
+     * 取最优音节切分（音节数最少 = 最长匹配优先）。
+     * 引擎 split 返回多种切分：`|`.分隔方案、空格分隔音节；非法拼音返回空。
+     */
+    private fun bestSyllables(query: String): List<String> {
+        val raw = runCatching { DurnEngineBridge.nativeSplit(query) }.getOrNull().orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.split("|")
+            .map { variant -> variant.trim().split(" ").filter { it.isNotBlank() } }
+            .filter { it.isNotEmpty() && it.joinToString("") == query }
+            .minByOrNull { it.size }
+            .orEmpty()
     }
 
     private fun toCandidate(row: Array<String>): ImeCandidate? {
