@@ -393,14 +393,24 @@ public final class InputSession {
     }
 
     /// 单击 Shift 在三种输入状态下切换全角 / 半角标点，返回切换后的状态。
-    /// 不重置组合串，也不改变用户的中英模式与简繁偏好。
+    /// 切换会清空当前组合串与候选：标点语义已经变了，旧拼音/候选继续沿用时
+    /// 宿主里会残留按旧宽度解析的 marked text，下一次按键就拼到错误位置。
+    /// 不改变用户的中英模式与简繁偏好，也不清除本次全/半角覆盖值。
     @discardableResult
     public func togglePunctuationWidth() -> Bool {
         let followsFullWidth = configuration.punctuationPolicy == .fullWidth
             || (configuration.punctuationPolicy == .followInputState && configuration.mode == .chinese)
         let next = !(punctuationWidthOverride ?? followsFullWidth)
         punctuationWidthOverride = next
+        reset()
         return next
+    }
+
+    /// 返回「本轮输入已作废」的会话快照，供控制器 apply 到宿主：
+    /// 把 marked text 清成空串并收起候选窗，避免只在会话里清了、输入框里还留着拼音。
+    public func clearedCompositionOutput() -> SessionOutput {
+        reset()
+        return output(handled: true)
     }
 
     /// K-037：Caps Lock 中英互切专用的「全新会话」入口。
@@ -747,6 +757,10 @@ public final class InputSession {
             // 组合串存在时吞掉 ←，避免宿主把光标移进 marked text 破坏本轮输入；
             // 右侧焦点下的 ← 已在 handleDetailFocus 里拦截为「返回左侧」。
             return composition.isEmpty ? .ignored : output(handled: true)
+        case "home", "end":
+            // 长文本光标中间插入时，Home / End 会把宿主光标移进 marked text，
+            // 造成组合串与插入点错位；组合期间一律由输入法吞掉。
+            return composition.isEmpty ? .ignored : output(handled: true)
         case "pageup", "prevpage":
             return changePage(by: -1)
         case "pagedown", "nextpage":
@@ -767,11 +781,13 @@ public final class InputSession {
             }
             // 全角标点优先于字面符号串：全角状态下每个符号键都必须出对应的
             // 中文标点（\ → 、），不能被组合串吞成原样半角字符。
+            let chineseOnlySymbol = key.key.count == 1
+                && Self.chineseOnlyPunctuationKeys.contains(Character(key.key))
             let fullWidthSymbols = configuration.punctuationPolicy == .fullWidth
                 || (configuration.punctuationPolicy == .followInputState
                     && configuration.mode == .chinese
                     && punctuationWidthOverride != false
-                    && !lastCommitNeedsHalfWidthPunctuation)
+                    && (chineseOnlySymbol || !lastCommitNeedsHalfWidthPunctuation))
             // 已经进入字面符号串（user@163.com:8080、a/b_c-d）后，后续符号与数字
             // 都属于这串本身；这是 K041 的既有契约，全角状态下也不能打断。
             if Self.containsLiteralSymbol(composition),
@@ -1105,6 +1121,21 @@ public final class InputSession {
         "\\", "|", "`", "~", "_", "-", "/", "'", "\""
     ]
 
+    /// 中文模式下必须出全角、且不参与网址 / 文件名 / 端口语法的标点键。
+    /// 反斜杠（顿号）是唯一这样的键：`www.` / `a/b` / `1.2.3` / `localhost:3000`
+    /// 这些半角保护都不该把它留在 ASCII。其余 , . / ; ' [ ] 等仍按网址友好策略，
+    /// 在混合 ASCII 组合串里保持半角，避免常见的代码 / 路径输入被全角化。
+    private static let chineseOnlyPunctuationKeys: Set<Character> = ["\\"]
+
+    /// 中文态、跟随输入状态且未显式切半角时，该标点是否必须全角。
+    /// `lastCommitNeedsHalfWidthPunctuation` 只保护网址 / 版本号相关字符，
+    /// 对顿号无效：`1` 之后按 `\` 也仍然是中文顿号。
+    private var forcesChinesePunctuationWidth: Bool {
+        punctuationWidthOverride != false
+            && configuration.punctuationPolicy == .followInputState
+            && configuration.mode == .chinese
+    }
+
     private func appendCharacter(_ character: String, typed: String? = nil) -> SessionOutput {
         if composition.count >= max(16, configuration.maxCompositionLength) {
             return .ignored
@@ -1143,7 +1174,10 @@ public final class InputSession {
                 return output(handled: true, committedText: mapped)
             }
             // 默认仍是中文全角、英文半角；网址 / 文件名后继续半角。
-            guard configuration.mode == .chinese, !lastCommitNeedsHalfWidthPunctuation else {
+            // 顿号不受「上一段以 ASCII 数字 / 分隔符结尾」的半角保护影响。
+            let chineseOnlySymbol = Self.chineseOnlyPunctuationKeys.contains(Character(symbol))
+            guard configuration.mode == .chinese,
+                  chineseOnlySymbol || !lastCommitNeedsHalfWidthPunctuation else {
                 return .ignored
             }
             switch configuration.punctuationPolicy {
@@ -1186,7 +1220,10 @@ public final class InputSession {
         let safePrefix = configuration.outputScript == .english && !ScriptNormalizer.isASCII(prefix)
             ? rawComposition : prefix
         let useFullWidth = punctuationWidthOverride
-            ?? (configuration.punctuationPolicy == .fullWidth || followsChinese)
+            ?? (configuration.punctuationPolicy == .fullWidth
+                || followsChinese
+                || (Self.chineseOnlyPunctuationKeys.contains(Character(symbol))
+                    && forcesChinesePunctuationWidth))
         let mapped = useFullWidth ? fullWidthPunctuation(symbol) : symbol
         return finishCommit(safePrefix + mapped, recordWord: safePrefix, boundary: true)
     }
@@ -1324,8 +1361,12 @@ public final class InputSession {
     }
 
     /// 上下键跨页连续移动：到页首/页尾时自动翻到相邻页，符合 PRD 4.1「支持键盘上下选择」。
+    /// 组合串存在但没有候选（例如英文符号串、异步结果尚未回来）时，方向键必须被吞掉：
+    /// 交还宿主只会把光标移进 marked text，组合串与插入点随之错位。
     private func moveSelection(by delta: Int) -> SessionOutput {
-        guard !candidates.isEmpty else { return .ignored }
+        guard !candidates.isEmpty else {
+            return composition.isEmpty ? .ignored : output(handled: true)
+        }
         let target = selectedIndex + delta
         if target < 0 {
             if pageIndex > 0 {
@@ -1354,7 +1395,10 @@ public final class InputSession {
     }
 
     private func changePage(by delta: Int) -> SessionOutput {
-        guard allCandidates.count > 0 else { return .ignored }
+        guard allCandidates.count > 0 else {
+            // 组合期间即使还没有候选，翻页键也不能漏给宿主去滚动文档。
+            return composition.isEmpty ? .ignored : output(handled: true)
+        }
         let next = pageIndex + delta
         guard next >= 0, next < pageCount else {
             // 边界处消费按键，不让翻页键泄漏到目标应用。
@@ -1367,7 +1411,10 @@ public final class InputSession {
     }
 
     private func expandSelection() -> SessionOutput {
-        guard selectedCandidate != nil else { return .ignored }
+        guard selectedCandidate != nil else {
+            // 组合串还在但候选未就绪时，Tab / ⇧Tab 交给宿主会切换焦点、破坏 marked text。
+            return composition.isEmpty ? .ignored : output(handled: true)
+        }
         // Tab 在展开/收起之间切换；详情由 output() 依据当前状态附带。
         state = state == .expanded ? .presenting : .expanded
         return output(handled: true)

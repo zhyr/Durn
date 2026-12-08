@@ -626,6 +626,26 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         try expectEqual(output.committedText, "zzzz")
     },
 
+    TestCase(name: "navigation_keys_stay_inside_composition_without_candidates") {
+        // 英文 + 符号不会产生候选（英文词表不做符号纠错），组合串仍在。
+        // 此时 ↑↓ / 翻页 / Tab / Home / End 若漏给宿主，光标会移进 marked text。
+        let session = InputSession(configuration: SessionConfiguration(mode: .english))
+        _ = typeText(session, "hello@")
+        try expect(session.candidates.isEmpty, "英文符号串不应有候选")
+        for key in ["up", "down", "pageup", "pagedown", "tab", "home", "end", "left"] {
+            let output = session.handle(KeyInput(key: key))
+            try expect(output.handled, "组合中 \(key) 必须由输入法消费")
+            try expectEqual(session.composition, "hello@", "\(key) 不能破坏组合串")
+        }
+
+        // 空组合时必须原样交还宿主：方向键 / Tab / Home / End 仍属于应用。
+        let idle = InputSession()
+        for key in ["up", "down", "pageup", "pagedown", "tab", "home", "end", "left"] {
+            try expect(!idle.handle(KeyInput(key: key)).handled,
+                       "空闲态 \(key) 必须交还宿主")
+        }
+    },
+
     TestCase(name: "tab_toggles_horizontal_candidate_detail") {
         let session = InputSession()
         _ = typeText(session, "nihao")

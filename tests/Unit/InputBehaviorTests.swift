@@ -208,6 +208,18 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(traditional.handle(KeyInput(key: ",")).committedText, "，")
     },
 
+    TestCase(name: "punctuation_toggle_clears_live_composition") {
+        let session = InputSession()
+        _ = type(session, "nihao")
+        try expect(!session.composition.isEmpty, "先造出真实组合串")
+        _ = session.togglePunctuationWidth()
+        try expectEqual(session.composition, "", "全半角切换后组合串必须清空")
+        try expectEqual(session.rawComposition, "", "原始组合串也必须清空")
+        try expect(session.candidates.isEmpty, "候选不能残留到新一轮")
+        try expectEqual(session.punctuationWidthOverride, false,
+                        "清空组合不能把本次全/半角选择一起清掉")
+    },
+
     TestCase(name: "punctuation_width_survives_mode_switch_and_settings_apply") {
         let session = InputSession()
         _ = session.togglePunctuationWidth()
@@ -436,6 +448,67 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         let single = InputSession()
         try expectEqual(single.handle(KeyInput(key: "'")).committedText, "‘")
         try expectEqual(single.handle(KeyInput(key: "'")).committedText, "’")
+    },
+
+    // 反斜杠（顿号）不能被中英混输 / 网址友好策略提前拦成半角。
+    TestCase(name: "backslash_maps_to_chinese_dunhao_in_mixed_input") {
+        let idle = InputSession()
+        try expectEqual(idle.handle(KeyInput(key: "\\")).committedText, "、")
+
+        // phase 不是合法拼音（走中英混输兜底位），但标点仍必须按中文全角。
+        let mixed = InputSession()
+        _ = type(mixed, "phase")
+        try expectEqual(mixed.handle(KeyInput(key: "\\")).committedText, "phase、",
+                        "混合 ASCII 组合串之后也必须上屏顿号")
+
+        // 上一段以 ASCII 数字结尾时的半角保护只针对网址 / 版本号，不影响顿号。
+        let afterDigit = InputSession()
+        _ = afterDigit.handle(KeyInput(key: "1"))
+        try expectEqual(afterDigit.handle(KeyInput(key: "\\")).committedText, "、",
+                        "数字之后按反斜杠仍输出顿号")
+    },
+
+    // 英文模式与显式关闭中文标点（切半角）时，反斜杠必须保持 ASCII。
+    TestCase(name: "backslash_stays_ascii_in_english_and_half_width_states") {
+        let englishIdle = InputSession(configuration: SessionConfiguration(mode: .english))
+        let passthrough = englishIdle.handle(KeyInput(key: "\\"))
+        try expectEqual(passthrough.handled, false, "英文空组合把反斜杠交还宿主")
+        try expect(passthrough.committedText == nil, "英文态不能把反斜杠变成顿号")
+
+        let englishTyping = InputSession(
+            configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
+        _ = type(englishTyping, "hello")
+        _ = englishTyping.handle(KeyInput(key: "\\"))
+        try expectEqual(englishTyping.handle(KeyInput(key: "return")).committedText, "hello\\",
+                        "英文组合串里的反斜杠保持 ASCII")
+
+        let halfWidth = InputSession()
+        _ = halfWidth.togglePunctuationWidth()
+        _ = type(halfWidth, "phase")
+        _ = halfWidth.handle(KeyInput(key: "\\"))
+        try expectEqual(halfWidth.handle(KeyInput(key: "return")).committedText, "phase\\",
+                        "关闭中文标点后反斜杠保持 ASCII")
+    },
+
+    // 相邻符号键核对：合法拼音组合串下都走中文全角；网址 / 文件上下文仍半角。
+    TestCase(name: "adjacent_symbol_keys_keep_chinese_and_url_semantics") {
+        let pairs: [(String, String)] = [
+            (";", "；"), ("'", "‘"), ("[", "【"), ("]", "】"),
+            (",", "，"), (".", "。"), ("/", "／")
+        ]
+        for (key, expected) in pairs {
+            let session = InputSession()
+            _ = type(session, "nihao")
+            try expectEqual(session.handle(KeyInput(key: key)).committedText, "你好" + expected,
+                            "拼音组合串后 \(key) 应输出 \(expected)")
+        }
+        // 混合 ASCII（网址 / 文件名）上下文：这些键保持半角，不能被顿号修复带偏。
+        let url = InputSession()
+        _ = type(url, "www")
+        try expectEqual(url.handle(KeyInput(key: ".")).committedText, "www.")
+        let path = InputSession()
+        _ = type(path, "www")
+        try expectEqual(path.handle(KeyInput(key: "/")).committedText, "www/")
     },
 
     // 密码 / 端口 / 版本号：英文态数字必须按字面输入，不能被当成候选序号。

@@ -73,12 +73,12 @@ let directionalKeySuite = TestSuite(name: "DirectionalKeys", cases: [
 
     TestCase(name: "full_controller_route_maps_minus_equals_without_swallowing_literal_punctuation") {
         func route(_ keyCode: UInt16, _ chars: String?, composition: String,
-                   candidates: Int, visible: Bool) -> String? {
+                   candidates: Int, visible: Bool, mode: InputMode = .chinese) -> String? {
             DurnInputController.keyInput(for: DurnKeyEventSnapshot(
                 keyCode: keyCode, characters: chars,
                 charactersIgnoringModifiers: chars,
                 composition: composition, candidateCount: candidates,
-                panelVisible: visible))?.key
+                panelVisible: visible, mode: mode))?.key
         }
         // 最容易被旧「标点优先」分支吃掉的场景：组合串非空 + 候选窗可见。
         try expectEqual(route(27, "-", composition: "nihao", candidates: 7, visible: true), "prevpage",
@@ -95,6 +95,14 @@ let directionalKeySuite = TestSuite(name: "DirectionalKeys", cases: [
         // Shift+- 产生的是下划线，不是翻页键。
         try expectEqual(route(27, "_", composition: "nihao", candidates: 7, visible: true), "_",
                         "Shift+- 必须仍按真实字符处理")
+        // 英文态从不把连字符 / 等号当翻页键：候选窗可见时也必须原样进入组合串，
+        // 否则 foo-bar / a=b 在英文补全候选出现后会直接丢符号。
+        try expectEqual(route(27, "-", composition: "my", candidates: 7, visible: true,
+                              mode: .english), "-",
+                        "英文态连字符不能被劫持成翻页")
+        try expectEqual(route(24, "=", composition: "a", candidates: 7, visible: true,
+                              mode: .english), "=",
+                        "英文态等号不能被劫持成翻页")
         // PageUp / PageDown 继续承担真正的翻页，语义与 - / = 完全一致。
         try expectEqual(route(116, nil, composition: "nihao", candidates: 7, visible: true), "pageup")
         try expectEqual(route(121, nil, composition: "nihao", candidates: 7, visible: true), "pagedown")

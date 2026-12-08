@@ -632,13 +632,22 @@ fn normalize_source(entries: &mut [Entry]) -> u64 {
             entry.freq = 10_000;
             continue;
         }
-        let ratio = if denominator > 0.0 {
+        let mut ratio = if denominator > 0.0 {
             (((entry.raw_freq as f64) + 1.0).ln() / denominator)
                 .min(1.0)
                 .powf(0.65)
         } else {
             0.0
         };
+        // 缺省/百分比权重（朙月拼音的 90.38% 或干脆没有第三列）不是语料词频。
+        // 它们会全部落在源内最大值上，若直接归一化就会把整个源的词顶到 tier1
+        // 频段上限（900k），让「纖維 / 沈靜 / 朝報」这类繁体/生僻词压住
+        // 「县委 / 谢谢 / 大学 / 批复」。单字已按真实字频降级；多字词在这里
+        // 统一压到 tier1 中段（约 700k），仍保留召回，但把首位让给有真实词频
+        // 的简体常用词。
+        if !entry.explicit_freq {
+            ratio = ratio.min(0.75);
+        }
         let (base, span): (u32, u32) = match entry.tier {
             0 => (1_000_000, 9_000_000),
             1 => (100_000, 800_000),

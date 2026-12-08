@@ -713,25 +713,21 @@ public final class DurnInputController: IMKInputController {
         }
         // 统一宿主放行判定：密码提示与 CLI 英文直通合并在一处，避免两套规则互相抢按键。
         if shouldPassThroughToHost(event, client: sender) { return false }
-        // 英文态组合串是纯 ASCII 时（密码、命令、邮箱），回车原样上屏。
+        // 英文态组合串是纯 ASCII 时（密码、命令、邮箱、普通英文词），回车原样上屏。
+        // 这是系统拼音的通行行为：输入 phase 按回车就上「phase」，不区分终端还是普通输入框。
         // 这次回车必须被输入法消费：组合串还没上屏就把它交还宿主，终端会先执行
         // 尚未写完的命令行，再把词插到新提示符后面（命令被“没写完就执行”）。
         // 只有组合串为空时，回车才代表用户真的要提交 / 执行。
         if (event.keyCode == 36 || event.keyCode == 76),
            event.type == .keyDown,
-           session.configuration.mode == .english,
-           !session.composition.isEmpty,
-           session.composition.unicodeScalars.allSatisfy({ $0.isASCII }) {
+           DurnInputController.shouldCommitRawEnglishComposition(
+               mode: session.configuration.mode,
+               composition: session.composition) {
             let text = session.composition
-            session.reset()
             if let textClient = sender as? IMKTextInput {
-                // 必须先把宿主的 marked text 清空，再插入字面串；
-                // 否则宿主里残留的拼音会和新插入的文本叠加，终端表现为重复输入。
-                textClient.setMarkedText(
-                    "", selectionRange: NSRange(location: 0, length: 0),
-                    replacementRange: NSRange(location: NSNotFound, length: 0))
-                textClient.insertText(
-                    text, replacementRange: NSRange(location: NSNotFound, length: 0))
+                commitLiteral(text, to: textClient)
+            } else {
+                session.reset()
             }
             dismissComposer()
             DurnNoticeCenter.shared.hide()
@@ -784,6 +780,22 @@ public final class DurnInputController: IMKInputController {
             input = KeyInput(key: "space", modifiers: [.option])
         }
         if input.modifiers.contains(.command) || input.modifiers.contains(.control) {
+            return false
+        }
+
+        // 终端里组合中按 Tab：先把组合串原样上屏，再把 Tab 原样交给 shell 触发补全。
+        // 非 CLI 宿主保持现状（Tab = 候选详情 / 焦点），终端补全不被候选窗占用。
+        if input.key == "tab",
+           !session.composition.isEmpty,
+           DurnInputController.shouldCommitCompositionBeforeTerminalTab(
+            key: input.key,
+            modifiers: input.modifiers,
+            composition: session.composition,
+            isCLIHost: isCLIHost(
+                client: textClient, now: Date().timeIntervalSinceReferenceDate)) {
+            commitLiteral(session.rawComposition.isEmpty
+                              ? session.composition : session.rawComposition,
+                          to: textClient)
             return false
         }
 
@@ -861,16 +873,39 @@ public final class DurnInputController: IMKInputController {
     /// 未授权辅助功能或标签不明确时返回 false，保守退化为现有组词行为。
     /// 组合串非空时统一返回 false：本次按键必须先会话上屏，不能直通/交还宿主。
     private func cliEnglishContext(client: Any?, now: TimeInterval) -> Bool {
-        let bundleID = (client as? IMKTextInput)?.bundleIdentifier()
-        let kind = DurnPasswordInputGuard.cliHostKind(bundleID: bundleID)
-        if kind == .editorTerminal || kind == .browserTerminal,
-           now - lastCLIAXProbe >= 0.25 {
-            lastCLIAXProbe = now
-            cachedAXLooksLikeTerminal = DurnPasswordInputGuard.focusedElementLooksLikeTerminal()
-        }
-        return DurnPasswordInputGuard.shouldPassThroughCLIEnglish(
-            bundleID: bundleID, axLooksLikeTerminal: cachedAXLooksLikeTerminal,
+        DurnPasswordInputGuard.shouldPassThroughCLIEnglish(
+            bundleID: (client as? IMKTextInput)?.bundleIdentifier(),
+            axLooksLikeTerminal: isCLIHost(client: client, now: now),
             compositionIsEmpty: session.composition.isEmpty)
+    }
+
+    /// 宿主是否确认为命令行：原生终端直接成立；编辑器 / 浏览器必须由辅助功能
+    /// 确认焦点在终端文本区，否则编辑器里的普通代码输入会被误当成命令。
+    /// 探测按 250ms 节流，避免每次回车都做一次跨进程辅助功能查询。
+    private func isCLIHost(client: Any?, now: TimeInterval) -> Bool {
+        let bundleID = (client as? IMKTextInput)?.bundleIdentifier()
+        switch DurnPasswordInputGuard.cliHostKind(bundleID: bundleID) {
+        case .nativeTerminal:
+            return true
+        case .editorTerminal, .browserTerminal:
+            if now - lastCLIAXProbe >= 0.25 {
+                lastCLIAXProbe = now
+                cachedAXLooksLikeTerminal = DurnPasswordInputGuard.focusedElementLooksLikeTerminal()
+            }
+            return cachedAXLooksLikeTerminal
+        case .unknown:
+            return false
+        }
+    }
+
+    /// 英文态回车是否必须「原样上屏组合串」而不是交给会话选词。
+    /// 纯 ASCII 的英文组合串在系统拼音里统一原样上屏，不区分终端与普通输入框。
+    /// 纯函数便于单测，不读取 AppKit / 辅助功能状态。
+    public static func shouldCommitRawEnglishComposition(
+        mode: InputMode, composition: String
+    ) -> Bool {
+        guard mode == .english, !composition.isEmpty else { return false }
+        return composition.unicodeScalars.allSatisfy { $0.isASCII }
     }
 
     /// 与安全输入同一条硬收起路径：清组合、隐藏候选与全局提示。
@@ -968,6 +1003,9 @@ public final class DurnInputController: IMKInputController {
         switch chord {
         case .togglePunctuationWidth:
             let fullWidth = session.togglePunctuationWidth()
+            // 全半角切换已经 reset 会话；这里必须同步宿主，把 marked text 真正清空，
+            // 否则输入框里会残留旧组合串，下一键按新宽度拼到错误位置。
+            apply(session.clearedCompositionOutput(), to: client)
             DurnNoticeCenter.shared.show(
                 DurnNotice(kind: .info,
                            title: fullWidth ? "全角符号" : "半角符号",
@@ -994,6 +1032,30 @@ public final class DurnInputController: IMKInputController {
             DurnEventLog.record("chord candidate deleted")
             return true
         }
+    }
+
+    /// 终端 Tab 的唯一判定：已确认 CLI、组合串非空、且没有 Shift / Ctrl / Option / Command。
+    /// 命中时控制器先原样上屏组合串，再把 Tab 放行给 shell 触发补全；
+    /// 非 CLI 宿主与带修饰键的 Tab 仍走原会话逻辑（候选详情 / 焦点）。
+    public static func shouldCommitCompositionBeforeTerminalTab(
+        key: String, modifiers: Set<KeyModifier>, composition: String, isCLIHost: Bool
+    ) -> Bool {
+        guard key == "tab", isCLIHost, !composition.isEmpty else { return false }
+        return !modifiers.contains(.shift) && !modifiers.contains(.control)
+            && !modifiers.contains(.option) && !modifiers.contains(.command)
+    }
+
+    /// 把字面串写进宿主：先清 marked text 再插入，避免残留拼音与新文本叠加。
+    private func commitLiteral(_ text: String, to client: IMKTextInput) {
+        guard !text.isEmpty else { return }
+        session.reset()
+        client.setMarkedText(
+            "", selectionRange: NSRange(location: 0, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        // 与普通上屏同一口径：命令片段也计入本机个性化特征，便于下次补全排序。
+        _ = DurnInputPersonalizationStore.record(text)
+        dismissComposer()
     }
 
     /// 「候选窗正在选词」的唯一判定真源：候选池非空且面板真的可见。
@@ -1049,8 +1111,12 @@ public final class DurnInputController: IMKInputController {
         // composer 里的字面符号串（邮箱 / 路径 / 代码）优先保留符号：
         // 此时 - / = 不能再被当成翻页键，否则 my-file、a=b 这类串永远打不全。
         let literalRunActive = InputSession.containsLiteralSymbol(snapshot.composition)
-        let selectionActive = !literalRunActive && candidateSelectionActive(
-            candidateCount: snapshot.candidateCount, panelVisible: snapshot.panelVisible)
+        // `-` / `=` 的分页别名只属于中文选词。英文态里它们是连字符 / 等号本身：
+        // 候选窗可见时把 `foo-bar`、`a=b` 的符号劫持成翻页，会直接丢字。
+        let selectionActive = snapshot.mode == .chinese
+            && !literalRunActive
+            && candidateSelectionActive(
+                candidateCount: snapshot.candidateCount, panelVisible: snapshot.panelVisible)
         let directional = selectionActive
             ? KeyEventMapper.directionalKey(for: snapshot.keyCode,
                                             characters: normalized.characters,

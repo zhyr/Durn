@@ -69,6 +69,8 @@ public enum KeyEventMapper {
         123: "left",
         124: "right",
         48: "tab",
+        115: "home",
+        119: "end",
         // 分页键：PageUp/PageDown 是真正的翻页；27/24（- / =）是同一分页语义的别名。
         27: "prevpage",
         24: "nextpage",

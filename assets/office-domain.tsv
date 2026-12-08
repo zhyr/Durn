@@ -1,0 +1,115 @@
+# 启椟 Durn 办公场景领域词表（Durn Office Domain Lexicon v1）
+# 面向公文写作、单位/机构名称、表格填写三类高频场景自建的 tier1 召回词表。
+# 放在 tier1 而不是 tier0：只补「原来没有 / 原来翻不到」的词，不抢 tier0
+# 通用词的短前缀和首字母候选（否则输入 sh 会被「审批 / 身份证」挤占）。
+# 只补「公开、通用、可被任何用户复用」的办公词汇；个人姓名、单位内部分机、
+# 个人常用地址等应由「导入词库 / 个人短语 / 连续输入习惯」承载，不放进默认词库。
+# 列：word \t reading \t freq \t type \t abbrev
+# abbrev 显式写出「按汉字读音取首字母」的简拼，避免引擎按最长音节贪心切分
+# 把「函告 hangao」切成 hang+ao（hg 变 ha）、「请批转… zhuangedi」切成 zhuang+e。
+#
+# ---- 公文用语 ----
+请示	qingshi	9000	word	qs
+印发	yinfa	9000	word	yf
+批复	pifu	9000	word	pf
+抄送	chaosong	9000	word	cs
+抄报	chaobao	9000	word	cb
+呈报	chengbao	9000	word	cb
+收悉	shouxi	9000	word	sx
+报送	baosong	9000	word	bs
+审批	shenpi	9000	word	sp
+签发	qianfa	9000	word	qf
+盖章	gaizhang	9000	word	gz
+归档	guidang	9000	word	gd
+正文	zhengwen	9000	word	zw
+附件	fujian	9000	word	fj
+拟同意	nitongyi	8800	phrase	nty
+请批示	qingpishi	8800	phrase	qps
+请予批准	qingyupizhun	8800	phrase	qypz
+特此函告	tecihangao	8800	phrase	tchg
+通知如下	tongzhiruxia	8800	phrase	tzrx
+特此报告	tecibaogao	8800	phrase	tcbg
+妥否请批示	tuofouqingpishi	8600	sentence	tfqps
+附件说明	fujianshuoming	8800	phrase	fjsm
+成文日期	chengwenriqi	8800	phrase	cwrq
+现予公布	xianyugongbu	8600	phrase	xygb
+请批转各地执行	qingpizhuangedizhixing	8400	sentence	qpzgdzx
+现将有关事项通知如下	xianjiangyouguanshixiangtongzhiruxia	8400	sentence	xjygsxtzrx
+请认真贯彻执行	qingrenzhenguanchezhixing	8400	sentence	qrzgczx
+研究决定	yanjiujueding	9000	phrase	yjjd
+贵单位	guidanwei	9000	word	gdw
+主送	zhusong	8800	word	zs
+落款	luokuan	8800	word	lk
+主题词	zhutici	8800	word	ztc
+抄送单位	chaosongdanwei	8800	phrase	csdw
+批示	pishi	9000	word	ps
+函告	hangao	8800	word	hg
+遵照执行	zunzhaozhixing	8600	phrase	zzzx
+此致敬礼	cizhijingli	8600	phrase	czjl
+#
+# ---- 单位 / 机构名称 ----
+人社局	rensheju	9000	word	rsj
+医疗保障局	yiliaobaozhangju	8800	word	ylbzj
+市场监督管理局	shichangjianduguanliju	8600	phrase	scjdglj
+卫生健康委员会	weishengjiankangweiyuanhui	8600	phrase	wsjkwyh
+党委办公室	dangweibangongshi	8800	phrase	dwbgs
+发展和改革委员会	fazhanhegaigeweiyuanhui	8600	phrase	fzhggwyh
+财政局	caizhengju	9000	word	czj
+教育局	jiaoyuju	9000	word	jyj
+公安局	gonganju	9000	word	gaj
+民政局	minzhengju	9000	word	mzj
+审计局	shenjiju	9000	word	sjj
+税务局	shuiwuju	9000	word	swj
+行政科	xingzhengke	8800	word	xzk
+人事处	renshichu	8800	word	rsc
+财务部	caiwubu	9000	word	cwb
+办公室	bangongshi	9000	word	bgs
+组织部	zuzhibu	8800	word	zzb
+宣传部	xuanchuanbu	8800	word	xcb
+县委	xianwei	9000	word	xw
+纪检组	jijianzu	8800	word	jjz
+#
+# ---- 表格字段 ----
+姓名	xingming	9000	word	xm
+性别	xingbie	9000	word	xb
+民族	minzu	9000	word	mz
+出生日期	chushengriqi	8800	phrase	csrq
+身份证号	shenfenzhenghao	8800	phrase	sfzh
+联系电话	lianxidianhua	8800	phrase	lxdh
+工作单位	gongzuodanwei	8800	phrase	gzdw
+部门	bumen	9000	word	bm
+职务	zhiwu	9000	word	zw
+职称	zhicheng	9000	word	zc
+学历	xueli	9000	word	xl
+政治面貌	zhengzhimianmao	8800	phrase	zzmm
+籍贯	jiguan	9000	word	jg
+住址	zhuzhi	9000	word	zz
+邮政编码	youzhengbianma	8800	phrase	yzbm
+电子邮箱	dianziyouxiang	8800	phrase	dzyx
+开户银行	kaihuyinhang	8800	phrase	khyh
+银行账号	yinhangzhanghao	8800	phrase	yhzh
+金额	jine	9000	word	je
+大写金额	daxiejine	8800	phrase	dxje
+备注	beizhu	9000	word	bz
+填表日期	tianbiaoriqi	8800	phrase	tbrq
+制表人	zhibiaoren	8800	word	zbr
+审核人	shenheren	8800	word	shr
+负责人	fuzeren	8800	word	fzr
+手机号码	shoujihaoma	8800	phrase	sjhm
+家庭住址	jiatingzhuzhi	8800	phrase	jtzz
+参加工作时间	canjiagongzuoshijian	8600	phrase	cjgzsj
+入党时间	rudangshijian	8600	phrase	rdsj
+出生年月	chushengnianyue	8800	phrase	csny
+身份证	shenfenzheng	9000	word	sfz
+人员类别	renyuanleibie	8600	phrase	rylb
+用工形式	yonggongxingshi	8600	phrase	ygxs
+#
+# ---- 金额 / 大写 ----
+人民币	renminbi	8800	word	rmb
+壹万元整	yiwanyuanzheng	8600	phrase	ywyz
+叁仟元整	sanqianyuanzheng	8600	phrase	sqyz
+伍佰元整	wubaiyuanzheng	8600	phrase	wbyz
+壹仟元整	yiqianyuanzheng	8600	phrase	yqyz
+贰佰元整	erbaiyuanzheng	8600	phrase	ebyz
+壹佰元整	yibaiyuanzheng	8600	phrase	ybyz
+金额大写	jinedaxie	8600	phrase	jedx
