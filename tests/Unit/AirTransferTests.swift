@@ -45,26 +45,26 @@ private func pairKey(local: DeviceIdentity, peer: DeviceIdentity) -> String {
 }
 
 let directionalKeySuite = TestSuite(name: "DirectionalKeys", cases: [
-    TestCase(name: "minus_equals_equal_up_down_only_in_candidate_selection") {
-        try expectEqual(KeyEventMapper.directionalKey(for: 27, characters: "-"), "up",
-                        "选词态 - 必须等价于 ↑")
-        try expectEqual(KeyEventMapper.directionalKey(for: 24, characters: "="), "down",
-                        "选词态 = 必须等价于 ↓")
+    TestCase(name: "minus_equals_page_by_screen_only_in_candidate_selection") {
+        try expectEqual(KeyEventMapper.directionalKey(for: 27, characters: "-"), "prevpage",
+                        "选词态 - 必须等价于 PageUp（向上翻一屏）")
+        try expectEqual(KeyEventMapper.directionalKey(for: 24, characters: "="), "nextpage",
+                        "选词态 = 必须等价于 PageDown（向下翻一屏）")
         try expectEqual(KeyEventMapper.directionalKey(for: 27, characters: "_"), nil,
-                        "Shift+- 是下划线，不能当方向键")
+                        "Shift+- 是下划线，不能当翻页键")
         try expectEqual(KeyEventMapper.directionalKey(for: 24, characters: "+"), nil,
-                        "Shift+= 是加号，不能当方向键")
+                        "Shift+= 是加号，不能当翻页键")
         try expectEqual(KeyEventMapper.directionalKey(for: 27, characters: "-",
                                                      modifiers: [.option]), nil,
-                        "带 Option 的组合键不能劫持为方向键")
+                        "带 Option 的组合键不能劫持为翻页键")
 
         try expectEqual(KeyEventMapper.keyInput(
             keyCode: 27, charactersIgnoringModifiers: "-", characters: "-",
-            candidateSelectionActive: true)?.key, "up",
-                        "候选窗可见时 keyCode 27 应覆盖 prevpage 语义")
+            candidateSelectionActive: true)?.key, "prevpage",
+                        "候选窗可见时 keyCode 27 必须翻到上一屏")
         try expectEqual(KeyEventMapper.keyInput(
             keyCode: 24, charactersIgnoringModifiers: "=", characters: "=",
-            candidateSelectionActive: true)?.key, "down")
+            candidateSelectionActive: true)?.key, "nextpage")
         try expectEqual(KeyEventMapper.keyInput(
             keyCode: 27, charactersIgnoringModifiers: "-", characters: "-",
             candidateSelectionActive: false)?.key, "prevpage",
@@ -81,21 +81,21 @@ let directionalKeySuite = TestSuite(name: "DirectionalKeys", cases: [
                 panelVisible: visible))?.key
         }
         // 最容易被旧「标点优先」分支吃掉的场景：组合串非空 + 候选窗可见。
-        try expectEqual(route(27, "-", composition: "nihao", candidates: 7, visible: true), "up",
-                        "选词态 - 必须真的走到 ↑，不能被当标点上屏")
-        try expectEqual(route(24, "=", composition: "nihao", candidates: 7, visible: true), "down",
-                        "选词态 = 必须真的走到 ↓")
+        try expectEqual(route(27, "-", composition: "nihao", candidates: 7, visible: true), "prevpage",
+                        "选词态 - 必须真的走到上一屏，不能被当标点上屏")
+        try expectEqual(route(24, "=", composition: "nihao", candidates: 7, visible: true), "nextpage",
+                        "选词态 = 必须真的走到下一屏")
         // 无候选 / 面板隐藏：连字符、等号必须仍是字面标点。
         try expectEqual(route(27, "-", composition: "my", candidates: 0, visible: false), "-",
                         "普通输入里的连字符不能被吞掉")
         try expectEqual(route(24, "=", composition: "a", candidates: 0, visible: false), "=",
                         "普通输入里的等号不能被吞掉")
         try expectEqual(route(27, "-", composition: "nihao", candidates: 7, visible: false), "-",
-                        "面板已隐藏时不能劫持方向键")
-        // Shift+- 产生的是下划线，不是方向键。
+                        "面板已隐藏时不能劫持翻页键")
+        // Shift+- 产生的是下划线，不是翻页键。
         try expectEqual(route(27, "_", composition: "nihao", candidates: 7, visible: true), "_",
                         "Shift+- 必须仍按真实字符处理")
-        // PageUp / PageDown 继续承担真正的翻页。
+        // PageUp / PageDown 继续承担真正的翻页，语义与 - / = 完全一致。
         try expectEqual(route(116, nil, composition: "nihao", candidates: 7, visible: true), "pageup")
         try expectEqual(route(121, nil, composition: "nihao", candidates: 7, visible: true), "pagedown")
     },

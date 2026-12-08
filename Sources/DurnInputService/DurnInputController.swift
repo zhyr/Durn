@@ -789,9 +789,6 @@ public final class DurnInputController: IMKInputController {
 
         let output = session.handle(input)
         guard output.handled else { return false }
-        // 每轮按键都重新取真实插入点；拿不到时必须清空，绝不能沿用上一个宿主 /
-        // 上一个输入框的旧矩形，否则候选窗会跳到错误位置。
-        lastCaretRect = caretRect(for: textClient)
         apply(output, to: textClient)
         return true
     }
@@ -1046,11 +1043,11 @@ public final class DurnInputController: IMKInputController {
         if normalized.modifiers.contains(.command) { mapped.insert(.command) }
         if normalized.modifiers.contains(.capsLock) { mapped.insert(.capsLock) }
 
-        // composer 选词态：`-` ≡ ↑、`=` ≡ ↓（用户 2026-11-26 要求）。
+        // composer 选词态：`-` ≡ PageUp、`=` ≡ PageDown，按当前每页候选数整屏翻页。
         // 判定只看真实的会话与面板状态：候选池为空 / 面板已隐藏时仍是普通输入，
         // 所以 `my-file.md` 里的连字符照旧按标点分段提交，不会被吞掉。
         // composer 里的字面符号串（邮箱 / 路径 / 代码）优先保留符号：
-        // 此时 - / = 不能再被当成 ↑ / ↓，否则 my-file、a=b 这类串永远打不全。
+        // 此时 - / = 不能再被当成翻页键，否则 my-file、a=b 这类串永远打不全。
         let literalRunActive = InputSession.containsLiteralSymbol(snapshot.composition)
         let selectionActive = !literalRunActive && candidateSelectionActive(
             candidateCount: snapshot.candidateCount, panelVisible: snapshot.panelVisible)
@@ -1062,7 +1059,7 @@ public final class DurnInputController: IMKInputController {
 
         // 组合串非空时标点优先：keyCode 27 / 24 原本映射成 -/= 分页键，
         // 但在 www.baidu.com / my-file.md 这类输入里必须按标点分段提交。
-        // 选词态下的 -/= 已确定是方向键，必须跳过标点分支。
+        // 选词态下的 -/= 已确定是整屏翻页，必须跳过标点分支。
         if directional == nil, !snapshot.composition.isEmpty,
            let symbol = normalized.characters, symbol.count == 1,
            KeyInput(key: symbol).isPunctuation {
@@ -1131,6 +1128,10 @@ public final class DurnInputController: IMKInputController {
                 textClient.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
             }
         )
+        // 必须在 marked text 写进宿主之后再取插入点：组合串刚变长时，
+        // 宿主的真实光标已经移到新串末尾，候选窗才不会落后一个字符。
+        // 拿不到就清空，绝不沿用上一个宿主 / 上一个输入框的旧矩形。
+        lastCaretRect = caretRect(for: textClient)
 
         // 语音模式下宿主仍可正常打字上屏，但 composer 不能被普通候选列表覆盖。
         if voiceSession.isActive { return }

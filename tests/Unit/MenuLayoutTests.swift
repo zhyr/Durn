@@ -154,16 +154,31 @@ let menuLayoutSuite = TestSuite(name: "MenuLayout", cases: [
         try expectEqual(CandidatePanelAppearance.applying(.default).englishTranslations.isEmpty, true)
     },
 
-    TestCase(name: "explanation_column_defaults_on_and_maps_to_appearance") {
+    TestCase(name: "explanation_column_defaults_off_and_maps_to_appearance") {
         let legacy = """
         {"schemaVersion":1,"pageSize":6}
         """
         let decoded = try JSONDecoder().decode(DurnSettings.self, from: Data(legacy.utf8))
-        try expectEqual(decoded.showExplanationColumn, true, "旧设置缺键时解释扩展列必须默认开启")
-        try expectEqual(CandidatePanelAppearance.applying(.default).showExplanationColumn, true)
+        try expectEqual(decoded.showExplanationColumn, false, "旧设置缺键时解释扩展列必须默认关闭")
+        try expectEqual(CandidatePanelAppearance.applying(.default).showExplanationColumn, false,
+                       "默认配置下候选窗只有第一列")
+        try expectEqual(CandidatePanelAppearance().showExplanationColumn, false,
+                       "面板默认外观也不能打开第二列")
+        let on = DurnSettings(showExplanationColumn: true)
+        try expectEqual(CandidatePanelAppearance.applying(on).showExplanationColumn, true,
+                       "用户显式开启后第二列必须参与面板布局")
         let off = DurnSettings(showExplanationColumn: false)
         try expectEqual(CandidatePanelAppearance.applying(off).showExplanationColumn, false,
                        "关闭后第二列不得参与面板布局")
+        // 用户已保存的显式 true 不能被新默认值覆盖。
+        let saved = """
+        {"schemaVersion":1,"pageSize":6,"showExplanationColumn":true,"showAIOptimizationColumn":true}
+        """
+        let savedDecoded = try JSONDecoder().decode(DurnSettings.self, from: Data(saved.utf8))
+        try expectEqual(savedDecoded.showExplanationColumn, true, "已保存的第二列开关必须保留")
+        try expectEqual(savedDecoded.showAIOptimizationColumn, true, "已保存的第三列开关必须保留")
+        try expectEqual(CandidatePanelAppearance.applying(.default).showAIOptimizationColumn, false,
+                       "默认配置下第三列也不打开")
     },
 
     TestCase(name: "ai_column_title_shows_real_local_or_cloud_target") {

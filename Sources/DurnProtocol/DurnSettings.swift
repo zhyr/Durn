@@ -304,7 +304,7 @@ public struct DurnSettings: Codable, Equatable {
     public var horizontalDetail: Bool
     public var autoExpandOnExact: Bool
     /// 第二列「解释扩展」：相关候选前三 + 英文释义。
-    /// 默认开启；关闭后 composer 只保留第一列候选，右侧扩展列不参与布局。
+    /// 默认关闭；开启后 composer 增加右侧扩展列，关闭时只保留第一列候选。
     public var showExplanationColumn: Bool
 
     // AI 优化第三列（候选列表 / 相关详情之外的第三列）
@@ -382,7 +382,7 @@ public struct DurnSettings: Codable, Equatable {
         learningMode: Bool = false,
         horizontalDetail: Bool = true,
         autoExpandOnExact: Bool = false,
-        showExplanationColumn: Bool = true,
+        showExplanationColumn: Bool = false,
         showAIOptimizationColumn: Bool = false,
         showAIAssistant: Bool = false,
         aiAssistantPrompt: String = "请改写并优化下面这段文字，保持原意：{text}",

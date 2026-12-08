@@ -789,7 +789,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         slider(page, "候选池上限", min: 9, max: 100, get: { $0.maxCandidates },
                set: { $0.maxCandidates = $1 }, suffix: " 项")
         checkbox(page, "启用候选分页", get: { $0.pagingEnabled },
-                 set: { $0.pagingEnabled = $1 }, note: "开启后可用 PageUp / PageDown 翻页。")
+                 set: { $0.pagingEnabled = $1 }, note: "开启后可用 PageUp / PageDown 或 - / = 翻页（- 向上、= 向下）。")
         slider(page, "候选字号", min: 11, max: 24, get: { Int($0.candidateFontSize) },
                set: { $0.candidateFontSize = Double($1) }, suffix: " pt")
         slider(page, "候选列表宽度", min: 180, max: 520, get: { Int($0.panelWidth) },
@@ -2052,7 +2052,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.paragraph("隐私保护：不内置遥测与崩溃上报，不上传输入内容；durn.log 只记录菜单与配置动作，不含上屏文字、候选或剪贴板内容。剪贴板历史与设备同步都需要你手动开启，可随时暂停。")
         page.paragraph("你的权利与义务：可随时在「数据管理」查看、删除或回滚本机数据，在数据目录自行备份，并关闭 AI、同步、剪贴板或语音功能。请妥善保管 API Key 与设备串码，同步前确认接收设备，使用云端 AI 时自行评估对方的处理条款。")
         page.section("快捷键")
-        page.paragraph("Caps Lock 中英切换 · Shift+Ctrl+. 全/半角 · Shift+Ctrl+- 删除选中候选 · ↑↓ 或 - / = 选择 · 数字键上屏 · PageUp/PageDown 翻页 · Tab 展开/收起右侧详情 · Esc 取消")
+        page.paragraph("Caps Lock 中英切换 · Shift+Ctrl+. 全/半角 · Shift+Ctrl+- 删除选中候选 · ↑↓ 选择 · - / = 或 PageUp/PageDown 整屏翻页 · 数字键上屏 · Tab 展开/收起右侧详情 · Esc 取消")
         let open = NSButton(title: "打开数据目录…", target: DurnMenuActions.shared, action: #selector(DurnMenuActions.openDataFolder(_:)))
         open.bezelStyle = .rounded
         page.row("", open)

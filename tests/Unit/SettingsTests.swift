@@ -135,6 +135,65 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
         try expectEqual(committed.committedText, "词6")
     },
 
+    TestCase(name: "minus_equals_flip_whole_screen_with_configured_page_size") {
+        func press(_ keyCode: UInt16, _ chars: String, _ session: InputSession) -> SessionOutput {
+            let snapshot = DurnKeyEventSnapshot(
+                keyCode: keyCode, characters: chars,
+                charactersIgnoringModifiers: chars,
+                composition: session.composition,
+                candidateCount: session.candidates.count,
+                panelVisible: true)
+            guard let input = DurnInputController.keyInput(for: snapshot) else {
+                return session.handle(KeyInput(key: chars))
+            }
+            return session.handle(input)
+        }
+
+        // 每屏 5 条：= 一次翻 5 条；最后一页不足整屏时停在末页。
+        let five = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 20, pageSize: 5),
+            chineseEngine: FixedCandidatesEngine((1...12).map { "词\($0)" }))
+        _ = five.handle(KeyInput(key: "a"))
+        try expectEqual(five.candidates.count, 5)
+        var output = press(24, "=", five)
+        try expectEqual(output.pageIndex, 1)
+        try expectEqual(output.candidates.first?.content.primary, "词6", "步长必须是 5 条")
+        try expectEqual(output.selectedIndex, 0, "翻页后选中项落到新页首项")
+        output = press(24, "=", five)
+        try expectEqual(output.pageIndex, 2)
+        try expectEqual(output.candidates.first?.content.primary, "词11")
+        try expectEqual(output.candidates.count, 2, "最后一页只有剩余 2 条")
+        output = press(24, "=", five)
+        try expectEqual(output.pageIndex, 2, "末页再向下翻不得越界")
+        try expectEqual(output.candidates.first?.content.primary, "词11")
+        output = press(27, "-", five)
+        try expectEqual(output.pageIndex, 1)
+        try expectEqual(output.candidates.first?.content.primary, "词6")
+        // 方向键仍然是逐条移动，不跟着翻页步长走。
+        output = five.handle(KeyInput(key: "down"))
+        try expectEqual(output.pageIndex, 1, "↓ 不应跳页")
+        try expectEqual(output.selectedIndex, 1, "↓ 仍只移动一条")
+
+        // 每屏 7 条：同样的按键，步长随设置变成 7。
+        let seven = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 30, pageSize: 7),
+            chineseEngine: FixedCandidatesEngine((1...20).map { "词\($0)" }))
+        _ = seven.handle(KeyInput(key: "a"))
+        try expectEqual(seven.candidates.count, 7)
+        output = press(24, "=", seven)
+        try expectEqual(output.pageIndex, 1)
+        try expectEqual(output.candidates.first?.content.primary, "词8", "步长必须跟随每屏 7 条")
+        output = press(24, "=", seven)
+        try expectEqual(output.pageIndex, 2)
+        try expectEqual(output.candidates.first?.content.primary, "词15")
+        try expectEqual(output.candidates.count, 6)
+        output = press(24, "=", seven)
+        try expectEqual(output.pageIndex, 2, "末页不得越界")
+        output = press(27, "-", seven)
+        try expectEqual(output.pageIndex, 1)
+        try expectEqual(output.candidates.first?.content.primary, "词8")
+    },
+
     TestCase(name: "commit_policies_change_space_return_and_digits") {
         var rawSpace = SessionConfiguration(maxCandidates: 20, pageSize: 5)
         rawSpace.spacePolicy = .rawComposition

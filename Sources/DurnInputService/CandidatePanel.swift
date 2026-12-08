@@ -14,8 +14,8 @@ public struct CandidatePanelAppearance: Equatable {
     public var showEnglishInDetail: Bool
     public var horizontalDetail: Bool
     public var showDetail: Bool
-    /// 第二列「解释扩展」：默认开启。关闭时 composer 只渲染第一列候选，
-    /// 第二列不参与宽度 / 高度布局（与第三列 AI 优化互相独立）。
+    /// 第二列「解释扩展」：默认关闭。开启时 composer 增加右侧扩展列，
+    /// 关闭时第二列不参与宽度 / 高度布局（与第三列 AI 优化互相独立）。
     public var showExplanationColumn: Bool
     /// 第二列下半部分：AI 英文翻译（最多 3 条，固定编号 4/5/6）。
     public var englishTranslations: [String]
@@ -60,7 +60,7 @@ public struct CandidatePanelAppearance: Equatable {
         showEnglishInDetail: Bool = true,
         horizontalDetail: Bool = true,
         showDetail: Bool = true,
-        showExplanationColumn: Bool = true,
+        showExplanationColumn: Bool = false,
         englishTranslations: [String] = [],
         englishSelectedIndex: Int = -1,
         englishTranslationLoading: Bool = false,
@@ -1373,7 +1373,7 @@ final class CandidatePanel: NSPanel {
             button.action = #selector(pageButtonTapped(_:))
             button.tag = delta
             button.setAccessibilityLabel(delta < 0 ? "上一页候选" : "下一页候选")
-            button.setAccessibilityHelp("键盘翻页请用 PageUp / PageDown；- / = 已改为等价于 ↑ / ↓ 移动选中项")
+            button.setAccessibilityHelp("键盘翻页请用 PageUp / PageDown 或 - / =（- 向上、= 向下），步长为每页候选数")
             container.addSubview(button)
         }
 
@@ -1639,8 +1639,8 @@ final class CandidatePanel: NSPanel {
             width: PanelSettingsButton.size,
             height: PanelSettingsButton.size)
 
-        // - / = 在选词态等价于 ↑ / ↓（事件层映射），必须写成可见提示而不是藏起来。
-        var hints = ["↑↓ 或 - / = 选择", "数字上屏"]
+        // - / = 在选词态是整屏翻页，必须写成可见提示而不是藏起来。
+        var hints = ["↑↓ 选择", "数字上屏"]
         // 拖拽能力必须有可见提示，否则用户不知道可以把面板挪走。
         hints.insert(DurnPanelPosition.shared.hasCustomPosition
                       ? "已跟随拖拽位置 · 拖组合条可再移动"
@@ -1655,7 +1655,7 @@ final class CandidatePanel: NSPanel {
         }
         if !relatedCandidates.isEmpty { hints.append("Tab 切换列 · 数字选当前列") }
         if appearance.showDetail { hints.append("⇧Tab 展开详情") }
-        if canPage { hints.append("PageUp/PageDown 翻页") }
+        if canPage { hints.append("-/= 或 PageUp/PageDown 翻页") }
         // 选中候选的类型 / 来源 / 语言属于状态信息，统一放到底部状态栏，
         // 不再占用右侧详情主区域（详情区只展示释义、例句与相关候选）。
         if candidates.indices.contains(selectedIndex) {

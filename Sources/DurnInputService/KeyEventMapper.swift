@@ -69,8 +69,7 @@ public enum KeyEventMapper {
         123: "left",
         124: "right",
         48: "tab",
-        // 分页键：PageUp/PageDown 是真正的翻页；27/24（- / =）保留为兼容别名，
-        // 但在候选窗选词态会被 directionalKey 抢先映射为 up / down。
+        // 分页键：PageUp/PageDown 是真正的翻页；27/24（- / =）是同一分页语义的别名。
         27: "prevpage",
         24: "nextpage",
         116: "pageup",
@@ -98,8 +97,9 @@ public enum KeyEventMapper {
         }
     }
 
-    /// composer 正在选词时 `-` / `=` 的方向键等价映射（用户 2026-11-26 要求）。
-    /// 只认「无修饰键 + 真实字符就是 - 或 =」：Shift+- 是 `_`、Option+- 是 `–`，都不是方向键。
+    /// composer 正在选词时 `-` / `=` 的整屏翻页映射：
+    /// `-` 向上翻一屏、`=` 向下翻一屏，步长由会话按当前「每页候选数」决定。
+    /// 只认「无修饰键 + 真实字符就是 - 或 =」：Shift+- 是 `_`、Option+- 是 `–`，都不能抢先。
     /// 之所以放在事件层而不是改写 `InputSession.handle(KeyInput(key: "-"))`：
     /// 会话层必须继续把 `-` 当标点，否则 `my-file.md` / 网址会被破坏。
     public static let directionalPagingKeyCodes: Set<UInt16> = [27, 24]
@@ -108,8 +108,8 @@ public enum KeyEventMapper {
                                       modifiers: KeyEventModifiers = []) -> String? {
         guard modifiers.isDisjoint(with: [.control, .option, .command]) else { return nil }
         switch (keyCode, characters) {
-        case (27, .some("-")): return "up"
-        case (24, .some("=")): return "down"
+        case (27, .some("-")): return "prevpage"
+        case (24, .some("=")): return "nextpage"
         default: return nil
         }
     }
@@ -118,7 +118,8 @@ public enum KeyEventMapper {
     ///   true 用于英文模式保留 Shift / CapsLock 大小写；false 用于中文模式把字母归一为小写。
     ///   标点始终取事件的真实字符（Shift+1 → "!"、Shift+. → ">"），否则网址与文件名会丢符号。
     /// - candidateSelectionActive: 候选窗可见且有候选时由控制器传入 true。
-    ///   此时 keyCode 27 / 24 优先映射为 up / down，覆盖 specialKeyNames 里的分页语义；
+    ///   此时 keyCode 27 / 24 优先映射为整屏翻页（prevpage / nextpage），
+    ///   覆盖 specialKeyNames 里的同名分页语义也避免破坏方向键；
     ///   关闭时这两个键继续按普通标点 / 分页键处理。
     public static func keyInput(
         keyCode: UInt16,
