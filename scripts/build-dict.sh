@@ -12,16 +12,20 @@
 #   DURN_EXTRA_FORMAT        tsv|rime|rime-en|rime-phrase|rime-cnen|rime-freq|rime-auto|rime-auto-literary
 #   DURN_FORCE_DICT=1        忽略缓存，强制重编译
 #   DURN_SKIP_FETCH=1        不重新定位上游源（已手工放好 vendor/lexicons 时用）
+#   DURN_DICT_OUTPUT         覆盖输出 DDB（移动端打包等独立产物）
+#   DURN_DICT_STATS          覆盖来源统计 JSON
+#   DURN_DICT_STAMP          覆盖 stamp 文件（不同输出各自一份缓存）
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRATE="$ROOT_DIR/tools/durn-dictc"
 TOOL="$CRATE/target/release/durn-dictc"
-OUTPUT="$ROOT_DIR/dist/durn-base.ddb"
-STATS="$ROOT_DIR/dist/durn-base.sources.json"
+OUTPUT="${DURN_DICT_OUTPUT:-$ROOT_DIR/dist/durn-base.ddb}"
+STATS="${DURN_DICT_STATS:-$ROOT_DIR/dist/durn-base.sources.json}"
+STAMP_FILE="${DURN_DICT_STAMP:-$ROOT_DIR/dist/.durn-dict-stamp}"
 MANIFEST="${DURN_LEXICON_MANIFEST:-$ROOT_DIR/assets/lexicon-sources.tsv}"
 TIER="${DURN_LEXICON_TIER:-2}"
 
-mkdir -p "$ROOT_DIR/dist"
+mkdir -p "$(dirname "$OUTPUT")" "$(dirname "$STATS")" "$(dirname "$STAMP_FILE")"
 
 if [[ "${DURN_SKIP_FETCH:-0}" != "1" && -f "$MANIFEST" ]]; then
   "$ROOT_DIR/scripts/fetch-lexicons.sh" >/dev/null 2>&1 || {
@@ -46,7 +50,6 @@ if [[ -n "${DURN_EXTRA_LEXICON:-}" ]]; then
   EXTRA_ARGS+=(--source "$DURN_EXTRA_LEXICON" --source-format "${DURN_EXTRA_FORMAT:-tsv}" --source-tier "${DURN_EXTRA_TIER:-0}")
 fi
 
-STAMP_FILE="$ROOT_DIR/dist/.durn-dict-stamp"
 compute_stamp() {
   {
     echo "tier=$TIER manifest=$MANIFEST"

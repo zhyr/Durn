@@ -203,7 +203,8 @@ object PinyinEngine {
         val query = normalize(input)
         if (query.isEmpty()) return emptyList()
         // 底层音韵键：让 celue≡celve、liou≡liu 等等价拼写也能召回词库标准读音，
-        // 与桌面引擎一致；近音（an/ang、lu/lv）不会被折叠。
+        // 与桌面引擎一致；同时要求音节边界对齐（zhangwei ≠ zhangui），
+        // 近音（an/ang、lu/lv）不会被折叠。
         val queryKey = PinyinOrthography.phonemicKey(query)
 
         val ranked = ArrayList<Pair<Int, ImeCandidate>>()
@@ -213,7 +214,8 @@ object PinyinEngine {
             val abbreviation = normalize(word.abbreviation)
             val base = when {
                 pinyin == query -> 1000
-                PinyinOrthography.phonemicKey(pinyin) == queryKey -> 985
+                PinyinOrthography.phonemicKey(pinyin) == queryKey &&
+                    PinyinOrthography.syllablesEquivalent(query, pinyin) -> 985
                 abbreviation.isNotEmpty() && abbreviation == query -> 920
                 pinyin.startsWith(query) ->
                     700 - (pinyin.length - query.length).coerceAtMost(MAX_PREFIX_PENALTY)

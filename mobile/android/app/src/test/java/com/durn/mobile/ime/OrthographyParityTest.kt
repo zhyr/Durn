@@ -72,4 +72,57 @@ class OrthographyParityTest {
             assertFalse("$lhs 与 $rhs 不得等价", PinyinOrthography.areEquivalent(lhs, rhs))
         }
     }
+
+    @Test
+    fun zhangwei_prefers_name_over_cross_syllable_zhangui() {
+        // zhangwei = zhang+wei，zhangui = zhan+gui：扁平音韵键相同，但音节边界不同。
+        // 展柜词频更高也不能靠等价召回压过精确匹配的张伟（真机冷启动曾复现）。
+        val words = listOf(
+            ImeWord("张伟", "zhangwei", frequency = 610558, weight = 1.0),
+            ImeWord("展柜", "zhangui", frequency = 650025, weight = 1.0),
+        )
+        val result = PinyinEngine.candidates("zhangwei", words, emptyList())
+        assertEquals("zhangwei 首候选应为张伟", "张伟", result.firstOrNull()?.commitText)
+        assertFalse(
+            "zhangui 与 zhangwei 跨音节，不得作为等价候选：$result",
+            result.any { it.commitText == "展柜" },
+        )
+    }
+
+    @Test
+    fun zhangui_must_not_equivalently_recall_zhangwei() {
+        // 反向同样成立：输入 zhangui 不得靠扁平音韵键召回 zhangwei 的张伟。
+        val words = listOf(
+            ImeWord("张伟", "zhangwei", frequency = 610558, weight = 1.0),
+            ImeWord("展柜", "zhangui", frequency = 650025, weight = 1.0),
+        )
+        val result = PinyinEngine.candidates("zhangui", words, emptyList())
+        assertEquals("zhangui 首候选应为展柜", "展柜", result.firstOrNull()?.commitText)
+        assertFalse(
+            "zhangwei 与 zhangui 跨音节，不得作为等价候选：$result",
+            result.any { it.commitText == "张伟" },
+        )
+        assertFalse(
+            "zhangwei 与 zhangui 不构成正字法等价",
+            PinyinOrthography.areEquivalent("zhangwei", "zhangui"),
+        )
+    }
+
+    @Test
+    fun syllable_boundary_keeps_legal_equivalences() {
+        // 合法 ü/v、韵母缩写等价仍必须按音节对齐命中，不能被边界校验误伤。
+        val legal = listOf(
+            "celue" to "celve", "lue" to "lve", "nue" to "nve",
+            "liou" to "liu", "guei" to "gui", "luen" to "lun",
+        )
+        for ((lhs, rhs) in legal) {
+            assertTrue("$lhs 与 $rhs 应保持音节对齐等价", PinyinOrthography.areEquivalent(lhs, rhs))
+        }
+        val word = ImeWord("策略", "celve")
+        assertEquals(
+            "celue 应通过 ü/v 等价召回策略",
+            "策略",
+            PinyinEngine.candidates("celue", listOf(word), emptyList()).firstOrNull()?.commitText,
+        )
+    }
 }

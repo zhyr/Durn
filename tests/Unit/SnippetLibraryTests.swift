@@ -44,7 +44,7 @@ private func promptCandidate(name: String = "写作助手", template: String = "
 let snippetLibrarySuite = TestSuite(name: "SnippetLibrary", cases: [
     TestCase(name: "builtin_manifest_is_derived_from_durn_base_tsv") {
         try expectEqual(DurnSnippetBuiltins.sourceFile, "assets/durn-base.tsv", "内置清单唯一真源")
-        try expectEqual(DurnSnippetBuiltins.all.count, 13, "durn-base.tsv 中带缩写码的 prompt/phrase/sentence 行")
+        try expectEqual(DurnSnippetBuiltins.all.count, 14, "durn-base.tsv 中带缩写码的 prompt/phrase/sentence 行")
         let codes = DurnSnippetBuiltins.all.map(\.code)
         try expectEqual(Set(codes).count, codes.count, "内置编码不能重复")
         for item in DurnSnippetBuiltins.all {
@@ -116,15 +116,15 @@ let snippetLibrarySuite = TestSuite(name: "SnippetLibrary", cases: [
         let library = try snippetLibrary()
         try expectEqual(library.all().count, 0, "隔离临时库初始为空")
         let seeded = try library.seedBuiltinsIfNeeded()
-        try expectEqual(seeded, 13, "首次打开播种 13 条内置")
+        try expectEqual(seeded, 14, "首次打开播种 14 条内置")
         try expectEqual(try library.seedBuiltinsIfNeeded(), 0, "重复打开不重复播种")
-        try expectEqual(try library.all().count, 13, "内置项真的写进了 SQLite")
+        try expectEqual(try library.all().count, 14, "内置项真的写进了 SQLite")
 
         let saved = try library.save(DurnSnippetItem(
             rowID: "", code: "review_fix", title: "审查并修复",
             content: "## Goal\n最小 diff 落地", kind: .prompt, builtin: false))
         try expectEqual(saved.rowID, "prompt:user.review_fix", "rowID 带类型与用户标记")
-        try expectEqual(try library.all().count, 14, "新增真写库")
+        try expectEqual(try library.all().count, 15, "新增真写库")
 
         let edited = try library.save(DurnSnippetItem(
             rowID: "", code: "review_fix", title: "审查并修复",
@@ -133,7 +133,7 @@ let snippetLibrarySuite = TestSuite(name: "SnippetLibrary", cases: [
         try expectEqual(edited.rowID, saved.rowID, "编辑保留原 ID")
         let editedRow = try library.all().first { $0.code == "review_fix" }
         try expectEqual(editedRow?.content, "## Goal\n最小 diff 落地 + 回归", "编辑真的覆盖了正文")
-        try expectEqual(try library.all().count, 14, "编辑不产生重复行")
+        try expectEqual(try library.all().count, 15, "编辑不产生重复行")
 
         let builtin = try library.all().first { $0.builtin && $0.code == "code" }!
         let duplicated = try library.duplicateAsUser(builtin)
@@ -145,7 +145,7 @@ let snippetLibrarySuite = TestSuite(name: "SnippetLibrary", cases: [
 
         try library.delete(builtin)
         try expectEqual(try library.restoreBuiltins(), 1, "恢复内置只补回被删的一条")
-        try expectEqual(try library.all().count, 14, "恢复后总数正确")
+        try expectEqual(try library.all().count, 15, "恢复后总数正确")
     },
 
     TestCase(name: "library_rejects_invalid_and_duplicate_codes") {
@@ -203,7 +203,7 @@ let snippetLibrarySuite = TestSuite(name: "SnippetLibrary", cases: [
         try expectEqual(byCode, 1, "按编码搜")
         try expect(byTitle >= 1, "按标题搜")
         try expectEqual(byBody, 1, "按正文搜")
-        try expectEqual(try library.search("").count, 14, "空关键词返回全部")
+        try expectEqual(try library.search("").count, 15, "空关键词返回全部")
     },
 
     TestCase(name: "menu_has_one_snippet_entry_with_real_action") {

@@ -234,6 +234,135 @@ let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
         try expect(after > before, "用户上屏反馈必须提升词频得分：\(before) -> \(after)")
     },
 
+    TestCase(name: "native_engine_orthography_respects_syllable_boundaries") {
+        let engine = DurnNativeEngine()
+        // zhangwei = zhang+wei，zhangui = zhan+gui：两者扁平音韵键相同，
+        // 但音节边界不同，绝不能互相召回。
+        let zhangwei = primary(engine.candidates(for: request("zhangwei"), limit: 9))
+        try expectEqual(zhangwei.first, "张伟",
+                        "zhangwei 首候选应为张伟，实际 \(zhangwei.prefix(3))")
+        try expect(!zhangwei.contains("展柜"),
+                   "zhangui 与 zhangwei 跨音节，不得作为正字法等价命中：\(zhangwei)")
+
+        // 同音多解不能被边界校验误伤：方案 / 反感，先 / 西安。
+        let fangan = primary(engine.candidates(for: request("fangan"), limit: 9))
+        try expect(fangan.contains("方案"), "fangan 应召回方案：\(fangan)")
+        try expect(fangan.contains("反感"), "fangan 应召回反感：\(fangan)")
+        let xian = primary(engine.candidates(for: request("xian"), limit: 9))
+        try expect(xian.contains("先"), "xian 整体音节应召回先：\(xian)")
+        try expect(xian.contains("西安"), "xian 也应召回 xi/an 的西安：\(xian)")
+
+        // 合法正字法等价仍按音节对齐命中。
+        for (input, expected) in [("celue", "策略"), ("liou", "流"), ("jvece", "决策")] {
+            let words = primary(engine.candidates(for: request(input), limit: 9))
+            try expect(words.contains(expected),
+                       "\(input) 的合法等价不能被误伤，应命中「\(expected)」：\(words.prefix(5))")
+        }
+    },
+
+    TestCase(name: "personal_frequency_does_not_affect_unused_words") {
+        let (engine, temp) = isolatedEngine()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let before = engine.candidates(for: request("zhongguo"), limit: 9).first?.match.score
+        for _ in 0..<6 { engine.learn(word: "你好") }
+        let after = engine.candidates(for: request("zhongguo"), limit: 9).first?.match.score
+        try expect(before == after,
+                   "学习其他词不得改变未使用词的得分：\(String(describing: before)) -> \(String(describing: after))")
+    },
+
+    TestCase(name: "personal_frequency_decays_over_time") {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-freq-decay-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date().timeIntervalSince1970
+        let fresh = directory.appendingPathComponent("fresh.tsv")
+        let stale = directory.appendingPathComponent("stale.tsv")
+        // 用一个非精确、分数未触顶的前缀候选观察个人词频带来的增量。
+        // 键必须与词条存储词一致（词库中该词写作「長尾巴」）。
+        let freshLine = "長尾巴\t8\t\(now)\n"
+        let staleLine = "長尾巴\t8\t\(now - 60 * 24 * 3600)\n"
+        try freshLine.write(to: fresh, atomically: true, encoding: .utf8)
+        try staleLine.write(to: stale, atomically: true, encoding: .utf8)
+        let freshEngine = DurnNativeEngine(userFrequencyURL: fresh)
+        let staleEngine = DurnNativeEngine(userFrequencyURL: stale)
+        func learnedScore(_ engine: DurnNativeEngine) -> Double {
+            engine.candidates(for: request("zhangwei"), limit: 12)
+                .first { $0.content.primary == "長尾巴" }?.match.score ?? 0
+        }
+        let freshScore = learnedScore(freshEngine)
+        let staleScore = learnedScore(staleEngine)
+        try expect(freshScore > staleScore,
+                   "60 天未使用的词应按半衰期回落：fresh=\(freshScore) stale=\(staleScore) list=\(primary(freshEngine.candidates(for: request("zhangwei"), limit: 12)))")
+    },
+
+    TestCase(name: "personal_frequency_caps_entries_and_writes_atomically") {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-freq-cap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("freq.tsv")
+        let now = Date().timeIntervalSince1970
+        var payload = ""
+        for index in 0..<6000 {
+            // 用互不相同、且都在单条权重上限内的权重，避免并列时淘汰结果不确定。
+            payload += "w\(index)\t\(1000.0 - Double(index) * 0.1)\t\(now)\n"
+        }
+        try payload.write(to: source, atomically: true, encoding: .utf8)
+        let engine = DurnNativeEngine(userFrequencyURL: source)
+        engine.deactivate()
+        let saved = try String(contentsOf: source, encoding: .utf8)
+        let lines = saved.split(separator: "\n")
+        try expect(lines.count <= 5000,
+                   "个人词频条目必须封顶 5000，实际 \(lines.count)")
+        try expect(lines.contains(where: { $0.hasPrefix("w0\t") }),
+                   "高频词必须保留：lines=\(lines.count) head=\(saved.prefix(80))")
+        try expect(!lines.contains(where: { $0.hasPrefix("w5999\t") }),
+                   "超出上限的低频词必须淘汰")
+        let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        try expect(!leftovers.contains(where: { $0.contains(".tmp.") }),
+                   "原子写不得留下临时文件：\(leftovers)")
+    },
+
+    TestCase(name: "personal_frequency_persists_across_engine_instances") {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-freq-persist-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let shared = directory.appendingPathComponent("freq.tsv")
+        let baselineURL = directory.appendingPathComponent("baseline.tsv")
+        let baseline = DurnNativeEngine(userFrequencyURL: baselineURL)
+        let before = baseline.candidates(for: request("nihao"), limit: 9).first?.match.score ?? 0
+        let engine = DurnNativeEngine(userFrequencyURL: shared)
+        for _ in 0..<6 { engine.learn(word: "你好") }
+        engine.deactivate()
+        let restored = DurnNativeEngine(userFrequencyURL: shared)
+        let after = restored.candidates(for: request("nihao"), limit: 9).first?.match.score ?? 0
+        try expect(after > before,
+                   "重启/重载后个人词频必须生效：\(before) -> \(after)")
+        let firstLine = try String(contentsOf: shared, encoding: .utf8)
+            .split(separator: "\n").first.map(String.init) ?? ""
+        try expect(firstLine.split(separator: "\t").count == 3,
+                   "个人词频文件应包含 word/weight/timestamp 三列：\(firstLine)")
+    },
+
+    TestCase(name: "personal_frequency_loads_legacy_two_column_file") {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-freq-legacy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let legacy = directory.appendingPathComponent("freq.tsv")
+        let empty = directory.appendingPathComponent("empty.tsv")
+        // 旧版本只有 word<TAB>count 两列；升级后必须继续生效。
+        try "你好\t6\n".write(to: legacy, atomically: true, encoding: .utf8)
+        let upgraded = DurnNativeEngine(userFrequencyURL: legacy)
+        let baseline = DurnNativeEngine(userFrequencyURL: empty)
+        let upgradedScore = upgraded.candidates(for: request("nihao"), limit: 9).first?.match.score ?? 0
+        let baselineScore = baseline.candidates(for: request("nihao"), limit: 9).first?.match.score ?? 0
+        try expect(upgradedScore > baselineScore,
+                   "旧两列词频文件必须平滑升级：\(baselineScore) -> \(upgradedScore)")
+    },
+
     TestCase(name: "literary_entries_require_complete_exact_pinyin") {
         let engine = DurnNativeEngine()
         let xiehouyu = "八仙过海——各显神通"

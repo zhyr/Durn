@@ -40,6 +40,9 @@ public final class DurnNativeEngine: InputEngine {
     }
     /// 当前已注入共享引擎的个人词条快照；nil 表示被外部增删后需要重新对齐。
     private var userEntrySnapshot: [UserEntrySnapshot]?
+    /// 上屏学习后的落盘节流：每 25 次写一次，崩溃时最多丢最近 25 条习惯。
+    private var learnsSincePersist = 0
+    private static let persistInterval = 25
 
     // MARK: - 词典定位
 
@@ -89,9 +92,7 @@ public final class DurnNativeEngine: InputEngine {
 
     deinit {
         if let engine = handle {
-            _ = userFrequencyURL.path.withCString { path in
-                durn_engine_save_user_freq(engine, path)
-            }
+            persistUserFrequency()
             durn_engine_destroy(engine)
         }
     }
@@ -119,10 +120,7 @@ public final class DurnNativeEngine: InputEngine {
     }
 
     public func deactivate() {
-        guard let engine = handle else { return }
-        _ = userFrequencyURL.path.withCString { path in
-            durn_engine_save_user_freq(engine, path)
-        }
+        persistUserFrequency()
     }
 
     /// C++ 引擎本身无组合状态（组合文本由 InputSession 管理），reset 只清缓存索引状态。
@@ -185,9 +183,24 @@ public final class DurnNativeEngine: InputEngine {
         durn_engine_clear_user_entries(engine)
     }
 
+    /// 个人词频落盘：位于用户级 Application Support，所有宿主应用共享同一份。
+    /// 输入法进程本身跨应用常驻，共享可避免「在 A 应用里学会的词到 B 应用又掉回去」；
+    /// 条目上限、时间衰减与原子写在 C++ 内核里完成。
+    private func persistUserFrequency() {
+        guard let engine = handle else { return }
+        _ = userFrequencyURL.path.withCString { path in
+            durn_engine_save_user_freq(engine, path)
+        }
+    }
+
     public func learn(word: String) {
         guard let engine = handle, !word.isEmpty else { return }
         word.withCString { durn_engine_learn(engine, $0) }
+        learnsSincePersist += 1
+        if learnsSincePersist >= DurnNativeEngine.persistInterval {
+            learnsSincePersist = 0
+            persistUserFrequency()
+        }
     }
 
     /// 条件化选词策略下，全局词频只保留弱先验；系数由策略参数下发。
@@ -200,7 +213,7 @@ public final class DurnNativeEngine: InputEngine {
         userEntrySnapshot = nil
         guard let engine = handle else { return }
         // 词库重新部署：读新的 DDB 需要重建句柄，当前实现通过销毁并重建完成。
-        _ = userFrequencyURL.path.withCString { durn_engine_save_user_freq(engine, $0) }
+        persistUserFrequency()
         durn_engine_destroy(engine)
         handle = nil
         isAvailable = false

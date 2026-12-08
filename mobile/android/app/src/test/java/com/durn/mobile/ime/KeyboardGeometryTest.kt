@@ -69,4 +69,18 @@ class KeyboardGeometryTest {
         val z = rows[2].center(0)
         assertTrue("Z($z) 应在 A($a) 与 S($s) 之间", a < z && z < s)
     }
+
+    @Test
+    fun numeric_and_symbol_rows_have_same_key_width_as_letters() {
+        // 整幅：数字 10 键 + 退格、两条符号行 10 键 + 右侧空白，必须与字母行同为 11 格。
+        for (r in KeyboardGeometry.fullNumericRows()) {
+            assertEquals("${r.name} 行总权重应等于 FULL_TOTAL（长按/滑动命中宽度一致）",
+                KeyboardGeometry.FULL_TOTAL, r.total, eps)
+        }
+        // 分栏：每半 5 键 + 1 格空白，必须与字母行同为 6 格。
+        for (r in KeyboardGeometry.splitNumericRows()) {
+            assertEquals("${r.name} 行总权重应等于 SPLIT_TOTAL（长按/滑动命中宽度一致）",
+                KeyboardGeometry.SPLIT_TOTAL, r.total, eps)
+        }
+    }
 }

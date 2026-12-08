@@ -72,4 +72,21 @@ object KeyboardGeometry {
         KeyRow("asdfghjkl", FULL_R2_LEAD, 9, FULL_R2_TRAIL),
         KeyRow("zxcvbnm", FULL_R3_LEAD, 7, FULL_R3_TRAIL),
     )
+
+    // 整幅数字/符号页：数字行 10 键 + 退格 1 格；两条符号行各 10 键 + 右侧 1 格空白。
+    fun fullNumericRows(): List<KeyRow> = listOf(
+        KeyRow("1234567890+⌫", 0f, 10, 1f),
+        KeyRow("符号行1", 0f, 10, 1f),
+        KeyRow("符号行2", 0f, 10, 1f),
+    )
+
+    // 分栏数字/符号页：左右各 5 键 + 1 格空白；右半首行的空白由退格占据。
+    fun splitNumericRows(): List<KeyRow> = listOf(
+        KeyRow("12345", 0f, 5, 1f),
+        KeyRow("符号L1", 0f, 5, 1f),
+        KeyRow("符号L2", 0f, 5, 1f),
+        KeyRow("67890+⌫", 0f, 5, 1f),
+        KeyRow("符号R1", 0f, 5, 1f),
+        KeyRow("符号R2", 0f, 5, 1f),
+    )
 }

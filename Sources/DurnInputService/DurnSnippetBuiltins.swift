@@ -26,6 +26,7 @@ public struct DurnSnippetBuiltin: Codable, Equatable, Identifiable {
 public enum DurnSnippetBuiltins {
     public static let sourceFile = "assets/durn-base.tsv"
     public static let all: [DurnSnippetBuiltin] = [
+        DurnSnippetBuiltin(code: "rgzn", title: "人工智能", content: "人工智能", kind: .phrase),
         DurnSnippetBuiltin(code: "aif", title: "人工智能转型", content: "人工智能转型", kind: .phrase),
         DurnSnippetBuiltin(code: "jgf", title: "技术架构方案", content: "请提供技术架构方案", kind: .prompt),
         DurnSnippetBuiltin(code: "qai", title: "企业 AI 转型", content: "企业 AI 转型研究", kind: .phrase),

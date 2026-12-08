@@ -109,6 +109,13 @@ public final class DurnInputController: IMKInputController {
         self.nativeEngine = built.native
         self.settingsToken = settingsStore.changeToken()
         super.init(server: server, delegate: delegate, client: inputClient)
+        // 个人词频学习挂在会话的唯一上屏出口：空格/数字/回车、面板点击与详情动作
+        // 都经 commit(_:signal:) 触发，避免只有鼠标路径被计数。
+        let existingCommitHandler = session.onCandidateCommitted
+        session.onCandidateCommitted = { [weak self] candidate in
+            existingCommitHandler?(candidate)
+            self?.learnFromCommit(candidate)
+        }
         wirePanel()
         wireNotifications()
         let totalMs = (CFAbsoluteTimeGetCurrent() - initStart) * 1000
@@ -1523,10 +1530,9 @@ public final class DurnInputController: IMKInputController {
     private func learnFromCommit(_ candidate: Candidate) {
         guard session.selectionPolicy.parameters.globalLearnEnabled,
               candidate.metadata.source == "durn.native" else { return }
-        nativeEngine?.learn(word: ScriptNormalizer.normalizedText(
-            candidate.content.primary, script: .simplified,
-            reading: candidate.content.secondary ?? candidate.match.matchedTerms.first
-        ))
+        // 词频键必须与词条存储词一致：上屏脚本可能做简繁转换（長尾巴→长尾巴），
+        // 用转换后的文本学习会写到一个永远不会再命中的键上。
+        nativeEngine?.learn(word: candidate.content.primary)
     }
 
     private func commitCandidate(at index: Int) {
@@ -1534,11 +1540,8 @@ public final class DurnInputController: IMKInputController {
         guard candidates.indices.contains(index), let textClient = client() else { return }
         let candidate = candidates[index]
         let output = session.commit(candidate)
-        // 用户确认上屏即写回词频：原生引擎会提升该词在后续同音候选中的排序。
-        // （ai.corpus 的命中计数由会话 onCandidateCommitted 统一记录，此处不重复计数。）
-        if candidate.metadata.source == "durn.native" {
-            learnFromCommit(candidate)
-        }
+        // 词频学习由会话的 onCandidateCommitted 统一触发（与键盘上屏同一出口），
+        // 这里不再重复计数。
         apply(output, to: textClient)
     }
 
@@ -1558,13 +1561,8 @@ public final class DurnInputController: IMKInputController {
 
     private func commitRelated(at index: Int) {
         guard session.relatedCandidates.indices.contains(index), let textClient = client() else { return }
-        // commitRelated 会清空相关候选，先取回词再做词频回写。
-        let candidate = session.relatedCandidates[index]
         let output = session.commitRelated(at: index)
         guard output.handled else { return }
-        if candidate.metadata.source == "durn.native" {
-            learnFromCommit(candidate)
-        }
         apply(output, to: textClient)
     }
 
@@ -1601,9 +1599,6 @@ public final class DurnInputController: IMKInputController {
             switch result.actionKind {
             case .commitText:
                 guard let textClient = client() else { return }
-                if candidate.metadata.source == "durn.native" {
-                    learnFromCommit(candidate)
-                }
                 apply(session.commit(candidate), to: textClient)
             case .copyText:
                 // K-033：复制提示词时复制正文全文，不要复制候选栏里那个名称。

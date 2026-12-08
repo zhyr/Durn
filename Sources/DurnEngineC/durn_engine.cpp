@@ -8,6 +8,7 @@
 #include "RimeAlgebra.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -17,6 +18,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <future>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -402,6 +404,13 @@ constexpr size_t kEntrySize = 32;
 
 }  // namespace
 
+// 个人词频：weight 是「衰减到 lastUpdated 时刻」的使用强度，每次上屏 +1。
+// 查询/学习时按半衰期折算到当前时刻，久不使用的词自然回落，不产生永久偏置。
+struct UserFrequencyRecord {
+    double weight = 0.0;
+    double lastUpdated = 0.0;
+};
+
 struct durn_engine {
     int fd = -1;
     void *mapping = nullptr;
@@ -440,7 +449,9 @@ struct durn_engine {
     // 组里，漏掉 nihao→你好、zhongwen→中文。加载期预选高频词消除该偏差。
     // key 是 reading 的 string_view，指向 mmap 字符串池；不为每个前缀复制字符串。
     std::unordered_map<std::string_view, std::vector<uint32_t>> shortPrefixIndex;
-    std::unordered_map<std::string, uint32_t> userFrequency;
+    std::unordered_map<std::string, UserFrequencyRecord> userFrequency;
+    // 单次查询共享同一个时间基准，避免每个候选都取一次系统时钟。
+    double userFrequencyClock = 0.0;
     // 全局词频学习的缩放系数。条件化选词策略（input|word）是主要排序修正，
     // C++ 的全局 learn 只作为弱先验，默认 0.35；设为 0 等于关闭。
     double learnScale = 0.35;
@@ -935,14 +946,61 @@ void appendCandidate(std::vector<Scored> &out,
     out.push_back(std::move(scored));
 }
 
+// 个人词频策略：30 天半衰期（常用词持续使用则维持高位，久不用自然回落）、
+// 5000 条上限（超出按有效权重淘汰最低的 10%）、单条权重封顶避免溢出。
+constexpr double kUserFrequencyHalfLifeSeconds = 30.0 * 24.0 * 3600.0;
+constexpr size_t kMaxUserFrequencyEntries = 5000;
+constexpr double kMinUserFrequencyWeight = 0.05;
+constexpr double kMaxUserFrequencyWeight = 1000.0;
+
+double nowSeconds() {
+    return std::chrono::duration<double>(
+               std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+double decayedUserFrequencyWeight(const UserFrequencyRecord &record, double now) {
+    if (record.weight <= 0.0) return 0.0;
+    const double elapsed = std::max(0.0, now - record.lastUpdated);
+    return record.weight * std::exp2(-elapsed / kUserFrequencyHalfLifeSeconds);
+}
+
 double userCountFor(const durn_engine *engine, const std::string &word) {
     // 绝大多数会话没有学习记录，短路掉 512 次 string 构造 + 哈希查找。
     if (engine->userFrequency.empty()) return 0;
     auto found = engine->userFrequency.find(word);
     if (found == engine->userFrequency.end()) return 0;
+    const double now = engine->userFrequencyClock > 0.0
+                           ? engine->userFrequencyClock
+                           : nowSeconds();
     // 全局词频只作为弱先验：同一词在所有输入串下都加分，容易让生僻词乱窜。
     // 缩放系数由 Swift 侧的条件化选词策略统一下发（默认 0.35）。
-    return static_cast<double>(found->second) * engine->learnScale;
+    return decayedUserFrequencyWeight(found->second, now) * engine->learnScale;
+}
+
+// 条目上限与衰减清理：先丢掉已经衰减到可忽略的条目，再按有效权重保留高频部分。
+// 只在越过上限时触发，稳态下是 O(1) 的规模判断。
+void pruneUserFrequency(durn_engine *engine, double now) {
+    auto &records = engine->userFrequency;
+    if (records.size() <= kMaxUserFrequencyEntries) return;
+    for (auto it = records.begin(); it != records.end();) {
+        if (decayedUserFrequencyWeight(it->second, now) < kMinUserFrequencyWeight) {
+            it = records.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (records.size() <= kMaxUserFrequencyEntries) return;
+    std::vector<std::pair<double, const std::string *>> ranked;
+    ranked.reserve(records.size());
+    for (const auto &pair : records) {
+        ranked.emplace_back(decayedUserFrequencyWeight(pair.second, now), &pair.first);
+    }
+    const size_t target = kMaxUserFrequencyEntries * 9 / 10;
+    if (ranked.size() <= target) return;
+    const size_t remove = ranked.size() - target;
+    std::partial_sort(ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(remove),
+                      ranked.end());
+    for (size_t i = 0; i < remove; ++i) records.erase(*ranked[i].second);
 }
 
 // 短语 / 句子组合：把整串输入按词典词条做多段 DP 切分，拼成更长的表达。
@@ -1207,6 +1265,8 @@ int queryCandidates(durn_engine *engine,
                     int limit) {
     if (engine == nullptr || out == nullptr || limit <= 0 || input.empty()) return 0;
     if (!engine->sorted) rebuildIndexes(engine);
+    // 个人词频衰减的时间基准：整次查询只取一次时钟，候选打分共享。
+    engine->userFrequencyClock = nowSeconds();
     const auto started = std::chrono::steady_clock::now();
     std::vector<Scored> collected;
     collected.reserve(8192);
@@ -1360,6 +1420,60 @@ int queryCandidates(durn_engine *engine,
     const double totalUs = std::chrono::duration<double, std::micro>(ended - started).count();
     for (int i = 0; i < written; ++i) out[i].elapsed_us = totalUs;
     return written;
+}
+
+// 用经典 locale 解析/格式化词频浮点数，避免宿主进程切换系统 locale 后
+// 「.」与「,」互串导致个人词频读不出来。
+double parseUserFrequencyNumber(const std::string &text, double fallback) {
+    std::istringstream stream(text);
+    stream.imbue(std::locale::classic());
+    double value = fallback;
+    if (!(stream >> value)) return fallback;
+    return value;
+}
+
+// 原子落盘：同目录临时文件写入 + fsync + rename。崩溃或掉电时旧文件要么完整、
+// 要么被新文件整体替换，不会留下写了一半的 TSV。
+bool writeFileAtomically(const std::string &path, const std::string &payload) {
+    std::string temporary = path + ".tmp.XXXXXX";
+    std::vector<char> buffer(temporary.begin(), temporary.end());
+    buffer.push_back('\0');
+    const int fd = mkstemp(buffer.data());
+    if (fd < 0) return false;
+    fchmod(fd, 0644);
+    size_t written = 0;
+    while (written < payload.size()) {
+        const ssize_t chunk = write(fd, payload.data() + written, payload.size() - written);
+        if (chunk < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            unlink(buffer.data());
+            return false;
+        }
+        written += static_cast<size_t>(chunk);
+    }
+    if (fsync(fd) != 0) {
+        close(fd);
+        unlink(buffer.data());
+        return false;
+    }
+    if (close(fd) != 0) {
+        unlink(buffer.data());
+        return false;
+    }
+    if (rename(buffer.data(), path.c_str()) != 0) {
+        unlink(buffer.data());
+        return false;
+    }
+    // rename 本身也要落目录项，掉电后才不会回到旧文件。
+    const size_t slash = path.find_last_of('/');
+    const std::string directory = slash == std::string::npos ? std::string(".") : path.substr(0, slash);
+    const int dirfd = open(directory.c_str(), O_RDONLY);
+    if (dirfd >= 0) {
+        fsync(dirfd);
+        close(dirfd);
+    }
+    return true;
 }
 
 }  // namespace
@@ -1535,8 +1649,17 @@ int durn_engine_query(durn_engine_t *engine, const char *input, durn_candidate_t
 
 void durn_engine_learn(durn_engine_t *engine, const char *word) {
     if (engine == nullptr || word == nullptr || word[0] == '\0') return;
-    uint32_t &count = engine->userFrequency[word];
-    if (count < 100000) ++count;
+    const double now = nowSeconds();
+    auto found = engine->userFrequency.find(word);
+    const double current = found == engine->userFrequency.end()
+                               ? 0.0
+                               : decayedUserFrequencyWeight(found->second, now);
+    // 增量更新：只把本次上屏的词衰减到当前时刻并 +1，其余词保持原记录。
+    engine->userFrequency[word] = {
+        std::min(kMaxUserFrequencyWeight, current + 1.0), now};
+    if (engine->userFrequency.size() > kMaxUserFrequencyEntries) {
+        pruneUserFrequency(engine, now);
+    }
 }
 
 void durn_engine_set_learn_scale(durn_engine_t *engine, double scale) {
@@ -1550,29 +1673,59 @@ int durn_engine_load_user_freq(durn_engine_t *engine, const char *path) {
     if (engine == nullptr || path == nullptr) return 0;
     std::ifstream input(path);
     if (!input.is_open()) return 0;
+    const double now = nowSeconds();
     std::string line;
     int loaded = 0;
     while (std::getline(input, line)) {
-        const size_t tab = line.find('\t');
-        if (tab == std::string::npos) continue;
-        const std::string word = line.substr(0, tab);
-        const uint32_t count = static_cast<uint32_t>(std::strtoul(line.c_str() + tab + 1, nullptr, 10));
-        if (!word.empty() && count > 0) {
-            engine->userFrequency[word] = count;
-            ++loaded;
+        const size_t firstTab = line.find('\t');
+        if (firstTab == std::string::npos) continue;
+        const std::string word = line.substr(0, firstTab);
+        if (word.empty()) continue;
+        const size_t secondTab = line.find('\t', firstTab + 1);
+        double weight = 0.0;
+        double lastUpdated = now;
+        if (secondTab == std::string::npos) {
+            // 旧格式 word<TAB>count：没有时间戳，按「刚使用过」载入。
+            weight = parseUserFrequencyNumber(line.substr(firstTab + 1), 0.0);
+        } else {
+            weight = parseUserFrequencyNumber(
+                line.substr(firstTab + 1, secondTab - firstTab - 1), 0.0);
+            lastUpdated = parseUserFrequencyNumber(line.substr(secondTab + 1), now);
         }
+        if (weight <= 0.0) continue;
+        // 载入时就按文件里的时间戳衰减到当前时刻，避免长期未启动后旧权重原样复活。
+        const double elapsed = std::max(0.0, now - lastUpdated);
+        weight *= std::exp2(-elapsed / kUserFrequencyHalfLifeSeconds);
+        if (weight < kMinUserFrequencyWeight) continue;
+        // 与文件里已有记录合并时同样先衰减，避免重复加载放大权重。
+        auto found = engine->userFrequency.find(word);
+        if (found != engine->userFrequency.end()) {
+            weight += decayedUserFrequencyWeight(found->second, now);
+        }
+        engine->userFrequency[word] = {std::min(kMaxUserFrequencyWeight, weight), now};
+        ++loaded;
+    }
+    if (engine->userFrequency.size() > kMaxUserFrequencyEntries) {
+        pruneUserFrequency(engine, now);
     }
     return loaded;
 }
 
 int durn_engine_save_user_freq(durn_engine_t *engine, const char *path) {
     if (engine == nullptr || path == nullptr) return 0;
-    std::ofstream output(path, std::ios::trunc);
-    if (!output.is_open()) return 0;
+    const double now = nowSeconds();
+    std::ostringstream payload;
+    payload.imbue(std::locale::classic());
+    int written = 0;
     for (const auto &pair : engine->userFrequency) {
-        output << pair.first << '\t' << pair.second << '\n';
+        const double weight = decayedUserFrequencyWeight(pair.second, now);
+        if (weight < kMinUserFrequencyWeight) continue;
+        // word<TAB>weight<TAB>lastUpdated；weight 已衰减到 now，时间戳写 now。
+        payload << pair.first << '\t' << weight << '\t' << now << '\n';
+        ++written;
     }
-    return static_cast<int>(engine->userFrequency.size());
+    if (!writeFileAtomically(path, payload.str())) return 0;
+    return written;
 }
 
 int durn_engine_split(const char *input, char *out, int out_size) {

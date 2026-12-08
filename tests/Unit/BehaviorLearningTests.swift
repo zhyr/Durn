@@ -401,6 +401,34 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
                    "单字符 u 必须能补写成 wu 并命中「五」")
     },
 
+    TestCase(name: "candidate_commit_callback_covers_keyboard_and_panel_paths") {
+        // 个人词频学习挂在 onCandidateCommitted 上，必须覆盖空格选词、数字选词
+        // 与面板点击三条路径，否则同一词只有鼠标上屏才会被学习。
+        let engine = MappingEngine(["nihao": ["你好", "拟好"]])
+        let session = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 9),
+            chineseEngine: engine
+        )
+        var committed: [String] = []
+        session.onCandidateCommitted = { committed.append($0.content.primary) }
+
+        _ = typeKeys(session, "nihao")
+        _ = session.handle(KeyInput(key: "space"))
+        try expectEqual(committed, ["你好"], "空格选词必须触发上屏回调")
+
+        _ = typeKeys(session, "nihao")
+        _ = session.handle(KeyInput(key: "2"))
+        try expectEqual(committed, ["你好", "拟好"], "数字选词必须触发上屏回调")
+
+        _ = typeKeys(session, "nihao")
+        guard let candidate = session.candidates.first else {
+            try expect(false, "面板点击路径需要候选")
+            return
+        }
+        _ = session.commit(candidate)
+        try expectEqual(committed, ["你好", "拟好", "你好"], "面板点击必须触发上屏回调")
+    },
+
     TestCase(name: "native_engine_celue_maps_to_celve") {
         let engine = DurnNativeEngine()
         try expect(engine.isAvailable, "真实 DDB 必须可用于端到端断言")

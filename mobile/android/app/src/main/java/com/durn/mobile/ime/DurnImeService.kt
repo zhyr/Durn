@@ -3,6 +3,7 @@ package com.durn.mobile.ime
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.text.SpannableString
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
@@ -80,6 +81,7 @@ class DurnImeService : InputMethodService() {
     private var dark = false
 
     private val prefs by lazy { getSharedPreferences("durn_ime", Context.MODE_PRIVATE) }
+    private var prefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     private val audio: AudioManager? by lazy {
         getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
@@ -104,6 +106,27 @@ class DurnImeService : InputMethodService() {
     private val keyText: Int get() = if (dark) Color.parseColor("#F2F3F7") else Color.parseColor("#1C1C1E")
     private val subText: Int get() = if (dark) Color.parseColor("#9AA0AA") else Color.parseColor("#6B7280")
     private val accent: Int = Color.parseColor("#2563EB")
+
+    /** 全角标点只在「中文模式 + 中文标点开关开启」时生效；英文与数字始终半角。 */
+    private val fullWidthPunctuation: Boolean
+        get() = PunctuationMap.fullWidth(english, prefs.getBoolean("chinese_punctuation", true))
+
+    override fun onCreate() {
+        super.onCreate()
+        // 中英模式跨进程保留：重进应用/输入法被回收后不无故退回中文。
+        english = prefs.getBoolean("input_english", false)
+        // 「中文标点」开关在键盘展开时改动也要立刻生效，不能等下次弹键盘。
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "chinese_punctuation" && ::keyboardHost.isInitialized && !micActive) {
+                main.post {
+                    buildKeyboard()
+                    refreshCandidates()
+                }
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        prefsListener = listener
+    }
 
     override fun onCreateInputView(): View {
         // 模型就绪后提前加载 recognizer，避免首次语音因加载模型丢前几秒。
@@ -282,6 +305,8 @@ class DurnImeService : InputMethodService() {
 
     override fun onFinishInput() {
         super.onFinishInput()
+        // 切换输入框/收起键盘时结束组合态，避免旧拼音残留在上一個输入框里。
+        currentInputConnection?.finishComposingText()
         composing.setLength(0)
         candidates = emptyList()
     }
@@ -328,8 +353,9 @@ class DurnImeService : InputMethodService() {
             keyboardHost.addView(letters)
         } else {
             keyboardHost.addView(numericTopRow("1234567890"))
-            keyboardHost.addView(charRow("-/:;()&@¥%", 1f))
-            keyboardHost.addView(charRow("，。？！、…'\"~=", 1f))
+            val symbolRows = PunctuationMap.fullRows(fullWidthPunctuation)
+            keyboardHost.addView(charRow(symbolRows[0], 1f))
+            keyboardHost.addView(charRow(symbolRows[1], 1f))
         }
     }
 
@@ -441,7 +467,8 @@ class DurnImeService : InputMethodService() {
             val lastRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             lastRow.addView(View(this), LinearLayout.LayoutParams(0, dp(52), KeyboardGeometry.SPLIT_RL3_LEAD))
             for (ch in "nm") lastRow.addView(keyView(letterLabel(ch), 1f) { onLetter(ch) })
-            lastRow.addView(keyView("，", 1f) { onSymbol("，") })
+            val comma = PunctuationMap.comma(fullWidthPunctuation)
+            lastRow.addView(keyView(comma, 1f) { onSymbol(comma) })
             // 标点键：与底行「123」同效，切换到数字符号键盘面。
             lastRow.addView(
                 keyView("标点", 1f, 14f, isFunction = true) {
@@ -461,12 +488,13 @@ class DurnImeService : InputMethodService() {
             right.addView(lower)
         } else {
             // 数字/符号行也按总权重 6 等宽：5 键 + 一格空白（右半首行由退格占该格）。
+            val (leftSymbols, rightSymbols) = PunctuationMap.splitRows(fullWidthPunctuation)
             left.addView(numericRow("12345", 1f))
-            left.addView(charRow("-/:;(", 1f))
-            left.addView(charRow("，。？！=", 1f))
+            left.addView(charRow(leftSymbols[0], 1f))
+            left.addView(charRow(leftSymbols[1], 1f))
             right.addView(numericTopRow("67890"))
-            right.addView(charRow(")&@¥%", 1f))
-            right.addView(charRow("、…'\"~", 1f))
+            right.addView(charRow(rightSymbols[0], 1f))
+            right.addView(charRow(rightSymbols[1], 1f))
         }
         container.addView(left, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         // 中缝仅留空白间隔（去掉「分栏」竖条与色块）。
@@ -591,7 +619,15 @@ class DurnImeService : InputMethodService() {
     private fun bottomRow(): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         modeKey = keyView(if (english) "EN" else "中", 1.2f, 15f, isFunction = true) {
+            // 切模式前先把未上屏拼音原样落字；否则旧组合会留在输入框里，
+            // 首次空格/英文输入会把它顶掉或拼进英文，表现为「切了模式还带着中文状态」。
+            if (composing.isNotEmpty()) {
+                commitRawComposing()
+            } else {
+                currentInputConnection?.finishComposingText()
+            }
             english = !english
+            prefs.edit().putBoolean("input_english", english).apply()
             shiftOn = false
             shiftLocked = false
             modeKey.text = if (english) "EN" else "中"
@@ -836,6 +872,8 @@ class DurnImeService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        prefsListener?.let { prefs.unregisterOnSharedPreferenceChangeListener(it) }
+        prefsListener = null
         stopVoiceWave()
         candidateExecutor.shutdownNow()
         if (micActive) DurnAsrBackend.cancel(this)
@@ -976,7 +1014,8 @@ class DurnImeService : InputMethodService() {
     }
 
     private fun onSpace() {
-        if (composing.isEmpty()) {
+        // 英文模式只上屏空格，绝不走候选/组合逻辑（避免空格多出中文候选）。
+        if (english || composing.isEmpty()) {
             currentInputConnection?.commitText(" ", 1)
             return
         }
@@ -989,7 +1028,7 @@ class DurnImeService : InputMethodService() {
     }
 
     private fun onEnter() {
-        if (composing.isNotEmpty()) {
+        if (!english && composing.isNotEmpty()) {
             val first = candidates.firstOrNull()
             if (first != null) commitCandidate(first) else commitRawComposing()
             return

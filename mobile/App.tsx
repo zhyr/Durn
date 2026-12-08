@@ -93,11 +93,38 @@ interface ImeStatus {
   selectedId: string;
 }
 
+/** 键盘按键反馈偏好（与 IME 共用 durn_ime SharedPreferences）。 */
+interface KeyFeedbackPrefs {
+  keySound: boolean;
+  keyHaptic: boolean;
+}
+
+/** 输入行为偏好。 */
+interface InputPrefs {
+  chinesePunctuation: boolean;
+}
+
+interface AppInfo {
+  versionName: string;
+  versionCode: number;
+}
+
 const DurnIme = NativeModules.DurnIme as {
   getStatus(): Promise<ImeStatus>;
+  getKeyFeedback(): Promise<KeyFeedbackPrefs>;
+  setKeySound(enabled: boolean): void;
+  setKeyHaptic(enabled: boolean): void;
+  getInputPrefs(): Promise<InputPrefs>;
+  setChinesePunctuation(enabled: boolean): void;
+  getAppInfo(): Promise<AppInfo>;
   openSettings(): void;
   showPicker(): void;
 };
+
+/**
+ * 社区入口地址：正式社区地址，替换时只改这一处。
+ */
+const COMMUNITY_URL = 'https://haxitag.com/community/durn';
 
 interface AsrStatus {
   modelReady: boolean;
@@ -1762,9 +1789,16 @@ function AirTransferScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => 
 
 function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void }) {
   const [status, setStatus] = useState<ImeStatus | null>(null);
+  const [prefs, setPrefs] = useState<KeyFeedbackPrefs>({ keySound: true, keyHaptic: true });
+  const [inputPrefs, setInputPrefs] = useState<InputPrefs>({ chinesePunctuation: true });
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     DurnIme.getStatus().then(setStatus).catch(() => {});
+    DurnIme.getKeyFeedback().then(setPrefs).catch(() => {});
+    DurnIme.getInputPrefs().then(setInputPrefs).catch(() => {});
+    DurnIme.getAppInfo().then(setAppInfo).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -1775,6 +1809,28 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
     });
     return () => sub.remove();
   }, [refresh]);
+
+  const updateSound = (enabled: boolean) => {
+    setPrefs(p => ({ ...p, keySound: enabled }));
+    DurnIme.setKeySound(enabled);
+  };
+
+  const updateHaptic = (enabled: boolean) => {
+    setPrefs(p => ({ ...p, keyHaptic: enabled }));
+    DurnIme.setKeyHaptic(enabled);
+  };
+
+  const updateChinesePunctuation = (enabled: boolean) => {
+    setInputPrefs(p => ({ ...p, chinesePunctuation: enabled }));
+    DurnIme.setChinesePunctuation(enabled);
+  };
+
+  const openCommunity = () => {
+    setNotice(null);
+    Linking.openURL(COMMUNITY_URL).catch(() => {
+      setNotice(`暂时无法打开社区链接：${COMMUNITY_URL}`);
+    });
+  };
 
   return (
     <View style={styles.flex}>
@@ -1840,6 +1896,64 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
             · 中英切换：底部「中 / EN」键；英文模式直接上屏字母。{'\n'}
             · 候选排序：完全匹配优先，并结合桌面词库频次/权重与本机使用次数。
           </Text>
+        </View>
+
+        <Text style={[styles.sectionTitle, { color: theme.subtext }]}>输入</Text>
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <View style={styles.switchRow}>
+            <Text style={[styles.statLabel, { color: theme.subtext }]}>中文标点</Text>
+            <Switch
+              value={inputPrefs.chinesePunctuation}
+              onValueChange={updateChinesePunctuation}
+              trackColor={{ true: theme.primary, false: theme.border }}
+              thumbColor="#ffffff"
+            />
+          </View>
+          <Text style={[styles.hint, { color: theme.subtext }]}>
+            开启：中文状态输入全角标点（，。？！）；关闭：中文状态也输入半角。英文与数字状态始终半角。
+          </Text>
+        </View>
+
+        <Text style={[styles.sectionTitle, { color: theme.subtext }]}>按键反馈</Text>
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <View style={styles.switchRow}>
+            <Text style={[styles.statLabel, { color: theme.subtext }]}>按键音效</Text>
+            <Switch
+              value={prefs.keySound}
+              onValueChange={updateSound}
+              trackColor={{ true: theme.primary, false: theme.border }}
+              thumbColor="#ffffff"
+            />
+          </View>
+          <View style={styles.switchRow}>
+            <Text style={[styles.statLabel, { color: theme.subtext }]}>按键震动</Text>
+            <Switch
+              value={prefs.keyHaptic}
+              onValueChange={updateHaptic}
+              trackColor={{ true: theme.primary, false: theme.border }}
+              thumbColor="#ffffff"
+            />
+          </View>
+          <Text style={[styles.hint, { color: theme.subtext }]}>
+            两项独立生效并立即应用；系统静音或关闭触感时仍以系统设置为准。
+          </Text>
+        </View>
+
+        <Text style={[styles.sectionTitle, { color: theme.subtext }]}>关于</Text>
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <View style={styles.statRow}>
+            <Text style={[styles.statLabel, { color: theme.subtext }]}>版本</Text>
+            <Text style={[styles.statValue, { color: theme.text }]}>
+              {appInfo ? `${appInfo.versionName} (${appInfo.versionCode})` : '读取中…'}
+            </Text>
+          </View>
+          <TouchableOpacity onPress={openCommunity} style={styles.communityRow}>
+            <Text style={[styles.communityText, { color: theme.primary }]}>社区与反馈 ›</Text>
+            <Text style={[styles.hint, { color: theme.subtext }]}>{COMMUNITY_URL}</Text>
+          </TouchableOpacity>
+          {notice ? (
+            <Text style={[styles.hint, { color: theme.warning }]}>{notice}</Text>
+          ) : null}
         </View>
       </ScrollView>
     </View>
@@ -2255,6 +2369,11 @@ const styles = StyleSheet.create({
     marginTop: 6,
     marginBottom: 14,
   },
+  communityRow: {
+    marginTop: 10,
+    paddingTop: 10,
+  },
+  communityText: { fontSize: 14, fontWeight: '600' },
   primaryBtn: {
     borderRadius: 10,
     paddingVertical: 12,
