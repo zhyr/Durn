@@ -130,6 +130,83 @@ let recorderSuite = TestSuite(name: "Recorder", cases: [
                         "re-initializing the input method returns to the default anchor")
     },
 
+    TestCase(name: "candidate_panel_follows_caret_and_flips_at_edges") {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let panel = NSSize(width: 420, height: 320)
+        let gap = DurnPanelCaretAnchor.gap
+        let margin = DurnPanelCaretAnchor.margin
+
+        // 屏幕中部：候选窗顶边贴在插入点下方、左边缘贴在插入点右侧。
+        let mid = DurnPanelCaretAnchor.origin(
+            caret: NSRect(x: 400, y: 500, width: 2, height: 20),
+            panelSize: panel, screen: screen)
+        try expectEqual(mid.x, 402 + gap, "默认必须紧贴插入点右下方")
+        try expectEqual(mid.y, 500 - gap - panel.height)
+
+        // 靠近右边缘：翻到插入点左侧，面板整体不出屏。
+        let right = DurnPanelCaretAnchor.origin(
+            caret: NSRect(x: 1380, y: 500, width: 2, height: 20),
+            panelSize: panel, screen: screen)
+        try expectEqual(right.x + panel.width, 1380 - gap,
+                        "右侧放不下时必须翻到插入点左侧，而不是被屏幕裁掉一半")
+        try expect(right.x >= margin, "翻转后必须仍在屏幕可视区内")
+
+        // 靠近底部：翻到插入点上方。
+        let bottom = DurnPanelCaretAnchor.origin(
+            caret: NSRect(x: 400, y: 10, width: 2, height: 20),
+            panelSize: panel, screen: screen)
+        try expectEqual(bottom.y, 30 + gap, "下方放不下时必须翻到插入点上方")
+
+        // 右下角同时翻转后仍完整落在可视区内。
+        let corner = DurnPanelCaretAnchor.origin(
+            caret: NSRect(x: 1420, y: 4, width: 2, height: 20),
+            panelSize: panel, screen: screen)
+        try expect(corner.x >= margin && corner.x + panel.width <= 1440 - margin,
+                   "右下角翻转后水平方向不得出屏")
+        try expect(corner.y >= margin && corner.y + panel.height <= 900 - margin,
+                   "右下角翻转后垂直方向不得出屏")
+
+        // 面板比屏幕还宽时只能夹取，不能把起点挤到屏幕外。
+        let clamped = DurnPanelCaretAnchor.origin(
+            caret: NSRect(x: 600, y: 500, width: 2, height: 20),
+            panelSize: NSSize(width: 2000, height: 320), screen: screen)
+        try expectEqual(clamped.x, margin)
+    },
+
+    TestCase(name: "candidate_panel_picks_screen_containing_caret") {
+        let frames = [
+            NSRect(x: 0, y: 0, width: 1440, height: 900),
+            NSRect(x: 1440, y: 0, width: 1920, height: 1080),
+            NSRect(x: -1920, y: 0, width: 1920, height: 1080)
+        ]
+        try expectEqual(DurnPanelCaretAnchor.screenIndex(
+            for: NSRect(x: 2000, y: 400, width: 2, height: 20), screenFrames: frames), 1,
+            "光标在右侧显示器时必须按右侧屏幕定位")
+        try expectEqual(DurnPanelCaretAnchor.screenIndex(
+            for: NSRect(x: -500, y: 300, width: 2, height: 20), screenFrames: frames), 2,
+            "光标在左侧负坐标显示器时必须按该屏幕定位")
+        // 零宽光标（只有行高）也必须能判定所在屏幕。
+        try expectEqual(DurnPanelCaretAnchor.screenIndex(
+            for: NSRect(x: 100, y: 100, width: 0, height: 18), screenFrames: frames), 0)
+        try expect(DurnPanelCaretAnchor.screenIndex(
+            for: NSRect(x: 5000, y: 5000, width: 2, height: 20), screenFrames: frames) == nil,
+            "完全不在任何屏幕内的矩形必须被判为不可用，交给默认锚点回退")
+    },
+
+    TestCase(name: "candidate_panel_rejects_invalid_caret_rects") {
+        try expect(DurnPanelCaretAnchor.validated(nil) == nil, "宿主不提供光标时必须回退")
+        try expect(DurnPanelCaretAnchor.validated(
+            NSRect(x: 10, y: 10, width: 0, height: 0)) == nil, "零高矩形不是插入点")
+        try expect(DurnPanelCaretAnchor.validated(
+            NSRect(x: 10, y: 10, width: 0, height: 20)) != nil, "纯光标（零宽有行高）必须可用")
+        try expect(DurnPanelCaretAnchor.validated(
+            NSRect(x: CGFloat.nan, y: 10, width: 0, height: 20)) == nil, "非有限坐标必须回退")
+        try expect(DurnPanelCaretAnchor.validated(
+            NSRect(x: 10, y: 10, width: 0, height: 5000)) == nil, "整块文档矩形不能当成插入点")
+        try expect(DurnPanelCaretAnchor.validated(
+            NSRect(x: 10, y: 10, width: 500, height: 20)) == nil, "整行矩形不能当成插入点")
+    },
+
     TestCase(name: "recorder_send_notification_is_text_only") {
         try expectEqual(DurnRecorderActions.sendTextNotification.rawValue,
                         "com.durn.recorder.sendText")

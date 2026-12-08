@@ -789,7 +789,9 @@ public final class DurnInputController: IMKInputController {
 
         let output = session.handle(input)
         guard output.handled else { return false }
-        if let caret = caretRect(for: textClient) { lastCaretRect = caret }
+        // 每轮按键都重新取真实插入点；拿不到时必须清空，绝不能沿用上一个宿主 /
+        // 上一个输入框的旧矩形，否则候选窗会跳到错误位置。
+        lastCaretRect = caretRect(for: textClient)
         apply(output, to: textClient)
         return true
     }
@@ -1530,10 +1532,22 @@ public final class DurnInputController: IMKInputController {
 
     private func caretRect(for textClient: IMKTextInput) -> NSRect? {
         var rect = NSRect.zero
-        // 用当前选区位置而不是硬编码 0：组合串变长后，光标矩形必须跟随插入点。
-        let index = textClient.selectedRange().location
+        // IMK 协议规定：有组合串（inline session）时 index 相对组合串；
+        // 没有组合串时传 0，表示取「当前选区」所在的插入点。
+        // 传文档绝对位置会让宿主把候选窗放到错误字符上。
+        let marked = textClient.markedRange()
+        let selected = textClient.selectedRange()
+        var index = 0
+        if marked.location != NSNotFound, marked.length > 0 {
+            let caretInMarked = selected.location == NSNotFound
+                ? marked.length
+                : selected.location - marked.location
+            index = max(0, min(caretInMarked, marked.length))
+        }
         let attributes = textClient.attributes(forCharacterIndex: index, lineHeightRectangle: &rect)
-        guard attributes != nil, !rect.isEmpty, rect.origin.x.isFinite, rect.origin.y.isFinite else { return nil }
-        return rect
+        guard attributes != nil else { return nil }
+        // 协议保证这是「1 像素宽 + 行高」的插入点矩形；宽度异常说明宿主返回的不是
+        // 插入点，统一按不可用处理并回退到默认锚点，绝不让候选窗跳到错误位置。
+        return DurnPanelCaretAnchor.validated(rect)
     }
 }

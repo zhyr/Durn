@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "DurnEngineC.h"
 
@@ -23,6 +24,14 @@ Java_com_durn_mobile_ime_DurnEngineBridge_nativeCreate(JNIEnv *env, jobject /*th
     const char *chars = env->GetStringUTFChars(path, nullptr);
     durn_engine_t *engine = durn_engine_create(chars);
     env->ReleaseStringUTFChars(path, chars);
+    return reinterpret_cast<jlong>(engine);
+}
+
+/** 直接 mmap APK 内未压缩 asset（AssetManager.openFd），免去 30MB 词典复制。 */
+JNIEXPORT jlong JNICALL
+Java_com_durn_mobile_ime_DurnEngineBridge_nativeCreateFd(JNIEnv * /*env*/, jobject /*thiz*/,
+                                                         jint fd, jlong offset, jlong length) {
+    durn_engine_t *engine = durn_engine_create_from_fd(fd, offset, length);
     return reinterpret_cast<jlong>(engine);
 }
 
@@ -109,6 +118,69 @@ JNIEXPORT void JNICALL
 Java_com_durn_mobile_ime_DurnEngineBridge_nativeClearUserEntries(JNIEnv * /*env*/, jobject /*thiz*/,
                                                                  jlong handle) {
     if (handle != 0) durn_engine_clear_user_entries(reinterpret_cast<durn_engine_t *>(handle));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_durn_mobile_ime_DurnEngineBridge_nativeAddEntries(
+    JNIEnv *env, jobject /*thiz*/, jlong handle, jobjectArray words,
+    jobjectArray readings, jobjectArray abbrevs, jintArray frequencies, jintArray types) {
+    if (handle == 0 || words == nullptr || readings == nullptr) return 0;
+    const jsize count = env->GetArrayLength(words);
+    if (count <= 0) return 0;
+    // 预留容量，push_back 不触发扩容，保证前面 c_str() 指针稳定。
+    std::vector<std::string> wordStore, readingStore, abbrevStore;
+    std::vector<const char *> wordPtr, readingPtr, abbrevPtr;
+    wordStore.reserve(count);
+    readingStore.reserve(count);
+    abbrevStore.reserve(count);
+    wordPtr.reserve(count);
+    readingPtr.reserve(count);
+    abbrevPtr.reserve(count);
+    for (jsize i = 0; i < count; ++i) {
+        std::string w, r, a;
+        jstring jw = static_cast<jstring>(env->GetObjectArrayElement(words, i));
+        if (jw != nullptr) {
+            const char *c = env->GetStringUTFChars(jw, nullptr);
+            if (c != nullptr) w = c;
+            env->ReleaseStringUTFChars(jw, c);
+            env->DeleteLocalRef(jw);
+        }
+        jstring jr = static_cast<jstring>(env->GetObjectArrayElement(readings, i));
+        if (jr != nullptr) {
+            const char *c = env->GetStringUTFChars(jr, nullptr);
+            if (c != nullptr) r = c;
+            env->ReleaseStringUTFChars(jr, c);
+            env->DeleteLocalRef(jr);
+        }
+        if (abbrevs != nullptr) {
+            jstring ja = static_cast<jstring>(env->GetObjectArrayElement(abbrevs, i));
+            if (ja != nullptr) {
+                const char *c = env->GetStringUTFChars(ja, nullptr);
+                if (c != nullptr) a = c;
+                env->ReleaseStringUTFChars(ja, c);
+                env->DeleteLocalRef(ja);
+            }
+        }
+        wordStore.push_back(std::move(w));
+        readingStore.push_back(std::move(r));
+        abbrevStore.push_back(std::move(a));
+        wordPtr.push_back(wordStore.back().c_str());
+        readingPtr.push_back(readingStore.back().c_str());
+        abbrevPtr.push_back(abbrevStore.back().empty() ? nullptr : abbrevStore.back().c_str());
+    }
+    // 频次 / 类型平行数组（缺省按 0 处理）。
+    std::vector<jint> freqIn(count, 0), typeIn(count, 0);
+    if (frequencies != nullptr) env->GetIntArrayRegion(frequencies, 0, count, freqIn.data());
+    if (types != nullptr) env->GetIntArrayRegion(types, 0, count, typeIn.data());
+    std::vector<uint32_t> freqOut(count);
+    std::vector<int> typeOut(count);
+    for (jsize i = 0; i < count; ++i) {
+        freqOut[i] = static_cast<uint32_t>(freqIn[i]);
+        typeOut[i] = typeIn[i];
+    }
+    return durn_engine_add_entries(reinterpret_cast<durn_engine_t *>(handle),
+                                   wordPtr.data(), readingPtr.data(), abbrevPtr.data(),
+                                   freqOut.data(), typeOut.data(), static_cast<int>(count));
 }
 
 JNIEXPORT jint JNICALL

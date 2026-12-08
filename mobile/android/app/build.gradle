@@ -99,6 +99,11 @@ android {
             keyPassword 'android'
         }
     }
+    // 词典以未压缩方式存入 APK：IME 通过 AssetManager.openFd 直接 mmap，
+    // 免去首装把 33MB 复制到 filesDir 的开销（压缩后 openFd 会抛异常）。
+    androidResources {
+        noCompress.add("ddb")
+    }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug

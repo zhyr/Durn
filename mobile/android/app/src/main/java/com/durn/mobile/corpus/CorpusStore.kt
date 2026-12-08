@@ -54,6 +54,7 @@ data class CorpusItem(
 object CorpusStore {
     private const val PREFS = "durn_corpus"
     private const val KEY_RECORDS = "records"
+    private const val KEY_REVISION = "records_revision"
     private const val KEY_CONFLICTS = "conflicts"
     private const val KEY_LAST_SYNC_AT = "last_sync_at"
     private const val KEY_LAST_SYNC_MESSAGE = "last_sync_message"
@@ -71,7 +72,7 @@ object CorpusStore {
     private var cache: MutableList<SyncRecord>? = null
     private var conflictsCache: MutableList<CorpusConflict>? = null
 
-    /** 记录版本号：IME 词典缓存据此失效，避免每次按键都解析全部 JSON。 */
+    /** 进程内记录变更计数（仅同进程内快速失效用）；落盘缓存以 [contentSignature] 为准。 */
     @Volatile
     var generation: Int = 0
         private set
@@ -93,6 +94,26 @@ object CorpusStore {
         }
         cache = loaded
         return loaded.toList()
+    }
+
+    /**
+     * 语料内容签名：每次写入自增并随记录一起持久化的 revision。
+     * 读取只做一次 SharedPreferences getInt，不解析 JSON、不 hash 原始串；
+     * 旧版本升级后（尚无 revision）回退到旧的「长度 + hash」签名，已落盘缓存仍可复用。
+     */
+    @Synchronized
+    fun contentSignature(context: Context): Int {
+        val prefs = prefs(context)
+        return if (prefs.contains(KEY_REVISION)) {
+            prefs.getInt(KEY_REVISION, 0)
+        } else {
+            legacySignature(prefs)
+        }
+    }
+
+    private fun legacySignature(prefs: android.content.SharedPreferences): Int {
+        val raw = prefs.getString(KEY_RECORDS, null) ?: return 0
+        return 31 * raw.length + raw.hashCode()
     }
 
     /** 与桌面 `SyncStore.export(scopes:)` 一致：只导出范围内的未删除记录。 */
@@ -300,7 +321,17 @@ object CorpusStore {
     private fun persistRecords(context: Context, list: List<SyncRecord>) {
         val arr = JSONArray()
         for (r in list) arr.put(toJson(r))
-        prefs(context).edit().putString(KEY_RECORDS, arr.toString()).apply()
+        val prefs = prefs(context)
+        // revision 与记录在同一次提交里持久化，二者不会失配；IME 缓存据此失效。
+        val base = if (prefs.contains(KEY_REVISION)) {
+            prefs.getInt(KEY_REVISION, 0)
+        } else {
+            legacySignature(prefs)
+        }
+        prefs.edit()
+            .putString(KEY_RECORDS, arr.toString())
+            .putInt(KEY_REVISION, base + 1)
+            .apply()
         cache = list.toMutableList()
         generation += 1
     }

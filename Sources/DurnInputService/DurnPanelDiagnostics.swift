@@ -136,6 +136,18 @@ public enum DurnPanelDiagnostics {
             outputPageCount: output.pageCount,
             total: poolCount
         )
+        // DURN_DIAG_CARET="x,y,w,h" 指定宿主插入点；"none" 模拟宿主不提供光标矩形，
+        // 用于验证候选窗回退到默认锚点。未设置时用一份屏幕中部的固定矩形，保持旧口径。
+        let diagCaretRect: NSRect? = {
+            guard let raw = ProcessInfo.processInfo.environment["DURN_DIAG_CARET"],
+                  !raw.isEmpty else {
+                return NSRect(x: 320, y: 620, width: 0, height: 20)
+            }
+            if raw.lowercased() == "none" { return nil }
+            let parts = raw.split(separator: ",").compactMap { Double($0) }
+            guard parts.count == 4 else { return nil }
+            return NSRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
+        }()
         // DURN_DIAG_EN_TRANSLATIONS：用竖线分隔的英文翻译，仅供诊断真实渲染取证。
         // 与生产会话无关（生产由本机模型返回），不写进任何发布配置。
         if let raw = ProcessInfo.processInfo.environment["DURN_DIAG_EN_TRANSLATIONS"], !raw.isEmpty {
@@ -148,7 +160,7 @@ public enum DurnPanelDiagnostics {
             detail: detail,
             glossary: EnglishGlossary(),
             appearance: appearance,
-            caretRect: NSRect(x: 320, y: 620, width: 0, height: 20),
+            caretRect: diagCaretRect,
             relatedCandidates: related,
             composition: input
         )
@@ -252,7 +264,7 @@ public enum DurnPanelDiagnostics {
             detail: detail,
             glossary: EnglishGlossary(),
             appearance: aiAppearance,
-            caretRect: NSRect(x: 320, y: 620, width: 0, height: 20),
+            caretRect: diagCaretRect,
             relatedCandidates: related,
             composition: input
         )

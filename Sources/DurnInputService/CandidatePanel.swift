@@ -42,7 +42,8 @@ public struct CandidatePanelAppearance: Equatable {
     public var aiPromptFocused: Bool
     /// 选中提示词内部的行滚动偏移（PageUp / PageDown）；鼠标滚轮由条目自己的 NSScrollView 处理。
     public var aiPromptScrollLine: Int
-    /// 固定锚点：默认屏幕中间底部（横向居中 + 123px 底边距），不跟随 caretRect。
+    /// 回退锚点：拿不到宿主真实插入点（或用户显式选择屏幕正中央）时的位置。
+    /// 默认跟随插入点右下方；`.bottomCenter` 回退到横向居中 + 123px 底边距。
     public var panelAnchor: DurnPanelAnchor
     public var panelBottomInset: CGFloat
     public var pagingEnabled: Bool
@@ -1447,6 +1448,14 @@ final class CandidatePanel: NSPanel {
     static var dragInProgress: Bool { _currentDragPanel?.didDrag ?? false }
     private static weak var _currentDragPanel: CandidatePanel?
 
+    /// 跟随插入点时只在位置真正变化后移动：亚像素级差异直接忽略，
+    /// 避免面板在连续按键 / AI 回填重绘时来回抖动。
+    private func movePanel(to origin: NSPoint) {
+        let current = frame.origin
+        guard abs(current.x - origin.x) >= 0.5 || abs(current.y - origin.y) >= 0.5 else { return }
+        setFrameOrigin(origin)
+    }
+
     @objc private func pageButtonTapped(_ sender: NSButton) {
         onPageChange?(sender.tag < 0 ? -1 : 1)
     }
@@ -1673,31 +1682,39 @@ final class CandidatePanel: NSPanel {
             height: 16
         )
 
-        // 固定定位（K-027）：默认仍是「屏幕中间底部」横向居中 + 底部 123px，
-        // 右侧详情与 AI 第三列都是同一个 container 的 subview，不单独漂移。
-        // 用户一旦拖拽过，进程内沿用那个位置，直到输入法重新初始化 / 显式重置。
-        // caretRect 参数保留只为兼容既有调用方（控制器 / 面板诊断），不参与定位。
-        _ = caretRect
-        let screen = NSScreen.main?.visibleFrame
+        // 定位优先级：用户拖拽过的位置 > 宿主真实插入点 > 现有默认锚点。
+        // caretRect 来自 IMKTextInput 的 lineHeightRectangle（屏幕坐标），原生输入框 /
+        // 浏览器 / Electron / 终端都走同一条 NSTextInputClient 路径，不做鼠标位置估算。
+        // 拿不到或矩形不可信时，完整回退到原有「底部居中 / 屏幕中央 / 拖拽」策略。
+        let fallbackScreen = NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        var defaultOrigin = NSPoint(
-            x: screen.midX - contentWidth / 2,
-            y: screen.minY + appearance.panelBottomInset
-        )
-        if appearance.panelAnchor == .screenCenter {
-            defaultOrigin.y = screen.midY - contentHeight / 2
+        let panelSize = NSSize(width: contentWidth, height: contentHeight)
+        if !DurnPanelPosition.shared.hasCustomPosition,
+           appearance.panelAnchor != .screenCenter,
+           let caret = DurnPanelCaretAnchor.validated(caretRect),
+           let caretScreen = DurnPanelCaretAnchor.visibleFrame(for: caret) {
+            movePanel(to: DurnPanelCaretAnchor.origin(
+                caret: caret, panelSize: panelSize, screen: caretScreen))
+        } else {
+            var defaultOrigin = NSPoint(
+                x: fallbackScreen.midX - contentWidth / 2,
+                y: fallbackScreen.minY + appearance.panelBottomInset
+            )
+            if appearance.panelAnchor == .screenCenter {
+                defaultOrigin.y = fallbackScreen.midY - contentHeight / 2
+            }
+            var origin = DurnPanelPosition.shared.origin(
+                for: fallbackScreen,
+                defaultOrigin: defaultOrigin,
+                panelSize: panelSize
+            )
+            let minY = fallbackScreen.minY + 4
+            let maxY = max(minY, fallbackScreen.maxY - contentHeight - 4)
+            origin.x = min(max(origin.x, fallbackScreen.minX + 4),
+                           max(fallbackScreen.minX + 4, fallbackScreen.maxX - contentWidth - 4))
+            origin.y = min(max(origin.y, minY), maxY)
+            movePanel(to: origin)
         }
-        let resolved = DurnPanelPosition.shared.origin(
-            for: screen,
-            defaultOrigin: defaultOrigin,
-            panelSize: NSSize(width: contentWidth, height: contentHeight)
-        )
-        var origin = resolved
-        let minY = screen.minY + 4
-        let maxY = max(minY, screen.maxY - contentHeight - 4)
-        origin.x = min(max(origin.x, screen.minX + 4), max(screen.minX + 4, screen.maxX - contentWidth - 4))
-        origin.y = min(max(origin.y, minY), maxY)
-        setFrameOrigin(origin)
         orderFrontRegardless()
     }
 

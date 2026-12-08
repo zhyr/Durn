@@ -12,6 +12,9 @@ internal object DurnEngineBridge {
     }
 
     external fun nativeCreate(dictPath: String): Long
+
+    /** 直接 mmap APK 内未压缩 asset（openFd 的 fd/offset/length），免去词典复制。 */
+    external fun nativeCreateFd(fd: Int, offset: Long, length: Long): Long
     external fun nativeDestroy(handle: Long)
     external fun nativeLastError(): String
     external fun nativeVersion(): String
@@ -28,6 +31,16 @@ internal object DurnEngineBridge {
         abbrev: String?,
         frequency: Int,
         type: Int,
+    ): Int
+
+    /** 批量注入：一次 JNI 往返注入整批，abbrevs 可含 null（按音节首字母自动生成）。 */
+    external fun nativeAddEntries(
+        handle: Long,
+        words: Array<String>,
+        readings: Array<String>,
+        abbrevs: Array<String?>,
+        frequencies: IntArray,
+        types: IntArray,
     ): Int
 
     external fun nativeClearUserEntries(handle: Long)

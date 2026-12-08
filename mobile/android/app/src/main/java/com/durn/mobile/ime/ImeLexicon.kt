@@ -19,16 +19,26 @@ object ImeLexicon {
     private const val DICT_ASSET = "durn-base.ddb"
     private const val DICT_FILE = "durn-base.ddb"
     private const val USER_FREQ_FILE = "durn-user-freq.tsv"
+    private const val CORPUS_CACHE_FILE = "durn-corpus-cache.bin"
     private const val TYPE_WORD = 1
     private const val TYPE_PHRASE = 2
 
+    @Volatile
     private var handle: Long = 0L
+    @Volatile
+    private var warmed = false
     private var loading = false
     private var injectedGeneration = Int.MIN_VALUE
 
     private var cachedGeneration = Int.MIN_VALUE
     private var cachedWords: List<ImeWord> = emptyList()
     private var cachedPhrases: List<ImePhrase> = emptyList()
+
+    /** 语料解析缓存（按内容签名复用，避免重复解析 JSON）。 */
+    private var loadedCorpusSignature = Int.MIN_VALUE
+    private var loadedWords: List<ImeWord> = emptyList()
+    private var loadedPhrases: List<ImePhrase> = emptyList()
+    private var loadedEntries: List<CorpusCache.Entry> = emptyList()
 
     /** 学习与词频落盘串行后台执行，避免在按键主线程做文件 IO。 */
     private val learnExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
@@ -170,34 +180,81 @@ object ImeLexicon {
             if (handle != 0L || loading) return handle
             loading = true
         }
-        // 词典 30MB 级，复制与加载放到后台，避免首次按键卡顿；期间用 Kotlin 词库兜底。
+        // 词典 30MB 级：直接 mmap APK 内 asset（或回退复制），全程在后台线程。
+        // 引擎创建后完成「语料注入 → 首次索引构建」，handle 最后才发布——期间
+        // 用户按键走 Kotlin 兜底（含缓存）不受影响，发布后 native 查询即就绪。
+        // 创建路径不建索引（延迟到注入后的首次查询），整个启动只构建一遍索引。
         Thread({
-            synchronized(this) {
-                val file = runCatching { ensureDictCopied(context) }.getOrNull()
-                if (file != null) {
-                    val created = runCatching { DurnEngineBridge.nativeCreate(file.absolutePath) }
-                        .getOrDefault(0L)
-                    if (created != 0L) {
-                        runCatching {
-                            DurnEngineBridge.nativeLoadUserFreq(
-                                created,
-                                userFreqFile(context).absolutePath,
-                            )
-                        }
-                        handle = created
-                        injectedGeneration = Int.MIN_VALUE
-                        Log.i(
-                            "DurnIme",
-                            "native engine ready entries=${DurnEngineBridge.nativeEntryCount(created)}",
+            try {
+                val loadStarted = System.nanoTime()
+                val created = createEngine(context)
+                val loadMs = (System.nanoTime() - loadStarted) / 1_000_000
+                if (created != 0L) {
+                    runCatching {
+                        DurnEngineBridge.nativeLoadUserFreq(
+                            created,
+                            userFreqFile(context).absolutePath,
                         )
-                    } else {
-                        Log.w("DurnIme", "native engine create failed: ${DurnEngineBridge.nativeLastError()}")
                     }
+                    var injectMs = 0L
+                    var sortMs = 0L
+                    synchronized(this) {
+                        val injectStarted = System.nanoTime()
+                        runCatching { refreshUserEntries(context, created) }
+                        injectMs = (System.nanoTime() - injectStarted) / 1_000_000
+                        val sortStarted = System.nanoTime()
+                        runCatching { queryWithPrefixFallback(created, "a") }
+                        sortMs = (System.nanoTime() - sortStarted) / 1_000_000
+                        handle = created
+                    }
+                    Log.i(
+                        "DurnIme",
+                        "native engine ready entries=${DurnEngineBridge.nativeEntryCount(created)}" +
+                            " load=${loadMs}ms inject=${injectMs}ms sort=${sortMs}ms",
+                    )
+                } else {
+                    Log.w("DurnIme", "native engine create failed: ${DurnEngineBridge.nativeLastError()}")
                 }
+            } finally {
                 loading = false
             }
         }, "durn-ime-engine").start()
         return handle
+    }
+
+    /**
+     * 创建原生引擎：优先直接 mmap APK 内未压缩 asset（省掉 33MB 复制与首装等待），
+     * asset 被压缩或旧安装包时回退到「复制到 filesDir 再按路径加载」。
+     */
+    private fun createEngine(context: Context): Long {
+        val descriptor = runCatching { context.assets.openFd(DICT_ASSET) }.getOrNull()
+        if (descriptor != null) {
+            descriptor.use {
+                val length = if (it.length >= 0) {
+                    it.length
+                } else {
+                    it.parcelFileDescriptor.statSize - it.startOffset
+                }
+                if (length > 0) {
+                    val handle = runCatching {
+                        DurnEngineBridge.nativeCreateFd(
+                            it.parcelFileDescriptor.fd,
+                            it.startOffset,
+                            length,
+                        )
+                    }.getOrDefault(0L)
+                    if (handle != 0L) {
+                        Log.i("DurnIme", "dict=apk-asset mmap ${length / 1024 / 1024}MB")
+                        // 旧版本复制到 filesDir 的 33MB 词典不再需要，顺手回收。
+                        runCatching { File(context.filesDir, DICT_FILE).delete() }
+                        return handle
+                    }
+                }
+            }
+        }
+        Log.w("DurnIme", "openFd unavailable, fallback to copied dictionary")
+        val file = runCatching { ensureDictCopied(context) }.getOrNull() ?: return 0L
+        return runCatching { DurnEngineBridge.nativeCreate(file.absolutePath) }.getOrDefault(0L)
     }
 
     private fun ensureDictCopied(context: Context): File {
@@ -220,9 +277,78 @@ object ImeLexicon {
     private fun refreshUserEntries(context: Context, engine: Long) {
         val generation = CorpusStore.generation
         if (generation == injectedGeneration) return
+        val entries = buildCorpus(context)
         DurnEngineBridge.nativeClearUserEntries(engine)
-        val words = ArrayList<ImeWord>(PinyinEngine.builtinWords)
+        if (entries.isNotEmpty()) {
+            val words = ArrayList<String>(entries.size)
+            val readings = ArrayList<String>(entries.size)
+            val abbrevs = ArrayList<String?>(entries.size)
+            val freqs = IntArray(entries.size)
+            val types = IntArray(entries.size)
+            for (index in entries.indices) {
+                val e = entries[index]
+                if (e.kind == TYPE_PHRASE) {
+                    words.add(e.s2)     // 短语内容
+                    readings.add(e.s3)  // 触发码
+                    abbrevs.add(null)
+                } else {
+                    words.add(e.s1)     // 词
+                    readings.add(e.s2)  // 读音
+                    abbrevs.add(e.s3.ifBlank { null })
+                }
+                freqs[index] = e.i1
+                types[index] = e.kind
+            }
+            runCatching {
+                DurnEngineBridge.nativeAddEntries(
+                    engine,
+                    words.toTypedArray(),
+                    readings.toTypedArray(),
+                    abbrevs.toTypedArray(),
+                    freqs,
+                    types,
+                )
+            }
+        }
+        cachedWords = loadedWords
+        cachedPhrases = loadedPhrases
+        cachedGeneration = generation
+        injectedGeneration = generation
+    }
+
+    private fun corpusCacheFile(context: Context): File = File(context.filesDir, CORPUS_CACHE_FILE)
+
+    /**
+     * 读二进制缓存或解析同步语料（按 generation 校验），并重建兜底列表。
+     * 调用方需持有本对象锁（refreshUserEntries / ensureLoaded 均在 synchronized(this) 内）。
+     */
+    private fun buildCorpus(context: Context): List<CorpusCache.Entry> {
+        // 用内容签名（跨进程稳定、不解析 JSON）作为缓存键，而非易失的 generation。
+        val signature = CorpusStore.contentSignature(context)
+        if (signature == loadedCorpusSignature) return loadedEntries
+        val file = corpusCacheFile(context)
+        val entries = CorpusCache.load(file, signature)
+            ?: parseCorpus(context).also { CorpusCache.save(file, signature, it) }
+        val words = ArrayList<ImeWord>(PinyinEngine.builtinWords.size + entries.size)
+        words.addAll(PinyinEngine.builtinWords)
         val phrases = ArrayList<ImePhrase>()
+        for (e in entries) {
+            if (e.kind == TYPE_PHRASE) {
+                phrases.add(ImePhrase(title = e.s1, content = e.s2, trigger = e.s3, usageCount = e.i1))
+            } else {
+                words.add(ImeWord(text = e.s1, pinyin = e.s2, abbreviation = e.s3, weight = e.d1, frequency = e.i1))
+            }
+        }
+        loadedWords = words
+        loadedPhrases = phrases
+        loadedEntries = entries
+        loadedCorpusSignature = signature
+        return entries
+    }
+
+    /** 逐条解析同步语料 JSON（仅在缓存未命中时执行），过滤删除/禁用/空项。 */
+    private fun parseCorpus(context: Context): List<CorpusCache.Entry> {
+        val entries = ArrayList<CorpusCache.Entry>()
         for (record in CorpusStore.records(context)) {
             if (record.deleted) continue
             val obj = runCatching { JSONObject(record.content) }.getOrNull() ?: continue
@@ -231,57 +357,56 @@ object ImeLexicon {
                     val word = obj.optString("word", "")
                     val reading = obj.optString("reading", "")
                     if (word.isBlank() || reading.isBlank()) continue
-                    words.add(
-                        ImeWord(
-                            text = word,
-                            pinyin = reading,
-                            abbreviation = obj.optString("abbreviation", ""),
-                            weight = obj.optDouble("weight", 1.0),
-                            frequency = obj.optInt("frequency", 0),
+                    entries.add(
+                        CorpusCache.Entry(
+                            kind = TYPE_WORD,
+                            s1 = word,
+                            s2 = reading,
+                            s3 = obj.optString("abbreviation", ""),
+                            d1 = obj.optDouble("weight", 1.0),
+                            i1 = obj.optInt("frequency", 0),
                         ),
                     )
-                    runCatching {
-                        DurnEngineBridge.nativeAddEntry(
-                            engine,
-                            word,
-                            reading,
-                            obj.optString("abbreviation", "").ifBlank { null },
-                            obj.optInt("frequency", 0),
-                            TYPE_WORD,
-                        )
-                    }
                 }
                 SyncScopes.PHRASES -> {
                     if (!obj.optBoolean("enabled", true)) continue
                     val content = obj.optString("content", "")
                     val trigger = obj.optString("triggerCode", "")
                     if (content.isBlank() || trigger.isBlank()) continue
-                    phrases.add(
-                        ImePhrase(
-                            title = obj.optString("title", ""),
-                            content = content,
-                            trigger = trigger,
-                            usageCount = obj.optInt("usageCount", 0),
+                    entries.add(
+                        CorpusCache.Entry(
+                            kind = TYPE_PHRASE,
+                            s1 = obj.optString("title", ""),
+                            s2 = content,
+                            s3 = trigger,
+                            d1 = 0.0,
+                            i1 = obj.optInt("usageCount", 0),
                         ),
                     )
-                    runCatching {
-                        DurnEngineBridge.nativeAddEntry(
-                            engine,
-                            content,
-                            trigger,
-                            null,
-                            obj.optInt("usageCount", 0),
-                            TYPE_PHRASE,
-                        )
-                    }
                 }
                 else -> Unit
             }
         }
-        cachedWords = words
-        cachedPhrases = phrases
-        cachedGeneration = generation
-        injectedGeneration = generation
+        return entries
+    }
+
+    /**
+     * 键盘弹出即预热：后台触发 native 引擎加载（31MB 词典）并预解析同步语料，
+     * 避免首次按键时才冷启动导致 ~500ms 候选延迟（真机实测）。
+     */
+    fun warmUp(context: Context) {
+        if (warmed) return
+        warmed = true
+        Thread {
+            runCatching { ensureEngine(context) }
+            runCatching { ensureLoaded(context) }
+            // 预热 Kotlin 兜底路径：类初始化/JIT + 大词表首次扫描约 600ms，
+            // 若引擎尚未就绪，首个真实按键会走兜底并吃下这次性开销；提前在后台跑一次抹平。
+            runCatching { PinyinEngine.candidates("n", cachedWords, cachedPhrases) }
+        }.apply {
+            name = "durn-ime-lexicon-warmup"
+            isDaemon = true
+        }.start()
     }
 
     private fun ensureLoaded(context: Context) {
@@ -289,44 +414,9 @@ object ImeLexicon {
         if (generation == cachedGeneration) return
         synchronized(this) {
             if (generation == cachedGeneration) return
-            val words = ArrayList<ImeWord>(PinyinEngine.builtinWords)
-            val phrases = ArrayList<ImePhrase>()
-            for (record in CorpusStore.records(context)) {
-                if (record.deleted) continue
-                val obj = runCatching { JSONObject(record.content) }.getOrNull() ?: continue
-                when (record.scope) {
-                    SyncScopes.DICTIONARY -> {
-                        val word = obj.optString("word", "")
-                        if (word.isBlank()) continue
-                        words.add(
-                            ImeWord(
-                                text = word,
-                                pinyin = obj.optString("reading", ""),
-                                abbreviation = obj.optString("abbreviation", ""),
-                                weight = obj.optDouble("weight", 1.0),
-                                frequency = obj.optInt("frequency", 0),
-                            ),
-                        )
-                    }
-                    SyncScopes.PHRASES -> {
-                        if (!obj.optBoolean("enabled", true)) continue
-                        val content = obj.optString("content", "")
-                        val trigger = obj.optString("triggerCode", "")
-                        if (content.isBlank() || trigger.isBlank()) continue
-                        phrases.add(
-                            ImePhrase(
-                                title = obj.optString("title", ""),
-                                content = content,
-                                trigger = trigger,
-                                usageCount = obj.optInt("usageCount", 0),
-                            ),
-                        )
-                    }
-                    else -> Unit
-                }
-            }
-            cachedWords = words
-            cachedPhrases = phrases
+            buildCorpus(context)
+            cachedWords = loadedWords
+            cachedPhrases = loadedPhrases
             cachedGeneration = generation
         }
     }

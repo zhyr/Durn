@@ -72,6 +72,12 @@ typedef struct durn_engine durn_engine_t;
 
 /* 载入预编译词典；失败返回 NULL，可用 durn_engine_last_error() 查看原因。 */
 durn_engine_t *durn_engine_create(const char *dict_path);
+/*
+ * 直接从已打开的只读 fd 的 [offset, offset+length) 区段 mmap 载入词典
+ * （Android AssetManager.openFd 的未压缩 asset），省掉 30MB 级复制。
+ * fd 仍归调用方所有，引擎不关闭它。索引延迟到首次查询时构建。
+ */
+durn_engine_t *durn_engine_create_from_fd(int fd, int64_t offset, int64_t length);
 void durn_engine_destroy(durn_engine_t *engine);
 const char *durn_engine_last_error(void);
 const char *durn_engine_version(void);
@@ -99,6 +105,15 @@ int durn_engine_add_entry(durn_engine_t *engine,
                           const char *abbrev,
                           uint32_t frequency,
                           int type);
+
+/* 批量注入个人词库 / 短语（一次调用注入 count 条）；abbrevs/frequencies/types 可为 NULL。 */
+int durn_engine_add_entries(durn_engine_t *engine,
+                            const char *const *words,
+                            const char *const *readings,
+                            const char *const *abbrevs,
+                            const uint32_t *frequencies,
+                            const int *types,
+                            int count);
 void durn_engine_clear_user_entries(durn_engine_t *engine);
 
 /* 查询候选；返回实际写入数量。out 至少容纳 limit 个 durn_candidate_t。 */

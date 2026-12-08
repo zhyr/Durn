@@ -280,6 +280,26 @@ std::string fuzzyKey(std::string_view value) {
     return out;
 }
 
+// fuzzyKey 只做两件事：zh/ch/sh → z/c/s、删末尾 g。绝大多数读音不含这些片段，
+// 可以直接复用原串（string_view）当 key，避免为 35 万条各复制一份字符串。
+bool needsFuzzyNormalization(std::string_view value) {
+    if (value.empty()) return false;
+    if (value.back() == 'g') return true;
+    for (size_t i = 0; i + 1 < value.size(); ++i) {
+        const char ch = value[i];
+        if ((ch == 'z' || ch == 'c' || ch == 's') && value[i + 1] == 'h') return true;
+    }
+    return false;
+}
+
+// 排序索引统一比较器：先按 key 字典序，同 key 保持词条下标升序（与旧
+// unordered_map 的插入顺序一致，查询语义不变）。
+bool keyPairLess(const std::pair<std::string_view, uint32_t> &a,
+                 const std::pair<std::string_view, uint32_t> &b) {
+    if (a.first != b.first) return a.first < b.first;
+    return a.second < b.second;
+}
+
 void copyBounded(char *destination, size_t capacity, std::string_view source) {
     if (capacity == 0) return;
     const size_t length = std::min(capacity - 1, source.size());
@@ -343,11 +363,15 @@ struct durn_engine {
     // 957k 条词库下每次按键要扫近百万个 key（几十 ms）。现在二分到前缀区间，
     // 复杂度 O(logN + K)，且只存 string_view，不复制 90 万个字符串。
     std::vector<std::pair<std::string_view, uint32_t>> abbrevKeys;
-    std::unordered_map<std::string, std::vector<uint32_t>> fuzzyIndex;
-    // 正字法等价索引：key 是 orthographicKey(reading)，value 是按词频排序的
-    // 词条下标。lue/jv/liou/ve 这类输入通过它直接命中词库里的 celve/ju/liu/yue。
-    // 只收核心高频语料，避免 95 万条全建索引吃掉内存与启动时间。
-    std::unordered_map<std::string, std::vector<uint32_t>> orthographicIndex;
+    // 模糊音 / 正字法等价索引：与简拼索引同样用「按 key 排序的连续数组」。
+    // 早期用 unordered_map<string, vector>：35 万 / 25 万个 key 各分配一个
+    // vector，真机冷启动建索引约 400~520ms；排序数组 + 二分只需几十毫秒。
+    // key 与 reading 相同时直接指向 mmap / 用户词条存储，只有归一化后的
+    // 新串才复制到 own 容器（deque 保证 string_view 长期有效）。
+    std::vector<std::pair<std::string_view, uint32_t>> fuzzyIndex;
+    std::deque<std::string> fuzzyOwned;
+    std::vector<std::pair<std::string_view, uint32_t>> orthographicIndex;
+    std::deque<std::string> orthographicOwned;
     // Rime algebra 兼容索引：key 是「从标准读音派生出的用户拼写」，
     // 与 Rime derive 方向一致。等价拼写（ü/v、zh/z、l/n、f/h）与
     // 自动纠错拼写（dna→dan、wia→wai）分开，分别落在 EXACT / FUZZY 分数带。
@@ -365,33 +389,25 @@ struct durn_engine {
     std::string status;
     bool sorted = false;
     bool needsSort = false;  // DDB 自带有序，只有注入个人词条后才需要重排
+    // 已按 (reading, freq desc) 排好序的前缀长度：静态词典天然有序，注入的
+    // 用户词条总是追加在末尾，重排时只需排序 [sortedPrefix, end) 再与静态
+    // 前缀 inplace_merge，避免对 59 万条做全量排序。
+    size_t sortedPrefix = 0;
+    // 从 APK 内部 asset 直接 mmap 时，映射起点可能早于 DDB 数据起点（页对齐），
+    // base 需要加上这段偏移；munmap 仍用 mapping + mappingLength。
+    size_t mappingBaseOffset = 0;
+    size_t mappingLength = 0;
 
     ~durn_engine() {
-        if (mapping != nullptr && mapping != MAP_FAILED) munmap(mapping, mappingSize);
+        if (mapping != nullptr && mapping != MAP_FAILED) munmap(mapping, mappingLength);
         if (fd >= 0) close(fd);
     }
 };
 
 namespace {
 
-bool loadDictionary(durn_engine *engine, const char *path) {
-    engine->fd = open(path, O_RDONLY);
-    if (engine->fd < 0) {
-        setError(std::string("cannot open dictionary: ") + path);
-        return false;
-    }
-    struct stat info {};
-    if (fstat(engine->fd, &info) != 0 || info.st_size < static_cast<off_t>(kHeaderSize)) {
-        setError("dictionary is too small or stat failed");
-        return false;
-    }
-    engine->mappingSize = static_cast<size_t>(info.st_size);
-    engine->mapping = mmap(nullptr, engine->mappingSize, PROT_READ, MAP_PRIVATE, engine->fd, 0);
-    if (engine->mapping == MAP_FAILED) {
-        setError("mmap failed");
-        return false;
-    }
-    engine->base = static_cast<const uint8_t *>(engine->mapping);
+// 解析已映射的词典数据：base 指向 DDB magic，mappingSize 是数据区长度。
+bool parseDictionary(durn_engine *engine) {
     if (std::memcmp(engine->base, DURN_DB_MAGIC, 8) != 0) {
         setError("bad DDB magic");
         return false;
@@ -435,7 +451,61 @@ bool loadDictionary(durn_engine *engine, const char *path) {
         view.abbrev = std::string_view(engine->pool + abbrevOff, abbrevLen);
         engine->entries.push_back(view);
     }
+    // DDB 契约：条目按 (reading, freq desc) 有序，整个静态区都是有序前缀。
+    engine->sortedPrefix = engine->entries.size();
     return true;
+}
+
+bool loadDictionary(durn_engine *engine, const char *path) {
+    engine->fd = open(path, O_RDONLY);
+    if (engine->fd < 0) {
+        setError(std::string("cannot open dictionary: ") + path);
+        return false;
+    }
+    struct stat info {};
+    if (fstat(engine->fd, &info) != 0 || info.st_size < static_cast<off_t>(kHeaderSize)) {
+        setError("dictionary is too small or stat failed");
+        return false;
+    }
+    engine->mappingSize = static_cast<size_t>(info.st_size);
+    engine->mappingLength = engine->mappingSize;
+    engine->mapping = mmap(nullptr, engine->mappingSize, PROT_READ, MAP_PRIVATE, engine->fd, 0);
+    if (engine->mapping == MAP_FAILED) {
+        setError("mmap failed");
+        return false;
+    }
+    engine->mappingBaseOffset = 0;
+    engine->base = static_cast<const uint8_t *>(engine->mapping);
+    return parseDictionary(engine);
+}
+
+// 直接映射已打开 fd 的 [offset, offset+length) 区段（Android AssetManager.openFd）。
+// fd 仍归调用方所有：mmap 建立后与 fd 生命周期无关，引擎不 close 它。
+bool loadDictionaryFd(durn_engine *engine, int fd, int64_t offset, int64_t length) {
+    if (fd < 0 || offset < 0 || length < static_cast<int64_t>(kHeaderSize)) {
+        setError("invalid dictionary fd range");
+        return false;
+    }
+    const int64_t pageSize = sysconf(_SC_PAGESIZE);
+    if (pageSize <= 0) {
+        setError("cannot determine page size");
+        return false;
+    }
+    // mmap 要求文件偏移页对齐：从对齐点映射，base 再加回段内偏移。
+    const int64_t aligned = offset - offset % pageSize;
+    const size_t delta = static_cast<size_t>(offset - aligned);
+    const size_t mapLength = delta + static_cast<size_t>(length);
+    void *mapped = mmap(nullptr, mapLength, PROT_READ, MAP_PRIVATE, fd, static_cast<off_t>(aligned));
+    if (mapped == MAP_FAILED) {
+        setError("mmap(fd) failed");
+        return false;
+    }
+    engine->mapping = mapped;
+    engine->mappingLength = mapLength;
+    engine->mappingSize = static_cast<size_t>(length);
+    engine->mappingBaseOffset = delta;
+    engine->base = static_cast<const uint8_t *>(mapped) + delta;
+    return parseDictionary(engine);
 }
 
 void rebuildIndexes(durn_engine *engine) {
@@ -448,13 +518,14 @@ void rebuildIndexes(durn_engine *engine) {
             if (a.reading != b.reading) return a.reading < b.reading;
             return a.frequency > b.frequency;
         };
-        auto firstUser = std::find_if(engine->entries.begin(), engine->entries.end(),
-                                      [](const EntryView &entry) { return entry.userSupplied; });
+        const size_t prefix = std::min(engine->sortedPrefix, engine->entries.size());
+        auto firstUser = engine->entries.begin() + static_cast<std::ptrdiff_t>(prefix);
         if (firstUser != engine->entries.end()) {
             std::stable_sort(firstUser, engine->entries.end(), readingLess);
             std::inplace_merge(engine->entries.begin(), firstUser,
                                engine->entries.end(), readingLess);
         }
+        engine->sortedPrefix = engine->entries.size();
         engine->needsSort = false;
     }
     // 五类索引互不依赖，且都只读 entries。冷启动时各用一个线程构建，
@@ -468,37 +539,54 @@ void rebuildIndexes(durn_engine *engine) {
             // 只存 string_view，指向 mmap 字符串池或 staticOwned/ownedUser，不复制。
             if (!entry.abbrev.empty()) keys.emplace_back(entry.abbrev, i);
         }
-        std::sort(keys.begin(), keys.end(),
-                  [](const std::pair<std::string_view, uint32_t> &a,
-                     const std::pair<std::string_view, uint32_t> &b) {
-                      if (a.first != b.first) return a.first < b.first;
-                      return a.second < b.second;
-                  });
+        std::sort(keys.begin(), keys.end(), keyPairLess);
         return keys;
     };
 
     auto buildFuzzyIndex = [engine]() {
-        std::unordered_map<std::string, std::vector<uint32_t>> index;
+        using KeyPair = std::pair<std::string_view, uint32_t>;
+        std::vector<KeyPair> keys;
+        std::deque<std::string> owned;
         // 模糊音只覆盖核心高频语料：给 95 万条全建索引会吃掉上百 MB 与
         // 数百毫秒启动时间，而模糊音只在候选不足时兜底，长尾词条无召回价值。
         for (uint32_t i = 0; i < engine->entries.size(); ++i) {
             const auto &entry = engine->entries[i];
-            if (entry.tier <= 1 && entry.frequency >= 300000) {
-                std::string key = fuzzyKey(entry.reading);
-                if (!key.empty()) index[key].push_back(i);
+            if (entry.tier > 1 || entry.frequency < 300000 || entry.reading.empty()) continue;
+            if (!needsFuzzyNormalization(entry.reading)) {
+                keys.emplace_back(entry.reading, i);
+                continue;
             }
+            std::string key = fuzzyKey(entry.reading);
+            if (key.empty()) continue;
+            owned.push_back(std::move(key));
+            keys.emplace_back(std::string_view(owned.back()), i);
         }
-        return index;
+        std::sort(keys.begin(), keys.end(), keyPairLess);
+        return std::make_pair(std::move(keys), std::move(owned));
     };
 
     const bool fullOrthographicIndex = getenv("DURN_ENGINE_FULL_ORTHO") != nullptr;
     auto buildOrthographicIndex = [engine, fullOrthographicIndex]() {
-        std::unordered_map<std::string, std::vector<uint32_t>> index;
+        using KeyPair = std::pair<std::string_view, uint32_t>;
+        std::vector<KeyPair> keys;
+        std::deque<std::string> owned;
         // 正字法等价只召回核心高频词条：覆盖 celue/lue/jv/liou/ve 等
         // 常见拼写的等价词，长尾词条进候选也没有价值。
+        const auto alternateTarget = [](std::string_view reading) {
+            return reading.find('v') != std::string_view::npos ||
+                   reading.find("iou") != std::string_view::npos ||
+                   reading.find("uei") != std::string_view::npos ||
+                   reading.find("uen") != std::string_view::npos;
+        };
         for (uint32_t i = 0; i < engine->entries.size(); ++i) {
             const auto &entry = engine->entries[i];
-            if (entry.tier > 1 || entry.frequency < 100000) continue;
+            if (entry.tier > 1 || entry.frequency < 100000 || entry.reading.empty()) continue;
+            // 无需归一化的读音，key 就是 reading 本身，直接引用 mmap，零复制。
+            if (!needsOrthographicNormalization(entry.reading)) {
+                if (!fullOrthographicIndex && !alternateTarget(entry.reading)) continue;
+                keys.emplace_back(entry.reading, i);
+                continue;
+            }
             std::string key = orthographicKey(entry.reading);
             if (key.empty()) continue;
             // key != reading：词条自身的标准拼写需要归一化（ju→jv、liu→liou、
@@ -507,17 +595,16 @@ void rebuildIndexes(durn_engine *engine) {
             // 这类长拼写，才可能被另一种输入（celue/lue/liou）归一化命中；
             // nihao/zhongguo 这类无歧义读音不需要索引，跳过可省大量构建时间。
             // DURN_ENGINE_FULL_ORTHO=1 可退回全量索引，作为召回问题的回滚开关。
-            if (key == entry.reading && !fullOrthographicIndex) {
-                const bool alternateTarget =
-                    entry.reading.find('v') != std::string_view::npos ||
-                    entry.reading.find("iou") != std::string_view::npos ||
-                    entry.reading.find("uei") != std::string_view::npos ||
-                    entry.reading.find("uen") != std::string_view::npos;
-                if (!alternateTarget) continue;
+            if (key == entry.reading) {
+                if (!fullOrthographicIndex && !alternateTarget(entry.reading)) continue;
+                keys.emplace_back(entry.reading, i);
+                continue;
             }
-            index[key].push_back(i);
+            owned.push_back(std::move(key));
+            keys.emplace_back(std::string_view(owned.back()), i);
         }
-        return index;
+        std::sort(keys.begin(), keys.end(), keyPairLess);
+        return std::make_pair(std::move(keys), std::move(owned));
     };
 
     auto buildAlgebraIndexes = [engine]() {
@@ -628,8 +715,12 @@ void rebuildIndexes(durn_engine *engine) {
     // DURN_ENGINE_SEQUENTIAL_INDEX=1 退回单线程构建，作为并行路径的运行时回滚开关。
     if (getenv("DURN_ENGINE_SEQUENTIAL_INDEX") != nullptr) {
         engine->abbrevKeys = timedBuild("abbrev", buildAbbrevKeys);
-        engine->fuzzyIndex = timedBuild("fuzzy", buildFuzzyIndex);
-        engine->orthographicIndex = timedBuild("ortho", buildOrthographicIndex);
+        auto fuzzy = timedBuild("fuzzy", buildFuzzyIndex);
+        engine->fuzzyIndex = std::move(fuzzy.first);
+        engine->fuzzyOwned = std::move(fuzzy.second);
+        auto ortho = timedBuild("ortho", buildOrthographicIndex);
+        engine->orthographicIndex = std::move(ortho.first);
+        engine->orthographicOwned = std::move(ortho.second);
         auto algebra = timedBuild("algebra", buildAlgebraIndexes);
         engine->algebraEquivalentIndex = std::move(algebra.first);
         engine->algebraTypoIndex = std::move(algebra.second);
@@ -652,8 +743,12 @@ void rebuildIndexes(durn_engine *engine) {
         });
 
         engine->abbrevKeys = abbrevFuture.get();
-        engine->fuzzyIndex = fuzzyFuture.get();
-        engine->orthographicIndex = orthoFuture.get();
+        auto fuzzy = fuzzyFuture.get();
+        engine->fuzzyIndex = std::move(fuzzy.first);
+        engine->fuzzyOwned = std::move(fuzzy.second);
+        auto ortho = orthoFuture.get();
+        engine->orthographicIndex = std::move(ortho.first);
+        engine->orthographicOwned = std::move(ortho.second);
         auto algebra = algebraFuture.get();
         engine->algebraEquivalentIndex = std::move(algebra.first);
         engine->algebraTypoIndex = std::move(algebra.second);
@@ -962,10 +1057,18 @@ static void queryPlain(durn_engine *engine, const std::string &input,
     //     不同，就补入等价候选；分数落在 FUZZY 带，不抢正常前缀候选。
     const std::string orthoKey = orthographicKey(input);
     if (!orthoKey.empty()) {
-        auto ortho = engine->orthographicIndex.find(orthoKey);
+        const std::string_view orthoView(orthoKey);
+        auto ortho = std::lower_bound(engine->orthographicIndex.begin(),
+                                      engine->orthographicIndex.end(), orthoView,
+                                      [](const std::pair<std::string_view, uint32_t> &pair,
+                                         const std::string_view &value) {
+                                          return pair.first < value;
+                                      });
         int added = 0;
-        if (ortho != engine->orthographicIndex.end()) {
-            for (uint32_t index : ortho->second) {
+        if (ortho != engine->orthographicIndex.end() && ortho->first == orthoView) {
+            for (auto it = ortho;
+                 it != engine->orthographicIndex.end() && it->first == orthoView; ++it) {
+                const uint32_t index = it->second;
                 if (index >= engine->entries.size() || added >= 6) break;
                 const auto &entry = engine->entries[index];
                 if (entry.reading == input) continue;
@@ -1014,17 +1117,23 @@ static void queryPlain(durn_engine *engine, const std::string &input,
 
     // 4) 模糊音兜底：结果不足时补充，避免抢占正常候选。
     if (static_cast<int>(out.size()) < limit) {
-        auto fuzzy = engine->fuzzyIndex.find(fuzzyKey(input));
+        const std::string fuzzy = fuzzyKey(input);
+        const std::string_view fuzzyView(fuzzy);
+        auto low = std::lower_bound(engine->fuzzyIndex.begin(), engine->fuzzyIndex.end(),
+                                    fuzzyView,
+                                    [](const std::pair<std::string_view, uint32_t> &pair,
+                                       const std::string_view &value) {
+                                        return pair.first < value;
+                                    });
         int added = 0;
-        if (fuzzy != engine->fuzzyIndex.end()) {
-            for (uint32_t index : fuzzy->second) {
-                if (index >= engine->entries.size() || added >= 4) break;
-                const auto &entry = engine->entries[index];
-                if (entry.reading == input) continue;
-                appendCandidate(out, engine, entry, input, DURN_STRATEGY_FUZZY,
-                                userCountFor(engine, std::string(entry.word)), 1);
-                ++added;
-            }
+        for (auto it = low; it != engine->fuzzyIndex.end() && it->first == fuzzyView; ++it) {
+            const uint32_t index = it->second;
+            if (index >= engine->entries.size() || added >= 4) break;
+            const auto &entry = engine->entries[index];
+            if (entry.reading == input) continue;
+            appendCandidate(out, engine, entry, input, DURN_STRATEGY_FUZZY,
+                            userCountFor(engine, std::string(entry.word)), 1);
+            ++added;
         }
     }
 }
@@ -1220,6 +1329,23 @@ durn_engine_t *durn_engine_create(const char *dict_path) {
 
 void durn_engine_destroy(durn_engine_t *engine) { delete engine; }
 
+durn_engine_t *durn_engine_create_from_fd(int fd, int64_t offset, int64_t length) {
+    const auto started = std::chrono::steady_clock::now();
+    g_lastError.clear();
+    auto *engine = new durn_engine();
+    engine->dictPath = "apk-asset";
+    if (!loadDictionaryFd(engine, fd, offset, length)) {
+        delete engine;
+        return nullptr;
+    }
+    ensureAbbreviations(engine);
+    // 移动端创建后紧接着「注入个人词条 → 首次查询」：这里先不建索引，
+    // 把唯一一次索引构建留到注入完成后，避免同一份词库建两遍（真机约 500ms）。
+    const auto ended = std::chrono::steady_clock::now();
+    refreshStatus(engine, std::chrono::duration<double, std::micro>(ended - started).count());
+    return engine;
+}
+
 int durn_engine_entry_count(durn_engine_t *engine) {
     return engine == nullptr ? 0 : static_cast<int>(engine->entries.size());
 }
@@ -1258,12 +1384,12 @@ const char *durn_engine_status(durn_engine_t *engine) {
     return engine->status.c_str();
 }
 
-int durn_engine_add_entry(durn_engine_t *engine,
-                          const char *word,
-                          const char *reading,
-                          const char *abbrev,
-                          uint32_t frequency,
-                          int type) {
+static int addEntryInternal(durn_engine_t *engine,
+                            const char *word,
+                            const char *reading,
+                            const char *abbrev,
+                            uint32_t frequency,
+                            int type) {
     if (engine == nullptr || word == nullptr || reading == nullptr) return 0;
     const std::string normalizedReading = normalizeLower(reading);
     if (word[0] == '\0' || normalizedReading.empty()) return 0;
@@ -1278,12 +1404,44 @@ int durn_engine_add_entry(durn_engine_t *engine,
     view.frequency = frequency == 0 ? 100 : frequency;
     view.type = static_cast<uint8_t>(type);
     view.userSupplied = true;
+    // 第一次追加时记录有序前缀长度，重排只处理新增尾部（静态区不参与排序）。
+    if (!engine->needsSort) engine->sortedPrefix = engine->entries.size();
     engine->entries.push_back(view);
     // 批量注入个人词库时不能每条都全量重建索引；延迟到下一次查询一次性完成。
     // 注入会破坏 DDB 的 reading 有序性，因此必须标记 needsSort。
     engine->sorted = false;
     engine->needsSort = true;
     return 1;
+}
+
+int durn_engine_add_entry(durn_engine_t *engine,
+                          const char *word,
+                          const char *reading,
+                          const char *abbrev,
+                          uint32_t frequency,
+                          int type) {
+    return addEntryInternal(engine, word, reading, abbrev, frequency, type);
+}
+
+int durn_engine_add_entries(durn_engine_t *engine,
+                            const char *const *words,
+                            const char *const *readings,
+                            const char *const *abbrevs,
+                            const uint32_t *frequencies,
+                            const int *types,
+                            int count) {
+    if (engine == nullptr || words == nullptr || readings == nullptr || count <= 0) return 0;
+    int added = 0;
+    // 一次调用注入整批，避免逐条 JNI 往返；索引重建仍合并到下一次查询。
+    for (int i = 0; i < count; ++i) {
+        added += addEntryInternal(engine,
+                                  words[i],
+                                  readings[i],
+                                  abbrevs != nullptr ? abbrevs[i] : nullptr,
+                                  frequencies != nullptr ? frequencies[i] : 0,
+                                  types != nullptr ? types[i] : 0);
+    }
+    return added;
 }
 
 void durn_engine_clear_user_entries(durn_engine_t *engine) {
@@ -1302,8 +1460,10 @@ void durn_engine_clear_user_entries(durn_engine_t *engine) {
     engine->entries.swap(kept);
     engine->ownedUser.clear();
     // staticOwned 保留：静态条目的自动简拼仍被 string_view 引用。
+    // 移除用户词条后静态区重新连续且仍有序，无需再排序，只需重建索引。
     engine->sorted = false;
-    engine->needsSort = true;
+    engine->needsSort = false;
+    engine->sortedPrefix = engine->entries.size();
 }
 
 int durn_engine_query(durn_engine_t *engine, const char *input, durn_candidate_t *out, int limit) {
