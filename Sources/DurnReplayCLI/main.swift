@@ -520,7 +520,12 @@ var caseResults: [CaseResult] = []
 var allDurations: [Double] = []
 var totalEvents = 0
 var failedEvents = 0
-let replayNativeEngine = DurnNativeEngine()
+// 回放必须与开发机真实个性化数据隔离：原生词频若读取用户本机文件，
+// 日常使用产生的学习记录会让同一用例的候选顺序漂移。
+let replayUserFrequencyURL = URL(fileURLWithPath: NSTemporaryDirectory())
+    .appendingPathComponent("durn-replay-user-freq-\(UUID().uuidString).tsv")
+defer { try? FileManager.default.removeItem(at: replayUserFrequencyURL) }
+let replayNativeEngine = DurnNativeEngine(userFrequencyURL: replayUserFrequencyURL)
 let replayChineseEngine: InputEngine = replayNativeEngine.isAvailable ? replayNativeEngine : PinyinEngine()
 print("REPLAY_ENGINE \(replayChineseEngine.identifier)")
 

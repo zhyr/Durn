@@ -124,6 +124,8 @@ int durn_engine_query(durn_engine_t *engine,
 
 /* 用户选词反馈：提升该词的动态词频。 */
 void durn_engine_learn(durn_engine_t *engine, const char *word);
+/* 隐式负反馈：弱化该词（上屏后立刻删除 / 改选）。未学习过的词不受影响。 */
+void durn_engine_penalize(durn_engine_t *engine, const char *word);
 /* 全局词频先验的缩放 [0,1]；0 表示不影响排序。默认 0.35（降级为弱先验）。 */
 void durn_engine_set_learn_scale(durn_engine_t *engine, double scale);
 int durn_engine_load_user_freq(durn_engine_t *engine, const char *path);

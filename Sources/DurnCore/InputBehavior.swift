@@ -181,8 +181,8 @@ public enum ScriptNormalizer {
 ///   衰减     S ← S · 0.5^(Δt / halfLifeDays)
 ///   增量     S ← clamp(minScore…maxScore, S + w_signal · (1 + rankInfo · log2(1 + rankBefore)))
 ///   置信度   confidence = hits ≥ minHitsForPermanentBoost ? 1 : 0.35
-///   提权     boost = β · log2(1 + |S|) · confidence + min(0.06, 0.01 · maxRank) · confidence
-///            正 S 为提权，负 S（Esc / 跳过首选词）为降权
+///   提权     boost = β · log2(1 + |S|) · confidence
+///            正 S 为提权，负 S（Esc / 跳过首选词）为降权；不再叠加历史位置加成
 ///   终分     final = RankingEngine.score(candidate) + boost
 ///   护栏     单次最多前移 maxPromotion 位 / 后移 maxDemotion 位；
 ///            默认不在已渲染列表上原地跳动（immediateReorder = false），
@@ -203,6 +203,8 @@ public struct SelectionRankingPolicy: Codable, Equatable {
         public var skipWeight: Double
         /// Esc / 放弃本轮组合：更弱的负反馈。
         public var abandonWeight: Double
+        /// 上屏后立刻删除 / 改选：隐式负反馈。比 skip 更弱，误判代价低。
+        public var retractWeight: Double
         public var maxScore: Double
         public var minScore: Double
         public var halfLifeDays: Double
@@ -225,6 +227,7 @@ public struct SelectionRankingPolicy: Codable, Equatable {
             relatedCommitWeight: Double = 1.6,
             skipWeight: Double = -0.6,
             abandonWeight: Double = -0.25,
+            retractWeight: Double = -0.3,
             maxScore: Double = 8.0,
             minScore: Double = -3.0,
             halfLifeDays: Double = 30.0,
@@ -243,6 +246,7 @@ public struct SelectionRankingPolicy: Codable, Equatable {
             self.relatedCommitWeight = relatedCommitWeight
             self.skipWeight = skipWeight
             self.abandonWeight = abandonWeight
+            self.retractWeight = retractWeight
             self.maxScore = maxScore
             self.minScore = minScore
             self.halfLifeDays = halfLifeDays
@@ -260,6 +264,7 @@ public struct SelectionRankingPolicy: Codable, Equatable {
         // 旧版本 selection-rank.json 没有新增键，逐键 decodeIfPresent 避免整份学习记录被清空。
         private enum Keys: String, CodingKey {
             case selectWeight, commitWeight, relatedCommitWeight, skipWeight, abandonWeight
+            case retractWeight
             case maxScore, minScore, halfLifeDays, minHitsForPermanentBoost
             case boostCoefficient, rankInformationCoefficient, maxPromotion, maxDemotion
             case homophoneGeneralization, immediateReorder, globalLearnEnabled, globalLearnScale
@@ -278,6 +283,7 @@ public struct SelectionRankingPolicy: Codable, Equatable {
                 relatedCommitWeight: value(.relatedCommitWeight, base.relatedCommitWeight),
                 skipWeight: value(.skipWeight, base.skipWeight),
                 abandonWeight: value(.abandonWeight, base.abandonWeight),
+                retractWeight: value(.retractWeight, base.retractWeight),
                 maxScore: value(.maxScore, base.maxScore),
                 minScore: value(.minScore, base.minScore),
                 halfLifeDays: value(.halfLifeDays, base.halfLifeDays),
@@ -300,19 +306,62 @@ public struct SelectionRankingPolicy: Codable, Equatable {
         case relatedCommit // 右侧相关候选上屏：中强信号
         case skip         // 上屏了非首位候选，排在它前面的候选被跳过
         case abandon      // Esc / 放弃本轮组合
+        case retract      // 上屏后短时间删除或改选：隐式负反馈
     }
 
     public struct Record: Codable, Equatable {
         public var score: Double
         public var hits: Int
+        /// 衰减锚点：任何信号（含负反馈）都会刷新它。
         public var lastUpdated: TimeInterval
         public var maxRank: Int
+        /// 正向显式确认次数（select / commit / relatedCommit）。
+        public var positiveHits: Int
+        /// 上屏次数（commit / relatedCommit）：一次上屏即可提升层级。
+        public var commitHits: Int
+        /// 最近一次正向确认时间。负反馈只刷新 lastUpdated，不刷新它，
+        /// 保证「负反馈不刷新最近确认」以及同分时的最近确认排序不被污染。
+        public var lastConfirmedAt: TimeInterval
 
-        public init(score: Double = 0, hits: Int = 0, lastUpdated: TimeInterval = 0, maxRank: Int = 0) {
+        public init(
+            score: Double = 0,
+            hits: Int = 0,
+            lastUpdated: TimeInterval = 0,
+            maxRank: Int = 0,
+            positiveHits: Int = 0,
+            commitHits: Int = 0,
+            lastConfirmedAt: TimeInterval? = nil
+        ) {
             self.score = score
             self.hits = hits
             self.lastUpdated = lastUpdated
             self.maxRank = maxRank
+            self.positiveHits = positiveHits
+            self.commitHits = commitHits
+            // 旧记录没有正向确认时间：沿用 lastUpdated，保持既有最近确认语义。
+            self.lastConfirmedAt = lastConfirmedAt ?? lastUpdated
+        }
+
+        private enum Keys: String, CodingKey {
+            case score, hits, lastUpdated, maxRank
+            case positiveHits, commitHits, lastConfirmedAt
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Keys.self)
+            let score = (try? container.decodeIfPresent(Double.self, forKey: .score)) ?? 0
+            let hits = (try? container.decodeIfPresent(Int.self, forKey: .hits)) ?? 0
+            let lastUpdated = (try? container.decodeIfPresent(TimeInterval.self, forKey: .lastUpdated)) ?? 0
+            let maxRank = (try? container.decodeIfPresent(Int.self, forKey: .maxRank)) ?? 0
+            let positiveHits = (try? container.decodeIfPresent(Int.self, forKey: .positiveHits)) ?? 0
+            let commitHits = (try? container.decodeIfPresent(Int.self, forKey: .commitHits)) ?? 0
+            let lastConfirmedAt = (try? container.decodeIfPresent(
+                TimeInterval.self, forKey: .lastConfirmedAt)) ?? nil
+            self.init(
+                score: score, hits: hits, lastUpdated: lastUpdated, maxRank: maxRank,
+                positiveHits: positiveHits, commitHits: commitHits,
+                lastConfirmedAt: lastConfirmedAt
+            )
         }
     }
 
@@ -335,6 +384,7 @@ public struct SelectionRankingPolicy: Codable, Equatable {
         case .relatedCommit: return parameters.relatedCommitWeight
         case .skip: return parameters.skipWeight
         case .abandon: return parameters.abandonWeight
+        case .retract: return parameters.retractWeight
         }
     }
 
@@ -365,7 +415,15 @@ public struct SelectionRankingPolicy: Codable, Equatable {
                                 decayedScore(current, now: now) + weightValue * rankInfo))
         current.hits += 1
         current.maxRank = max(current.maxRank, max(0, rank))
+        // 衰减锚点始终刷新；最近确认时间只由正向信号刷新。
         current.lastUpdated = now.timeIntervalSinceReferenceDate
+        if weightValue >= 0 {
+            current.positiveHits += 1
+            current.lastConfirmedAt = now.timeIntervalSinceReferenceDate
+            if signal == .commit || signal == .relatedCommit {
+                current.commitHits += 1
+            }
+        }
         records[key] = current
     }
 
@@ -375,10 +433,35 @@ public struct SelectionRankingPolicy: Codable, Equatable {
         let confidence: Double = record.hits >= parameters.minHitsForPermanentBoost ? 1.0 : 0.35
         let magnitude = parameters.boostCoefficient * log2(1.0 + min(parameters.maxScore, abs(score))) * confidence
         if score > 0 {
-            let positionBonus = min(0.06, 0.01 * Double(record.maxRank)) * confidence
-            return magnitude + positionBonus
+            // 不再使用历史 maxRank 位置加成：一次在列表深处选中某词会永久给它
+            // +0.06，导致新词无论被选多少次都追不上（wei 的「未」压住「为」）。
+            // 同为高分时由 recency（最近一次确认时间）决定先后，见 CandidatePolicy。
+            return magnitude
         }
         return -magnitude
+    }
+
+    /// 最近一次确认该词的时间（selection-rank 记录），仅用于同层同分时的稳定排序。
+    /// 没有记录返回 0，表示不参与“最近确认优先”的比较。
+    public func lastConfirmed(input: String, word: String) -> TimeInterval {
+        records[SelectionRankingPolicy.key(input: input, word: word)]?.lastConfirmedAt ?? 0
+    }
+
+    /// 是否允许把候选从 exact 提升到 clicked 层。
+    ///
+    /// 单击预览只改变选中项，不应跨层；层级提升必须来自一次上屏（commit /
+    /// relatedCommit）或至少两次显式选择（select）。负反馈把分数压到 0 以下时
+    /// 同样不提升，避免「点一下再删掉」反而把候选顶到更高层。
+    public func isTierPromoted(input: String, word: String, now: Date = Date()) -> Bool {
+        guard !input.isEmpty, !word.isEmpty,
+              let record = records[SelectionRankingPolicy.key(input: input, word: word)],
+              decayedScore(record, now: now) > 0 else { return false }
+        if record.commitHits > 0
+            || record.positiveHits >= parameters.minHitsForPermanentBoost {
+            return true
+        }
+        // 兼容旧版本记录：没有正向计数时按历史 hits 判定。
+        return record.hits >= parameters.minHitsForPermanentBoost && record.score > 0
     }
 
     /// 单个候选在当前输入串下的提权 / 降权值。首次命中只给 35% 的会话内弱提权，
@@ -493,6 +576,95 @@ public struct SelectionRankingPolicy: Codable, Equatable {
             }
         }
         return result
+    }
+}
+
+/// 隐式负反馈检测：记录刚上屏的词，配合退格 / 快速改选判断“选错了”。
+/// 纯状态机，不直接触碰宿主文本或引擎，便于单测。
+///
+/// 两条判据都要求“精确匹配刚上屏的文本 / 同一个输入串”：
+///   ① 退格删除：光标前的文本必须以尚未删除的上屏文本结尾，删满整词才算一次；
+///   ② 快速改选：2 秒内用同一输入、同一读音选中了不同的词。
+/// 只删一部分、光标移到别处、超出时间窗都不降权。
+public struct ImplicitCorrectionTracker {
+    public struct Pending: Equatable {
+        public var word: String
+        public var input: String
+        public var reading: String?
+        /// 尚未被退格删掉的后缀；每删一个字符移除末尾一个字符。
+        public var remainingText: String
+        public var committedAt: TimeInterval
+        public var downWeighted: Bool
+    }
+
+    public var pending: Pending?
+    /// 退格删除窗口：短词通常 1 秒内删完，4 秒覆盖慢速操作。
+    public var deletionWindow: TimeInterval = 4.0
+    /// 快速改选窗口：同输入同读音、换一个词，视为纠正。
+    public var reselectWindow: TimeInterval = 2.0
+
+    public init() {}
+
+    public mutating func recordCommit(
+        word: String,
+        input: String,
+        reading: String?,
+        text: String,
+        now: TimeInterval
+    ) {
+        pending = Pending(
+            word: word, input: input, reading: reading,
+            remainingText: text, committedAt: now, downWeighted: false
+        )
+    }
+
+    /// 退格前调用；`textBeforeCursor` 是宿主光标前的文本。
+    /// 只在刚上屏的文本被完整删除时返回一次待降权的词。
+    public mutating func observeBackspace(
+        textBeforeCursor: String,
+        now: TimeInterval
+    ) -> Pending? {
+        guard var current = pending else { return nil }
+        guard now - current.committedAt <= deletionWindow else {
+            pending = nil
+            return nil
+        }
+        guard !current.remainingText.isEmpty else { return nil }
+        guard textBeforeCursor.hasSuffix(current.remainingText) else {
+            // 光标前不是刚上屏的文本：正常编辑，停止追踪，不惩罚。
+            pending = nil
+            return nil
+        }
+        current.remainingText.removeLast()
+        if current.remainingText.isEmpty && !current.downWeighted {
+            current.downWeighted = true
+            pending = current
+            return current
+        }
+        pending = current
+        return nil
+    }
+
+    /// 新候选上屏前调用；返回需要弱化的上一个词。
+    public mutating func observeCommit(
+        word: String,
+        input: String,
+        reading: String?,
+        now: TimeInterval
+    ) -> Pending? {
+        guard let current = pending, !current.downWeighted,
+              now - current.committedAt <= reselectWindow,
+              !current.input.isEmpty,
+              current.input.lowercased() == input.lowercased(),
+              current.word != word,
+              let oldReading = current.reading?.lowercased(),
+              let newReading = reading?.lowercased(),
+              oldReading == newReading else { return nil }
+        return current
+    }
+
+    public mutating func reset() {
+        pending = nil
     }
 }
 

@@ -121,6 +121,14 @@ object CorpusStore {
     fun export(context: Context, scopes: Collection<String>): List<SyncRecord> =
         records(context).filter { scopes.contains(it.scope) && !it.deleted }
 
+    /**
+     * 导出范围内全部记录（含墓碑）。增量同步必须带上 deleted=true 的记录，
+     * 接收端才能知道哪些条目被删除，而不是让旧数据永远残留。
+     */
+    @Synchronized
+    fun exportAll(context: Context, scopes: Collection<String>): List<SyncRecord> =
+        records(context).filter { scopes.contains(it.scope) }
+
     /** 合并远端 snapshot/delta，返回真实合并结果（含冲突），并持久化。 */
     @Synchronized
     fun mergeRemote(context: Context, remote: List<SyncRecord>): MergeResult {
@@ -263,7 +271,11 @@ object CorpusStore {
         return list.map { r -> item(r) }
     }
 
-    fun autoSync(context: Context): Boolean = prefs(context).getBoolean(KEY_AUTO_SYNC, false)
+    /**
+     * 已配对设备视为互相信任：默认开启自动同步，连接后静默交换增量。
+     * 用户仍可在设置页整体关闭。
+     */
+    fun autoSync(context: Context): Boolean = prefs(context).getBoolean(KEY_AUTO_SYNC, true)
 
     fun setAutoSync(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_SYNC, enabled).apply()

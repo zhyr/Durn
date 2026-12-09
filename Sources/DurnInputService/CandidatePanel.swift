@@ -244,9 +244,7 @@ final class CandidateRowView: DSView {
         let dragged = CandidatePanel.dragInProgress
         (window as? CandidatePanel)?.endPanelDrag()
         defer { downLocation = nil }
-        guard let down = downLocation, !dragged else { return }
-        let now = NSEvent.mouseLocation
-        guard hypot(now.x - down.x, now.y - down.y) < 4 else { return }
+        guard downLocation != nil, !dragged else { return }
         if event.clickCount >= 2 { onCommit?() } else { onSelect?() }
     }
 
@@ -339,9 +337,7 @@ final class RelatedCandidateRowView: DSView {
         let dragged = CandidatePanel.dragInProgress
         (window as? CandidatePanel)?.endPanelDrag()
         defer { downLocation = nil }
-        guard let down = downLocation, !dragged else { return }
-        let now = NSEvent.mouseLocation
-        guard hypot(now.x - down.x, now.y - down.y) < 4 else { return }
+        guard downLocation != nil, !dragged else { return }
         if event.clickCount >= 2 { onCommit?() } else { onSelect?() }
     }
 
@@ -432,9 +428,7 @@ final class EnglishCandidateRowView: DSView {
         let dragged = CandidatePanel.dragInProgress
         (window as? CandidatePanel)?.endPanelDrag()
         defer { downLocation = nil }
-        guard let down = downLocation, !dragged else { return }
-        let now = NSEvent.mouseLocation
-        guard hypot(now.x - down.x, now.y - down.y) < 4 else { return }
+        guard downLocation != nil, !dragged else { return }
         if event.clickCount >= 2 { onCommit?() } else { onSelect?() }
     }
 
@@ -1265,6 +1259,9 @@ final class CandidatePanel: NSPanel {
     private var dragStartScreen: NSPoint?
     private var dragStartOrigin: NSPoint?
     private var didDrag = false
+    /// 跟随光标时的落位方向记忆：候选数 / 页码 / 扩展列导致宽高变化时，
+    /// 不重新选边，避免面板在光标附近来回跳。
+    private var placementLatch = DurnPanelPlacementLatch()
     private var currentDetail: CandidateDetail?
     private var pageIndex = 0
     private var pageCount = 1
@@ -1427,7 +1424,8 @@ final class CandidatePanel: NSPanel {
         let now = NSEvent.mouseLocation
         let dx = now.x - start.x
         let dy = now.y - start.y
-        if !didDrag, abs(dx) + abs(dy) < 3 { return }
+        // 点击候选时的手抖不能把面板挪走并锁成自定义位置；超过阈值才算蓄意拖拽。
+        if !didDrag, hypot(dx, dy) < CandidatePanel.dragActivationDistance { return }
         didDrag = true
         setFrameOrigin(NSPoint(x: origin.x + dx, y: origin.y + dy))
     }
@@ -1446,6 +1444,8 @@ final class CandidatePanel: NSPanel {
 
     /// 拖拽是否正在进行：供候选行避免把一次拖拽误判成「单击选中」。
     static var dragInProgress: Bool { _currentDragPanel?.didDrag ?? false }
+    /// 蓄意拖拽的最小距离；点击候选时的轻微手抖不能把面板锁到自定义位置。
+    static let dragActivationDistance: CGFloat = 8
     private static weak var _currentDragPanel: CandidatePanel?
 
     /// 跟随插入点时只在位置真正变化后移动：亚像素级差异直接忽略，
@@ -1457,19 +1457,28 @@ final class CandidatePanel: NSPanel {
     }
 
     /// 面板最终采用的定位来源。只写本地日志，帮助定位「为什么这次没跟光标」。
-    private enum AnchorDecision: String {
-        case caret
-        case fallbackNoCaret = "fallback-no-caret"
-        case fallbackCaretOffscreen = "fallback-caret-offscreen"
-        case fallbackCustomDrag = "fallback-custom-drag"
-        case fallbackScreenCenter = "fallback-screen-center"
-    }
     /// 只在定位来源切换时写一条日志，避免连续按键刷盘；不记录任何输入内容。
-    private static var lastAnchorDecision: AnchorDecision?
-    private func logAnchorDecision(_ decision: AnchorDecision) {
+    private static var lastAnchorDecision: DurnPanelPlacementMode?
+    private func logAnchorDecision(_ decision: DurnPanelPlacementMode) {
         guard CandidatePanel.lastAnchorDecision != decision else { return }
         CandidatePanel.lastAnchorDecision = decision
         DurnEventLog.record("panel anchor=\(decision.rawValue)")
+    }
+
+    /// 主屏在 NSScreen.screens 中的索引；找不到时退回 0（与原有 NSScreen.main 口径一致）。
+    private static var mainScreenIndex: Int {
+        let screens = NSScreen.screens
+        guard let main = NSScreen.main else { return 0 }
+        return screens.firstIndex { $0.frame == main.frame } ?? 0
+    }
+
+    /// 落位方向（左右 / 上下）只在真正翻转时记录一次。
+    private static var lastPlacement: DurnPanelCaretAnchor.Placement?
+    private func logPlacementChange(_ placement: DurnPanelCaretAnchor.Placement) {
+        guard CandidatePanel.lastPlacement != placement else { return }
+        CandidatePanel.lastPlacement = placement
+        DurnEventLog.record(
+            "panel placement=\(placement.horizontal.rawValue)-\(placement.vertical.rawValue)")
     }
 
     /// 回退锚点：用户拖拽位置 > 屏幕中央 > 底部居中（均为原有策略）。
@@ -1561,16 +1570,31 @@ final class CandidatePanel: NSPanel {
                             wantsAI ? CandidatePanel.aiColumnMinHeight : 0)
         let detailHeight = bodyHeight
 
-        var contentHeight = bodyHeight + CandidatePanel.footerHeight + DS.Space.sm * 2
-        var contentWidth = listWidth + detailW + aiW + gaps + DS.Space.sm * 2
-        // 硬性上限：任何情况下都不允许面板超过屏幕可见区域；
-        // 底部固定 123px 边距也要预留出来，否则小屏幕上会与 Dock / 安全区重叠。
-        if let screen = NSScreen.main?.visibleFrame {
-            let reserved = max(0, appearance.panelBottomInset)
-            contentHeight = min(contentHeight, screen.height - reserved - 16)
-            contentWidth = min(contentWidth, screen.width - 16)
-        }
-        setContentSize(NSSize(width: contentWidth, height: contentHeight))
+        let rawSize = NSSize(
+            width: listWidth + detailW + aiW + gaps + DS.Space.sm * 2,
+            height: bodyHeight + CandidatePanel.footerHeight + DS.Space.sm * 2
+        )
+        // 纯函数落位引擎：尺寸上限、目标屏幕、落位方向、亚像素阈值都在这里统一处理，
+        // headless 仿真使用同一套逻辑，避免真实面板与仿真结论不一致。
+        let screens = NSScreen.screens
+        let placement = DurnPanelPlacementEngine.resolve(
+            caretRect: caretRect,
+            rawSize: rawSize,
+            screenFrames: screens.map(\.frame),
+            visibleFrames: screens.map(\.visibleFrame),
+            mainScreenIndex: CandidatePanel.mainScreenIndex,
+            hasCustomPosition: DurnPanelPosition.shared.hasCustomPosition,
+            screenCentered: appearance.panelAnchor == .screenCenter,
+            panelBottomInset: appearance.panelBottomInset,
+            fallbackOrigin: { size, screen in
+                self.fallbackOrigin(screen: screen, size: size, appearance: appearance)
+            },
+            latch: &placementLatch,
+            previousOrigin: frame.origin
+        )
+        let contentWidth = placement.size.width
+        let contentHeight = placement.size.height
+        setContentSize(placement.size)
         container.frame = NSRect(x: 0, y: 0, width: contentWidth, height: contentHeight)
         container.applyTheme()
 
@@ -1722,40 +1746,14 @@ final class CandidatePanel: NSPanel {
             height: 16
         )
 
-        // 定位优先级：用户拖拽过的位置 > 宿主真实插入点 > 现有默认锚点。
-        // caretRect 来自 IMKTextInput 的 lineHeightRectangle（屏幕坐标），原生输入框 /
-        // 浏览器 / Electron / 终端都走同一条 NSTextInputClient 路径，不做鼠标位置估算。
-        // 只有当前上下文确实没有可信插入点时才回退；瞬时失败由控制器保留上一次位置。
-        let fallbackScreen = NSScreen.main?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let panelSize = NSSize(width: contentWidth, height: contentHeight)
-        if DurnPanelPosition.shared.hasCustomPosition {
-            logAnchorDecision(.fallbackCustomDrag)
-            movePanel(to: fallbackOrigin(screen: fallbackScreen,
-                                         size: panelSize,
-                                         appearance: appearance))
-        } else if appearance.panelAnchor == .screenCenter {
-            logAnchorDecision(.fallbackScreenCenter)
-            movePanel(to: fallbackOrigin(screen: fallbackScreen,
-                                         size: panelSize,
-                                         appearance: appearance))
-        } else if let caret = DurnPanelCaretAnchor.validated(caretRect) {
-            if let caretScreen = DurnPanelCaretAnchor.visibleFrame(for: caret) {
-                logAnchorDecision(.caret)
-                movePanel(to: DurnPanelCaretAnchor.origin(
-                    caret: caret, panelSize: panelSize, screen: caretScreen))
-            } else {
-                logAnchorDecision(.fallbackCaretOffscreen)
-                movePanel(to: fallbackOrigin(screen: fallbackScreen,
-                                             size: panelSize,
-                                             appearance: appearance))
-            }
-        } else {
-            logAnchorDecision(.fallbackNoCaret)
-            movePanel(to: fallbackOrigin(screen: fallbackScreen,
-                                         size: panelSize,
-                                         appearance: appearance))
+        // 定位与尺寸由 DurnPanelPlacementEngine 统一决策：
+        // 用户拖拽位置 > 宿主真实插入点 > 现有默认锚点；
+        // 同一行 / 同一屏幕内锁定落位方向，候选数 / 页码 / AI 回填改变宽高时不来回跳。
+        logAnchorDecision(placement.mode)
+        if let resolvedPlacement = placement.placement {
+            logPlacementChange(resolvedPlacement)
         }
+        movePanel(to: placement.origin)
         orderFrontRegardless()
     }
 
@@ -1889,7 +1887,10 @@ final class CandidatePanel: NSPanel {
         setFrameOrigin(origin)
     }
 
-    func hidePanel() { orderOut(nil) }
+    func hidePanel() {
+        placementLatch.reset()
+        orderOut(nil)
+    }
 
     /// 主题切换后重设所有 layer 的 CGColor 快照（动态 NSColor 转 CGColor 不会自动刷新）。
     func refreshTheme() {

@@ -129,11 +129,74 @@ public enum DurnPanelCaretAnchor {
         return nearest?.index
     }
 
-    /// 计算候选窗原点：默认放在插入点右下方；右侧不够翻到左侧，下方不够翻到上方，
-    /// 两侧都不够时夹回屏幕可视区域。
+    /// 候选窗相对插入点的落位方向。一旦选定就在同一行 / 同一屏幕内保持，
+    /// 面板宽高变化不会来回翻转。
+    public struct Placement: Equatable {
+        public enum Horizontal: String, Equatable {
+            case right
+            case left
+        }
+        public enum Vertical: String, Equatable {
+            case below
+            case above
+        }
+        public var horizontal: Horizontal
+        public var vertical: Vertical
+
+        public init(horizontal: Horizontal, vertical: Vertical) {
+            self.horizontal = horizontal
+            self.vertical = vertical
+        }
+    }
+
+    /// 选择落位方向：优先沿用上一次方向（只要还放得下），否则按可用空间翻转。
+    /// 宽高变化带来的放不下只翻转一次；下一次即使又放得下也保持当前方向，避免来回跳。
+    public static func placement(caret: NSRect,
+                                 panelSize: NSSize,
+                                 screen: NSRect,
+                                 preferred: Placement? = nil,
+                                 gap: CGFloat = gap,
+                                 margin: CGFloat = margin) -> Placement {
+        let fitsRight = caret.maxX + gap + panelSize.width <= screen.maxX - margin
+        let fitsLeft = caret.minX - gap - panelSize.width >= screen.minX + margin
+        let fitsBelow = caret.minY - gap - panelSize.height >= screen.minY + margin
+        let fitsAbove = caret.maxY + gap + panelSize.height <= screen.maxY - margin
+
+        let horizontal: Placement.Horizontal
+        if preferred?.horizontal == .right, fitsRight {
+            horizontal = .right
+        } else if preferred?.horizontal == .left, fitsLeft {
+            horizontal = .left
+        } else if fitsRight {
+            horizontal = .right
+        } else if fitsLeft {
+            horizontal = .left
+        } else {
+            // 两侧都放不下（面板比可用空间还宽）：保持原方向夹取，避免无意义翻转。
+            horizontal = preferred?.horizontal ?? .right
+        }
+
+        let vertical: Placement.Vertical
+        if preferred?.vertical == .below, fitsBelow {
+            vertical = .below
+        } else if preferred?.vertical == .above, fitsAbove {
+            vertical = .above
+        } else if fitsBelow {
+            vertical = .below
+        } else if fitsAbove {
+            vertical = .above
+        } else {
+            vertical = preferred?.vertical ?? .below
+        }
+
+        return Placement(horizontal: horizontal, vertical: vertical)
+    }
+
+    /// 按指定方向计算候选窗原点；最后统一夹回屏幕可视区域。
     public static func origin(caret: NSRect,
                               panelSize: NSSize,
                               screen: NSRect,
+                              placement: Placement,
                               gap: CGFloat = gap,
                               margin: CGFloat = margin) -> NSPoint {
         let minX = screen.minX + margin
@@ -141,23 +204,31 @@ public enum DurnPanelCaretAnchor {
         let minY = screen.minY + margin
         let maxY = max(minY, screen.maxY - panelSize.height - margin)
 
-        // 水平：左边缘贴住插入点右侧（右下方）。右侧放不下时翻到插入点左侧。
-        var x = caret.maxX + gap
-        if x > maxX {
-            let flipped = caret.minX - gap - panelSize.width
-            x = flipped >= minX ? flipped : maxX
-        }
+        var x = placement.horizontal == .right
+            ? caret.maxX + gap
+            : caret.minX - gap - panelSize.width
         x = min(max(x, minX), maxX)
 
-        // 垂直：候选窗顶边在插入点下方。下方放不下时翻到插入点上方。
-        var y = caret.minY - gap - panelSize.height
-        if y < minY {
-            let flipped = caret.maxY + gap
-            y = flipped <= maxY ? flipped : minY
-        }
+        var y = placement.vertical == .below
+            ? caret.minY - gap - panelSize.height
+            : caret.maxY + gap
         y = min(max(y, minY), maxY)
 
         return NSPoint(x: x, y: y)
+    }
+
+    /// 计算候选窗原点：默认放在插入点右下方；右侧不够翻到左侧，下方不够翻到上方，
+    /// 两侧都不够时夹回屏幕可视区域。
+    public static func origin(caret: NSRect,
+                              panelSize: NSSize,
+                              screen: NSRect,
+                              gap: CGFloat = gap,
+                              margin: CGFloat = margin) -> NSPoint {
+        let resolved = placement(
+            caret: caret, panelSize: panelSize, screen: screen, gap: gap, margin: margin)
+        return origin(
+            caret: caret, panelSize: panelSize, screen: screen,
+            placement: resolved, gap: gap, margin: margin)
     }
 
     /// 供宿主 App 查询：返回插入点所在屏幕的可视区域。
@@ -219,5 +290,178 @@ public struct DurnCaretAnchorState {
             return .resolved
         }
         return rect == nil ? .unavailable : .keptLast
+    }
+}
+
+/// 候选窗落位方向的记忆：同一行、同一屏幕内优先沿用上一次方向，
+/// 只有面板尺寸增长到当前方向放不下时才翻转一次；之后即使又放得下也不来回跳。
+/// 换行 / 换屏 / 面板隐藏时复位。
+public struct DurnPanelPlacementLatch {
+    public private(set) var placement: DurnPanelCaretAnchor.Placement?
+    private var caretLineY: CGFloat?
+    private var screenFrame: NSRect?
+
+    public init() {}
+
+    public mutating func reset() {
+        placement = nil
+        caretLineY = nil
+        screenFrame = nil
+    }
+
+    public mutating func resolve(
+        caret: NSRect,
+        panelSize: NSSize,
+        screen: NSRect,
+        gap: CGFloat = DurnPanelCaretAnchor.gap,
+        margin: CGFloat = DurnPanelCaretAnchor.margin
+    ) -> (origin: NSPoint, placement: DurnPanelCaretAnchor.Placement) {
+        // 换行或换屏说明定位上下文变了，重新评估；同一行内宽高变化不重置。
+        if let caretLineY, abs(caretLineY - caret.minY) > 1 { reset() }
+        if let screenFrame, screenFrame != screen { reset() }
+
+        let resolved = DurnPanelCaretAnchor.placement(
+            caret: caret, panelSize: panelSize, screen: screen,
+            preferred: placement, gap: gap, margin: margin)
+        let origin = DurnPanelCaretAnchor.origin(
+            caret: caret, panelSize: panelSize, screen: screen,
+            placement: resolved, gap: gap, margin: margin)
+
+        placement = resolved
+        caretLineY = caret.minY
+        screenFrame = screen
+        return (origin, resolved)
+    }
+}
+
+/// 候选窗最终落位来源。
+public enum DurnPanelPlacementMode: String {
+    case caret
+    case fallbackNoCaret = "fallback-no-caret"
+    case fallbackCaretOffscreen = "fallback-caret-offscreen"
+    case fallbackCustomDrag = "fallback-custom-drag"
+    case fallbackScreenCenter = "fallback-screen-center"
+}
+
+public struct DurnPanelPlacementOutcome {
+    public var origin: NSPoint
+    public var size: NSSize
+    public var mode: DurnPanelPlacementMode
+    public var placement: DurnPanelCaretAnchor.Placement?
+    public var screenIndex: Int?
+    public var usedScreen: NSRect
+}
+
+/// 纯函数落位引擎：CandidatePanel 与 headless 仿真共用同一套决策，
+/// 避免「仿真里对、真实面板里又有一套逻辑」。
+public enum DurnPanelPlacementEngine {
+    /// - Parameters:
+    ///   - fallbackOrigin: 回退模式下的原点（拖拽位置 / 屏幕中央 / 底部居中）。
+    ///                     参数为夹取后的尺寸与回退屏幕（主屏）可视区域。
+    public static func resolve(
+        caretRect: NSRect?,
+        rawSize: NSSize,
+        screenFrames: [NSRect],
+        visibleFrames: [NSRect],
+        mainScreenIndex: Int,
+        hasCustomPosition: Bool,
+        screenCentered: Bool,
+        panelBottomInset: CGFloat,
+        fallbackOrigin: (NSSize, NSRect) -> NSPoint,
+        latch: inout DurnPanelPlacementLatch,
+        previousOrigin: NSPoint?,
+        moveThreshold: CGFloat = 0.5
+    ) -> DurnPanelPlacementOutcome {
+        let defaultScreen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let fallbackScreen: NSRect = {
+            if visibleFrames.indices.contains(mainScreenIndex) {
+                return visibleFrames[mainScreenIndex]
+            }
+            return visibleFrames.first ?? defaultScreen
+        }()
+
+        let caret = DurnPanelCaretAnchor.validated(caretRect)
+        let caretScreenIndex = caret.flatMap {
+            DurnPanelCaretAnchor.screenIndex(for: $0, screenFrames: screenFrames)
+        }
+        let usesCaret = !hasCustomPosition && !screenCentered && caretScreenIndex != nil
+        let sizingScreen = usesCaret
+            ? visibleFrames[caretScreenIndex ?? 0]
+            : fallbackScreen
+
+        // 尺寸上限始终按「本轮将使用的屏幕」计算，避免多屏 / 缩放不同导致
+        // 两次 show 之间高度被不同上限截断。
+        let width = max(0, min(rawSize.width, sizingScreen.width - 16))
+        let height = max(0, min(rawSize.height, sizingScreen.height - max(0, panelBottomInset) - 16))
+        let size = NSSize(width: width, height: height)
+
+        let mode: DurnPanelPlacementMode
+        let placement: DurnPanelCaretAnchor.Placement?
+        let screenIndex: Int?
+        var origin: NSPoint
+
+        if hasCustomPosition {
+            latch.reset()
+            mode = .fallbackCustomDrag
+            screenIndex = mainScreenIndex
+            placement = nil
+            origin = fallbackOrigin(size, fallbackScreen)
+        } else if screenCentered {
+            latch.reset()
+            mode = .fallbackScreenCenter
+            screenIndex = mainScreenIndex
+            placement = nil
+            origin = fallbackOrigin(size, fallbackScreen)
+        } else if usesCaret, let caret, let caretScreenIndex {
+            mode = .caret
+            screenIndex = caretScreenIndex
+            let resolved = latch.resolve(
+                caret: caret,
+                panelSize: size,
+                screen: visibleFrames[caretScreenIndex])
+            placement = resolved.placement
+            origin = resolved.origin
+        } else {
+            latch.reset()
+            mode = caret == nil ? .fallbackNoCaret : .fallbackCaretOffscreen
+            screenIndex = mainScreenIndex
+            placement = nil
+            origin = fallbackOrigin(size, fallbackScreen)
+        }
+
+        let usedScreen: NSRect = {
+            if let screenIndex, visibleFrames.indices.contains(screenIndex) {
+                return visibleFrames[screenIndex]
+            }
+            return fallbackScreen
+        }()
+        origin = clamp(origin, size: size, screen: usedScreen)
+
+        // 亚像素变化不移动窗口：连续按键 / 异步回填重绘时不能抖动。
+        if let previousOrigin,
+           abs(origin.x - previousOrigin.x) < moveThreshold,
+           abs(origin.y - previousOrigin.y) < moveThreshold {
+            origin = previousOrigin
+        }
+
+        return DurnPanelPlacementOutcome(
+            origin: origin,
+            size: size,
+            mode: mode,
+            placement: placement,
+            screenIndex: screenIndex,
+            usedScreen: usedScreen
+        )
+    }
+
+    public static func clamp(_ origin: NSPoint, size: NSSize, screen: NSRect) -> NSPoint {
+        let minX = screen.minX + 4
+        let maxX = max(minX, screen.maxX - size.width - 4)
+        let minY = screen.minY + 4
+        let maxY = max(minY, screen.maxY - size.height - 4)
+        return NSPoint(
+            x: min(max(origin.x, minX), maxX),
+            y: min(max(origin.y, minY), maxY)
+        )
     }
 }

@@ -196,11 +196,21 @@ public final class DurnNativeEngine: InputEngine {
     public func learn(word: String) {
         guard let engine = handle, !word.isEmpty else { return }
         word.withCString { durn_engine_learn(engine, $0) }
+        scheduleUserFrequencyPersist()
+    }
+
+    /// 隐式负反馈：弱化刚上屏就被删除 / 改选的词。未学习过的词在内核里直接忽略。
+    public func penalize(word: String) {
+        guard let engine = handle, !word.isEmpty else { return }
+        word.withCString { durn_engine_penalize(engine, $0) }
+        scheduleUserFrequencyPersist()
+    }
+
+    private func scheduleUserFrequencyPersist() {
         learnsSincePersist += 1
-        if learnsSincePersist >= DurnNativeEngine.persistInterval {
-            learnsSincePersist = 0
-            persistUserFrequency()
-        }
+        guard learnsSincePersist >= DurnNativeEngine.persistInterval else { return }
+        learnsSincePersist = 0
+        persistUserFrequency()
     }
 
     /// 条件化选词策略下，全局词频只保留弱先验；系数由策略参数下发。
@@ -330,6 +340,10 @@ public final class DurnNativeEngine: InputEngine {
         case DURN_STRATEGY_FUZZY: strategy = .fuzzy
         default: strategy = .engine
         }
+        // DP 组合句必须带独立标签：它在 C++ 侧把 reading 写成整串输入，
+        // 若只靠 strategy 会与真正的完全匹配混淆，回退链也会把它当词典词。
+        let tags: [String] = Int(raw.strategy) == DURN_STRATEGY_COMPOSITION
+            ? ["dp-composition"] : []
         let priority: Int
         switch Int(raw.strategy) {
         case DURN_STRATEGY_EXACT: priority = 88
@@ -347,6 +361,7 @@ public final class DurnNativeEngine: InputEngine {
                 title: word,
                 description: reading.isEmpty ? nil : reading,
                 source: "durn.native",
+                tags: tags,
                 languages: ["zh-CN"]
             ),
             match: CandidateMatch(

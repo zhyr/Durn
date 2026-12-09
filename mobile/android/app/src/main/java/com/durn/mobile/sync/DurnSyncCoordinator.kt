@@ -14,6 +14,7 @@ import com.durn.mobile.identity.DeviceIdentity
 import com.durn.mobile.identity.DeviceIdentityManager
 import com.durn.mobile.recorder.RecorderNote
 import com.durn.mobile.recorder.RecorderStore
+import com.durn.sync.AutoSyncGate
 import com.durn.sync.DeviceCode
 import com.durn.sync.IncomingEnvelopeListener
 import com.durn.sync.NsdAdvertiser
@@ -21,8 +22,14 @@ import com.durn.sync.NsdDiscovery
 import com.durn.sync.PairSecurity
 import com.durn.sync.PeerDiscoveryListener
 import com.durn.sync.SyncChannels
+import com.durn.sync.SyncDeltaPlan
+import com.durn.sync.SyncDeltaPlanner
 import com.durn.sync.SyncEnvelope
 import com.durn.sync.SyncKinds
+import com.durn.sync.SyncLogEntry
+import com.durn.sync.SyncLogKind
+import com.durn.sync.SyncLogResult
+import com.durn.sync.SyncLogSummary
 import com.durn.sync.SyncPeer
 import com.durn.sync.SyncRecord
 import com.durn.sync.SyncScopes
@@ -102,6 +109,8 @@ interface DurnSyncListener {
     /** 隔空传送进度 / 待确认文件变化（默认空实现）。 */
     fun onAirProgress(sent: Int, total: Int, name: String, finished: Boolean) {}
     fun onAirChanged() {}
+    /** 连接/授权/同步日志有新记录，UI 可刷新日志区。 */
+    fun onSyncLogChanged() {}
 }
 
 class DurnSyncCoordinator(private val context: Context) {
@@ -117,12 +126,22 @@ class DurnSyncCoordinator(private val context: Context) {
 
     private var peersSnapshot: List<SyncPeer> = emptyList()
 
+    /** 上一次记录的在线已配对设备，用于只在上下线时写连接日志。 */
+    private val lastOnlinePairedIDs = LinkedHashSet<String>()
+
+    /**
+     * 自动同步去重：同一条连接（deviceID + endpoint）只自动发一次 snapshot，
+     * 接收端最多弹一次确认；掉线/换端点重连后才再发。
+     */
+    private val autoSyncGate = AutoSyncGate()
+
     // 以下状态仅在主线程访问
     private val expectedPairAccepts = HashSet<String>()
     private val pairCallbacks = HashMap<String, (Boolean, String) -> Unit>()
     private var pairGeneration = 0
     private var pendingRetry: Runnable? = null
     private var autoSyncRunnable: Runnable? = null
+    private var coalescedSyncRunnable: Runnable? = null
     private var pendingSync: PendingSync? = null
     private var pendingTransfer: PendingTransfer? = null
     private var clipboardManager: ClipboardManager? = null
@@ -173,6 +192,8 @@ class DurnSyncCoordinator(private val context: Context) {
     fun start() {
         main.post {
             if (server != null) return@post
+            // 启动时真正清理超过 7 天 / 超量的日志，而不是只在 UI 隐藏。
+            SyncEventLogStore.pruneNow(context)
             val id = identity
             val srv = TcpSyncServer()
             val port = srv.start(
@@ -194,6 +215,10 @@ class DurnSyncCoordinator(private val context: Context) {
                                 peersSnapshot = peers
                                 listener?.onPeersChanged(peers)
                                 emitSyncStatus()
+                                updateOnlineLog()
+                                // 新在线/重连设备各自动同步一次；同一连接后续轮询直接跳过，
+                                // 避免接收端（如 Mac 的「接收前确认」）每分钟重复弹窗。
+                                autoSyncNewConnections()
                             }
                         }
                     },
@@ -209,6 +234,8 @@ class DurnSyncCoordinator(private val context: Context) {
         main.post {
             cancelPendingRetry()
             cancelAutoSync()
+            coalescedSyncRunnable?.let { main.removeCallbacks(it) }
+            coalescedSyncRunnable = null
             stopClipboardMonitor()
             pairCallbacks.clear()
             expectedPairAccepts.clear()
@@ -218,10 +245,127 @@ class DurnSyncCoordinator(private val context: Context) {
             advertiser = null
             server?.stop()
             server = null
+            autoSyncGate.reset()
+            lastOnlinePairedIDs.clear()
         }
     }
 
     fun pairedDevices(): List<PairedDevice> = PairedDeviceStore.all(context)
+
+    /** 连接/授权/同步日志（读取时已按 7 天 + 条数上限清理）。 */
+    fun syncLog(): List<SyncLogEntry> = SyncEventLogStore.all(context)
+
+    /**
+     * 撤销配对：删除本机保存的共享密钥与配对状态，并停掉所有针对该设备的同步。
+     * 写入失败会回滚并保留原配对，避免留下半配对状态。
+     * 撤销后对端旧的签名帧会因找不到密钥而被拒绝，必须重新走配对流程。
+     */
+    fun unpair(deviceID: String, cb: ((Boolean, String) -> Unit)? = null) {
+        main.post {
+            val device = PairedDeviceStore.all(context).firstOrNull { it.deviceID == deviceID }
+            if (device == null) {
+                cb?.invoke(false, "该设备未配对")
+                return@post
+            }
+            // 清理与该设备相关的临时状态，避免撤销后仍弹确认或继续接收。
+            if (pendingSync?.deviceID == deviceID) pendingSync = null
+            if (pendingTransfer?.deviceID == deviceID) pendingTransfer = null
+            if (pendingFile?.deviceID == deviceID) {
+                runCatching { pendingFile?.file?.delete() }
+                pendingFile = null
+                listener?.onAirChanged()
+            }
+            synchronized(inboundFiles) {
+                inboundFiles.entries.removeAll { it.value.deviceID == deviceID }
+            }
+            expectedPairAccepts.remove(deviceID)
+            pairCallbacks.remove(deviceID)
+            // 重新配对后允许再次自动同步一次。
+            autoSyncGate.forget(deviceID)
+
+            if (!PairedDeviceStore.removeWithRollback(context, deviceID)) {
+                // 存储失败：回滚保证原配对仍可用，明确告知用户。
+                PairedDeviceStore.upsert(context, device)
+                listener?.onPairedChanged(PairedDeviceStore.all(context))
+                logEvent(
+                    SyncLogKind.AUTH,
+                    deviceID,
+                    device.name,
+                    SyncLogResult.FAILURE,
+                    "撤销配对失败，已回滚",
+                )
+                emitSyncStatus()
+                cb?.invoke(false, "撤销配对失败，已恢复原配对状态")
+                return@post
+            }
+            listener?.onPairedChanged(PairedDeviceStore.all(context))
+            // 撤销成功后丢弃增量游标：重新配对必须从头全量，不能凭旧游标漏传。
+            SyncCursorStore.clear(context, deviceID)
+            logEvent(
+                SyncLogKind.AUTH,
+                deviceID,
+                device.name,
+                SyncLogResult.SUCCESS,
+                "已撤销配对并清除本机凭证",
+            )
+            // 若设备此前在线，再补一条连接断开记录。
+            updateOnlineLog(mapOf(deviceID to device.name))
+            emitSyncStatus()
+            cb?.invoke(true, "已撤销与 ${device.name} 的配对，重新连接需再次配对")
+        }
+    }
+
+    // MARK: - 日志
+
+    private fun logEvent(
+        kind: SyncLogKind,
+        deviceID: String,
+        deviceName: String,
+        result: SyncLogResult,
+        reason: String,
+        recordCount: Int = 0,
+        durationMs: Long = 0L,
+        incremental: Boolean = false,
+    ) {
+        SyncEventLogStore.record(
+            context, kind, deviceID, deviceName, result, reason,
+            recordCount, durationMs, incremental,
+        )
+        listener?.onSyncLogChanged()
+    }
+
+    private fun pairedName(deviceID: String, fallback: String = ""): String =
+        PairedDeviceStore.all(context).firstOrNull { it.deviceID == deviceID }?.name
+            ?: fallback.ifBlank { deviceID.take(8) }
+
+    /**
+     * 只在「已配对设备上线/下线」时记录连接日志，避免发现回调重复造成刷屏。
+     * 只读本地已配对列表，不触碰输入内容。
+     */
+    private fun updateOnlineLog(removedNames: Map<String, String> = emptyMap()) {
+        val online = onlinePairedPeers()
+        val nowIDs = online.keys
+        for (id in nowIDs - lastOnlinePairedIDs) {
+            logEvent(
+                SyncLogKind.CONNECT,
+                id,
+                pairedName(id),
+                SyncLogResult.SUCCESS,
+                "已建立局域网连接",
+            )
+        }
+        for (id in lastOnlinePairedIDs - nowIDs) {
+            logEvent(
+                SyncLogKind.CONNECT,
+                id,
+                removedNames[id] ?: pairedName(id),
+                SyncLogResult.FAILURE,
+                "连接已断开",
+            )
+        }
+        lastOnlinePairedIDs.clear()
+        lastOnlinePairedIDs.addAll(nowIDs)
+    }
 
     // MARK: - 语料同步（Task 4）
 
@@ -241,8 +385,8 @@ class DurnSyncCoordinator(private val context: Context) {
     }
 
     /**
-     * 立即同步：向在线已配对设备发送签名 snapshot（scopes=dictionary/phrases/prompts/preferences）。
-     * 与桌面 `LocalSyncCoordinator.syncNow()` 语义一致：没有在线设备时本地数据不受影响。
+     * 立即同步：按记录级增量给在线已配对设备发送变更（首次发送全量）。
+     * 已配对即互相信任，接收端静默合并，不再逐次确认。
      */
     fun syncNow(cb: ((Boolean, String) -> Unit)? = null) {
         main.post {
@@ -254,42 +398,183 @@ class DurnSyncCoordinator(private val context: Context) {
                 cb?.invoke(false, msg)
                 return@post
             }
-            val id = identity
-            val records = CorpusStore.export(context, CorpusStore.defaultScopes) +
-                RecorderStore.exportRecords(context, id.deviceID)
-            val scopes = (CorpusStore.defaultScopes + SyncScopes.RECORDER).sorted()
-            var sent = 0
+            var devices = 0
+            var totalRecords = 0
+            var incremental = true
             for ((deviceID, peer) in targets) {
-                val paired = PairedDeviceStore.all(context).firstOrNull { it.deviceID == deviceID }
-                    ?: continue
-                val env = SyncEnvelope(
-                    messageID = UUID.randomUUID().toString(),
-                    kind = SyncKinds.SNAPSHOT,
-                    deviceID = id.deviceID,
-                    deviceName = id.deviceName,
-                    deviceModel = id.hardwareModel.ifEmpty { null },
-                    pairDigest = id.pairDigest,
-                    channel = SyncChannels.LAN,
-                    scopes = scopes,
-                    records = records,
-                    timestamp = nowSeconds(),
-                    checksum = 0uL,
-                ).withComputedChecksum().let { PairSecurity.authenticate(it, paired.securityKey) }
-                android.util.Log.i(
-                    "DurnSync",
-                    "send snapshot -> ${peer.endpoint} records=${records.size} scopes=$scopes",
-                )
-                TcpSyncClient.send(env, peer.endpoint) { delivered ->
-                    android.util.Log.i("DurnSync", "snapshot delivered=$delivered -> ${peer.endpoint}")
+                val outcome = sendIncrementalTo(deviceID, peer, auto = false) ?: continue
+                if (outcome.dispatched) {
+                    devices += 1
+                    totalRecords += outcome.recordCount
+                    if (!outcome.incremental) incremental = false
                 }
-                sent += 1
             }
-            val msg = "已向 $sent 台设备发送 ${records.size} 条记录"
+            val msg = if (devices == 0) {
+                "没有变更，未发送（增量 0 条）"
+            } else {
+                "已向 $devices 台设备发送 $totalRecords 条${if (incremental) "增量" else "全量"}记录"
+            }
             CorpusStore.markSyncAttempt(context, msg)
             listener?.onSyncResult(true, msg)
             emitSyncStatus()
             cb?.invoke(true, msg)
         }
+    }
+
+    /**
+     * 自动同步：只给「本次新出现 / 重连后端点变化」的在线已配对设备各发一次，
+     * 首次为全量、之后为增量；同一连接内绝不重复推送未变化的数据。
+     */
+    private fun autoSyncNewConnections() {
+        if (!CorpusStore.autoSync(context) || server == null) return
+        val online = onlinePairedPeers()
+        val endpoints = online.mapValues { (_, peer) -> peer.endpoint }
+        val pendingIDs = autoSyncGate.begin(endpoints)
+        if (pendingIDs.isEmpty()) return
+        for (deviceID in pendingIDs) {
+            val peer = online[deviceID] ?: continue
+            // 无变更也算这条连接已处理，避免发现回调反复触发。
+            val outcome = sendIncrementalTo(deviceID, peer, auto = true)
+            autoSyncGate.finish(deviceID, peer.endpoint, outcome != null)
+        }
+        emitSyncStatus()
+    }
+
+    /**
+     * 已连接设备的变化推送：只发送指纹变化的记录。
+     * 没有变化时不会发出任何帧，避免每分钟重复推同一批数据。
+     */
+    private fun autoSyncConnectedChanges() {
+        if (!CorpusStore.autoSync(context) || server == null) return
+        for ((deviceID, peer) in onlinePairedPeers()) {
+            // 游标为空时这里会补发全量（例如首次发送失败后自动重试）；
+            // 游标已存在时只推送指纹变化的记录。
+            sendIncrementalTo(deviceID, peer, auto = true)
+        }
+    }
+
+    /** 本地词条/短语变更后的短窗口合并：1.5 秒内的多次修改只推一次增量。 */
+    private fun scheduleCoalescedSync() {
+        if (!CorpusStore.autoSync(context) || server == null) return
+        coalescedSyncRunnable?.let { main.removeCallbacks(it) }
+        val runnable = Runnable {
+            coalescedSyncRunnable = null
+            autoSyncConnectedChanges()
+        }
+        coalescedSyncRunnable = runnable
+        main.postDelayed(runnable, COALESCE_WINDOW_MS)
+    }
+
+    private data class SendOutcome(
+        val recordCount: Int,
+        val incremental: Boolean,
+        val dispatched: Boolean,
+    )
+
+    /**
+     * 计算并发送一台设备的增量。游标为空时发送全量；否则只发送新增/变更/删除（墓碑）。
+     * 按 [SyncDeltaPlanner.MAX_RECORDS_PER_PAGE] 分页，避免单帧过大。
+     */
+    private fun sendIncrementalTo(
+        deviceID: String,
+        peer: SyncPeer,
+        auto: Boolean,
+    ): SendOutcome? {
+        val paired = PairedDeviceStore.all(context).firstOrNull { it.deviceID == deviceID }
+            ?: return null
+        if (paired.securityKey.isEmpty()) return null
+        val id = identity
+        val localRecords = (
+            CorpusStore.exportAll(context, CorpusStore.defaultScopes) +
+                RecorderStore.exportRecords(context, id.deviceID)
+            ).distinctBy { it.id }
+            // 对端自己产生的记录不需要回传，避免同步回声与无意义的重复流量。
+            .filter { it.deviceID != deviceID }
+        val cursor = SyncCursorStore.load(context, deviceID)
+        val plan: SyncDeltaPlan = SyncDeltaPlanner.plan(localRecords, cursor)
+        if (plan.isEmpty) {
+            if (!auto) {
+                logEvent(
+                    SyncLogKind.SYNC,
+                    deviceID,
+                    paired.name,
+                    SyncLogResult.SUCCESS,
+                    "无变更，未发送",
+                    recordCount = 0,
+                    incremental = true,
+                )
+            }
+            return SendOutcome(recordCount = 0, incremental = true, dispatched = false)
+        }
+        val scopes = (CorpusStore.defaultScopes + SyncScopes.RECORDER).sorted()
+        val startedAt = System.currentTimeMillis()
+        var remaining = plan.pages.size
+        var failed = false
+        for ((index, page) in plan.pages.withIndex()) {
+            val env = SyncEnvelope(
+                messageID = UUID.randomUUID().toString(),
+                kind = if (plan.full) SyncKinds.SNAPSHOT else SyncKinds.DELTA,
+                deviceID = id.deviceID,
+                deviceName = id.deviceName,
+                deviceModel = id.hardwareModel.ifEmpty { null },
+                pairDigest = id.pairDigest,
+                channel = SyncChannels.LAN,
+                scopes = scopes,
+                records = page,
+                timestamp = nowSeconds(),
+                checksum = 0uL,
+            ).withComputedChecksum().let { PairSecurity.authenticate(it, paired.securityKey) }
+            android.util.Log.i(
+                "DurnSync",
+                "${if (auto) "auto " else ""}send ${if (plan.full) "snapshot" else "delta"} " +
+                    "page ${index + 1}/${plan.pages.size} -> ${peer.endpoint} records=${page.size}",
+            )
+            TcpSyncClient.send(env, peer.endpoint) { delivered ->
+                android.util.Log.i(
+                    "DurnSync",
+                    "page ${index + 1}/${plan.pages.size} delivered=$delivered -> ${peer.endpoint}",
+                )
+                main.post {
+                    if (delivered) {
+                        // 只有真正交付的页才推进游标，失败页下次会重发。
+                        val current = SyncCursorStore.load(context, deviceID)
+                        SyncDeltaPlanner.advance(current, page)
+                        SyncCursorStore.save(context, deviceID, current)
+                    } else {
+                        failed = true
+                    }
+                    remaining -= 1
+                    if (remaining == 0) {
+                        val elapsed = System.currentTimeMillis() - startedAt
+                        val pageSuffix = if (plan.pages.size > 1) "，${plan.pages.size} 页" else ""
+                        logEvent(
+                            SyncLogKind.SYNC,
+                            deviceID,
+                            paired.name,
+                            if (failed) SyncLogResult.FAILURE else SyncLogResult.SUCCESS,
+                            SyncLogSummary.sync(
+                                plan.records.size, elapsed, !plan.full, auto,
+                            ) + pageSuffix,
+                            recordCount = plan.records.size,
+                            durationMs = elapsed,
+                            incremental = !plan.full,
+                        )
+                        if (!auto) {
+                            listener?.onSyncResult(
+                                !failed,
+                                if (failed) "同步发送失败，稍后会自动重试" else "同步完成",
+                            )
+                        }
+                        emitSyncStatus()
+                    }
+                }
+            }
+        }
+        return SendOutcome(
+            recordCount = plan.records.size,
+            incremental = !plan.full,
+            dispatched = true,
+        )
     }
 
     /** 同步页状态快照。 */
@@ -309,20 +594,24 @@ class DurnSyncCoordinator(private val context: Context) {
         )
     }
 
-    /** 自动同步开关（默认关）。开启后每 60 秒向在线已配对设备同步一次。 */
+    /** 自动同步开关（默认开）。已配对设备连接后静默交换增量，用户可整体关闭。 */
     fun setAutoSync(enabled: Boolean) {
         main.post {
             CorpusStore.setAutoSync(context, enabled)
+            if (enabled) {
+                autoSyncGate.reset()
+                autoSyncNewConnections()
+                autoSyncConnectedChanges()
+            }
             scheduleAutoSync()
             emitSyncStatus()
         }
     }
 
-    /** 接收前确认开关（对齐桌面 requireReceiveConfirmation，默认关）。 */
+    /** 接收文件前确认（默认关）。普通语料同步与剪贴板历史始终静默，不受此开关影响。 */
     fun setReceiveConfirmation(enabled: Boolean) {
         main.post {
             CorpusStore.setReceiveConfirmation(context, enabled)
-            if (!enabled) pendingSync = null
             emitSyncStatus()
         }
     }
@@ -360,7 +649,10 @@ class DurnSyncCoordinator(private val context: Context) {
 
     fun addLocalPhrase(title: String, content: String, triggerCode: String?): String {
         val id = CorpusStore.addPhrase(context, identity.deviceID, title, content, triggerCode)
-        main.post { emitSyncStatus() }
+        main.post {
+            emitSyncStatus()
+            scheduleCoalescedSync()
+        }
         return id
     }
 
@@ -371,7 +663,10 @@ class DurnSyncCoordinator(private val context: Context) {
         triggerCode: String?,
     ): Boolean {
         val ok = CorpusStore.updatePhrase(context, identity.deviceID, id, title, content, triggerCode)
-        main.post { emitSyncStatus() }
+        main.post {
+            emitSyncStatus()
+            scheduleCoalescedSync()
+        }
         return ok
     }
 
@@ -379,7 +674,9 @@ class DurnSyncCoordinator(private val context: Context) {
         cancelAutoSync()
         if (!CorpusStore.autoSync(context) || server == null) return
         val runnable = Runnable {
-            syncNow()
+            // 新连接发一次；已连接设备只推真正变化的增量（无变化时零帧）。
+            autoSyncNewConnections()
+            autoSyncConnectedChanges()
             scheduleAutoSync()
         }
         autoSyncRunnable = runnable
@@ -490,6 +787,13 @@ class DurnSyncCoordinator(private val context: Context) {
         if (!trusted) {
             val msg = "拒绝未配对设备的同步数据：${env.deviceName}"
             android.util.Log.w("DurnSync", "$msg kind=${env.kind} hasAuth=${env.auth != null}")
+            logEvent(
+                SyncLogKind.SYNC,
+                env.deviceID,
+                env.deviceName,
+                SyncLogResult.REJECTED,
+                "未配对或验签失败",
+            )
             listener?.onSyncResult(false, msg)
             emitSyncStatus()
             return
@@ -500,30 +804,27 @@ class DurnSyncCoordinator(private val context: Context) {
         }
         val allowed = (CorpusStore.defaultScopes + SyncScopes.RECORDER).intersect(env.scopes.toSet())
         val filtered = env.records.filter { allowed.contains(it.scope) }
-        if (CorpusStore.receiveConfirmation(context)) {
-            pendingSync = PendingSync(
-                deviceID = env.deviceID,
-                deviceName = env.deviceName,
-                device = device!!,
-                records = filtered,
-            )
-            android.util.Log.i(
-                "DurnSync",
-                "snapshot from ${env.deviceName} records=${filtered.size} -> 等待用户确认合并",
-            )
-            listener?.onSyncResult(
-                true,
-                "收到 ${env.deviceName} 的 ${filtered.size} 条记录，等待确认合并",
-            )
-            emitSyncStatus()
-            return
-        }
+        // 已配对即互相信任：静默合并，不再逐次确认。
+        val startedAt = System.currentTimeMillis()
         val msg = applyIncoming(filtered)
+        val elapsed = System.currentTimeMillis() - startedAt
+        val incremental = env.kind == SyncKinds.DELTA
         PairedDeviceStore.upsert(context, device!!.copy(lastSeen = nowSeconds()))
         sendSyncAck(env.deviceName, env.deviceID, device, filtered.size)
         android.util.Log.i(
             "DurnSync",
-            "snapshot from ${env.deviceName} scopes=${env.scopes} records=${env.records.size} -> $msg",
+            "${if (incremental) "delta" else "snapshot"} from ${env.deviceName} " +
+                "scopes=${env.scopes} records=${env.records.size} -> $msg",
+        )
+        logEvent(
+            SyncLogKind.SYNC,
+            env.deviceID,
+            env.deviceName,
+            SyncLogResult.SUCCESS,
+            SyncLogSummary.sync(filtered.size, elapsed, incremental),
+            recordCount = filtered.size,
+            durationMs = elapsed,
+            incremental = incremental,
         )
         listener?.onPairedChanged(PairedDeviceStore.all(context))
         listener?.onSyncResult(true, msg)
@@ -984,7 +1285,7 @@ class DurnSyncCoordinator(private val context: Context) {
         TcpSyncClient.send(env, peer.endpoint)
     }
 
-    /** 接收桌面传送：自动同步 note 且本机已开启 → 免确认；否则遵循「接收前确认」开关。 */
+    /** 接收桌面传送：剪贴板历史（自动同步 note）静默写入；手动/隔空传送仍需确认。 */
     private fun handleTransfer(env: SyncEnvelope) {
         val device = PairedDeviceStore.all(context).firstOrNull { it.deviceID == env.deviceID }
         val trusted = device != null && device.trusted && device.securityKey.isNotEmpty() &&
@@ -992,6 +1293,13 @@ class DurnSyncCoordinator(private val context: Context) {
         if (!trusted) {
             val msg = "拒绝未配对设备的传送内容：${env.deviceName}"
             android.util.Log.w("DurnSync", msg)
+            logEvent(
+                SyncLogKind.SYNC,
+                env.deviceID,
+                env.deviceName,
+                SyncLogResult.REJECTED,
+                "未配对或验签失败",
+            )
             listener?.onSyncResult(false, msg)
             return
         }
@@ -1006,20 +1314,42 @@ class DurnSyncCoordinator(private val context: Context) {
             return
         }
         PairedDeviceStore.upsert(context, device!!.copy(lastSeen = nowSeconds()))
-        val auto = env.note == AUTO_CLIPBOARD_NOTE && ClipboardStore.autoSync(context)
-        if (auto || !CorpusStore.receiveConfirmation(context)) {
+        // 剪贴板历史自动同步：静默写入，不弹确认、不弹提示，不打断当前输入。
+        if (env.note == AUTO_CLIPBOARD_NOTE) {
+            if (!ClipboardStore.autoSync(context)) {
+                // 用户已整体关闭剪贴板同步：直接忽略，而不是转成逐次确认。
+                logEvent(
+                    SyncLogKind.SYNC,
+                    env.deviceID,
+                    env.deviceName,
+                    SyncLogResult.REJECTED,
+                    "已关闭剪贴板历史同步，未接收",
+                    recordCount = 1,
+                    incremental = true,
+                )
+                emitSyncStatus()
+                return
+            }
+            val startedAt = System.currentTimeMillis()
             applyReceivedClipboard(text, env.deviceName)
             sendTransferReceipt(device, env.channel, accept = true)
-            val msg = if (auto) {
-                "已自动接收 ${env.deviceName} 的剪贴板内容"
-            } else {
-                "已接收 ${env.deviceName} 的剪贴板内容"
-            }
-            android.util.Log.i("DurnSync", msg)
-            listener?.onSyncResult(true, msg)
+            val elapsed = System.currentTimeMillis() - startedAt
+            android.util.Log.i("DurnSync", "已静默接收 ${env.deviceName} 的剪贴板历史")
+            logEvent(
+                SyncLogKind.SYNC,
+                env.deviceID,
+                env.deviceName,
+                SyncLogResult.SUCCESS,
+                "已静默接收剪贴板历史",
+                recordCount = 1,
+                durationMs = elapsed,
+                incremental = true,
+            )
+            // 不调用 onSyncResult：静默同步，避免任何提示打断输入。
             emitSyncStatus()
             return
         }
+        // 手动 / 隔空传送的文本：只做一次性确认，不影响已授权设备的静默同步。
         pendingTransfer = PendingTransfer(
             deviceID = env.deviceID,
             deviceName = env.deviceName,
@@ -1027,7 +1357,15 @@ class DurnSyncCoordinator(private val context: Context) {
             text = text,
             channel = env.channel,
         )
-        listener?.onSyncResult(true, "收到 ${env.deviceName} 的剪贴板内容，等待确认")
+        logEvent(
+            SyncLogKind.SYNC,
+            env.deviceID,
+            env.deviceName,
+            SyncLogResult.SUCCESS,
+            "已接收传送文本，等待确认",
+            recordCount = 1,
+        )
+        listener?.onSyncResult(true, "收到 ${env.deviceName} 的传送内容，等待确认")
         listener?.onClipboardChanged()
         emitSyncStatus()
     }
@@ -1076,6 +1414,13 @@ class DurnSyncCoordinator(private val context: Context) {
             }
             android.util.Log.w("DurnSync", "handlePairRequest rejected: note=${env.note} expected=$expectedDigest pubLen=${peerPub?.length ?: 0} reason=$reason detail=${PairSecurity.lastError}")
             sendPairReject(env)
+            logEvent(
+                SyncLogKind.AUTH,
+                env.deviceID,
+                env.deviceName,
+                SyncLogResult.REJECTED,
+                reason,
+            )
             listener?.onPairResult(env.deviceID, env.deviceName, false, "拒绝配对：$reason")
             return
         }
@@ -1112,7 +1457,15 @@ class DurnSyncCoordinator(private val context: Context) {
             android.util.Log.w("DurnSync", "pairAccept: peer endpoint unknown for ${env.deviceID}")
         }
         val msg = "已与 ${env.deviceName} 完成配对（桌面发起，已建立安全密钥）"
+        logEvent(
+            SyncLogKind.AUTH,
+            env.deviceID,
+            env.deviceName,
+            SyncLogResult.SUCCESS,
+            "已授权桌面端配对",
+        )
         listener?.onPairedChanged(PairedDeviceStore.all(context))
+        updateOnlineLog()
         listener?.onPairResult(env.deviceID, env.deviceName, true, msg)
     }
 
@@ -1160,9 +1513,20 @@ class DurnSyncCoordinator(private val context: Context) {
         val cb = pairCallbacks.remove(env.deviceID)
         cancelPendingRetry()
         val msg = "已与 ${env.deviceName} 完成配对（已建立安全密钥）"
+        logEvent(
+            SyncLogKind.AUTH,
+            env.deviceID,
+            env.deviceName,
+            SyncLogResult.SUCCESS,
+            "配对成功，已建立安全密钥",
+        )
         listener?.onPairedChanged(PairedDeviceStore.all(context))
+        updateOnlineLog()
         listener?.onPairResult(env.deviceID, env.deviceName, true, msg)
         cb?.invoke(true, msg)
+        // 刚建立信任关系就是一条新连接：若开了自动同步，立即发一次（之后同一连接不再重复）。
+        autoSyncNewConnections()
+        emitSyncStatus()
     }
 
     private fun handlePairReject(env: SyncEnvelope) {
@@ -1171,6 +1535,13 @@ class DurnSyncCoordinator(private val context: Context) {
         val cb = pairCallbacks.remove(env.deviceID)
         cancelPendingRetry()
         val msg = "桌面拒绝了配对：串码不匹配或连接码已过期"
+        logEvent(
+            SyncLogKind.AUTH,
+            env.deviceID,
+            env.deviceName,
+            SyncLogResult.REJECTED,
+            "串码不匹配或连接码已过期",
+        )
         listener?.onPairResult(env.deviceID, env.deviceName, false, msg)
         cb?.invoke(false, msg)
     }
@@ -1179,6 +1550,13 @@ class DurnSyncCoordinator(private val context: Context) {
         expectedPairAccepts.remove(deviceID)
         val cb = pairCallbacks.remove(deviceID)
         cancelPendingRetry()
+        logEvent(
+            SyncLogKind.AUTH,
+            deviceID,
+            name,
+            SyncLogResult.FAILURE,
+            "配对应答超时或失败",
+        )
         listener?.onPairResult(deviceID, name, false, message)
         cb?.invoke(false, message)
     }
@@ -1244,6 +1622,8 @@ class DurnSyncCoordinator(private val context: Context) {
         private const val FAST_RETRY_MS = 1_000L
         private const val MAX_SENDS = 3
         private const val AUTO_SYNC_INTERVAL_MS = 60_000L
+        /** 本地连续编辑的合并窗口：窗口内多次变更只推一次增量。 */
+        private const val COALESCE_WINDOW_MS = 1_500L
         /** 与桌面 `LocalSyncCoordinator.clipboardAutoSyncNote` 完全一致。 */
         private const val AUTO_CLIPBOARD_NOTE = "剪贴板自动同步"
         private const val MANUAL_CLIPBOARD_NOTE = "剪贴板"

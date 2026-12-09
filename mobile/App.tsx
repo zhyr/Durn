@@ -24,6 +24,13 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { makeTheme, type DurnTheme } from './src/theme';
+import {
+  eventKindLabel,
+  formatLogTime,
+  groupSyncLogByDay,
+  resultLabel,
+  type SyncLogEntry,
+} from './src/syncLog';
 
 type ScreenId =
   | 'home'
@@ -219,6 +226,8 @@ const DurnSync = NativeModules.DurnSync as {
   startDiscovery(): void;
   stopDiscovery(): void;
   getPairedDevices(): Promise<PairedDevice[]>;
+  unpair(deviceID: string): Promise<string>;
+  getSyncLog(): Promise<SyncLogEntry[]>;
   pair(peerKey: string, code: string): Promise<string>;
   sendPing(deviceID: string): Promise<boolean>;
   sendBadAuthProbe(deviceID: string): Promise<boolean>;
@@ -251,6 +260,7 @@ const DurnSync = NativeModules.DurnSync as {
   getClipboardState(): Promise<ClipboardState>;
   setClipboardAutoSync(enabled: boolean): void;
   copyClipboard(text: string): void;
+  copyPairCode(code: string): Promise<string>;
   sendClipboard(text: string, deviceID: string | null): Promise<string>;
   deleteClipboardEntry(id: string): Promise<string>;
   confirmPendingTransfer(accept: boolean): Promise<string>;
@@ -373,6 +383,26 @@ function HomeScreen({
       .catch(err => console.warn('getDeviceIdentity failed', err));
   }, []);
 
+  const [pairCopyNotice, setPairCopyNotice] = useState('');
+  const pairCopyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (pairCopyTimer.current) clearTimeout(pairCopyTimer.current);
+    },
+    [],
+  );
+
+  const copyPairCode = () => {
+    if (!identity) return;
+    DurnSync.copyPairCode(identity.pairCode)
+      .then(code => {
+        setPairCopyNotice(`已复制串码 ${code}`);
+        if (pairCopyTimer.current) clearTimeout(pairCopyTimer.current);
+        pairCopyTimer.current = setTimeout(() => setPairCopyNotice(''), 2000);
+      })
+      .catch(() => setPairCopyNotice('复制失败，请重试'));
+  };
+
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.content}>
       <View style={[styles.brandRow]}>
@@ -386,7 +416,29 @@ function HomeScreen({
           <View style={styles.idList}>
             <IdRow theme={theme} label="设备名" value={identity.deviceName} />
             <IdRow theme={theme} label="型号" value={identity.hardwareModel} />
-            <IdRow theme={theme} label="串码" value={identity.pairCode} accent />
+            <View style={styles.idRow}>
+              <Text style={[styles.idLabel, { color: theme.subtext }]}>串码</Text>
+              <View style={styles.pairCodeWrap}>
+                <Text style={[styles.idValue, { color: theme.accent }]} selectable>
+                  {identity.pairCode}
+                </Text>
+                <TouchableOpacity
+                  onPress={copyPairCode}
+                  accessibilityRole="button"
+                  accessibilityLabel="复制配对串码"
+                  style={[styles.copyBtn, { borderColor: theme.border }]}>
+                  <Text style={[styles.copyBtnText, { color: theme.primary }]}>复制</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+            {pairCopyNotice ? (
+              <Text
+                accessibilityLiveRegion="polite"
+                accessibilityRole="alert"
+                style={[styles.copyFeedback, { color: theme.accent }]}>
+                {pairCopyNotice}
+              </Text>
+            ) : null}
             <IdRow
               theme={theme}
               label="设备 ID"
@@ -627,6 +679,15 @@ function DevicesScreen({
   const [status, setStatus] = useState<string | null>(null);
   const [pairingPeer, setPairingPeer] = useState<Peer | null>(null);
   const [pairCode, setPairCode] = useState('');
+  const [logs, setLogs] = useState<SyncLogEntry[]>([]);
+  const [unpairTarget, setUnpairTarget] = useState<PairedDevice | null>(null);
+  const [unpairBusy, setUnpairBusy] = useState(false);
+
+  const refreshLogs = useCallback(() => {
+    DurnSync.getSyncLog()
+      .then(list => setLogs(list || []))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const subs: EmitterSubscription[] = [];
@@ -647,12 +708,16 @@ function DevicesScreen({
         },
       ),
     );
+    subs.push(
+      DeviceEventEmitter.addListener('onSyncLogChanged', () => refreshLogs()),
+    );
     DurnSync.getPairedDevices().then(setPaired).catch(() => {});
+    refreshLogs();
     setStarted(true);
     return () => {
       subs.forEach(s => s.remove());
     };
-  }, []);
+  }, [refreshLogs]);
 
   const isPaired = (deviceID: string) => paired.some(d => d.deviceID === deviceID);
 
@@ -670,6 +735,24 @@ function DevicesScreen({
       setPairCode('');
     } catch (e) {
       setStatus((e as Error).message || '配对失败');
+    }
+  };
+
+  const confirmUnpair = async () => {
+    if (!unpairTarget || unpairBusy) return;
+    const target = unpairTarget;
+    setUnpairBusy(true);
+    try {
+      const msg = await DurnSync.unpair(target.deviceID);
+      setStatus(msg);
+      setUnpairTarget(null);
+    } catch (e) {
+      // 原生侧已回滚到原配对状态，这里只提示，不擅自移除列表项。
+      setStatus((e as Error).message || '撤销配对失败，已保留原配对');
+      setUnpairTarget(null);
+    } finally {
+      setUnpairBusy(false);
+      refreshLogs();
     }
   };
 
@@ -739,6 +822,64 @@ function DevicesScreen({
               <Text style={[styles.peerMeta, { color: theme.subtext }]}>
                 {d.model || '未知型号'} · {d.deviceID.slice(0, 8)}
               </Text>
+              <View style={styles.diagnosticRow}>
+                <TouchableOpacity onPress={() => setUnpairTarget(d)}>
+                  <Text style={[styles.diagnosticBtn, { color: theme.warning }]}>撤销配对</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ))
+        )}
+
+        <Text style={[styles.sectionTitle, { color: theme.subtext, marginTop: 24 }]}>
+          连接、授权与同步日志
+        </Text>
+        <Text style={[styles.hint, { color: theme.subtext, marginTop: 0, marginBottom: 10 }]}>
+          已配对设备互相信任，连接后静默同步；日志按天分组，仅保留最近 7 天，
+          不记录输入内容、词条内容或串码明文。
+        </Text>
+        {logs.length === 0 ? (
+          <Text style={[styles.muted, { color: theme.subtext }]}>暂无记录。</Text>
+        ) : (
+          groupSyncLogByDay(logs).map(group => (
+            <View
+              key={group.day}
+              style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <Text style={[styles.logDayTitle, { color: theme.text }]}>{group.label}</Text>
+              {group.entries.map(entry => (
+                <View
+                  key={entry.id}
+                  style={[styles.logRow, { borderTopColor: theme.border }]}>
+                  <Text style={[styles.logTime, { color: theme.subtext }]}>
+                    {formatLogTime(entry.timeMs)}
+                  </Text>
+                  <View style={styles.flex}>
+                    <Text style={[styles.logMeta, { color: theme.text }]}>
+                      <Text style={{ color: theme.primary }}>{eventKindLabel(entry.kind)}</Text>
+                      {' · '}
+                      {entry.deviceName}
+                      {' · '}
+                      <Text
+                        style={{
+                          color: entry.result === 'success' ? theme.accent : theme.warning,
+                        }}>
+                        {resultLabel(entry.result)}
+                      </Text>
+                    </Text>
+                    {entry.reason ? (
+                      <Text style={[styles.logReason, { color: theme.subtext }]}>
+                        {entry.reason}
+                      </Text>
+                    ) : null}
+                    {entry.kind === 'sync' && (entry.recordCount ?? 0) > 0 ? (
+                      <Text style={[styles.logReason, { color: theme.subtext }]}>
+                        {entry.incremental ? '增量' : '全量'} · {entry.recordCount ?? 0} 条 ·{' '}
+                        耗时 {entry.durationMs ?? 0}ms
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
+              ))}
             </View>
           ))
         )}
@@ -768,6 +909,30 @@ function DevicesScreen({
               </TouchableOpacity>
               <TouchableOpacity onPress={() => doPair(pairingPeer)}>
                 <Text style={[styles.dialogBtn, { color: theme.primary }]}>确认配对</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      ) : null}
+
+      {unpairTarget ? (
+        <View style={styles.dialogOverlay}>
+          <View style={[styles.dialogCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Text style={[styles.dialogTitle, { color: theme.text }]}>
+              撤销与 {unpairTarget.name} 的配对
+            </Text>
+            <Text style={[styles.muted, { color: theme.subtext, marginBottom: 16 }]}>
+              撤销后将停止对该设备的自动同步，并清除本机保存的配对凭证；重新连接需要再次配对。
+              设备上的词库与设置不受影响。
+            </Text>
+            <View style={styles.dialogBtnRow}>
+              <TouchableOpacity disabled={unpairBusy} onPress={() => setUnpairTarget(null)}>
+                <Text style={[styles.dialogBtn, { color: theme.subtext }]}>取消</Text>
+              </TouchableOpacity>
+              <TouchableOpacity disabled={unpairBusy} onPress={confirmUnpair}>
+                <Text style={[styles.dialogBtn, { color: theme.warning }]}>
+                  {unpairBusy ? '正在撤销…' : '确认撤销'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -2102,7 +2267,7 @@ function CorpusScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void 
           ) : null}
 
           <View style={styles.switchRow}>
-            <Text style={[styles.statLabel, { color: theme.subtext }]}>自动同步（默认关）</Text>
+            <Text style={[styles.statLabel, { color: theme.subtext }]}>自动同步（默认开）</Text>
             <Switch
               value={status?.autoSync ?? false}
               onValueChange={v => {
@@ -2114,7 +2279,7 @@ function CorpusScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void 
             />
           </View>
           <View style={styles.switchRow}>
-            <Text style={[styles.statLabel, { color: theme.subtext }]}>接收前确认（默认关）</Text>
+            <Text style={[styles.statLabel, { color: theme.subtext }]}>接收文件前确认（默认关）</Text>
             <Switch
               value={status?.receiveConfirmation ?? false}
               onValueChange={v => {
@@ -2125,6 +2290,9 @@ function CorpusScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void 
               thumbColor="#ffffff"
             />
           </View>
+          <Text style={[styles.hint, { color: theme.subtext }]}>
+            已配对设备互相信任：语料与剪贴板历史静默同步，不再逐次确认；该开关只控制文件接收。
+          </Text>
 
           {(status?.pendingSyncCount ?? 0) > 0 ? (
             <View style={[styles.pendingCard, { borderColor: theme.accent }]}>
@@ -2274,6 +2442,16 @@ const styles = StyleSheet.create({
   idRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   idLabel: { fontSize: 13 },
   idValue: { fontSize: 13, fontWeight: '500' },
+  pairCodeWrap: { flexDirection: 'row', alignItems: 'center' },
+  copyBtn: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    marginLeft: 8,
+  },
+  copyBtnText: { fontSize: 12, fontWeight: '600' },
+  copyFeedback: { fontSize: 12, marginTop: 8 },
   hint: { fontSize: 11, marginTop: 10 },
   muted: { fontSize: 13, marginTop: 8 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
@@ -2344,6 +2522,18 @@ const styles = StyleSheet.create({
   },
   dialogBtnRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 24 },
   dialogBtn: { fontSize: 15, fontWeight: '600' },
+  // 设备与配对：按天分组的连接/授权/同步日志
+  logDayTitle: { fontSize: 13, fontWeight: '600', marginBottom: 2 },
+  logRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingTop: 8,
+    marginTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  logTime: { fontSize: 12, width: 44, marginTop: 1 },
+  logMeta: { fontSize: 12, lineHeight: 17 },
+  logReason: { fontSize: 11, marginTop: 2 },
   // 语料同步页
   statRow: {
     flexDirection: 'row',

@@ -131,6 +131,7 @@ let featureParitySuite = TestSuite(name: "FeatureParity", cases: [
         try expectEqual(p.selectWeight, 0.5, "单击选中权重")
         try expectEqual(p.commitWeight, 2.0, "上屏权重")
         try expectEqual(p.relatedCommitWeight, 1.6, "右侧相关候选上屏权重")
+        try expectEqual(p.retractWeight, -0.3, "隐式纠正（删除/改选）权重，弱于 skip")
         try expectEqual(p.maxScore, 8.0, "S 上限")
         try expectEqual(p.halfLifeDays, 30.0, "30 天半衰")
         try expectEqual(p.minHitsForPermanentBoost, 2, "hits >= 2 才完整提权")

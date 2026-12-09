@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // MARK: - 同步范围与通道
 
@@ -73,6 +74,56 @@ public struct SyncRecord: Codable, Equatable {
         self.updatedAt = updatedAt
         self.deviceID = deviceID
         self.deleted = deleted
+    }
+}
+
+/// 记录级增量同步：内容指纹只在本机计算，不上线传输。
+/// 内容、更新时间或删除标记任一变化，指纹都会变化。
+extension SyncRecord {
+    public var fingerprint: String {
+        var text = id
+        text += "\u{1}" + scope.rawValue
+        text += "\u{1}" + String(updatedAt)
+        text += "\u{1}" + (deleted ? "1" : "0")
+        text += "\u{1}" + content
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// 一次同步的发送计划：完整记录列表 + 按上限切好的分页。
+public struct SyncDeltaPlan: Equatable {
+    public let records: [SyncRecord]
+    public let pages: [[SyncRecord]]
+    public let isFull: Bool
+    public var isEmpty: Bool { records.isEmpty }
+}
+
+public enum SyncDeltaPlanner {
+    /// 单页记录上限，避免一次推送几万条把手机或桌面卡死。
+    public static let maxRecordsPerPage = 200
+
+    /// 游标为空时发送全量；之后只发送指纹变化的记录（含 deleted=true 的墓碑）。
+    public static func plan(
+        local: [SyncRecord],
+        cursor: [String: String],
+        maxPerPage: Int = maxRecordsPerPage
+    ) -> SyncDeltaPlan {
+        let isFull = cursor.isEmpty
+        let selected = isFull ? local : local.filter { cursor[$0.id] != $0.fingerprint }
+        let size = max(1, maxPerPage)
+        var pages: [[SyncRecord]] = []
+        var index = 0
+        while index < selected.count {
+            let end = min(index + size, selected.count)
+            pages.append(Array(selected[index..<end]))
+            index = end
+        }
+        return SyncDeltaPlan(records: selected, pages: pages, isFull: isFull)
+    }
+
+    public static func advance(cursor: inout [String: String], records: [SyncRecord]) {
+        for record in records { cursor[record.id] = record.fingerprint }
     }
 }
 
@@ -266,9 +317,9 @@ public struct SyncState: Codable, Equatable {
     public var enabled: Bool
     public var lanEnabled: Bool
     public var bluetoothEnabled: Bool
-    /// 自动同步默认关闭，只有用户显式打开才在发现已配对设备时自动交换。
+    /// 自动同步默认开启：已配对设备连接后静默交换增量，用户可整体关闭。
     public var autoSync: Bool
-    /// 设备间传送 / 同步写入必须经过接收端确认（设计文档 Phase 4 验收）。
+    /// 仅用于可选的配对二次授权；语料同步与剪贴板历史不再逐次确认。
     public var requireReceiveConfirmation: Bool
     public var scopes: Set<SyncScope>
     public var pairedDevices: [PairedDevice]
@@ -278,18 +329,21 @@ public struct SyncState: Codable, Equatable {
     public var clipboardHistoryAutoSync: Bool
     /// 接收文件的保存目录；为 nil 时写入系统下载目录 ~/Downloads。
     public var fileReceiveDirectory: String?
+    /// 每台已配对设备的增量同步游标：deviceID → (recordID → 内容指纹)。
+    public var syncCursors: [String: [String: String]]
 
     public init(
         enabled: Bool = false,
         lanEnabled: Bool = true,
         bluetoothEnabled: Bool = true,
-        autoSync: Bool = false,
-        requireReceiveConfirmation: Bool = true,
+        autoSync: Bool = true,
+        requireReceiveConfirmation: Bool = false,
         scopes: Set<SyncScope> = [.dictionary, .phrases, .prompts, .preferences, .recorder],
         pairedDevices: [PairedDevice] = [],
         lastSyncAt: Double? = nil,
         clipboardHistoryAutoSync: Bool = false,
-        fileReceiveDirectory: String? = nil
+        fileReceiveDirectory: String? = nil,
+        syncCursors: [String: [String: String]] = [:]
     ) {
         self.enabled = enabled
         self.lanEnabled = lanEnabled
@@ -301,6 +355,7 @@ public struct SyncState: Codable, Equatable {
         self.lastSyncAt = lastSyncAt
         self.clipboardHistoryAutoSync = clipboardHistoryAutoSync
         self.fileReceiveDirectory = fileReceiveDirectory
+        self.syncCursors = syncCursors
     }
 
     /// 旧版 sync-state.json 没有这两个字段：缺失时按默认值迁移，绝不崩溃。
@@ -311,13 +366,14 @@ public struct SyncState: Codable, Equatable {
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
         lanEnabled = try c.decodeIfPresent(Bool.self, forKey: .lanEnabled) ?? true
         bluetoothEnabled = try c.decodeIfPresent(Bool.self, forKey: .bluetoothEnabled) ?? true
-        autoSync = try c.decodeIfPresent(Bool.self, forKey: .autoSync) ?? false
-        requireReceiveConfirmation = try c.decodeIfPresent(Bool.self, forKey: .requireReceiveConfirmation) ?? true
+        autoSync = try c.decodeIfPresent(Bool.self, forKey: .autoSync) ?? true
+        requireReceiveConfirmation = try c.decodeIfPresent(Bool.self, forKey: .requireReceiveConfirmation) ?? false
         scopes = try c.decodeIfPresent(Set<SyncScope>.self, forKey: .scopes) ?? [.dictionary, .phrases, .prompts, .preferences, .recorder]
         pairedDevices = try c.decodeIfPresent([PairedDevice].self, forKey: .pairedDevices) ?? []
         lastSyncAt = try c.decodeIfPresent(Double.self, forKey: .lastSyncAt)
         clipboardHistoryAutoSync = try c.decodeIfPresent(Bool.self, forKey: .clipboardHistoryAutoSync) ?? false
         fileReceiveDirectory = try c.decodeIfPresent(String.self, forKey: .fileReceiveDirectory)
+        syncCursors = try c.decodeIfPresent([String: [String: String]].self, forKey: .syncCursors) ?? [:]
     }
 
     public static let `default` = SyncState()

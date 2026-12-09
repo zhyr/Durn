@@ -571,6 +571,69 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(policy.records[SelectionRankingPolicy.key(input: "abc", word: "目标")]?.hits, 2)
     },
 
+    TestCase(name: "implicit_correction_requires_full_exact_deletion") {
+        var tracker = ImplicitCorrectionTracker()
+        let start = 1_000_000.0
+        tracker.recordCommit(word: "未来", input: "weilai", reading: "weilai",
+                             text: "未来", now: start)
+        // 只删掉一个字不是选错，不能降权。
+        try expect(tracker.observeBackspace(textBeforeCursor: "未来", now: start + 0.5) == nil,
+                   "部分删除不得降权")
+        try expectEqual(tracker.pending?.remainingText, "未")
+        // 删满整个词才返回待降权词，且只返回一次。
+        let rejected = tracker.observeBackspace(textBeforeCursor: "未", now: start + 1.0)
+        try expectEqual(rejected?.word, "未来")
+        try expect(tracker.observeBackspace(textBeforeCursor: "", now: start + 1.5) == nil,
+                   "同一次删除不得重复降权")
+    },
+
+    TestCase(name: "implicit_correction_ignores_normal_editing_and_expired_window") {
+        var tracker = ImplicitCorrectionTracker()
+        let start = 1_000_000.0
+        tracker.recordCommit(word: "未来", input: "weilai", reading: "weilai",
+                             text: "未来", now: start)
+        // 光标前不是刚上屏的文本：正常编辑，立即停止追踪。
+        try expect(tracker.observeBackspace(textBeforeCursor: "其他文字", now: start + 0.5) == nil,
+                   "正常编辑不得触发降权")
+        try expect(tracker.pending == nil, "匹配失败后必须停止追踪")
+        // 超出 4 秒窗口不再判为纠正。
+        tracker.recordCommit(word: "未来", input: "weilai", reading: "weilai",
+                             text: "未来", now: start)
+        try expect(tracker.observeBackspace(textBeforeCursor: "未来", now: start + 5) == nil,
+                   "超时退格不得降权")
+        try expect(tracker.pending == nil, "超时后必须清理追踪状态")
+    },
+
+    TestCase(name: "implicit_correction_detects_fast_reselect_same_reading") {
+        var tracker = ImplicitCorrectionTracker()
+        let start = 1_000_000.0
+        tracker.recordCommit(word: "未", input: "wei", reading: "wei", text: "未", now: start)
+        // 同输入同读音换词 = 纠正。
+        try expectEqual(
+            tracker.observeCommit(word: "为", input: "wei", reading: "wei", now: start + 1)?.word,
+            "未"
+        )
+        // 不同输入 / 同一个词 / 超出 2 秒窗口都不算。
+        try expect(tracker.observeCommit(word: "为", input: "weilai", reading: "wei", now: start + 1) == nil,
+                   "不同输入不得视为改选")
+        try expect(tracker.observeCommit(word: "未", input: "wei", reading: "wei", now: start + 1) == nil,
+                   "同一个词不得视为改选")
+        try expect(tracker.observeCommit(word: "为", input: "wei", reading: "wei", now: start + 3) == nil,
+                   "超出时间窗不得视为改选")
+    },
+
+    TestCase(name: "retraction_feedback_is_weaker_than_skip") {
+        let now = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        var retract = SelectionRankingPolicy()
+        retract.record(.retract, input: "wei", word: "未", rank: 0, now: now)
+        var skip = SelectionRankingPolicy()
+        skip.record(.skip, input: "wei", word: "未", rank: 0, now: now)
+        let retractBoost = retract.boost(input: "wei", word: "未", now: now)
+        let skipBoost = skip.boost(input: "wei", word: "未", now: now)
+        try expect(retractBoost < 0, "隐式纠正必须是负反馈")
+        try expect(retractBoost > skipBoost, "隐式纠正应比明确的跳过更弱")
+    },
+
     TestCase(name: "selection_policy_promotes_with_position_cap") {
         let candidates = (0..<6).map {
             fixedCandidate("词\($0)", id: "c\($0)", score: 0.92 - Double($0) * 0.05)
@@ -706,5 +769,68 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         _ = session.handle(KeyInput(key: "right"))
         let committed = session.handle(KeyInput(key: "2"))
         try expectEqual(committed.committedText, related[1].content.primary)
+    },
+
+    TestCase(name: "candidate_policy_tiebreak_is_deterministic") {
+        var a = fixedCandidate("甲", id: "a", score: 0.8, reading: "jia")
+        var b = fixedCandidate("乙", id: "b", score: 0.8, reading: "jia")
+        a.ranking = CandidateRanking(priority: 50, personalWeight: 0.5, usageWeight: 0.1)
+        b.ranking = CandidateRanking(priority: 50, personalWeight: 0.5, usageWeight: 0.1)
+
+        var diagnostics = TieBreakDiagnostics()
+        let byRecency = CandidatePolicy.order(
+            [a, b], input: "jia", recencies: ["a": 100, "b": 200], diagnostics: &diagnostics)
+        try expectEqual(byRecency.map(\.content.primary), ["乙", "甲"],
+                        "同分先按最近一次正向确认")
+        try expect(diagnostics.recency > 0, "应记录 recency 兜底来源")
+
+        // 同分但词频不同：0.5 个人权重 + 0 使用权重 与 0.25 + 0.5 的总分完全相等。
+        var c = fixedCandidate("丙", id: "c", score: 0.8, reading: "jia")
+        var d = fixedCandidate("丁", id: "d", score: 0.8, reading: "jia")
+        c.ranking = CandidateRanking(priority: 50, personalWeight: 0.5, usageWeight: 0.0)
+        d.ranking = CandidateRanking(priority: 50, personalWeight: 0.25, usageWeight: 0.5)
+        diagnostics = TieBreakDiagnostics()
+        let byFrequency = CandidatePolicy.order([c, d], input: "jia", diagnostics: &diagnostics)
+        try expectEqual(byFrequency.map(\.content.primary), ["丁", "丙"],
+                        "同分再按静态词频")
+        try expect(diagnostics.frequency > 0, "应记录 frequency 兜底来源")
+
+        // 同分、同词频、同确认时间：稳定 key 决定顺序，与输入数组顺序无关。
+        var e = fixedCandidate("甲", id: "e", score: 0.8, reading: "jia")
+        var f = fixedCandidate("乙", id: "f", score: 0.8, reading: "jia")
+        e.ranking = CandidateRanking(priority: 50, personalWeight: 0.5, usageWeight: 0.1)
+        f.ranking = CandidateRanking(priority: 50, personalWeight: 0.5, usageWeight: 0.1)
+        diagnostics = TieBreakDiagnostics()
+        let forward = CandidatePolicy.order([e, f], input: "jia", diagnostics: &diagnostics)
+        let backward = CandidatePolicy.order([f, e], input: "jia")
+        try expectEqual(forward.map(\.content.primary), backward.map(\.content.primary),
+                        "同分结果必须可重复")
+        try expect(diagnostics.stableKey > 0, "应记录 stableKey 兜底来源")
+    },
+
+    TestCase(name: "negative_feedback_does_not_refresh_last_confirmed") {
+        var policy = SelectionRankingPolicy()
+        let confirmed = Date(timeIntervalSinceReferenceDate: 1_000)
+        policy.record(.commit, input: "wei", word: "为", rank: 0, now: confirmed)
+        try expectEqual(policy.lastConfirmed(input: "wei", word: "为"),
+                        confirmed.timeIntervalSinceReferenceDate)
+        let later = confirmed.addingTimeInterval(60)
+        policy.record(.skip, input: "wei", word: "为", rank: 0, now: later)
+        try expectEqual(policy.lastConfirmed(input: "wei", word: "为"),
+                        confirmed.timeIntervalSinceReferenceDate,
+                        "负反馈不得刷新最近确认时间")
+        let record = policy.records[SelectionRankingPolicy.key(input: "wei", word: "为")]
+        try expectEqual(record?.lastUpdated, later.timeIntervalSinceReferenceDate,
+                        "衰减锚点仍需随负反馈刷新")
+        try expect(policy.isTierPromoted(input: "wei", word: "为", now: later),
+                   "已 commit 的词即使被跳过仍保持层级提升")
+
+        var selectOnly = SelectionRankingPolicy()
+        selectOnly.record(.select, input: "shi", word: "石", rank: 12, now: confirmed)
+        try expect(!selectOnly.isTierPromoted(input: "shi", word: "石", now: confirmed),
+                   "一次单击不得提升层级")
+        selectOnly.record(.select, input: "shi", word: "石", rank: 12, now: later)
+        try expect(selectOnly.isTierPromoted(input: "shi", word: "石", now: later),
+                   "两次显式选择才允许提升层级")
     }
 ])

@@ -1,6 +1,9 @@
 package com.durn.mobile.bridge
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -137,6 +140,9 @@ class DurnSyncModule(reactContext: ReactApplicationContext) :
                         })
 
                     override fun onAirChanged() = emit("onAirChanged", Arguments.createMap())
+
+                    override fun onSyncLogChanged() =
+                        emit("onSyncLogChanged", Arguments.createMap())
                 },
             )
         }
@@ -188,6 +194,43 @@ class DurnSyncModule(reactContext: ReactApplicationContext) :
             promise.resolve(arr)
         } catch (e: Exception) {
             promise.reject("PAIRED_ERROR", e)
+        }
+    }
+
+    /** 撤销配对：清除本机共享密钥并停止对该设备的同步；失败会回滚。 */
+    @ReactMethod
+    fun unpair(deviceID: String, promise: Promise) {
+        try {
+            coordinator.unpair(deviceID) { success, message ->
+                if (success) promise.resolve(message) else promise.reject("UNPAIR_FAILED", message)
+            }
+        } catch (e: Exception) {
+            promise.reject("UNPAIR_ERROR", e)
+        }
+    }
+
+    /** 连接/授权/同步日志（原生侧已按 7 天 + 条数上限清理）。 */
+    @ReactMethod
+    fun getSyncLog(promise: Promise) {
+        try {
+            val arr = Arguments.createArray()
+            for (e in coordinator.syncLog()) {
+                arr.pushMap(Arguments.createMap().apply {
+                    putString("id", e.id)
+                    putDouble("timeMs", e.timeMs.toDouble())
+                    putString("kind", e.kind.wire)
+                    putString("deviceID", e.deviceID)
+                    putString("deviceName", e.deviceName)
+                    putString("result", e.result.wire)
+                    putString("reason", e.reason)
+                    putInt("recordCount", e.recordCount)
+                    putDouble("durationMs", e.durationMs.toDouble())
+                    putBoolean("incremental", e.incremental)
+                })
+            }
+            promise.resolve(arr)
+        } catch (e: Exception) {
+            promise.reject("SYNC_LOG_ERROR", e)
         }
     }
 
@@ -427,6 +470,27 @@ class DurnSyncModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun copyClipboard(text: String) {
         coordinator.copyToClipboard(text)
+    }
+
+    /**
+     * 只把配对串码本身写入系统剪贴板：去掉空白、不加前后缀，也不进入剪贴板历史/自动同步，
+     * 避免把本机身份串码当作普通剪贴板内容同步给其它设备。
+     */
+    @ReactMethod
+    fun copyPairCode(code: String, promise: Promise) {
+        try {
+            val clean = code.filterNot { it.isWhitespace() }
+            if (clean.isEmpty()) {
+                promise.reject("CLIPBOARD_COPY_ERROR", "串码为空")
+                return
+            }
+            val clipboard = reactApplicationContext
+                .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Durn 配对串码", clean))
+            promise.resolve(clean)
+        } catch (e: Exception) {
+            promise.reject("CLIPBOARD_COPY_ERROR", e)
+        }
     }
 
     @ReactMethod

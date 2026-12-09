@@ -158,6 +158,62 @@ private func hanziCount(_ text: String) -> Int {
     }
 }
 
+/// 回退链弱匹配测试引擎：在某个前缀层返回「组合句 / 模糊纠错」，
+/// 真正的词只出现在更短的层，用于验证回退链只接受真词。
+private final class WeakBackoffEngine: InputEngine {
+    let identifier = "test.weak-backoff"
+    let isAvailable = true
+    var statusMessage: String { "weak backoff test engine" }
+
+    private func make(
+        _ word: String, reading: String, strategy: MatchStrategy, tags: [String], score: Double
+    ) -> Candidate {
+        Candidate(
+            candidateID: "cand_weak_\(reading)_\(word)",
+            sessionID: "test",
+            type: .phrase,
+            content: CandidateContent(primary: word, secondary: reading),
+            metadata: CandidateMetadata(source: "durn.native", tags: tags, languages: ["zh-CN"]),
+            match: CandidateMatch(strategy: strategy, trigger: reading, score: score),
+            ranking: CandidateRanking(priority: 60)
+        )
+    }
+
+    func candidates(for request: MatchRequest, limit: Int) -> [Candidate] {
+        switch request.input.lowercased() {
+        case "yueliduba":
+            return [
+                make("阅粒独霸", reading: "yueliduba", strategy: .engine,
+                     tags: ["dp-composition"], score: 0.8),
+                make("阅粒毒吧", reading: "yueliduba", strategy: .fuzzy, tags: [], score: 0.48),
+            ].prefix(limit).map { $0 }
+        case "yueli":
+            return [make("阅粒", reading: "yueli", strategy: .exact, tags: [], score: 0.9)]
+        case "yue":
+            return [make("阅", reading: "yue", strategy: .exact, tags: [], score: 0.9)]
+        default:
+            return []
+        }
+    }
+
+    func reset() {}
+}
+
+private struct FixedPhraseLookup: PhraseLookup {
+    let records: [PhraseRecord]
+    func lookupPhrases(input: String, limit: Int) -> [PhraseRecord] {
+        records.filter { $0.triggerCode?.lowercased().hasPrefix(input.lowercased()) == true }
+            .prefix(limit).map { $0 }
+    }
+}
+
+private struct FixedPromptLookup: PromptLookup {
+    let records: [PromptRecord]
+    func lookupPrompts(input: String, limit: Int) -> [PromptRecord] {
+        Array(records.prefix(limit))
+    }
+}
+
 let sessionSuite = TestSuite(name: "Session", cases: [
     TestCase(name: "full_pinyin_composition_and_space_commit") {
         let session = InputSession()
@@ -206,11 +262,16 @@ let sessionSuite = TestSuite(name: "Session", cases: [
     },
 
     TestCase(name: "native_prefix_recall_preserves_anchor_and_completion_order") {
-        let engine = DurnNativeEngine()
+        // 使用隔离的个人词频文件：开发机真实使用记录会合理改变首字顺序，
+        // 该用例只校验「原生前缀锚点 + 补全」的结构顺序。
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-session-native-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let engine = DurnNativeEngine(userFrequencyURL: temp)
         try expect(engine.isAvailable, "真实 DDB 必须可用于原生候选回归")
         for (input, expected) in [
             ("ni", ["你", "你好"]),
-            ("zhong", ["中", "中国", "中文"]),
+            ("zhong", ["中", "中国"]),
             ("sh", ["是", "世界", "时间"]),
             ("zhonggu", ["忠告"]),
         ] {
@@ -219,6 +280,11 @@ let sessionSuite = TestSuite(name: "Session", cases: [
             let actual = session.candidates.prefix(expected.count).map(\.content.primary)
             try expectEqual(Array(actual), expected, "原生输入 \(input) 的首屏候选顺序")
         }
+        // 补全块最多保留 1 条，「中文」不再被强行插到第 3 位，但仍必须在候选池中。
+        let zhong = InputSession(chineseEngine: engine)
+        _ = typeText(zhong, "zhong")
+        try expect(zhong.allCandidates.contains { $0.content.primary == "中文" },
+                   "剩余补全仍应可在候选池中找到：\(zhong.allCandidates.map(\.content.primary))")
     },
 
     TestCase(name: "habit_completion_survives_native_deduplication") {
@@ -296,6 +362,95 @@ let sessionSuite = TestSuite(name: "Session", cases: [
             return
         }
         try expect(exact < extensionIndex, "个人词典扩展词不得压住 wei 的完整匹配")
+    },
+
+    TestCase(name: "personal_dictionary_word_visible_without_usage") {
+        let frequency = FileManager.default.temporaryDirectory
+            .appendingPathComponent("durn-personal-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: frequency) }
+        let engine = DurnNativeEngine(userFrequencyURL: frequency)
+        engine.addUserEntries([
+            (word: "𠮷", reading: "ji", abbrev: nil, frequency: 5000, type: 1),
+        ])
+        let lookup = FixedDictionaryLookup(records: [
+            DictionaryRecord(id: "custom_ji", word: "𠮷", reading: "ji", frequency: 5000),
+        ])
+        let manager = CandidateManager(providers: [DictionaryCandidateProvider(lookup: lookup)])
+        let session = InputSession(chineseEngine: engine, candidateManager: manager)
+        _ = typeText(session, "ji")
+        let candidates = session.allCandidates
+        guard let first = candidates.first else {
+            try expect(false, "ji 应有候选")
+            return
+        }
+        try expectEqual(first.content.primary, "𠮷", "无使用记录的自定义词应直接可见：\(candidates.prefix(6).map(\.content.primary))")
+        try expectEqual(first.metadata.source, "personal_dictionary")
+    },
+
+    TestCase(name: "personal_dictionary_word_moves_up_after_use") {
+        let frequency = FileManager.default.temporaryDirectory
+            .appendingPathComponent("durn-personal-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: frequency) }
+        let engine = DurnNativeEngine(userFrequencyURL: frequency)
+        let lookup = FixedDictionaryLookup(records: [
+            DictionaryRecord(id: "custom_a", word: "𠮷", reading: "ji", frequency: 5000),
+            DictionaryRecord(id: "custom_b", word: "喆", reading: "ji", frequency: 5000),
+        ])
+        let manager = CandidateManager(providers: [DictionaryCandidateProvider(lookup: lookup)])
+        let session = InputSession(chineseEngine: engine, candidateManager: manager)
+        _ = typeText(session, "ji")
+        let initial = session.allCandidates.map(\.content.primary)
+        let customWords = ["𠮷", "喆"]
+        try expect(customWords.allSatisfy { initial.contains($0) },
+                   "同音自定义词都应可见：\(initial.prefix(9))")
+        // 同分兜底改成稳定 key 后，两个自定义词的相对顺序可能变化；
+        // 测试只要求「非首位的那一个使用后前移」。
+        guard let movable = customWords.compactMap({ word -> (word: String, index: Int)? in
+            guard let index = initial.firstIndex(of: word), index > 0 else { return nil }
+            return (word, index)
+        }).first else {
+            try expect(false, "同音自定义词不应全部在首位：\(initial.prefix(9))")
+            return
+        }
+        try expect(movable.index < max(1, session.configuration.pageSize),
+                   "无使用记录的自定义词应在前几页：\(initial.prefix(9))")
+
+        guard let second = session.candidates.first(where: { $0.content.primary == movable.word }) else {
+            try expect(false, "缺少可前移的自定义词")
+            return
+        }
+        _ = session.commit(second)
+        _ = typeText(session, "ji")
+        let after = session.allCandidates.map(\.content.primary)
+        guard let afterIndex = after.firstIndex(of: movable.word) else {
+            try expect(false, "使用后自定义词仍应可见：\(after.prefix(9))")
+            return
+        }
+        try expect(afterIndex < movable.index,
+                   "使用过的自定义词应前移：\(initial.prefix(9)) → \(after.prefix(9))")
+    },
+
+    TestCase(name: "personal_dictionary_word_survives_legacy_maxrank_pressure") {
+        let frequency = FileManager.default.temporaryDirectory
+            .appendingPathComponent("durn-personal-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: frequency) }
+        let engine = DurnNativeEngine(userFrequencyURL: frequency)
+        let lookup = FixedDictionaryLookup(records: [
+            DictionaryRecord(id: "custom_ji", word: "𠮷", reading: "ji", frequency: 5000),
+        ])
+        let manager = CandidateManager(providers: [DictionaryCandidateProvider(lookup: lookup)])
+        let now = Date().timeIntervalSinceReferenceDate
+        // 模拟旧版遗留：普通词带着满级 maxRank 与最高正向分。
+        let policy = SelectionRankingPolicy(records: [
+            "ji|机": SelectionRankingPolicy.Record(score: 8, hits: 99, lastUpdated: now, maxRank: 10),
+        ])
+        let session = InputSession(
+            chineseEngine: engine, candidateManager: manager, selectionPolicy: policy
+        )
+        _ = typeText(session, "ji")
+        let candidates = session.allCandidates
+        try expectEqual(candidates.first?.content.primary, "𠮷",
+                        "旧版 maxRank 不得永久压住自定义词：\(candidates.prefix(6).map(\.content.primary))")
     },
 
     TestCase(name: "production_candidate_policy_applies_bounded_negative_feedback") {
@@ -380,29 +535,30 @@ let sessionSuite = TestSuite(name: "Session", cases: [
     },
 
     TestCase(name: "left_column_prefers_the_longest_prefix") {
-        // 整串有匹配时，覆盖最长前缀的候选必须排第一，而不是只吃掉 wo 的「我」。
+        // 整串有真实长词时，覆盖最长前缀的候选必须排第一，而不是只吃掉 wo 的「我」。
+        // 这里用真实词「人工智能」，不用 DP 组合句（组合句已降为独立弱层）。
         let session = InputSession(chineseEngine: DurnNativeEngine())
-        _ = typeText(session, "woyaohele")
+        _ = typeText(session, "rengongzhinengzhuanxing")
         guard let first = session.candidates.first else {
-            try expect(false, "woyaohele 应有候选")
+            try expect(false, "rengongzhinengzhuanxing 应有候选")
             return
         }
         let reading = (first.content.secondary ?? first.match.matchedTerms.first ?? "")
             .lowercased()
-        try expect(reading.count >= 6,
-                   "首位应覆盖最长前缀，实际 \(first.content.primary)/\(reading)")
+        try expect(reading.count >= 12,
+                   "首位应覆盖最长真实前缀，实际 \(first.content.primary)/\(reading)")
 
-        // 整串无匹配时，从右向左回退到最长的可匹配前缀。
+        // 整串无匹配时，从右向左回退到最长的可匹配真实前缀。
         let backoff = InputSession(chineseEngine: DurnNativeEngine())
-        _ = typeText(backoff, "woyaohel")
+        _ = typeText(backoff, "rengongzhinengzhuanxin")
         guard let fallback = backoff.candidates.first else {
-            try expect(false, "woyaohel 应有回退候选")
+            try expect(false, "rengongzhinengzhuanxin 应有回退候选")
             return
         }
         let fallbackReading = (fallback.content.secondary ?? fallback.match.matchedTerms.first ?? "")
             .lowercased()
-        try expect(fallbackReading.count >= 6,
-                   "回退后应命中较长前缀，实际 \(fallback.content.primary)/\(fallbackReading)")
+        try expect(fallbackReading.count >= 12,
+                   "回退后应命中较长真实前缀，实际 \(fallback.content.primary)/\(fallbackReading)")
     },
 
     TestCase(name: "continuous_commit_is_bounded_by_natural_sentence") {
@@ -727,5 +883,228 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         freshCache.store([], group: "zh|20|*", input: "ni")
         try expect(freshCache.cached(group: "zh|20|*", input: "ni")?.isEmpty == true,
                    "刷新后的新数据应成为 fresh 命中")
+    },
+
+    TestCase(name: "dp_composition_is_weak_tier_and_first_page_capped") {
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-p0-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: temp) }
+
+        let today = InputSession(chineseEngine: DurnNativeEngine(userFrequencyURL: temp))
+        _ = typeText(today, "jintiantianqihenhao")
+        let todayAll = today.allCandidates
+        let compositions = todayAll.filter { CandidatePolicy.isComposition($0) }
+        try expect(!compositions.isEmpty, "整句至少保留 top1 组合")
+        try expect(todayAll.contains { $0.content.primary == "今天天气很好" },
+                   "top1 整句不得消失：\(todayAll.prefix(12).map(\.content.primary))")
+        try expect(!todayAll.contains { $0.content.primary == "今天提案气恨好" },
+                   "低质组句不得进入候选：\(todayAll.prefix(12).map(\.content.primary))")
+        if let composition = compositions.first {
+            try expectEqual(
+                CandidatePolicy.tier(for: composition, input: "jintiantianqihenhao"),
+                .composition, "组合句必须有独立弱层")
+        }
+        let todayFirstPageCompositions = today.candidates.filter { CandidatePolicy.isComposition($0) }
+        try expect(todayFirstPageCompositions.count <= 1,
+                   "首屏最多 1 条组合：\(today.candidates.map(\.content.primary))")
+        try expectEqual(todayFirstPageCompositions.first?.content.primary, "今天天气很好")
+        guard let todayIndex = todayAll.firstIndex(where: { $0.content.primary == "今天" }) else {
+            try expect(false, "长整句应能看到真实短词「今天」")
+            return
+        }
+        try expect(todayIndex <= 2, "「今天」应进入首屏前部：\(todayAll.prefix(6).map(\.content.primary))")
+
+        let yueli = InputSession(chineseEngine: DurnNativeEngine(userFrequencyURL: temp))
+        _ = typeText(yueli, "yueliduban")
+        let yueliAll = yueli.allCandidates
+        try expectEqual(yueliAll.first?.content.primary, "阅粒",
+                        "回退链真词应排在组合句之前：\(yueliAll.prefix(8).map(\.content.primary))")
+        try expect(yueli.candidates.filter { CandidatePolicy.isComposition($0) }.count <= 1,
+                   "首屏最多 1 条组合：\(yueli.candidates.map(\.content.primary))")
+    },
+
+    TestCase(name: "backoff_chain_ignores_compositions_and_fuzzy_hits") {
+        let session = InputSession(chineseEngine: WeakBackoffEngine())
+        _ = typeText(session, "yueliduban")
+        let primaries = session.allCandidates.map(\.content.primary)
+        try expect(!primaries.contains("阅粒独霸"), "组合句不得冒充回退层真词：\(primaries)")
+        try expect(!primaries.contains("阅粒毒吧"), "模糊纠错不得冒充回退层真词：\(primaries)")
+        try expect(primaries.contains("yueliduba"), "缺词时仍应保留原样前缀位：\(primaries)")
+        try expect(primaries.contains("阅粒"), "较短层真词必须保留：\(primaries)")
+        try expect(primaries.contains("阅"), "更短层真词必须保留：\(primaries)")
+    },
+
+    TestCase(name: "preview_select_stays_in_tier_until_commit") {
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-p0-select-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        var wide = SessionConfiguration()
+        wide.pageSize = 20
+        wide.maxCandidates = 40
+        let session = InputSession(
+            configuration: wide, chineseEngine: DurnNativeEngine(userFrequencyURL: temp))
+        _ = typeText(session, "shi")
+        try expect(session.candidates.count > 12, "需要至少 13 个候选")
+        let target = session.allCandidates[12]
+        _ = session.select(at: 12)
+        try expectEqual(session.selectionPolicy.selectionBoost(for: target, input: "shi"), 0,
+                        "预览单击不得立即记 select")
+        // 移动光标会确认这次单击不是双击上屏，此时才落账。
+        _ = session.handle(KeyInput(key: "down"))
+        _ = session.handle(KeyInput(key: "up"))
+        let boost = session.selectionPolicy.selectionBoost(for: target, input: "shi")
+        try expect(boost > 0, "确认后的单击应有弱正向反馈")
+        try expect(!session.selectionPolicy.isTierPromoted(input: "shi", word: target.content.primary),
+                   "一次单击不得提升层级")
+        try expectEqual(
+            CandidatePolicy.tier(for: target, input: "shi", selectionBoost: boost, promoted: false),
+            .exact, "单击后仍应留在 exact 层")
+
+        let replay = InputSession(
+            configuration: wide, chineseEngine: DurnNativeEngine(userFrequencyURL: temp),
+            selectionPolicy: session.selectionPolicy)
+        _ = typeText(replay, "shi")
+        guard let moved = replay.allCandidates.firstIndex(where: {
+            $0.content.primary == target.content.primary
+        }) else {
+            try expect(false, "复现查询应保留原候选")
+            return
+        }
+        try expect(moved >= 9, "单击最多在本层前移 maxPromotion=3 位：12 → \(moved)")
+        try expect(moved > 0, "单击不得跨层到首位")
+
+        // 双击的第一次单击不记 select：只保留一次 commit。
+        let doubleClick = InputSession(
+            configuration: wide, chineseEngine: DurnNativeEngine(userFrequencyURL: temp))
+        _ = typeText(doubleClick, "shi")
+        let doubled = doubleClick.allCandidates[12]
+        _ = doubleClick.select(at: 12)
+        _ = doubleClick.commit(doubled)
+        let record = doubleClick.selectionPolicy.records[
+            SelectionRankingPolicy.key(input: "shi", word: doubled.content.primary)]
+        try expectEqual(record?.positiveHits, 1, "双击第一次单击不得记 select")
+        try expectEqual(record?.commitHits, 1)
+
+        // 一次 commit 即可提升层级（被确认的词回到首位）。
+        guard let chosen = replay.allCandidates.first(where: {
+            $0.content.primary == target.content.primary
+        }) else { return }
+        _ = replay.commit(chosen)
+        _ = typeText(replay, "shi")
+        try expectEqual(replay.candidates.first?.content.primary, target.content.primary,
+                        "commit 后允许提升层级")
+    },
+
+    TestCase(name: "related_commit_does_not_penalize_left_column") {
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-p0-related-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let session = InputSession(chineseEngine: DurnNativeEngine(userFrequencyURL: temp))
+        _ = typeText(session, "danzi")
+        let leftBefore = session.allCandidates.prefix(3).map(\.content.primary)
+        guard let relatedIndex = session.relatedCandidates.firstIndex(where: {
+            $0.content.primary == "担子"
+        }) else {
+            try expect(false, "右列应包含同音词「担子」")
+            return
+        }
+        let output = session.commitRelated(at: relatedIndex)
+        try expectEqual(output.committedText, "担子")
+        for word in leftBefore where word != "担子" {
+            let score = session.selectionPolicy.records[
+                SelectionRankingPolicy.key(input: "danzi", word: word)]?.score ?? 0
+            try expect(score >= 0, "右列上屏不得惩罚左列「\(word)」：\(score)")
+        }
+
+        // 左侧上屏只惩罚同一页、位于所选位置之前的最多 3 项。
+        let skipSession = InputSession(chineseEngine: DurnNativeEngine(userFrequencyURL: temp))
+        _ = typeText(skipSession, "wei")
+        let passed = skipSession.allCandidates.prefix(3).map(\.content.primary)
+        _ = skipSession.commit(skipSession.allCandidates[3])
+        let negative = skipSession.selectionPolicy.records
+            .filter { $0.value.score < 0 }
+            .map(\.key).sorted()
+        let expected = passed.map { SelectionRankingPolicy.key(input: "wei", word: $0) }.sorted()
+        try expectEqual(negative, expected, "只应惩罚同页且实际经过的候选")
+    },
+
+    TestCase(name: "completion_respects_negative_feedback") {
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-p0-completion-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let now = Date().timeIntervalSinceReferenceDate
+        let policy = SelectionRankingPolicy(records: [
+            "wei|微生物": SelectionRankingPolicy.Record(score: -8, hits: 15, lastUpdated: now),
+            "wei|微软": SelectionRankingPolicy.Record(score: -8, hits: 15, lastUpdated: now),
+        ])
+        let session = InputSession(
+            chineseEngine: DurnNativeEngine(userFrequencyURL: temp), selectionPolicy: policy)
+        _ = typeText(session, "wei")
+        let all = session.allCandidates
+        try expectEqual(all.first?.content.primary, "为", "负反馈补全不得抢走 exact 首位")
+        let exactIndices = all.indices.filter {
+            CandidatePolicy.tier(for: all[$0], input: "wei") == .exact
+        }
+        guard let lastExact = exactIndices.max() else {
+            try expect(false, "wei 应有 exact 候选")
+            return
+        }
+        for word in ["微生物", "微软"] {
+            guard let position = all.firstIndex(where: { $0.content.primary == word }) else {
+                try expect(false, "\(word) 仍应在候选池中")
+                continue
+            }
+            try expect(position > lastExact,
+                       "负 boost 补全不得重新插到 exact 之前：\(word)@\(position) lastExact=\(lastExact)")
+        }
+    },
+
+    TestCase(name: "prefix_shortcuts_stay_on_top_weak_prompt_matches_do_not") {
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-p0-shortcut-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let phrase = PhraseRecord(
+            id: "phrase_aif", title: "AI 助手", content: "请帮我写代码", triggerCode: "aif")
+        let phraseManager = CandidateManager(providers: [
+            PhraseCandidateProvider(lookup: FixedPhraseLookup(records: [phrase]))
+        ])
+        for input in ["aif", "ai"] {
+            let session = InputSession(
+                chineseEngine: DurnNativeEngine(userFrequencyURL: temp),
+                candidateManager: phraseManager)
+            _ = typeText(session, input)
+            try expectEqual(session.candidates.first?.content.primary, "请帮我写代码",
+                            "快捷码 \(input) 的精确/前缀命中必须置顶")
+            try expectEqual(session.candidates.first?.metadata.source, "phrase_library")
+        }
+
+        let prompt = PromptRecord(
+            id: "prompt_exact", name: "AIF助手", triggerTerms: ["aif"], template: "模板")
+        let promptManager = CandidateManager(providers: [
+            PromptCandidateProvider(matcher: IntentMatcher(
+                lookup: FixedPromptLookup(records: [prompt])))
+        ])
+        for input in ["aif", "ai"] {
+            let session = InputSession(
+                chineseEngine: DurnNativeEngine(userFrequencyURL: temp),
+                candidateManager: promptManager)
+            _ = typeText(session, input)
+            try expectEqual(session.candidates.first?.content.primary, "AIF助手",
+                            "Prompt 精确/前缀 trigger 必须置顶")
+            try expectEqual(session.candidates.first?.metadata.source, "personal_prompt_library")
+        }
+
+        var keyword = Candidate(
+            candidateID: "prompt_keyword", sessionID: "test", type: .prompt,
+            content: CandidateContent(primary: "baogao"),
+            metadata: CandidateMetadata(source: "personal_prompt_library"),
+            match: CandidateMatch(strategy: .keyword, trigger: "bao", score: 0.75),
+            ranking: CandidateRanking(priority: 60)
+        )
+        try expectEqual(CandidatePolicy.tier(for: keyword, input: "bao"), .extended,
+                        "Prompt keyword 弱匹配必须降到扩展层")
+        keyword.match.strategy = .fuzzy
+        try expectEqual(CandidatePolicy.tier(for: keyword, input: "bao"), .extended,
+                        "Prompt fuzzy 弱匹配必须降到扩展层")
     }
 ])

@@ -276,6 +276,9 @@ public final class InputSession {
     /// 本轮组合周期内用户是否用上下键 / 数字键 / 鼠标显式选过词。
     /// 决定标点键该上屏「选中候选」还是「原始组合串」。
     private var userExplicitlySelected = false
+    /// 预览单击的待确认反馈：双击的第一次单击不立即记 select，
+    /// 只有随后没有上屏同一候选（用户继续输入 / 移动 / 翻页）时才落账。
+    private var pendingPreviewSelect: (input: String, word: String, rank: Int)?
     /// 删除后重输入：本轮组合串是否被退格改过。
     private var compositionEdited = false
     /// 最近一次退格时刻，用于跨「删空后重新输入」的短时确认。
@@ -337,6 +340,12 @@ public final class InputSession {
 
     public func setSelectionPolicy(_ policy: SelectionRankingPolicy) {
         selectionPolicy = policy
+    }
+
+    /// 隐式负反馈：上屏后短时间删除 / 改选时，对旧词做弱降权。
+    /// 只改本机选词策略；原生引擎的弱化由控制器另行下发。
+    public func recordRetraction(input: String, word: String, now: Date = Date()) {
+        selectionPolicy.record(.retract, input: input, word: word, rank: 0, now: now)
     }
 
     public func setContinuousInput(_ model: ContinuousInputModel) {
@@ -443,8 +452,15 @@ public final class InputSession {
         userExplicitlySelected = true
         state = .expanded
         let candidate = candidates[index]
-        selectionPolicy.record(.select, input: composition, word: candidate.content.primary,
-                               rank: globalRank(of: candidate))
+        // 预览单击只移动光标；真正的 select 反馈延迟到确认「不是双击上屏」后再记。
+        // 同一次双击里第一次单击不落账，commit 才是唯一强反馈。
+        let rank = globalRank(of: candidate)
+        if let pending = pendingPreviewSelect,
+           pending.input != composition || pending.word != candidate.content.primary {
+            selectionPolicy.record(.select, input: pending.input, word: pending.word,
+                                   rank: pending.rank)
+        }
+        pendingPreviewSelect = (composition, candidate.content.primary, rank)
         // ① 立即重排是可选行为（默认关）：开启时列表会跳动，因此必须把选中项
         //    重新定位，避免用户刚点中的行跑掉。
         if selectionPolicy.parameters.immediateReorder {
@@ -452,6 +468,25 @@ public final class InputSession {
         }
         refreshRelated()
         return output(handled: true)
+    }
+
+    /// 把待确认的预览单击落账（用户没有上屏该候选，而是继续操作）。
+    private func flushPendingPreviewSelect() {
+        guard let pending = pendingPreviewSelect else { return }
+        pendingPreviewSelect = nil
+        selectionPolicy.record(.select, input: pending.input, word: pending.word,
+                               rank: pending.rank)
+    }
+
+    /// 上屏前消解预览单击：上屏同一候选时丢弃（双击的第一次单击不记），
+    /// 上屏别的候选时把之前的预览单击落账。
+    private func resolvePendingPreviewSelect(committing candidate: Candidate) {
+        guard let pending = pendingPreviewSelect else { return }
+        pendingPreviewSelect = nil
+        guard pending.input != composition
+            || pending.word != candidate.content.primary else { return }
+        selectionPolicy.record(.select, input: pending.input, word: pending.word,
+                               rank: pending.rank)
     }
 
     /// Shift+Ctrl+-：删除当前选中的候选，并写入本机禁用表。
@@ -462,6 +497,7 @@ public final class InputSession {
               !composition.isEmpty,
               candidates.indices.contains(selectedIndex),
               state == .presenting || state == .expanded else { return .ignored }
+        flushPendingPreviewSelect()
         let word = candidates[selectedIndex].content.primary
         guard candidateBans.add(code: composition, word: word) else { return .ignored }
         lastBannedCandidate = word
@@ -492,12 +528,36 @@ public final class InputSession {
         }
     }
 
-    /// 统一候选策略：个人数据 > 点击调权 > 完全匹配 > 最大子串 > 模糊纠错 > 扩展 > 五笔。
+    /// 统一候选策略：个人数据 > 点击调权 > 完全匹配 > 最大子串 > 模糊纠错 > 组合句 > 扩展 > 五笔。
     private func applyCandidatePolicy(_ candidates: [Candidate]) -> [Candidate] {
         let boosts = Dictionary(uniqueKeysWithValues: candidates.map {
             ($0.candidateID, selectionPolicy.selectionBoost(for: $0, input: composition))
         })
-        let ordered = CandidatePolicy.order(candidates, input: composition, boosts: boosts)
+        // 点击层同权时用「最近一次确认」排序：单字（wei→为）反复选择才能稳定上位，
+        // 不会被历史 maxRank 永久压制。
+        // 没有学习记录（首次安装 / 回放）时跳过两次全量映射，避免给每键查询增加固定开销。
+        let hasFeedback = !selectionPolicy.records.isEmpty
+        let recencies = hasFeedback ? Dictionary(uniqueKeysWithValues: candidates.map {
+            ($0.candidateID,
+             selectionPolicy.lastConfirmed(input: composition, word: $0.content.primary))
+        }) : [:]
+        // 只有 commit / 多次显式选择过的词才能从 exact 提升到 clicked；
+        // 单击预览只在本层内有界移动（P0-3）。
+        let promotedIDs = hasFeedback ? Set(candidates.filter {
+            selectionPolicy.isTierPromoted(input: composition, word: $0.content.primary)
+        }.map(\.candidateID)) : []
+        func tierOf(_ candidate: Candidate) -> CandidateTier {
+            CandidatePolicy.tier(
+                for: candidate, input: composition,
+                selectionBoost: boosts[candidate.candidateID] ?? 0,
+                promoted: !promotedIDs.isEmpty
+                    && promotedIDs.contains(candidate.candidateID)
+            )
+        }
+        let ordered = CandidatePolicy.order(
+            candidates, input: composition, boosts: boosts, recencies: recencies,
+            promotedIDs: promotedIDs
+        )
         guard ordered.count > 1 else { return ordered }
 
         // 学习反馈只在相同匹配层内微调；最大子串还必须保持相同覆盖率，
@@ -505,26 +565,26 @@ public final class InputSession {
         var result: [Candidate] = []
         var start = 0
         while start < ordered.count {
-            let tier = CandidatePolicy.tier(
-                for: ordered[start], input: composition,
-                selectionBoost: boosts[ordered[start].candidateID] ?? 0
-            )
+            let tier = tierOf(ordered[start])
             let coverage = tier == .substring
                 ? Self.prefixCoverage(of: ordered[start], input: composition) : 0
             var end = start + 1
             while end < ordered.count {
-                let nextTier = CandidatePolicy.tier(
-                    for: ordered[end], input: composition,
-                    selectionBoost: boosts[ordered[end].candidateID] ?? 0
-                )
+                let nextTier = tierOf(ordered[end])
                 let nextCoverage = nextTier == .substring
                     ? Self.prefixCoverage(of: ordered[end], input: composition) : 0
                 guard nextTier == tier, nextCoverage == coverage else { break }
                 end += 1
             }
-            result.append(contentsOf: selectionPolicy.reorder(
-                Array(ordered[start..<end]), input: composition, precomputedBoosts: boosts
-            ))
+            if tier == .clicked {
+                // 点击层已由 CandidatePolicy 按 boost + 最近确认时间排好；
+                // 再走 reorder 会用引擎原始分把刚被选中的词压回去（wei→为 的根因）。
+                result.append(contentsOf: ordered[start..<end])
+            } else {
+                result.append(contentsOf: selectionPolicy.reorder(
+                    Array(ordered[start..<end]), input: composition, precomputedBoosts: boosts
+                ))
+            }
             start = end
         }
 
@@ -532,7 +592,7 @@ public final class InputSession {
         // sh / zh 不是完整音节。没有完整匹配时，先给一个单字锚点，再放多字补全，
         // 避免世界 / 时间这类扩展词把「是」等常用单字彻底挤出首页。
         if input.count == 2, let first = result.first,
-           CandidatePolicy.tier(for: first, input: input) == .extended,
+           tierOf(first) == .extended,
            let anchorIndex = result.firstIndex(where: { candidate in
                guard candidate.metadata.source == "durn.native",
                      candidate.match.strategy == .prefix,
@@ -544,31 +604,26 @@ public final class InputSession {
             result.insert(anchor, at: 0)
         }
 
-        // 完整匹配仍占首位；最多两条更长的原生 / 习惯补全紧随其后。
-        // 只允许这两类来源，避免个人扩展词或其它 Provider 借补全重新跨层。
+        // 完整匹配仍占首位；最多一条更长的原生 / 习惯补全紧随其后。
+        // 只允许这两类来源，避免个人扩展词或其它 Provider 借补全重新跨层；
+        // 负 boost 的补全不得被重新插回 exact 之前（P0-5）。
         if let first = result.first {
-            let firstTier = CandidatePolicy.tier(
-                for: first, input: composition,
-                selectionBoost: boosts[first.candidateID] ?? 0
-            )
-            let clickedCount = result.filter {
-                CandidatePolicy.tier(
-                    for: $0, input: composition,
-                    selectionBoost: boosts[$0.candidateID] ?? 0
-                ) == .clicked
-            }.count
+            let firstTier = tierOf(first)
+            let clickedCount = result.filter { tierOf($0) == .clicked }.count
             let isShortPrefixAnchor = input.count == 2
                 && first.metadata.source == "durn.native"
                 && first.match.strategy == .prefix
                 && first.content.primary.count == 1
             // 多条 clicked 是用户显式调权后的连续序列，自动补全不能插进其中；
-            // 否则下一次按位置选词会选中别的词，并继续污染学习记录。
+            // 首位已经是 clicked（刚上屏的词）时也不插补全，避免未选中的
+            // 同音扩展词突然跳到第 2 位（wei 上屏「未」后「微软」抢位）。
             if clickedCount <= 1,
-               firstTier == .personal || firstTier == .clicked || firstTier == .exact
-                || isShortPrefixAnchor {
+               firstTier == .personal || firstTier == .exact || isShortPrefixAnchor {
                 let completions = result.dropFirst().filter { candidate in
                     let source = candidate.metadata.source
                     guard source == "durn.native" || source == "durn.habit",
+                          !CandidatePolicy.isComposition(candidate),
+                          (boosts[candidate.candidateID] ?? 0) >= 0,
                           let reading = candidate.content.secondary?.lowercased(),
                           reading.count > input.count,
                           reading.hasPrefix(input) else { return false }
@@ -576,11 +631,13 @@ public final class InputSession {
                 }
                 let habits = completions.filter { $0.metadata.source == "durn.habit" }
                 let native = completions.filter { $0.metadata.source == "durn.native" }
-                let promoted = Array((habits + native).prefix(2))
+                let promoted = Array((habits + native).prefix(1))
                 if !promoted.isEmpty {
                     let ids = Set(promoted.map(\.candidateID))
                     result.removeAll { ids.contains($0.candidateID) }
-                    result.insert(contentsOf: promoted, at: 1)
+                    // 完全匹配仍占首位；补全最多 1 条紧随其后。负 boost 的补全
+                    // 已在上面过滤掉，不会被重新插回 exact 之前（P0-5）。
+                    result.insert(contentsOf: promoted, at: min(1, result.count))
                 }
             }
         }
@@ -1326,6 +1383,7 @@ public final class InputSession {
             return output(handled: true)
         }
         guard !composition.isEmpty || !candidates.isEmpty else { return .ignored }
+        flushPendingPreviewSelect()
         // ③ 负反馈：只有在候选里移动过、再放弃本轮组合时，才对首位候选记一次弱降权。
         //    用户直接按 Esc 只是取消本轮输入（切应用 / 放弃打字），没有任何「不想要这个词」
         //    的语义；旧逻辑在这里降权首选词，重新输入同一前缀时候选顺序会默默改变
@@ -1344,6 +1402,7 @@ public final class InputSession {
 
     private func handleBackspace() -> SessionOutput {
         guard !composition.isEmpty else { return .ignored }
+        flushPendingPreviewSelect()
         composition.removeLast()
         if !rawComposition.isEmpty { rawComposition.removeLast() }
         // 删除后重输入是一次更强的确认信号：同一词被改写后再上屏应加权更多。
@@ -1367,6 +1426,7 @@ public final class InputSession {
         guard !candidates.isEmpty else {
             return composition.isEmpty ? .ignored : output(handled: true)
         }
+        flushPendingPreviewSelect()
         let target = selectedIndex + delta
         if target < 0 {
             if pageIndex > 0 {
@@ -1399,6 +1459,7 @@ public final class InputSession {
             // 组合期间即使还没有候选，翻页键也不能漏给宿主去滚动文档。
             return composition.isEmpty ? .ignored : output(handled: true)
         }
+        flushPendingPreviewSelect()
         let next = pageIndex + delta
         guard next >= 0, next < pageCount else {
             // 边界处消费按键，不让翻页键泄漏到目标应用。
@@ -1426,6 +1487,7 @@ public final class InputSession {
             selectedIndex = number - 1
             userExplicitlySelected = true
             focus = .list
+            flushPendingPreviewSelect()
             let candidate = candidates[number - 1]
             selectionPolicy.record(.select, input: composition, word: candidate.content.primary,
                                    rank: globalRank(of: candidate))
@@ -1453,14 +1515,22 @@ public final class InputSession {
         committedCandidateIDs.insert(candidate.candidateID)
         // 单一上屏出口回调：含整词与连续上屏（partial commit）两种路径。
         onCandidateCommitted?(candidate)
+        // 双击上屏：第一次单击的预览反馈不落账；上屏别的候选时才保留上次预览。
+        resolvePendingPreviewSelect(committing: candidate)
         let rank = globalRank(of: candidate)
         // ③ 负反馈：用户越过排在前面的候选选了后面这项，说明前面的不是他要的。
-        //    只惩罚最靠前的 3 项，并且用 skipWeight（比上屏信号弱得多）。
-        if rank > 0, selectionPolicy.parameters.skipWeight < 0 {
-            for index in 0..<min(rank, 3) where allCandidates.indices.contains(index) {
-                let skipped = allCandidates[index]
-                selectionPolicy.record(.skip, input: composition, word: skipped.content.primary,
-                                       rank: index)
+        //    只惩罚同一页、位于所选位置之前的最多 3 项；右侧相关列上屏不惩罚左侧，
+        //    避免「看右列同音词」被误当成「否掉左列首选」。
+        if signal == .commit, rank > 0, selectionPolicy.parameters.skipWeight < 0 {
+            let size = max(1, configuration.pageSize)
+            let pageStart = (rank / size) * size
+            let end = min(rank, pageStart + 3)
+            if pageStart < end {
+                for index in pageStart..<end where allCandidates.indices.contains(index) {
+                    let skipped = allCandidates[index]
+                    selectionPolicy.record(.skip, input: composition, word: skipped.content.primary,
+                                           rank: index)
+                }
             }
         }
         // 连续上屏：当候选读音是当前组合串的真前缀（短于整串）时，只消费该前缀、
@@ -1870,6 +1940,8 @@ public final class InputSession {
 
     /// 返回非 nil 表示「精确快捷码自动上屏」已产生提交结果。
     private func requestCandidates() -> SessionOutput? {
+        // 用户继续输入（而不是上屏刚单击的候选）：这次单击是真实选择，落账。
+        flushPendingPreviewSelect()
         let request = MatchRequest(
             sessionID: configuration.sessionID,
             input: composition,
@@ -1930,6 +2002,11 @@ public final class InputSession {
                 hits.append(contentsOf: cachedProviderCandidates(request, limit: 6))
                 let matched = hits.filter {
                     InputSession.prefixCoverage(of: $0, input: composition) == length
+                        // 回退链只接受真正的词：DP 组合句和引擎模糊纠错不能冒充
+                        // 「某层有词」，否则低质组句会把真正的短词挤出回退链（P0-2）。
+                        && !CandidatePolicy.isComposition($0)
+                        && $0.match.strategy != .fuzzy
+                        && $0.match.strategy != .engine
                 }
                 // 每层最多取前 3 个词条：yue 层只有「月」时「阅」也能翻到。
                 let best = RankingEngine().rank(matched).prefix(3)
@@ -2038,6 +2115,25 @@ public final class InputSession {
         // 第一页末尾，保证 86/98 两套方案的字都可见；被用户点击调权过的那条
         // 已经处于点击层（优先级高于完全匹配），不再移动。
         var ordered = matched
+        // DP 组合句：首屏最多保留 1 条（top1 整句），其余移到候选池末尾。
+        // 组合句是拼接猜测，不能像词典真词一样占满首屏。
+        if ordered.count > 1 {
+            let page = max(1, configuration.pageSize)
+            var kept: [Candidate] = []
+            var deferred: [Candidate] = []
+            var compositionsInFirstPage = 0
+            for candidate in ordered {
+                if CandidatePolicy.isComposition(candidate), kept.count < page {
+                    compositionsInFirstPage += 1
+                    if compositionsInFirstPage > 1 {
+                        deferred.append(candidate)
+                        continue
+                    }
+                }
+                kept.append(candidate)
+            }
+            ordered = kept + deferred
+        }
         if composition.count == 1, configuration.pageSize > 1 {
             let movable = ordered.filter {
                 $0.metadata.source.hasPrefix("wubi.")
@@ -2055,9 +2151,12 @@ public final class InputSession {
         }
         // 回退链（含原样前缀位）不参与 maxCandidates 截断：长串组词要靠翻页
         // 翻到「阅粒 / 阅 / 原样前缀」这些层，截掉就等于功能失效。
+        // top1 组合句始终保留，避免被回退链和 maxCandidates 一起挤掉。
+        let topComposition = ordered.first(where: { CandidatePolicy.isComposition($0) })
         var normalCount = 0
         var filtered = ordered.filter { candidate in
             if candidate.metadata.tags.contains("prefix-backoff") { return true }
+            if candidate.candidateID == topComposition?.candidateID { return true }
             normalCount += 1
             return normalCount <= configuration.maxCandidates
         }
@@ -2077,6 +2176,14 @@ public final class InputSession {
            position >= max(1, configuration.pageSize) {
             let fuzzy = filtered.remove(at: position)
             filtered.insert(fuzzy, at: min(max(1, configuration.pageSize) - 1, filtered.count))
+        }
+        // top1 组合句若被多字词/回退链挤出首屏，固定到第一页最后一格：
+        // 保证「最多 1 条组合」同时「保留 top1 整句」。
+        if let composition = topComposition,
+           let position = filtered.firstIndex(where: { $0.candidateID == composition.candidateID }),
+           position >= max(1, configuration.pageSize) {
+            let candidate = filtered.remove(at: position)
+            filtered.insert(candidate, at: min(max(1, configuration.pageSize) - 1, filtered.count))
         }
         allCandidates = filtered
         applyPage()
@@ -2231,6 +2338,9 @@ public final class InputSession {
         aiPromptScrollLine = 0
         userExplicitlySelected = false
         compositionEdited = false
+        // 组合被重置（上屏 / 切换上下文 / 外部重置）时丢弃未落账的预览单击，
+        // 避免下一轮输入把上一个组合的单击记到新组合上。
+        pendingPreviewSelect = nil
         keyTimestamps.removeAll()
         partialCommitHanzi = 0
     }

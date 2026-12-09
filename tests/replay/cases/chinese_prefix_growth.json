@@ -52,7 +52,7 @@
       "modifiers": [],
       "input_mode": "chinese",
       "composition_after": "zhong",
-      "expected_candidates": ["中", "中国", "中文"]
+      "expected_candidates": ["中", "中国", "种"]
     },
     {
       "event_id": "e6",

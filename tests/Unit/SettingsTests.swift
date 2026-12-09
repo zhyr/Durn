@@ -22,7 +22,10 @@ private final class FixedCandidatesEngine: InputEngine {
                 type: .text,
                 content: CandidateContent(primary: word, raw: request.input),
                 metadata: CandidateMetadata(source: "test", languages: ["zh-CN"]),
-                match: CandidateMatch(strategy: .prefix, trigger: request.input, score: 0.9),
+                // 固定词表用递减分数锁定原始顺序，翻页测试不依赖同分兜底。
+                match: CandidateMatch(
+                    strategy: .prefix, trigger: request.input,
+                    score: max(0.5, 0.9 - Double(index) * 0.001)),
                 actions: [.insertTextDefault],
                 ranking: CandidateRanking(priority: 50)
             )

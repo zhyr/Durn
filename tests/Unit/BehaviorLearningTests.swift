@@ -26,7 +26,11 @@ private final class MappingEngine: InputEngine {
                 type: .word,
                 content: CandidateContent(primary: word, secondary: request.input),
                 metadata: CandidateMetadata(source: "test.mapping", languages: ["zh-CN"]),
-                match: CandidateMatch(strategy: .exact, trigger: request.input, score: 0.95),
+                // 同分候选按稳定 key 排序会改变固定词表的顺序；测试夹具用递减分数
+                // 明确表达「这是引擎原始顺序」，避免与真实同分兜底混淆。
+                match: CandidateMatch(
+                    strategy: .exact, trigger: request.input,
+                    score: max(0.5, 0.95 - Double(index) * 0.01)),
                 ranking: CandidateRanking(priority: 50)
             )
         }
@@ -427,6 +431,55 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
         }
         _ = session.commit(candidate)
         try expectEqual(committed, ["你好", "拟好", "你好"], "面板点击必须触发上屏回调")
+    },
+
+    TestCase(name: "implicit_retraction_demotes_deleted_candidate") {
+        // 隐式负反馈的会话效果：删掉刚上屏的「未」后重新输入，它应被有界后移，
+        // 让同音候选「为」接手首位。降权幅度受 maxDemotion 约束，不会乱序。
+        let engine = MappingEngine(["wei": ["未", "为", "位"]])
+        let session = InputSession(chineseEngine: engine)
+        _ = typeKeys(session, "wei")
+        try expectEqual(session.candidates.first?.content.primary, "未",
+                        "无反馈时应保持引擎原始顺序")
+        _ = session.handle(KeyInput(key: "escape"))
+        session.recordRetraction(input: "wei", word: "未")
+        _ = typeKeys(session, "wei")
+        let words = session.candidates.map(\.content.primary)
+        try expectEqual(words.first, "为", "被删除的词应让出首位：\(words)")
+        try expectEqual(words.firstIndex(of: "未"), 2, "负反馈最多后移 maxDemotion=2 位：\(words)")
+    },
+
+    TestCase(name: "single_char_learning_overcomes_legacy_maxrank_bias") {
+        // 线上数据：wei|未 maxRank=10、wei|为 maxRank=3，两者 score 都已封顶 8。
+        // 旧的 maxRank 位置加成让「未」永久领先，之后无论选多少次「为」都排不到第一。
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-wei-freq-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let engine = DurnNativeEngine(
+            userFrequencyURL: directory.appendingPathComponent("freq.tsv"))
+        let now = Date().timeIntervalSinceReferenceDate
+        let policy = SelectionRankingPolicy(records: [
+            "wei|未": SelectionRankingPolicy.Record(
+                score: 8, hits: 48, lastUpdated: now - 60, maxRank: 10),
+            "wei|为": SelectionRankingPolicy.Record(
+                score: 8, hits: 46, lastUpdated: now - 600, maxRank: 3),
+        ])
+        let session = InputSession(chineseEngine: engine, selectionPolicy: policy)
+
+        _ = typeKeys(session, "wei")
+        try expectEqual(session.candidates.first?.content.primary, "未",
+                        "初始按最近确认时间排序，未应领先："
+                        + "all=\(session.allCandidates.map(\.content.primary))")
+
+        guard let wei = session.allCandidates.first(where: { $0.content.primary == "为" }) else {
+            try expect(false, "wei 候选中必须包含「为」")
+            return
+        }
+        _ = session.commit(wei)
+        _ = typeKeys(session, "wei")
+        try expectEqual(session.candidates.first?.content.primary, "为",
+                        "再选一次「为」后，最近确认应让它排到第一")
     },
 
     TestCase(name: "native_engine_celue_maps_to_celve") {

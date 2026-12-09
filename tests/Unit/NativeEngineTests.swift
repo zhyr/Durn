@@ -346,6 +346,30 @@ let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
                    "个人词频文件应包含 word/weight/timestamp 三列：\(firstLine)")
     },
 
+    TestCase(name: "personal_frequency_penalty_weakens_only_learned_words") {
+        let (engine, temp) = isolatedEngine()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        // 「長尾巴」是 zhangwei 的前缀候选，基础分未触顶，能观察到个人权重变化。
+        func score() -> Double {
+            engine.candidates(for: request("zhangwei"), limit: 12)
+                .first { $0.content.primary == "長尾巴" }?.match.score ?? 0
+        }
+        let baseline = score()
+        for _ in 0..<6 { engine.learn(word: "長尾巴") }
+        let learned = score()
+        engine.penalize(word: "長尾巴")
+        let penalized = score()
+        try expect(learned > baseline, "学习后分数应上升：\(baseline) -> \(learned)")
+        try expect(penalized < learned, "隐式负反馈应降低分数：\(learned) -> \(penalized)")
+        try expect(penalized > baseline, "单次降权必须弱于 6 次学习，不能打到冷门：\(penalized)")
+
+        // 未学习过的词不产生任何变化（更不会创建负数记录）。
+        let before = primary(engine.candidates(for: request("zhangwei"), limit: 12))
+        engine.penalize(word: "从未学习过的词")
+        let after = primary(engine.candidates(for: request("zhangwei"), limit: 12))
+        try expect(before == after, "惩罚未学习过的词不得影响任何排序")
+    },
+
     TestCase(name: "personal_frequency_loads_legacy_two_column_file") {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("durn-freq-legacy-\(UUID().uuidString)")

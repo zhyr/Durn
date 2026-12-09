@@ -353,6 +353,10 @@ public final class EnglishEngine: InputEngine {
         sequence += 1
         let resolvedStrategy = strategy ?? (exact ? .exact : .prefix)
         let description = (meaning?.isEmpty == false) ? meaning : nil
+        // 同分兜底需要可比较的静态词频：把 Google 词频显式写进 usageWeight，
+        // 否则 ha/hel 这类同层同分候选会被稳定 key 排成字母序（had/has 挤掉 have/home）。
+        // 分母取 50 亿：Google 表最高频词也不会全部饱和成 1.0，常见词之间仍能分出先后。
+        let usageWeight = min(1.0, Double(frequency[word.lowercased()] ?? 0) / 5_000_000_000.0)
         return Candidate(
             candidateID: "cand_english_\(sequence)",
             sessionID: request.sessionID,
@@ -370,7 +374,8 @@ public final class EnglishEngine: InputEngine {
                 score: exact ? 1.0 : (resolvedStrategy == .fuzzy ? 0.55 : 0.8),
                 confidence: exact ? "high" : "medium"
             ),
-            ranking: CandidateRanking(priority: exact ? 70 : 50, personalWeight: 0.1)
+            ranking: CandidateRanking(
+                priority: exact ? 70 : 50, personalWeight: 0.1, usageWeight: usageWeight)
         )
     }
 

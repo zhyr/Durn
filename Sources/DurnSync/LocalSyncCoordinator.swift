@@ -153,6 +153,8 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     private var lanReplyEndpoints: [String: String] = [:]
     private var bluetoothPeers: [SyncPeer] = []
     private var lastReceivedFrom: [String: SyncChannel] = [:]
+    /// 已触发过自动同步的连接（deviceID|endpoint），重连/换端点后才再次触发。
+    private var autoSyncedConnections: Set<String> = []
 
     /// 单帧（信封 JSON）上限 8MB，base64 膨胀 4/3，再叠加 JSON 开销；
     /// 取 512KB 原始数据一块，base64 ≈ 683KB，远低于帧上限且对蓝牙 MCSession 稳定。
@@ -536,49 +538,90 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         pairAttempt = nil
     }
 
-    /// 向所有已配对且在线的设备发送本地快照。
-    public func syncNow() {
+    /// 按记录级增量向所有已配对且在线的设备发送变更（首次发送全量）。
+    /// 已配对即互相信任，接收端静默合并，不再逐次确认。
+    /// - Parameter notify: 自动同步传 false，只更新状态文本，不弹一次性通知。
+    public func syncNow(notify: Bool = true) {
         let state = store.state()
-        let records = store.export(scopes: state.scopes)
         // 按设备去重：同一台设备可能同时有局域网 + 蓝牙两条记录，
         // 每条记录各发一份会造成重复快照和「发了但没送达」的假象。
         let targets = Set(discoveredPeers.map(\.deviceID))
             .compactMap { primaryPeer(for: $0) }
             .filter { isPaired($0.deviceID) }
-        var sent = 0
+        // 含 deleted=true 的墓碑：删除必须同步出去，不能只同步新增/修改。
+        let localRecords = store.records().filter { state.scopes.contains($0.scope) }
+        let scopesSorted = Array(state.scopes).sorted { $0.rawValue < $1.rawValue }
+        let startedAt = Date()
+        var sentDevices = 0
+        var sentRecords = 0
+        var allIncremental = true
         for peer in targets {
-            let envelope = SyncEnvelope(
-                kind: .snapshot,
-                deviceID: identity.deviceID,
-                deviceName: identity.deviceName,
-                deviceModel: identity.hardwareModel,
-                pairDigest: identity.digest,
-                channel: peer.channel,
-                scopes: Array(state.scopes).sorted { $0.rawValue < $1.rawValue },
-                records: records
-            )
-            send(envelope, to: peer)
-            sent += 1
+            let cursor = state.syncCursors[peer.deviceID] ?? [:]
+            // 对端自己产生的记录不回传，避免同步回声与重复流量。
+            let records = localRecords.filter { $0.deviceID != peer.deviceID }
+            let plan = SyncDeltaPlanner.plan(local: records, cursor: cursor)
+            guard !plan.records.isEmpty else { continue }
+            for page in plan.pages {
+                let envelope = SyncEnvelope(
+                    kind: plan.isFull ? .snapshot : .delta,
+                    deviceID: identity.deviceID,
+                    deviceName: identity.deviceName,
+                    deviceModel: identity.hardwareModel,
+                    pairDigest: identity.digest,
+                    channel: peer.channel,
+                    scopes: scopesSorted,
+                    records: page
+                )
+                // 只有真正交付的页才推进游标，失败页下次会重发。
+                send(envelope, to: peer) { [weak self] delivered in
+                    guard delivered, let self else { return }
+                    self.store.updateState { current in
+                        var next = current.syncCursors[peer.deviceID] ?? [:]
+                        SyncDeltaPlanner.advance(cursor: &next, records: page)
+                        current.syncCursors[peer.deviceID] = next
+                    }
+                }
+            }
+            sentDevices += 1
+            sentRecords += plan.records.count
+            if plan.isFull { allIncremental = false }
         }
+        let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
         store.updateState { $0.lastSyncAt = Date().timeIntervalSince1970 }
-        if sent == 0 {
+        if targets.isEmpty {
             publishOutcome("没有在线的已配对设备，本地数据未受影响", kind: .failure)
+        } else if sentDevices == 0 {
+            publishOutcome("没有变更，未发送（增量 0 条）", kind: .info)
         } else {
-            publishOutcome("已向 \(sent) 台设备发送 \(records.count) 条记录", kind: .success)
+            let mode = allIncremental ? "增量" : "全量"
+            publishOutcome("已向 \(sentDevices) 台设备发送 \(sentRecords) 条\(mode)记录",
+                           kind: notify ? .success : .info)
+            store.appendAudit(SyncAuditEntry(
+                timestamp: Date().timeIntervalSince1970,
+                kind: allIncremental ? .delta : .snapshot,
+                channel: .lan,
+                peerName: targets.map(\.name).joined(separator: ","),
+                scopeNames: scopesSorted.map(\.displayName),
+                recordCount: sentRecords,
+                confirmed: true,
+                result: "\(mode)同步 \(sentRecords) 条，耗时 \(elapsedMs)ms"
+            ))
         }
         onChange?()
     }
 
     /// 剪贴板同步 / 隔空传送：都作为需接收端确认的 transferRequest。
+    /// 剪贴板历史自动同步走静默路径，不弹一次性通知、不打断当前输入。
     public func sendText(_ text: String, scope: SyncScope = .clipboard, note: String = "剪贴板同步") {
         guard !text.isEmpty else { return }
+        let isAutoClipboard = note == Self.clipboardAutoSyncNote
         let record = SyncRecord(id: "transfer_\(UUID().uuidString)", scope: scope,
                                 content: text, deviceID: identity.deviceID)
         let peers = Set(discoveredPeers.map(\.deviceID))
             .compactMap { primaryPeer(for: $0) }
             .filter { isPaired($0.deviceID) }
         guard !peers.isEmpty else {
-            publishOutcome("没有在线的已配对设备", kind: .failure)
+            publishOutcome("没有在线的已配对设备", kind: isAutoClipboard ? .info : .failure)
             onChange?()
             return
         }
@@ -596,7 +639,11 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             )
             send(envelope, to: peer)
         }
-        publishOutcome("已发送 \(note)，等待接收端确认", kind: .success)
+        if isAutoClipboard {
+            publishOutcome("已静默同步剪贴板历史", kind: .info)
+        } else {
+            publishOutcome("已发送 \(note)，等待接收端确认", kind: .success)
+        }
         store.appendAudit(SyncAuditEntry(
             timestamp: Date().timeIntervalSince1970, kind: .transferRequest, channel: .lan,
             peerName: peers.map(\.name).joined(separator: ","), scopeNames: [scope.displayName],
@@ -848,16 +895,9 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         let state = store.state()
         let allowed = Set(envelope.scopes).intersection(state.scopes)
         let filtered = envelope.records.filter { allowed.contains($0.scope) }
-        if state.requireReceiveConfirmation {
-            pending = SyncPendingRequest(
-                kind: "sync", deviceID: envelope.deviceID, deviceName: envelope.deviceName,
-                detail: "收到 \(filtered.count) 条记录，是否合并到本地？冲突记录会保留两份。",
-                preview: "", payload: filtered, digest: envelope.pairDigest)
-            onPendingRequest?(pending!)
-            publishOutcome("收到 \(envelope.deviceName) 的同步数据，等待你确认")
-        } else {
-            _ = applyRecords(filtered, peerName: envelope.deviceName, channel: channel, confirmed: false)
-        }
+        // 已配对即互相信任：快照 / 增量都静默合并，不再逐次弹确认。
+        _ = applyRecords(filtered, peerName: envelope.deviceName,
+                         channel: channel, confirmed: false, silent: true)
     }
 
     private func handleTransfer(_ envelope: SyncEnvelope, channel: SyncChannel) {
@@ -871,12 +911,17 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             handleFileChunk(envelope, meta: meta)
             return
         }
-        // 剪贴板自动同步：双方都开启时免确认，直接写剪贴板 + 历史并回执。
-        if envelope.note == Self.clipboardAutoSyncNote,
-           store.state().clipboardHistoryAutoSync,
-           let text = envelope.records.first?.content, !text.isEmpty {
-            applyAutoReceivedClipboard(text: text, from: envelope.deviceName,
-                                       deviceID: envelope.deviceID, channel: channel)
+        // 剪贴板历史自动同步：静默写入，不弹确认、不弹提示；全局关闭时直接忽略。
+        if envelope.note == Self.clipboardAutoSyncNote {
+            guard store.state().clipboardHistoryAutoSync else {
+                publishOutcome("已关闭剪贴板历史同步，忽略 \(envelope.deviceName) 的内容",
+                               kind: .info)
+                return
+            }
+            if let text = envelope.records.first?.content, !text.isEmpty {
+                applyAutoReceivedClipboard(text: text, from: envelope.deviceName,
+                                           deviceID: envelope.deviceID, channel: channel)
+            }
             return
         }
         let preview = envelope.records.first?.content.prefix(60).description ?? ""
@@ -898,11 +943,12 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
                                   pairDigest: identity.digest, channel: channel)
         // 对端可能在 Bonjour 发现列表里，也可能刚连入还没被发现：sendToDevice 两种都覆盖。
         sendToDevice(accept, deviceID: deviceID)
-        publishOutcome("已自动接收 \(deviceName) 的剪贴板内容", kind: .success)
         // 实际写剪贴板 + 历史由 AppKit 侧观察者执行（DurnSync 不依赖 AppKit）。
         NotificationCenter.default.post(
             name: LocalSyncCoordinator.didAcceptTransferNotification, object: nil,
             userInfo: ["text": text, "from": deviceName, "auto": true])
+        // 静默接收：只更新状态文本，不弹一次性通知。
+        publishOutcome("已静默接收 \(deviceName) 的剪贴板历史", kind: .info)
         store.appendAudit(SyncAuditEntry(
             timestamp: Date().timeIntervalSince1970, kind: .transferAccept,
             channel: channel, peerName: deviceName,
@@ -1114,14 +1160,20 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     }
 
     private func applyRecords(_ records: [SyncRecord], peerName: String,
-                              channel: SyncChannel, confirmed: Bool) -> MergeResult {
+                              channel: SyncChannel, confirmed: Bool,
+                              silent: Bool = false) -> MergeResult {
         let result = store.apply(remote: records, peerName: peerName,
                                  channel: channel, confirmed: confirmed)
         store.updateState { $0.lastSyncAt = Date().timeIntervalSince1970 }
         // 通知需要物化到各自存储的 scope（如 .recorder → DurnRecorderStore）。
         onRecordsApplied?(records)
-        publishOutcome("应用 \(result.appliedRemote) 条，冲突 \(result.conflicts.count) 条，两份均已保留",
-             kind: result.conflicts.isEmpty ? .success : .warning)
+        let message = "应用 \(result.appliedRemote) 条，冲突 \(result.conflicts.count) 条，两份均已保留"
+        // 已配对设备的自动同步不弹一次性通知，只更新状态文本。
+        if silent {
+            publishOutcome(message, kind: .info)
+        } else {
+            publishOutcome(message, kind: result.conflicts.isEmpty ? .success : .warning)
+        }
         return result
     }
 
@@ -1282,9 +1334,24 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         receive(envelope, deviceID: deviceID, channel: .lan)
     }
 
+    /// 已配对设备出现新连接时静默同步一次；同一连接不重复触发。
+    private func autoSyncNewConnectionsIfNeeded() {
+        let state = store.state()
+        guard state.enabled, state.autoSync else { return }
+        let online = discoveredPeers.filter { isPaired($0.deviceID) }
+        let keys = Set(online.map { "\($0.deviceID)|\($0.endpoint)" })
+        lock.lock()
+        let fresh = keys.subtracting(autoSyncedConnections)
+        autoSyncedConnections = keys
+        lock.unlock()
+        guard !fresh.isEmpty else { return }
+        syncNow(notify: false)
+    }
+
     public func lanTransport(_ transport: LANTransport, didUpdatePeers peers: [SyncPeer]) {
         lock.lock(); lanPeers = peers; lock.unlock()
         onChange?()
+        autoSyncNewConnectionsIfNeeded()
     }
 
     public func bluetoothTransport(_ transport: BluetoothTransport, didReceive envelope: SyncEnvelope, fromDeviceID deviceID: String) {
@@ -1294,6 +1361,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     public func bluetoothTransport(_ transport: BluetoothTransport, didUpdatePeers peers: [SyncPeer]) {
         lock.lock(); bluetoothPeers = peers; lock.unlock()
         onChange?()
+        autoSyncNewConnectionsIfNeeded()
     }
 
     public static let didAcceptTransferNotification = Notification.Name("com.durn.sync.transferAccepted")

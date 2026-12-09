@@ -68,6 +68,8 @@ public final class DurnInputController: IMKInputController {
     private var lastCapsLockState: DurnCapsLockFlagState = .idle
     private var lastSavedSelectionPolicy: SelectionRankingPolicy?
     private var lastSavedContinuousModel: ContinuousInputModel?
+    /// 隐式负反馈：上屏后短时间删除 / 改选的检测状态机。
+    private var correctionTracker = ImplicitCorrectionTracker()
     /// 偏好文件变更令牌的兜底轮询：通知被系统丢掉、或用户直接改 settings.json 时仍能生效。
     private var settingsToken: String = ""
     /// 第三列 AI 优化的真实状态；请求在后台进行，结果回来才重画面板。
@@ -114,7 +116,7 @@ public final class DurnInputController: IMKInputController {
         let existingCommitHandler = session.onCandidateCommitted
         session.onCandidateCommitted = { [weak self] candidate in
             existingCommitHandler?(candidate)
-            self?.learnFromCommit(candidate)
+            self?.handleCommittedCandidate(candidate)
         }
         wirePanel()
         wireNotifications()
@@ -805,6 +807,16 @@ public final class DurnInputController: IMKInputController {
             return false
         }
 
+        // 隐式负反馈：组合串为空时的退格才会落到宿主，才是「删除刚上屏的词」。
+        // 只观察，不改变按键路由：事件仍原样交给宿主处理。
+        if input.key == "backspace", input.modifiers.isEmpty, session.composition.isEmpty {
+            let now = Date().timeIntervalSinceReferenceDate
+            if let rejected = correctionTracker.observeBackspace(
+                textBeforeCursor: textBeforeCursor(textClient), now: now) {
+                recordImplicitRejection(rejected)
+            }
+        }
+
         // 终端里组合中按 Tab：先把组合串原样上屏，再把 Tab 原样交给 shell 触发补全。
         // 非 CLI 宿主保持现状（Tab = 候选详情 / 焦点），终端补全不被候选窗占用。
         if input.key == "tab",
@@ -940,9 +952,14 @@ public final class DurnInputController: IMKInputController {
 
     /// 读取光标前一行以内的文本，只用于识别终端密码提示。
     private func lineBeforeCursor(_ client: IMKTextInput) -> String {
+        textBeforeCursor(client)
+    }
+
+    /// 读取光标前最多 `maxLength` 个字符；宿主不支持时返回空串。
+    private func textBeforeCursor(_ client: IMKTextInput, maxLength: Int = 240) -> String {
         let selection = client.selectedRange()
         guard selection.location != NSNotFound else { return "" }
-        let length = min(240, selection.location)
+        let length = min(maxLength, selection.location)
         guard length > 0 else { return "" }
         let range = NSRange(location: selection.location - length, length: length)
         return client.attributedSubstring(from: range)?.string ?? ""
@@ -1172,14 +1189,7 @@ public final class DurnInputController: IMKInputController {
             _ = DurnInputPersonalizationStore.record(committed)
         }
         // 选词反馈只写本机文件，不联网、不随同步上传；内容变化时立即落盘。
-        let policy = session.selectionPolicy
-        if policy != lastSavedSelectionPolicy {
-            SelectionRankingStore.save(policy)
-            lastSavedSelectionPolicy = policy
-            nativeEngine?.setLearnScale(
-                policy.parameters.globalLearnEnabled ? policy.parameters.globalLearnScale : 0
-            )
-        }
+        persistSelectionPolicyIfNeeded()
         let model = session.continuousInput
         if model != lastSavedContinuousModel {
             ContinuousInputStore.save(model)
@@ -1524,6 +1534,58 @@ public final class DurnInputController: IMKInputController {
             userTags: [])
         context.userTags = DurnPromptAssist.tags(context: context, input: input)
         return context
+    }
+
+    /// 上屏后的统一入口：先识别隐式纠正，再记录本次上屏供退格检测，最后学习词频。
+    private func handleCommittedCandidate(_ candidate: Candidate) {
+        guard candidate.metadata.source == "durn.native" else {
+            correctionTracker.reset()
+            return
+        }
+        let now = Date().timeIntervalSinceReferenceDate
+        let input = candidate.match.trigger
+        let reading = candidate.content.secondary ?? candidate.match.matchedTerms.first
+        // ① 2 秒内用同一输入、同一读音换了一个词：上一个词视为选错。
+        if let rejected = correctionTracker.observeCommit(
+            word: candidate.content.primary, input: input,
+            reading: reading, now: now) {
+            recordImplicitRejection(rejected)
+        }
+        // ② 记录本次上屏的真实文本，供退格精确比对。原样拼音 / 非中文候选不跟踪。
+        let text = ScriptNormalizer.normalizedText(
+            candidate.commitText,
+            script: session.configuration.outputScript,
+            reading: reading
+        )
+        if candidate.content.primary.containsChineseCharacter, !text.isEmpty {
+            correctionTracker.recordCommit(
+                word: candidate.content.primary, input: input,
+                reading: reading, text: text, now: now
+            )
+        } else {
+            correctionTracker.reset()
+        }
+        learnFromCommit(candidate)
+    }
+
+    /// 隐式负反馈：弱化被删掉 / 被改选的词。原生词频与选词策略各降一点，
+    /// 幅度都小于一次正常选择；未学习过的词在内核里直接忽略。
+    private func recordImplicitRejection(_ rejected: ImplicitCorrectionTracker.Pending) {
+        guard session.selectionPolicy.parameters.globalLearnEnabled else { return }
+        session.recordRetraction(input: rejected.input, word: rejected.word)
+        nativeEngine?.penalize(word: rejected.word)
+        persistSelectionPolicyIfNeeded()
+    }
+
+    /// 选词策略变化时落盘，并同步全局词频缩放（上屏 / 隐式纠正共用）。
+    private func persistSelectionPolicyIfNeeded() {
+        let policy = session.selectionPolicy
+        guard policy != lastSavedSelectionPolicy else { return }
+        SelectionRankingStore.save(policy)
+        lastSavedSelectionPolicy = policy
+        nativeEngine?.setLearnScale(
+            policy.parameters.globalLearnEnabled ? policy.parameters.globalLearnScale : 0
+        )
     }
 
     /// ② 全局词频学习可由策略关闭；开启时也只按缩放系数作为弱先验。

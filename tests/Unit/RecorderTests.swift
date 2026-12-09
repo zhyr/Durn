@@ -207,6 +207,93 @@ let recorderSuite = TestSuite(name: "Recorder", cases: [
             NSRect(x: 10, y: 10, width: 500, height: 20)) == nil, "整行矩形不能当成插入点")
     },
 
+    TestCase(name: "candidate_panel_keeps_placement_when_size_changes") {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let caret = NSRect(x: 1000, y: 300, width: 1, height: 20)
+        var latch = DurnPanelPlacementLatch()
+
+        let narrow = latch.resolve(caret: caret,
+                                   panelSize: NSSize(width: 300, height: 200),
+                                   screen: screen)
+        try expectEqual(narrow.placement.horizontal, .right)
+        let baseX = narrow.origin.x
+
+        // 候选变多 / 扩展列展开：宽度变但仍在右侧空间内，左边缘不能动。
+        let wider = latch.resolve(caret: caret,
+                                  panelSize: NSSize(width: 360, height: 220),
+                                  screen: screen)
+        try expectEqual(wider.placement, narrow.placement)
+        try expectEqual(wider.origin.x, baseX, "宽高变化不能重新选边")
+        try expectEqual(wider.origin.y + 220, narrow.origin.y + 200,
+                        "下方定位时顶边必须固定，只允许向远处生长")
+
+        // 宽到右侧放不下：只允许翻转一次。
+        let flipped = latch.resolve(caret: caret,
+                                    panelSize: NSSize(width: 500, height: 220),
+                                    screen: screen)
+        try expectEqual(flipped.placement.horizontal, .left)
+
+        // 宽到两侧都放不下：保持原方向夹取，不能再翻一次。
+        let oversize = latch.resolve(caret: caret,
+                                     panelSize: NSSize(width: 2000, height: 220),
+                                     screen: screen)
+        try expectEqual(oversize.placement.horizontal, .left)
+
+        // 又变窄（右侧重新放得下）：保持左侧，不能来回跳。
+        let shrunk = latch.resolve(caret: caret,
+                                   panelSize: NSSize(width: 300, height: 200),
+                                   screen: screen)
+        try expectEqual(shrunk.placement.horizontal, .left,
+                        "尺寸回落后不能再次翻转")
+    },
+
+    TestCase(name: "candidate_panel_vertical_flip_is_latched_for_same_line") {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let caret = NSRect(x: 400, y: 100, width: 1, height: 20)
+        var latch = DurnPanelPlacementLatch()
+
+        let small = latch.resolve(caret: caret,
+                                  panelSize: NSSize(width: 300, height: 80),
+                                  screen: screen)
+        try expectEqual(small.placement.vertical, .below)
+
+        // 高度变大后下方放不下 → 翻到上方。
+        let tall = latch.resolve(caret: caret,
+                                 panelSize: NSSize(width: 300, height: 200),
+                                 screen: screen)
+        try expectEqual(tall.placement.vertical, .above)
+
+        // 高度回落：保持上方，不能又跳回下方。
+        let shrunk = latch.resolve(caret: caret,
+                                   panelSize: NSSize(width: 300, height: 80),
+                                   screen: screen)
+        try expectEqual(shrunk.placement.vertical, .above,
+                        "尺寸回落后不能上下来回跳")
+        try expectEqual(shrunk.origin.y, tall.origin.y,
+                        "保持上方时贴光标的下边缘不能移动")
+    },
+
+    TestCase(name: "candidate_panel_releases_placement_on_new_line_or_screen") {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let panel = NSSize(width: 500, height: 200)
+        var latch = DurnPanelPlacementLatch()
+        let nearRight = NSRect(x: 1000, y: 300, width: 1, height: 20)
+        _ = latch.resolve(caret: nearRight, panelSize: panel, screen: screen)
+        try expectEqual(latch.placement?.horizontal, .left)
+
+        // 换到下一行（y 变化）：允许重新评估，回到右侧。
+        let nextLine = NSRect(x: 400, y: 330, width: 1, height: 20)
+        let resolved = latch.resolve(caret: nextLine, panelSize: panel, screen: screen)
+        try expectEqual(resolved.placement.horizontal, .right,
+                        "换行后应重新评估落位方向")
+
+        // 换屏 / 屏幕可视区变化：同样重新评估。
+        let otherScreen = NSRect(x: 0, y: 0, width: 1440, height: 700)
+        let onOther = latch.resolve(caret: NSRect(x: 1000, y: 300, width: 1, height: 20),
+                                    panelSize: panel, screen: otherScreen)
+        try expectEqual(onOther.placement.horizontal, .left)
+    },
+
     TestCase(name: "candidate_panel_keeps_last_caret_on_transient_failure") {
         var state = DurnCaretAnchorState()
         let first = NSRect(x: 100, y: 200, width: 1, height: 20)

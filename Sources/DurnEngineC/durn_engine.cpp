@@ -952,6 +952,9 @@ constexpr double kUserFrequencyHalfLifeSeconds = 30.0 * 24.0 * 3600.0;
 constexpr size_t kMaxUserFrequencyEntries = 5000;
 constexpr double kMinUserFrequencyWeight = 0.05;
 constexpr double kMaxUserFrequencyWeight = 1000.0;
+// 隐式负反馈：一次「删掉刚上屏的词」抵消约 0.75 次选择。宁可弱一点：
+// 误判最多让用户再多选一次就恢复，不会把常用词直接打到冷门。
+constexpr double kUserFrequencyPenalty = 0.75;
 
 double nowSeconds() {
     return std::chrono::duration<double>(
@@ -1005,6 +1008,22 @@ void pruneUserFrequency(durn_engine *engine, double now) {
 
 // 短语 / 句子组合：把整串输入按词典词条做多段 DP 切分，拼成更长的表达。
 // 例如 rengongzhinengzhuanxing → 人工智能 + 转型。
+// 质量门槛：每个词段必须是有词频支撑的多字词。否则 DP 会拼出
+// 「今天提案气恨好」这类语法上通顺、实际毫无价值的低质组句，挤满首屏。
+constexpr size_t kMinCompositionSegmentBytes = 6;  // UTF-8 两个汉字
+
+// DDB 采用「每个源独立归一化到 tier 频段」：tier0 1M~10M、tier1 100k~800k、
+// tier2 10k~80k。这里按 tier 内的中位频段过滤低质段，避免把 tier2 的低频词
+// 与 tier0 的常用词等价看待。
+bool isQualityCompositionSegment(const EntryView &entry) {
+    switch (entry.tier) {
+        case 0: return true;
+        case 1: return entry.frequency >= 250000;
+        case 2: return entry.frequency >= 30000;
+        default: return false;
+    }
+}
+
 void compose(durn_engine *engine,
              const std::string &input,
              size_t position,
@@ -1035,7 +1054,6 @@ void compose(durn_engine *engine,
     }
     const size_t remaining = input.size() - position;
     const size_t upper = std::min<size_t>(remaining, 24);
-    bool matchedMulti = false;
     for (size_t length = upper; length >= 2; --length) {
         const std::string segment = input.substr(position, length);
         // 在按 reading 排序的数组中二分定位精确段。
@@ -1048,8 +1066,10 @@ void compose(durn_engine *engine,
                             it->reading == std::string_view(segment) && taken < 2; ++it) {
             // 组合段优先取双字以上的词。允许单字会拼出「输入发」「人工智能专型」
             // 这类看似合法、实际毫无价值的短语，挤占竖向候选列表。
-            if (it->exactOnly || it->word.size() < 6) continue;  // UTF-8 汉字 3 字节 → 至少 2 个汉字
-            matchedMulti = true;
+            // 质量门槛在递归前就剪枝：低质词段 / 单字段一旦进入就永远过不了叶子检查，
+            // 提前跳过避免 DP 把整棵无效子树都展开（长串查询的主要耗时来源）。
+            if (it->exactOnly || it->word.size() < kMinCompositionSegmentBytes) continue;
+            if (!isQualityCompositionSegment(*it)) continue;
             ++taken;
             words.push_back(std::string(it->word));
             compose(engine, input, position + length, depth + 1, words,
@@ -1058,32 +1078,8 @@ void compose(durn_engine *engine,
             if (budget <= 0) return;
         }
     }
-    // 单字兜底：该位置没有任何 ≥2 字词段命中时（整串不是词库整词、也无前缀多字词），
-    // 回退到音节精确命中的单字，让 xiangdanran 这类长串仍能拼出可读组合，
-    // 而不是只剩拼音原样上屏位。仅当 matchedMulti 为假时触发，且组合候选总数
-    // 受 queryCandidates 的上限约束，避免噪音泛滥。
-    if (!matchedMulti) {
-        const size_t upper1 = std::min<size_t>(remaining, 6);  // 单字全拼最长 6 字母
-        for (size_t length = upper1; length >= 1; --length) {
-            const std::string segment = input.substr(position, length);
-            auto low = std::lower_bound(engine->entries.begin(), engine->entries.end(), segment,
-                                        [](const EntryView &entry, const std::string &value) {
-                                            return entry.reading < value;
-                                        });
-            int taken = 0;
-            for (auto it = low; it != engine->entries.end() &&
-                                it->reading == std::string_view(segment) && taken < 2; ++it) {
-                if (it->exactOnly || it->word.size() < 3) continue;  // 至少 1 个汉字
-                ++taken;
-                words.push_back(std::string(it->word));
-                compose(engine, input, position + length, depth + 1, words,
-                        accumulated + std::log10(static_cast<double>(it->frequency) + 1.0), out, budget);
-                words.pop_back();
-                if (budget <= 0) return;
-            }
-            if (taken > 0) break;  // 取最长可匹配音节，避免 xi/xiang 同时发散
-        }
-    }
+    // 单字兜底已删除：质量门槛要求每个词段都 ≥2 个汉字，任何含单字段的组合
+    // 在叶子都会被拒绝；继续递归只会白白消耗长串查询时间。
 }
 
 // 收集 input 的基础候选：全拼精确/前缀、短前缀索引、缩写、短语组合、模糊音。
@@ -1659,6 +1655,21 @@ void durn_engine_learn(durn_engine_t *engine, const char *word) {
         std::min(kMaxUserFrequencyWeight, current + 1.0), now};
     if (engine->userFrequency.size() > kMaxUserFrequencyEntries) {
         pruneUserFrequency(engine, now);
+    }
+}
+
+// 隐式负反馈：只弱化真实学习过的词。未学习过的词不创建负数记录，
+// 保证「不惩罚正常编辑」且不会把从未用过的词打下去。
+void durn_engine_penalize(durn_engine_t *engine, const char *word) {
+    if (engine == nullptr || word == nullptr || word[0] == '\0') return;
+    auto found = engine->userFrequency.find(word);
+    if (found == engine->userFrequency.end()) return;
+    const double now = nowSeconds();
+    const double weight = decayedUserFrequencyWeight(found->second, now) - kUserFrequencyPenalty;
+    if (weight < kMinUserFrequencyWeight) {
+        engine->userFrequency.erase(found);
+    } else {
+        found->second = {weight, now};
     }
 }
 

@@ -295,5 +295,66 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
                                     scopes: [.recorder], records: [record])
         let display = envelope.remoteModelDisplay ?? ""
         try expect(!display.isEmpty, "信封对未知 deviceModel 的展示名不得为空，亦不得崩溃")
+    },
+
+    TestCase(name: "sync_state_defaults_to_trusted_silent_sync") {
+        let state = SyncState.default
+        try expect(state.autoSync, "已配对设备应默认自动同步")
+        try expect(!state.requireReceiveConfirmation,
+                   "逐次接收确认应默认关闭，配对本身即一次性授权")
+        try expect(state.syncCursors.isEmpty, "首次同步不应有增量游标")
+    },
+
+    TestCase(name: "sync_fingerprint_changes_on_content_time_or_tombstone") {
+        let base = SyncRecord(id: "r1", scope: .phrases, content: "旧", updatedAt: 100,
+                              deviceID: "phone")
+        try expectEqual(base.fingerprint, base.fingerprint)
+        try expect(base.fingerprint != SyncRecord(id: "r1", scope: .phrases, content: "新",
+                                                   updatedAt: 100, deviceID: "phone").fingerprint,
+                   "内容变化必须改变指纹")
+        try expect(base.fingerprint != SyncRecord(id: "r1", scope: .phrases, content: "旧",
+                                                   updatedAt: 101, deviceID: "phone").fingerprint,
+                   "更新时间变化必须改变指纹")
+        try expect(base.fingerprint != SyncRecord(id: "r1", scope: .phrases, content: "旧",
+                                                   updatedAt: 100, deviceID: "phone",
+                                                   deleted: true).fingerprint,
+                   "墓碑必须产生新指纹")
+    },
+
+    TestCase(name: "sync_delta_plan_only_sends_changes_and_respects_page_cap") {
+        let a = SyncRecord(id: "a", scope: .phrases, content: "A", updatedAt: 100, deviceID: "p")
+        let b = SyncRecord(id: "b", scope: .phrases, content: "B", updatedAt: 100, deviceID: "p")
+        let c = SyncRecord(id: "c", scope: .phrases, content: "C", updatedAt: 100, deviceID: "p")
+        var cursor: [String: String] = [:]
+        let first = SyncDeltaPlanner.plan(local: [a, b, c], cursor: cursor)
+        try expect(first.isFull, "无游标时首次必须全量")
+        SyncDeltaPlanner.advance(cursor: &cursor, records: first.records)
+
+        let changedB = SyncRecord(id: "b", scope: .phrases, content: "B2", updatedAt: 200, deviceID: "p")
+        let tombstoneC = SyncRecord(id: "c", scope: .phrases, content: "", updatedAt: 300,
+                                    deviceID: "p", deleted: true)
+        let freshD = SyncRecord(id: "d", scope: .phrases, content: "D", updatedAt: 400, deviceID: "p")
+        let delta = SyncDeltaPlanner.plan(local: [a, changedB, tombstoneC, freshD], cursor: cursor)
+        try expect(!delta.isFull, "已有游标时走增量")
+        try expectEqual(delta.records.map(\.id), ["b", "c", "d"], "只发变更、墓碑与新增")
+        try expect(delta.records.first { $0.id == "c" }?.deleted == true, "删除必须通过墓碑同步")
+
+        SyncDeltaPlanner.advance(cursor: &cursor, records: delta.records)
+        let idle = SyncDeltaPlanner.plan(local: [a, changedB, tombstoneC, freshD], cursor: cursor)
+        try expect(idle.isEmpty, "没有变化时不得再次推送同一批数据")
+
+        let many = (1...450).map {
+            SyncRecord(id: "r\($0)", scope: .dictionary, content: "x", updatedAt: 1, deviceID: "p")
+        }
+        let paged = SyncDeltaPlanner.plan(local: many, cursor: [:], maxPerPage: 200)
+        try expectEqual(paged.pages.map(\.count), [200, 200, 50], "单页必须有数量上限")
+    },
+
+    TestCase(name: "sync_state_round_trip_keeps_incremental_cursor") {
+        var state = SyncState.default
+        state.syncCursors["phone-1"] = ["r1": "fingerprint"]
+        let data = try JSONEncoder().encode(state)
+        let decoded = try JSONDecoder().decode(SyncState.self, from: data)
+        try expectEqual(decoded.syncCursors["phone-1"]?["r1"] ?? "", "fingerprint")
     }
 ])
