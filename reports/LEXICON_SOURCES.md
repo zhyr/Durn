@@ -13,9 +13,10 @@ PRD 要求 Durn 是「Local-first、可编程、可扩展」的输入基础设�
 
 | 上游 | 提供的数据 | 在 Durn 中的角色 |
 |---|---|---|
-| `rime/squirrel`（含 rime-luna-pinyin / rime-essay / rime-prelude） | `luna_pinyin.dict.yaml`、`essay.txt`、`terra_pinyin.dict.yaml`、`custom_phrase.txt` | 中文基础词条 + 八股文词频 + 自定义编码短语 |
+| `iDvel/rime-ice` | `cn_dicts/{8105,base,ext,others,tencent,41448}.dict.yaml`、`en_dicts/{en,en_ext}.dict.yaml`、`cn_en.txt` | **主词库**：简体字表 + 基础/扩展词库 + 英文词库 + 中英混输 |
+| `rime/squirrel`（含 rime-luna-pinyin / rime-essay / rime-prelude） | `luna_pinyin.dict.yaml`、`essay.txt`、`terra_pinyin.dict.yaml`、`custom_phrase.txt` | 读音补全 + 八股文词频 + 自定义编码；繁体/混排词条降为扩展层，保留简繁/异体对照召回 |
+| `OpenCC`（TSCharacters / STCharacters） | 单字简繁属性表 `assets/han-script-map.tsv` | 编译期标注词条简/繁/混排；运行期按输出模式降权 |
 | `dongyuwei/hallelujahIM` | 拼音模式的数据组成（librime + luna_pinyin + essay），以及 `dictionary/cedict.json` 中英释义 | 拼音数据同源；cedict 作为「学单词模式」横向英文扩展的可选来源 |
-| `iDvel/rime-ice` | `cn_dicts/{8105,base,ext,others,tencent,41448}.dict.yaml`、`en_dicts/{en,en_ext}.dict.yaml`、`cn_en.txt` | 字表 + 基础/扩展词库 + 英文词库 + 中英混输 |
 | `pwxcoo/chinese-xinhua` | `data/xiehouyu.json` | 歇后语完整句；自动注音，仅整串全拼精确召回 |
 | `askl2025/quote-finder` | `data/hitokoto/{d,h}.json` | 文学 / 哲理名言；自动注音，仅整串全拼精确召回 |
 
@@ -33,8 +34,9 @@ CC-CEDICT（`dictionary/cedict.json`）。
    │  assets/lexicon-sources.tsv  → 声明格式 / tier / 许可证
    ▼
 tools/durn-dictc（Rust，纯 std，无第三方 crate）
-   │  解析 → 去声调 → 空格拼音连写 → 自动简拼 → tier 词频归一化
-   │  → 按 (reading, word) 去重，高 tier 优先 → 按 reading 排序
+   │  解析 → 去声调 → 空格拼音连写 → 自动简拼
+   │  → 简繁属性标注（assets/han-script-map.tsv）→ tier 词频归一化
+   │  → 按 (reading, word) 去重，高 tier / 真实词频优先 → 按 reading 排序
    ▼
 dist/durn-base.ddb（DDB v1 二进制，mmap 零拷贝）
    │  + dist/durn-base.sources.json（逐源贡献与许可证，可追溯）
@@ -60,11 +62,20 @@ Durn 自建词库是 0~1000。直接合并会让单字权重碾压所有短语�
 | tier | 频段 | 内容 |
 |---|---|---|
 | 0 | 1,000,000+ | Durn 自建（Prompt / 自定义缩写 / 句子），始终优先 |
-| 1 | 100,000 ~ 300,000 | 8105 字表、rime-ice base、luna_pinyin（核心兜底） |
-| 2 | 10,000 ~ 90,000 | ext / others / en / en_ext / cn_en / 自定义编码 / essay 词频加权 |
-| 3 | 1,000 ~ 9,000 | tencent / 41448 / terra（超大词库，默认不进包） |
+| 1 | 100,000 ~ 800,000 | 8105 字表、rime-ice base（主词库）、luna_pinyin 的简体/中性读音补全 |
+| 2 | 10,000 ~ 80,000 | ext / others / en / en_ext / cn_en / 自定义编码 / essay 词频加权；luna 的繁体/混排词条 |
+| 3 | 1,000 ~ 8,000 | tencent / 41448 / terra（超大词库，默认不进包） |
 
 默认 `DURN_LEXICON_TIER=2`；`=3` 并入超大词库；`=0` 只保留 Durn 自有的 574 条。
+
+去重时**同 tier 优先保留有真实数值词频的源**。朙月拼音大量多字词没有第三列（默认
+100）、单字还混有 `90.38%` 这类百分比，不能让它把 rime-ice 的真实低频词顶掉。
+luna 的繁体/混排词条在编译期降为 tier2；无真实词频的多字词写入 DDB flags `0x40`
+低置信位，保留召回但不占完全匹配层。
+
+DDB flags bit4-5 记录词条简繁属性：`0=中性`、`1=简体`、`2=繁体`、`3=混排`。
+运行期引擎按当前输出模式给相反属性的词典词条降 0.05 分：简体模式压繁体/混排，
+繁体模式压简体/混排；tier0 自定义词、缩写快捷码、用户注入词与个人学习记录不受影响。
 
 `rime-freq`（essay.txt）只给**已存在的** `(word, reading)` 提升词频，不新增词条，
 因为八股文文件只有「词 + 权重」、没有注音。
@@ -79,6 +90,7 @@ C++ 引擎只接受 `reading == input` 的整串全拼精确命中，不参与�
 |---|---|---|
 | iDvel/rime-ice（含 cn_dicts / en_dicts） | **GPL-3.0** | `~/Library/Rime/LICENSE` 为 GPLv3 全文；仓库 README 声明 |
 | rime/squirrel、rime-luna-pinyin、rime-essay、rime-prelude | **GPL-3.0** | Squirrel.app `LICENSE.txt`；Rime 项目统一授权 |
+| OpenCC TSCharacters / STCharacters（`assets/han-script-map.tsv`） | **Apache-2.0** | OpenCC 项目 LICENSE；该文件仅含单字简繁属性 |
 | dongyuwei/hallelujahIM | **GPL-3.0** | README「开源协议」章节 |
 | hallelujahIM `dictionary/cedict.json` | CC-CEDICT **CC BY-SA 4.0** | upstream 声明，需署名相同方式共享 |
 | pwxcoo/chinese-xinhua | **MIT** | 上游 LICENSE；随包 `CHINESE-LITERARY-ATTRIBUTION.txt` |

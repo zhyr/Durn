@@ -1,12 +1,14 @@
 import Foundation
 import DurnEngines
 import DurnProtocol
+import DurnCore
+import DurnSession
 
 // 原生引擎测试直接用 Rust 编译器产出的真实 DDB，不使用任何 mock 词库。
 // 测试前置：scripts/test-unit.sh 会先执行 scripts/build-dict.sh。
 
-private func request(_ input: String) -> MatchRequest {
-    MatchRequest(sessionID: "native-test", input: input, mode: .chinese)
+private func request(_ input: String, script: DurnOutputScript = .simplified) -> MatchRequest {
+    MatchRequest(sessionID: "native-test", input: input, mode: .chinese, outputScript: script)
 }
 
 private func primary(_ candidates: [Candidate]) -> [String] {
@@ -79,7 +81,12 @@ let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
     },
 
     TestCase(name: "prefix_recall_prefers_frequent_words") {
-        let engine = DurnNativeEngine()
+        // 隔离个人词频：开发机的真实使用记录会合理抬升「年/你们」，
+        // 把「你好」挤出 ni 的短前缀保底席位；该用例只校验词库召回。
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-native-prefix-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let engine = DurnNativeEngine(userFrequencyURL: temp)
         let result = primary(engine.candidates(for: request("ni"), limit: 9))
         try expectEqual(result.first, "你")
         try expect(result.contains("你好"), "高频词「你好」必须进入 ni 的候选")
@@ -146,6 +153,253 @@ let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
         // 不再用它验证「等价不越界」；该语义由 PinyinOrthography 单测守护。
         let lu = primary(engine.candidates(for: request("lu"), limit: 9))
         try expect(!lu.contains("绿"), "lu（路）不得等价到 lü（绿）")
+    },
+
+    TestCase(name: "rare_variant_does_not_outrank_common_exact_words") {
+        let engine = DurnNativeEngine()
+        let words = primary(engine.candidates(for: request("guanjian"), limit: 100))
+        try expectEqual(words.first, "关键")
+        try expect(words.count > 1 && words[1] != "筦鍵",
+                   "冷僻异体「筦鍵」不得占据第 2 位：\(words.prefix(6))")
+        guard let rare = words.firstIndex(of: "筦鍵") else {
+            try expect(false, "冷僻异体仍须保留召回，不能被删除：\(words.prefix(20))")
+            return
+        }
+        for common in ["管件", "管见"] {
+            guard let index = words.firstIndex(of: common) else {
+                try expect(false, "同音常用词「\(common)」必须保留召回：\(words.prefix(20))")
+                continue
+            }
+            try expect(index < rare,
+                       "「\(common)」必须排在冷僻异体「筦鍵」之前：\(words.prefix(12))")
+        }
+    },
+
+    TestCase(name: "cold_variants_rank_after_standard_words_across_cases") {
+        let engine = DurnNativeEngine()
+        // 覆盖同音异体、繁简变体、形近异体、单字异体四类：
+        // 正体 / 常用词必须在冷僻异体之前，且异体词仍可召回。
+        let cases: [(input: String, standard: String, variant: String)] = [
+            ("guanjian", "关键", "筦鍵"),
+            ("aganzhengzhuan", "阿甘正传", "阿甘正傳"),
+            ("aihongbiandi", "哀鸿遍地", "哀鴻遍地"),
+            ("mimi", "秘密", "祕密"),
+            ("shenme", "什么", "什麼"),
+            ("me", "么", "麼")
+        ]
+        for item in cases {
+            let words = primary(engine.candidates(for: request(item.input), limit: 100))
+            guard let standard = words.firstIndex(of: item.standard),
+                  let variant = words.firstIndex(of: item.variant) else {
+                try expect(false,
+                           "\(item.input) 必须同时召回正体「\(item.standard)」与异体「\(item.variant)」：\(words.prefix(12))")
+                continue
+            }
+            try expect(standard < variant,
+                       "\(item.input):「\(item.standard)」必须排在「\(item.variant)」之前：\(words.prefix(12))")
+        }
+    },
+
+    TestCase(name: "session_first_screen_puts_common_words_before_cold_variant") {
+        let engine = DurnNativeEngine()
+        let configuration = SessionConfiguration(
+            sessionID: "rare-variant-session", maxCandidates: 200, pageSize: 200)
+        let session = InputSession(configuration: configuration, chineseEngine: engine)
+        var output: SessionOutput?
+        for character in "guanjian" {
+            output = session.handle(KeyInput(key: String(character)))
+        }
+        let words = output?.candidates.map(\.content.primary) ?? []
+        try expectEqual(words.first, "关键")
+        try expect(words.count > 1 && words[1] != "筦键",
+                   "会话层第 2 位不得是冷僻异体：\(words.prefix(8))")
+        guard let rare = words.firstIndex(where: { $0 == "筦键" || $0 == "筦鍵" }) else {
+            try expect(false, "冷僻异体必须仍可通过翻页召回：\(words.prefix(20))")
+            return
+        }
+        for common in ["管件", "管见", "管家", "官价"] {
+            guard let index = words.firstIndex(of: common) else {
+                try expect(false, "常用词「\(common)」必须保留召回：\(words.prefix(20))")
+                continue
+            }
+            try expect(index < rare,
+                       "会话层「\(common)」必须排在冷僻异体之前：\(words.prefix(16))")
+        }
+    },
+
+    TestCase(name: "zhuanhuan_keeps_common_word_first_without_personal_history") {
+        // 「转圜」在本机被个人词频/selection-rank 抬到过首位；隔离个人记录后，
+        // 词典层必须仍是「转换」在前。它与 guanjian/筦键 的默认权重缺陷不同：
+        // 转圜有真实语料权重（base 1300），高排位来自用户自己的选择记录。
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-native-zhuanhuan-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let engine = DurnNativeEngine(userFrequencyURL: temp)
+        let words = primary(engine.candidates(for: request("zhuanhuan"), limit: 100))
+        try expectEqual(words.first, "转换")
+        guard let common = words.firstIndex(of: "转换"),
+              let variant = words.firstIndex(of: "转圜") else {
+            try expect(false, "「转换」「转圜」都必须保留召回：\(words.prefix(12))")
+            return
+        }
+        try expect(common < variant, "「转换」必须排在「转圜」之前：\(words.prefix(8))")
+    },
+
+    TestCase(name: "personal_frequency_cannot_resurrect_low_confidence_variant") {
+        // 即使个人词频把「筦鍵」权重拉到 2.0，它也不能回到完全匹配层；
+        // 用户自定义词条（tier0 注入）与前缀快捷码的置顶不受影响。
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-native-variant-freq-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let now = String(Int(Date().timeIntervalSince1970))
+        try "筦鍵\t2.0\t\(now)\n".write(to: temp, atomically: true, encoding: .utf8)
+        let engine = DurnNativeEngine(userFrequencyURL: temp)
+        let configuration = SessionConfiguration(
+            sessionID: "rare-variant-personal", maxCandidates: 200, pageSize: 200)
+        let session = InputSession(configuration: configuration, chineseEngine: engine)
+        var output: SessionOutput?
+        for character in "guanjian" {
+            output = session.handle(KeyInput(key: String(character)))
+        }
+        let words = output?.candidates.map(\.content.primary) ?? []
+        try expectEqual(words.first, "关键")
+        try expect(words.count > 1 && words[1] != "筦键",
+                   "个人词频不得把冷僻异体顶到第 2 位：\(words.prefix(8))")
+        guard let rare = words.firstIndex(where: { $0 == "筦键" || $0 == "筦鍵" }) else {
+            try expect(false, "冷僻异体仍须保留召回：\(words.prefix(20))")
+            return
+        }
+        for common in ["管件", "管见"] {
+            guard let index = words.firstIndex(of: common) else {
+                try expect(false, "常用词「\(common)」必须保留召回：\(words.prefix(20))")
+                continue
+            }
+            try expect(index < rare,
+                       "个人词频下「\(common)」仍须排在冷僻异体之前：\(words.prefix(16))")
+        }
+    },
+
+    TestCase(name: "xiufu_prefers_repair_and_pushes_rare_variant_out") {
+        let (engine, temp) = isolatedEngine()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let words = primary(engine.candidates(for: request("xiufu"), limit: 100))
+        try expectEqual(words.first, "修复")
+        // 引擎层仍保留召回；用户可见的会话层由 CandidatePolicy 把它降到扩展层。
+        let configuration = SessionConfiguration(
+            sessionID: "xiufu-session", maxCandidates: 200, pageSize: 200)
+        let session = InputSession(configuration: configuration, chineseEngine: engine)
+        var output: SessionOutput?
+        for character in "xiufu" {
+            output = session.handle(KeyInput(key: String(character)))
+        }
+        let sessionWords = output?.candidates.map(\.content.primary) ?? []
+        try expectEqual(sessionWords.first, "修复")
+        let firstPage = Array(sessionWords.prefix(20))
+        try expect(!firstPage.contains("脩脯") && !firstPage.contains("修脯"),
+                   "「脩脯/修脯」不得进入 xiufu 首屏：\(firstPage)")
+    },
+
+    TestCase(name: "xuanran_prefers_render_over_rare_literal") {
+        let (engine, temp) = isolatedEngine()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let words = primary(engine.candidates(for: request("xuanran"), limit: 100))
+        try expectEqual(words.first, "渲染")
+        guard let common = words.firstIndex(of: "渲染"),
+              let rare = words.firstIndex(of: "泫然") else {
+            try expect(false, "「渲染」「泫然」都必须保留召回：\(words.prefix(12))")
+            return
+        }
+        try expect(common < rare, "「渲染」必须排在「泫然」之前：\(words.prefix(8))")
+    },
+
+    TestCase(name: "script_mode_reorders_traditional_and_simplified_entries") {
+        let (engine, temp) = isolatedEngine()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let simplified = [
+            ("shenme", "什么", "什麼"),
+            ("aganzhengzhuan", "阿甘正传", "阿甘正傳"),
+            ("me", "么", "麼")
+        ]
+        for item in simplified {
+            let words = primary(engine.candidates(
+                for: request(item.0, script: .simplified), limit: 100))
+            guard let common = words.firstIndex(of: item.1),
+                  let variant = words.firstIndex(of: item.2) else {
+                try expect(false, "\(item.0) 简繁两体都必须保留召回：\(words.prefix(12))")
+                continue
+            }
+            try expect(common < variant,
+                       "简体模式 \(item.0)：「\(item.1)」应排在「\(item.2)」之前：\(words.prefix(10))")
+        }
+        // 繁体模式：同一条目顺序反转，简体词必须让位给繁体/正体词。
+        for item in simplified {
+            let words = primary(engine.candidates(
+                for: request(item.0, script: .traditional), limit: 100))
+            guard let common = words.firstIndex(of: item.1),
+                  let variant = words.firstIndex(of: item.2) else {
+                try expect(false, "\(item.0) 繁体模式必须保留两体召回：\(words.prefix(12))")
+                continue
+            }
+            try expect(variant < common,
+                       "繁体模式 \(item.0)：「\(item.2)」应排在「\(item.1)」之前：\(words.prefix(10))")
+        }
+    },
+
+    TestCase(name: "session_script_mode_keeps_matching_variant_first") {
+        let (engine, temp) = isolatedEngine()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        for (script, expected) in [
+            (DurnOutputScript.simplified, "什么"),
+            (DurnOutputScript.traditional, "什麼")
+        ] {
+            let configuration = SessionConfiguration(
+                sessionID: "script-mode-\(script.rawValue)", maxCandidates: 200,
+                pageSize: 200, outputScript: script)
+            let session = InputSession(configuration: configuration, chineseEngine: engine)
+            var output: SessionOutput?
+            for character in "shenme" {
+                output = session.handle(KeyInput(key: String(character)))
+            }
+            let words = output?.candidates.map(\.content.primary) ?? []
+            try expectEqual(words.first, expected,
+                            "\(script.rawValue) 会话首候选必须是同脚本常用词：\(words.prefix(8))")
+        }
+    },
+
+    TestCase(name: "daily_high_frequency_words_keep_first_candidate") {
+        let (engine, temp) = isolatedEngine()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let cases: [(String, String)] = [
+            ("xiexie", "谢谢"),
+            ("nihao", "你好"),
+            ("zaijian", "再见"),
+            ("duibuqi", "对不起"),
+            ("qingwen", "请问"),
+            ("meiguanxi", "没关系"),
+            ("bukeqi", "不客气"),
+            ("gongxi", "恭喜")
+        ]
+        for (input, expected) in cases {
+            let words = primary(engine.candidates(for: request(input), limit: 9))
+            try expectEqual(words.first, expected, "\(input) 首候选必须是日常高频词：\(words)")
+        }
+    },
+
+    TestCase(name: "user_entries_and_shortcuts_bypass_script_penalty") {
+        let (engine, temp) = isolatedEngine()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        // 用户自定义繁体词：简体模式下不能被当成“繁体词条”压下去。
+        engine.addUserEntries([
+            (word: "啟櫝測試", reading: "qiduceshi", abbrev: "qdc",
+             frequency: 9000, type: 1)
+        ])
+        let custom = primary(engine.candidates(
+            for: request("qiduceshi", script: .simplified), limit: 9))
+        try expectEqual(custom.first, "啟櫝測試")
+        // 前缀快捷码同样不受简繁降权影响。
+        let shortcut = primary(engine.candidates(
+            for: request("qdc", script: .traditional), limit: 9))
+        try expect(shortcut.contains("啟櫝測試"), "自定义缩写不得被简繁模式压制：\(shortcut)")
     },
 
     TestCase(name: "composition_does_not_pollute_exact_hits") {
@@ -349,24 +603,24 @@ let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
     TestCase(name: "personal_frequency_penalty_weakens_only_learned_words") {
         let (engine, temp) = isolatedEngine()
         defer { try? FileManager.default.removeItem(at: temp) }
-        // 「長尾巴」是 zhangwei 的前缀候选，基础分未触顶，能观察到个人权重变化。
+        // 「长尾巴」是 changwei 的前缀候选，基础分未触顶，能观察到个人权重变化。
         func score() -> Double {
-            engine.candidates(for: request("zhangwei"), limit: 12)
-                .first { $0.content.primary == "長尾巴" }?.match.score ?? 0
+            engine.candidates(for: request("changwei"), limit: 12)
+                .first { $0.content.primary == "长尾巴" }?.match.score ?? 0
         }
         let baseline = score()
-        for _ in 0..<6 { engine.learn(word: "長尾巴") }
+        for _ in 0..<6 { engine.learn(word: "长尾巴") }
         let learned = score()
-        engine.penalize(word: "長尾巴")
+        engine.penalize(word: "长尾巴")
         let penalized = score()
         try expect(learned > baseline, "学习后分数应上升：\(baseline) -> \(learned)")
         try expect(penalized < learned, "隐式负反馈应降低分数：\(learned) -> \(penalized)")
         try expect(penalized > baseline, "单次降权必须弱于 6 次学习，不能打到冷门：\(penalized)")
 
         // 未学习过的词不产生任何变化（更不会创建负数记录）。
-        let before = primary(engine.candidates(for: request("zhangwei"), limit: 12))
+        let before = primary(engine.candidates(for: request("changwei"), limit: 12))
         engine.penalize(word: "从未学习过的词")
-        let after = primary(engine.candidates(for: request("zhangwei"), limit: 12))
+        let after = primary(engine.candidates(for: request("changwei"), limit: 12))
         try expect(before == after, "惩罚未学习过的词不得影响任何排序")
     },
 
@@ -403,6 +657,30 @@ let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
                    "完整全拼必须召回名人名言")
         try expect(!primary(engine.candidates(for: request("womenshenghuo"), limit: 30)).contains(quote),
                    "名言不得混入日常短输入")
+    },
+
+    TestCase(name: "short_prefix_recall_uses_frequency_index_not_full_scan") {
+        // 1~5 字母前缀过去按 reading 字典序扫 4096 条，n/ni/zhon 的 P50 都在
+        // 0.5ms 量级。频率索引把召回与显示拆开后，应稳定落在几十微秒内。
+        let engine = DurnNativeEngine()
+        for input in ["n", "ni", "zhon"] {
+            guard let bench = engine.benchmark(input: input, iterations: 300) else {
+                try expect(false, "\(input) benchmark 必须返回结果")
+                continue
+            }
+            try expect(bench.p50Micros < 200,
+                       "\(input) 短前缀 P50 应低于 200us，实测 \(bench.p50Micros)us")
+        }
+    },
+
+    TestCase(name: "exact_recall_returns_more_than_legacy_sixteen") {
+        // 高同音单字（yi/shi/ji）的精确候选不应在召回阶段就被 16 条上限截断；
+        // 召回上限与显示上限拆开后，限流只负责候选池规模，不改变首屏语义。
+        let engine = DurnNativeEngine()
+        let exact = engine.candidates(for: request("yi"), limit: 100)
+            .filter { $0.match.strategy == .exact }
+        try expect(exact.count > 16,
+                   "yi 的精确候选召回数应超过旧的 16 条上限，实际 \(exact.count)")
     },
 
     TestCase(name: "query_latency_is_sub_millisecond") {

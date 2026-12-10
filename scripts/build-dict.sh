@@ -54,6 +54,7 @@ compute_stamp() {
   {
     echo "tier=$TIER manifest=$MANIFEST"
     shasum -a 256 "$MANIFEST" "$ROOT_DIR/assets/durn-base.tsv" \
+      "$ROOT_DIR/assets/han-script-map.tsv" \
       "$ROOT_DIR/assets/personal-frequency.tsv" "$ROOT_DIR/assets/chinese-frequency.tsv" \
       "$ROOT_DIR/assets/chinese-xiehouyu.tsv" "$ROOT_DIR/assets/chinese-quotes.tsv" \
       "$ROOT_DIR/assets/office-domain.tsv" "$ROOT_DIR"/assets/domains/*.tsv 2>/dev/null || true

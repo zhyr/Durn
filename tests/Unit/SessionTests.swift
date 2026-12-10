@@ -273,7 +273,9 @@ let sessionSuite = TestSuite(name: "Session", cases: [
             ("ni", ["你", "你好"]),
             ("zhong", ["中", "中国"]),
             ("sh", ["是", "世界", "时间"]),
-            ("zhonggu", ["忠告"]),
+            // zhonggu 是中古的真实读音；忠告读 zhonggao，朙月遗留的
+            // zhonggu 错音已按低置信降级，不再抢完整匹配。
+            ("zhonggu", ["中古"]),
         ] {
             let session = InputSession(chineseEngine: engine)
             _ = typeText(session, input)
@@ -1016,16 +1018,25 @@ let sessionSuite = TestSuite(name: "Session", cases: [
             try expect(score >= 0, "右列上屏不得惩罚左列「\(word)」：\(score)")
         }
 
-        // 左侧上屏只惩罚同一页、位于所选位置之前的最多 3 项。
+        // 左侧上屏只惩罚同一页、位于所选位置之前、用户实际移动经过的最多 3 项。
         let skipSession = InputSession(chineseEngine: DurnNativeEngine(userFrequencyURL: temp))
         _ = typeText(skipSession, "wei")
         let passed = skipSession.allCandidates.prefix(3).map(\.content.primary)
-        _ = skipSession.commit(skipSession.allCandidates[3])
+        for _ in 0..<3 { _ = skipSession.handle(KeyInput(key: "down")) }
+        _ = skipSession.commit(skipSession.candidates[skipSession.selectedIndex])
         let negative = skipSession.selectionPolicy.records
             .filter { $0.value.score < 0 }
             .map(\.key).sorted()
         let expected = passed.map { SelectionRankingPolicy.key(input: "wei", word: $0) }.sorted()
         try expectEqual(negative, expected, "只应惩罚同页且实际经过的候选")
+
+        // 没有移动、直接鼠标 / 数字键选中后面的候选：前面未被用户经过，不惩罚。
+        let direct = InputSession(chineseEngine: DurnNativeEngine(userFrequencyURL: temp))
+        _ = typeText(direct, "wei")
+        _ = direct.commit(direct.allCandidates[3])
+        let unvisited = direct.selectionPolicy.records.filter { $0.value.score < 0 }
+        try expect(unvisited.isEmpty,
+                   "未经过的候选不得记 skip：\(unvisited.map(\.key).sorted())")
     },
 
     TestCase(name: "completion_respects_negative_feedback") {

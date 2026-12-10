@@ -68,7 +68,8 @@ case "serve":
                 sessionID: request.sessionID,
                 input: payload.input,
                 language: payload.language,
-                mode: payload.mode
+                mode: payload.mode,
+                outputScript: payload.outputScript
             )
             let result = runtime.query(matchRequest, limit: 20)
             let resultPayload = CandidateResultPayload(

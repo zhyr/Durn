@@ -140,6 +140,6 @@ let featureParitySuite = TestSuite(name: "FeatureParity", cases: [
         try expectEqual(p.maxPromotion, 3, "单次最多前移 3 位")
         try expect(!p.immediateReorder, "本轮列表不得原地跳动")
         try expect(p.globalLearnEnabled, "C++ 全局 learn 保留但降级")
-        try expectEqual(p.globalLearnScale, 0.35, "全局 learn 缩放")
+        try expectEqual(p.globalLearnScale, 0.382, "全局 learn 缩放")
     },
 ])

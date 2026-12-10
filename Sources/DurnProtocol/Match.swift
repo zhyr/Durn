@@ -18,25 +18,31 @@ public struct MatchRequest: Codable, Equatable {
     public var input: String
     public var language: String
     public var mode: InputMode
+    /// 当前中文输出脚本。引擎据此给相反简繁属性的词典词条降权；
+    /// 只影响排序，不影响召回与上屏归一化。
+    public var outputScript: DurnOutputScript
 
     public init(
         requestID: String = "req_" + UUID().uuidString,
         sessionID: String,
         input: String,
         language: String? = nil,
-        mode: InputMode = .chinese
+        mode: InputMode = .chinese,
+        outputScript: DurnOutputScript = .simplified
     ) {
         self.requestID = requestID
         self.sessionID = sessionID
         self.input = input
         self.language = language ?? (mode == .chinese ? "zh-CN" : "en-US")
         self.mode = mode
+        self.outputScript = outputScript
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
         case sessionID = "session_id"
         case input, language, mode
+        case outputScript = "output_script"
     }
 }
 

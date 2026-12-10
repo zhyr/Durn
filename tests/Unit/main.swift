@@ -14,6 +14,7 @@ let suites: [TestSuite] = [
     designSystemSuite,
     syncSuite,
     nativeEngineSuite,
+    rankingQualityGateSuite,
     versionUpdateSuite,
     inputBehaviorSuite,
     menuLayoutSuite,

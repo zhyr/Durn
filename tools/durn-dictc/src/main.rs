@@ -18,6 +18,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 const MAGIC: &[u8; 8] = b"DURNDB01";
@@ -87,6 +88,13 @@ struct Entry {
     /// 原始权重是否是明确数值（而不是缺省值/百分比）。单字去重与 tier
     /// 判定用它让 8105 的真实字频优先于朙月拼音的逐读音百分比。
     explicit_freq: bool,
+    /// Rime 词典行没有真实词频的多字中文词条。它们靠默认权重参与召回，
+    /// 不能与有真实语料词频的词同层竞争；写入 DDB 低置信标志，
+    /// 运行期据此把候选降到扩展层（不删词、仍可翻页召回）。
+    low_confidence: bool,
+    /// 词条整体简繁属性：0=中性（简繁同形/ASCII），1=简体，2=繁体，
+    /// 3=简繁混排。运行期按当前输出模式给相反属性的词条降权。
+    script: u8,
     freq: u32,
     kind: u8,
     tier: u8,
@@ -416,6 +424,118 @@ struct ParseResult {
     rows: usize,
 }
 
+/// 《通用规范汉字表》8105 字及字频。只在编译期用于识别「冷僻字 / 异体字」，
+/// 不放运行期，也不作为硬编码黑名单：字表本身来自开放的 ice.8105 源。
+static STANDARD_CHAR_FREQ: OnceLock<HashMap<char, u64>> = OnceLock::new();
+
+/// 单字简繁属性：0=中性，1=简体，2=繁体。数据来自 OpenCC 字符表，
+/// 见 assets/han-script-map.tsv；不在表内的字按中性处理。
+static SCRIPT_MAP: OnceLock<HashMap<char, u8>> = OnceLock::new();
+
+const SCRIPT_NEUTRAL: u8 = 0;
+const SCRIPT_SIMPLIFIED: u8 = 1;
+const SCRIPT_TRADITIONAL: u8 = 2;
+const SCRIPT_MIXED: u8 = 3;
+
+fn load_script_map(root: &Path) -> HashMap<char, u8> {
+    let path = root.join("assets/han-script-map.tsv");
+    let Ok(file) = File::open(&path) else {
+        eprintln!("[durn-dictc] 警告：缺少 {}，简繁属性按中性处理", path.display());
+        return HashMap::new();
+    };
+    let mut map = HashMap::new();
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut fields = trimmed.split('\t');
+        let Some(ch) = fields.next().and_then(|value| value.chars().next()) else {
+            continue;
+        };
+        let script = match fields.next().map(str::trim) {
+            Some("S") => SCRIPT_SIMPLIFIED,
+            Some("T") => SCRIPT_TRADITIONAL,
+            _ => continue,
+        };
+        map.insert(ch, script);
+    }
+    map
+}
+
+/// 词条级简繁判定：同时出现简体和繁体字记混排；只有一种记单属性；
+/// 简繁同形 / ASCII / 表外字记中性。
+fn classify_script(word: &str) -> u8 {
+    let Some(map) = SCRIPT_MAP.get() else {
+        return SCRIPT_NEUTRAL;
+    };
+    let mut simplified = false;
+    let mut traditional = false;
+    for ch in word.chars() {
+        match map.get(&ch) {
+            Some(&SCRIPT_SIMPLIFIED) => simplified = true,
+            Some(&SCRIPT_TRADITIONAL) => traditional = true,
+            _ => {}
+        }
+    }
+    match (simplified, traditional) {
+        (true, true) => SCRIPT_MIXED,
+        (false, true) => SCRIPT_TRADITIONAL,
+        (true, false) => SCRIPT_SIMPLIFIED,
+        (false, false) => SCRIPT_NEUTRAL,
+    }
+}
+
+fn load_standard_char_freq(options: &Options) -> HashMap<char, u64> {
+    let Some(source) = options
+        .sources
+        .iter()
+        .find(|source| source.id == "ice.8105" || source.path.ends_with("8105.dict.yaml"))
+    else {
+        return HashMap::new();
+    };
+    let Ok(file) = File::open(&source.path) else {
+        return HashMap::new();
+    };
+    let mut frequencies: HashMap<char, u64> = HashMap::new();
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || !trimmed.contains('\t') {
+            continue;
+        }
+        let mut fields = trimmed.split('\t');
+        let word = fields.next().unwrap_or("");
+        let mut chars = word.chars();
+        let Some(ch) = chars.next() else {
+            continue;
+        };
+        if chars.next().is_some() {
+            continue;
+        }
+        let Some(frequency) = fields
+            .nth(1)
+            .and_then(|value| value.trim().parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let slot = frequencies.entry(ch).or_insert(0);
+        if frequency > *slot {
+            *slot = frequency;
+        }
+    }
+    frequencies
+}
+
+/// 规范表外的字（繁体 / 异体）或规范表内字频极低的生僻字。
+fn is_rare_char(ch: char) -> bool {
+    match STANDARD_CHAR_FREQ.get() {
+        Some(frequencies) if !frequencies.is_empty() => {
+            frequencies.get(&ch).copied().unwrap_or(0) < 1000
+        }
+        _ => false,
+    }
+}
+
 fn make_entry(
     source: &Source,
     word: String,
@@ -436,17 +556,35 @@ fn make_entry(
     // rime-ice 8105 的真实字频（著/注/珠/逐…）压到单字候选上限之外。
     // 这类单字降到 tier2 仍会编译进词库（默认 max-tier=2），只是排在
     // 有真实字频的单字之后；繁简转换后仍能覆盖繁体字形。
-    let tier = if source.tier == 1 && !explicit_freq && word.chars().count() == 1 {
+    let script = classify_script(&word);
+    let mut tier = if source.tier == 1 && !explicit_freq && word.chars().count() == 1 {
         2
     } else {
         source.tier
     };
+    // 朙月拼音不再是主词库：繁体/混排词条降为扩展层，保留简繁对照召回，
+    // 但不再和 rime-ice 的简体常用词在 tier1 同场竞争。
+    if source.id == "squirrel.luna"
+        && matches!(script, SCRIPT_TRADITIONAL | SCRIPT_MIXED)
+    {
+        tier = tier.max(2);
+    }
+    // 只标记「Rime 词典 + 多字中文 + 没有真实词频」的条目：
+    // 朙月拼音整个源都缺真实词频，属于兜底读音来源，全部按低置信处理；
+    // 其它 Rime 源只标记含冷僻/异体字的条目，避免误伤缺少权重的常用词。
+    let low_confidence = source.format == Format::Rime
+        && !explicit_freq
+        && word.chars().count() > 1
+        && has_hanzi(&word)
+        && (source.id == "squirrel.luna" || word.chars().any(is_rare_char));
     Some(Entry {
         word,
         reading,
         abbrev,
         raw_freq,
         explicit_freq,
+        low_confidence,
+        script,
         freq: 0,
         kind,
         tier,
@@ -641,10 +779,12 @@ fn normalize_source(entries: &mut [Entry]) -> u64 {
         };
         // 缺省/百分比权重（朙月拼音的 90.38% 或干脆没有第三列）不是语料词频。
         // 它们会全部落在源内最大值上，若直接归一化就会把整个源的词顶到 tier1
-        // 频段上限（900k），让「纖維 / 沈靜 / 朝報」这类繁体/生僻词压住
-        // 「县委 / 谢谢 / 大学 / 批复」。单字已按真实字频降级；多字词在这里
-        // 统一压到 tier1 中段（约 700k），仍保留召回，但把首位让给有真实词频
-        // 的简体常用词。
+        // 频段上限（900k）。历史版本只压到 0.75，等价于固定 700k，仍与真实
+        // 高频词（关键 849k / 管件 754k）同场竞争，导致「筦鍵」这类冷僻异体
+        // 词排到「管见 608k」之前。这里把无真实词频的多字词压到本 tier 频段
+        // 的最低 10%（tier1 约 100k~160k），低于本层真实词频词、又高于下一层，
+        // 既保留召回，也不再用默认权重冒充高频。
+        // 单字已按真实字频降级到 tier2，保持原有 0.75 比例不动。
         if !entry.explicit_freq {
             ratio = ratio.min(0.75);
         }
@@ -654,7 +794,12 @@ fn normalize_source(entries: &mut [Entry]) -> u64 {
             2 => (10_000, 80_000),
             _ => (1_000, 8_000),
         };
-        entry.freq = base + (ratio * span as f64).round() as u32;
+        let effective_span = if entry.low_confidence {
+            span / 10
+        } else {
+            span
+        };
+        entry.freq = base + (ratio * effective_span as f64).round() as u32;
     }
     max
 }
@@ -693,7 +838,13 @@ fn json_escape(value: &str) -> String {
         .replace('\t', "\\t")
 }
 
-fn write_stats(path: &str, stats: &[SourceStat], total: usize, tier_counts: &[usize; 4]) -> io::Result<()> {
+fn write_stats(
+    path: &str,
+    stats: &[SourceStat],
+    total: usize,
+    tier_counts: &[usize; 4],
+    script_counts: &[usize; 4],
+) -> io::Result<()> {
     let mut json = String::from("{\n  \"schema\": \"durn-lexicon-sources/v1\",\n  \"sources\": [\n");
     for (index, stat) in stats.iter().enumerate() {
         json.push_str(&format!(
@@ -712,8 +863,9 @@ fn write_stats(path: &str, stats: &[SourceStat], total: usize, tier_counts: &[us
         ));
     }
     json.push_str(&format!(
-        "  ],\n  \"totalEntries\": {},\n  \"tierEntries\": [{}, {}, {}, {}],\n  \"licenseNotice\": \"GPL-3.0 / CC-BY-SA-4.0 / MIT 义务见 reports/LEXICON_SOURCES.md\"\n}}\n",
-        total, tier_counts[0], tier_counts[1], tier_counts[2], tier_counts[3]
+        "  ],\n  \"totalEntries\": {},\n  \"tierEntries\": [{}, {}, {}, {}],\n  \"scriptEntries\": {{\"neutral\":{},\"simplified\":{},\"traditional\":{},\"mixed\":{}}},\n  \"licenseNotice\": \"GPL-3.0 / CC-BY-SA-4.0 / MIT / Apache-2.0 义务见 reports/LEXICON_SOURCES.md\"\n}}\n",
+        total, tier_counts[0], tier_counts[1], tier_counts[2], tier_counts[3],
+        script_counts[0], script_counts[1], script_counts[2], script_counts[3]
     ));
     if let Some(parent) = Path::new(path).parent() {
         fs::create_dir_all(parent)?;
@@ -725,6 +877,8 @@ fn compile(options: &Options) -> Result<(Vec<Entry>, Vec<SourceStat>), String> {
     let mut stats: Vec<SourceStat> = Vec::new();
     let mut all: Vec<Entry> = Vec::new();
     let mut boosts: Vec<(String, u64)> = Vec::new();
+    let _ = STANDARD_CHAR_FREQ.set(load_standard_char_freq(options));
+    let _ = SCRIPT_MAP.set(load_script_map(&options.root));
 
     // 阶段 1：解析所有「自带注音」的源，同时收集词频加权项。
     let mut deferred: Vec<Source> = Vec::new();
@@ -829,18 +983,11 @@ fn compile(options: &Options) -> Result<(Vec<Entry>, Vec<SourceStat>), String> {
     all.sort_by(|a, b| {
         a.tier
             .cmp(&b.tier)
-            // 单字优先保留「有明确数值权重」的源：rime-ice 8105 是真实字频，
-            // 朙月拼音的多音字权重却是 90.38% 这类百分比/缺省 100。
-            // 不处理会让 8105 的真实高频字（著、注、珠、逐…）被朙月的扁平权重
-            // 压到单字上限之外，只剩少数几个字能翻到。
-            .then_with(|| {
-                let single = a.word.chars().count() == 1 && b.word.chars().count() == 1;
-                if single {
-                    b.explicit_freq.cmp(&a.explicit_freq)
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
+            // 同层去重优先保留「有明确数值权重」的源：rime-ice 是真实语料
+            // 词频，朙月拼音的多字词大量没有第三列、单字还混有 90.38% 这类
+            // 百分比。否则 luna 的缺省权重会把 rime-ice 的真实低频（如
+            // 泫然 99）顶掉，冷僻词反而继承 tier1 的高位。
+            .then_with(|| b.explicit_freq.cmp(&a.explicit_freq))
             .then_with(|| b.freq.cmp(&a.freq))
             .then_with(|| a.reading.cmp(&b.reading))
             .then_with(|| a.word.cmp(&b.word))
@@ -879,7 +1026,12 @@ fn compile(options: &Options) -> Result<(Vec<Entry>, Vec<SourceStat>), String> {
         record[20..22].copy_from_slice(&abbrev_len.to_le_bytes());
         record[24..28].copy_from_slice(&entry.freq.to_le_bytes());
         record[28] = entry.kind;
-        record[29] = entry.tier | if entry.exact_only { 0x80 } else { 0 };
+        // record[29]：低两位 tier；0x80 仅整串精确召回；0x40 无真实词频；
+        // 0x30（bit4-5）简繁属性：0=中性 1=简体 2=繁体 3=混排。
+        record[29] = entry.tier
+            | if entry.exact_only { 0x80 } else { 0 }
+            | if entry.low_confidence { 0x40 } else { 0 }
+            | (entry.script << 4);
         records.push(record);
     }
 
@@ -908,10 +1060,12 @@ fn compile(options: &Options) -> Result<(Vec<Entry>, Vec<SourceStat>), String> {
     }
     if let Some(stats_path) = &options.stats_json {
         let mut tier_counts = [0usize; 4];
+        let mut script_counts = [0usize; 4];
         for entry in &all {
             tier_counts[entry.tier.min(3) as usize] += 1;
+            script_counts[entry.script.min(3) as usize] += 1;
         }
-        write_stats(stats_path, &stats, all.len(), &tier_counts)
+        write_stats(stats_path, &stats, all.len(), &tier_counts, &script_counts)
             .map_err(|error| format!("写来源统计失败: {}", error))?;
     }
     Ok((all, stats))
@@ -979,9 +1133,11 @@ fn main() {
     let mut by_kind = [0usize; 5];
     let mut with_abbrev = 0usize;
     let mut by_tier = [0usize; 4];
+    let mut by_script = [0usize; 4];
     for entry in &entries {
         by_kind[entry.kind as usize] += 1;
         by_tier[entry.tier.min(3) as usize] += 1;
+        by_script[entry.script.min(3) as usize] += 1;
         if !entry.abbrev.is_empty() {
             with_abbrev += 1;
         }
@@ -1003,8 +1159,9 @@ fn main() {
         );
     }
     println!(
-        "[durn-dictc] tier0={} tier1={} tier2={} tier3={} · text={} word={} phrase={} sentence={} prompt={} · 显式简拼={}",
+        "[durn-dictc] tier0={} tier1={} tier2={} tier3={} · 中性={} 简体={} 繁体={} 混排={} · text={} word={} phrase={} sentence={} prompt={} · 显式简拼={}",
         by_tier[0], by_tier[1], by_tier[2], by_tier[3],
+        by_script[0], by_script[1], by_script[2], by_script[3],
         by_kind[0], by_kind[1], by_kind[2], by_kind[3], by_kind[4], with_abbrev
     );
     println!(

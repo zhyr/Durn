@@ -74,8 +74,8 @@
       "modifiers": [],
       "input_mode": "chinese",
       "composition_after": "zhonggu",
-      "expected_candidates": ["忠告"],
-      "note": "zhonggu 是忠告的真实完整读音，完整词条优先于 zhong 的单字回退"
+      "expected_candidates": ["中古"],
+      "note": "zhonggu 是中古的真实完整读音；忠告读 zhonggao，朙月遗留的 zhonggu 错音已降为低置信，不再抢完整匹配"
     },
     {
       "event_id": "e8",

@@ -815,6 +815,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         checkbox(page, "中英混输自动识别", get: { $0.mixedInputEnabled },
                  set: { $0.mixedInputEnabled = $1 },
                  note: "非拼音内容保留原样英文候选。")
+        checkbox(page, "上下文预测候选", get: { $0.predictiveInputEnabled },
+                 set: { $0.predictiveInputEnabled = $1 },
+                 note: "根据上一个上屏词预测后续词，只在本机统计，不联网、不自动上屏。")
         checkbox(page, "英文选词后自动补空格", get: { $0.englishAutoSpaceAfterSelection },
                  set: { $0.englishAutoSpaceAfterSelection = $1 },
                  note: "英文模式下空格选词自动补一个空格，回车不补。")

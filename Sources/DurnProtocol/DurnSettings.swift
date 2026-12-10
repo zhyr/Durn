@@ -335,6 +335,9 @@ public struct DurnSettings: Codable, Equatable {
     public var shiftInsertsUppercase: Bool
     /// 中英文混输自动识别：U盘 / prompt / report.md 这类组合串给原样候选。
     public var mixedInputEnabled: Bool
+    /// 上下文预测候选：根据最近上屏词预测当前拼音的后续词 / 短语。
+    /// 纯本地统计，只追加扩展层候选，不联网、不自动插入文本。
+    public var predictiveInputEnabled: Bool
     /// 启用的模糊音规则组 ID；空集表示全部关闭，nil 语义由 FuzzyPinyinRules 解析为默认组。
     public var enabledFuzzyPinyinRules: Set<String>
 
@@ -398,6 +401,7 @@ public struct DurnSettings: Codable, Equatable {
         continuousBondingEnabled: Bool = true,
         shiftInsertsUppercase: Bool = true,
         mixedInputEnabled: Bool = true,
+        predictiveInputEnabled: Bool = true,
         enabledFuzzyPinyinRules: Set<String> = DurnFuzzyPinyin.defaultEnabledRules,
         roadmapFeatures: [String: Bool] = [:],
         syncProvider: String = "none",
@@ -461,6 +465,7 @@ public struct DurnSettings: Codable, Equatable {
         self.continuousBondingEnabled = continuousBondingEnabled
         self.shiftInsertsUppercase = shiftInsertsUppercase
         self.mixedInputEnabled = mixedInputEnabled
+        self.predictiveInputEnabled = predictiveInputEnabled
         self.enabledFuzzyPinyinRules = enabledFuzzyPinyinRules
         var roadmap: [String: Bool] = [:]
         for entry in DurnFeatureID.roadmap { roadmap[entry.id] = false }
@@ -495,6 +500,7 @@ public struct DurnSettings: Codable, Equatable {
         case enabledProviders, fuzzyMatchEnabled, semanticRecallEnabled, roadmapFeatures
         case pinyinCorrectionEnabled, continuousBondingEnabled
         case shiftInsertsUppercase, mixedInputEnabled, enabledFuzzyPinyinRules
+        case predictiveInputEnabled
         case syncProvider, syncEndpoint, modelProvider, modelName, customGlossaryPath
         case checkUpdatesOnLaunch, shortcutBindings, clearedShortcuts
     }
@@ -550,6 +556,7 @@ public struct DurnSettings: Codable, Equatable {
             continuousBondingEnabled: try field(.continuousBondingEnabled, baseline.continuousBondingEnabled),
             shiftInsertsUppercase: try field(.shiftInsertsUppercase, baseline.shiftInsertsUppercase),
             mixedInputEnabled: try field(.mixedInputEnabled, baseline.mixedInputEnabled),
+            predictiveInputEnabled: try field(.predictiveInputEnabled, baseline.predictiveInputEnabled),
             enabledFuzzyPinyinRules: try field(.enabledFuzzyPinyinRules, baseline.enabledFuzzyPinyinRules),
             roadmapFeatures: try field(.roadmapFeatures, baseline.roadmapFeatures),
             syncProvider: try field(.syncProvider, baseline.syncProvider),

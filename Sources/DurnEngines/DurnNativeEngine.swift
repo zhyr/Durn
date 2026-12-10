@@ -128,6 +128,10 @@ public final class DurnNativeEngine: InputEngine {
 
     public func candidates(for request: MatchRequest, limit: Int) -> [Candidate] {
         guard let engine = handle, limit > 0, !request.input.isEmpty else { return [] }
+        durn_engine_set_output_script(
+            engine,
+            request.outputScript == .traditional
+                ? Int32(DURN_SCRIPT_TRADITIONAL) : Int32(DURN_SCRIPT_SIMPLIFIED))
         let normalized = request.input.lowercased()
         var buffer = [durn_candidate_t](repeating: durn_candidate_t(), count: max(1, limit))
         let count = buffer.withUnsafeMutableBufferPointer { pointer -> Int32 in
@@ -342,8 +346,26 @@ public final class DurnNativeEngine: InputEngine {
         }
         // DP 组合句必须带独立标签：它在 C++ 侧把 reading 写成整串输入，
         // 若只靠 strategy 会与真正的完全匹配混淆，回退链也会把它当词典词。
-        let tags: [String] = Int(raw.strategy) == DURN_STRATEGY_COMPOSITION
-            ? ["dp-composition"] : []
+        let lowConfidence = raw.flags & UInt32(DURN_CANDIDATE_FLAG_LOW_CONFIDENCE) != 0
+        var tags: [String] = []
+        if Int(raw.strategy) == DURN_STRATEGY_COMPOSITION { tags.append("dp-composition") }
+        // 区分「精确缩写」与「输入只是缩写前缀」：前者与完全匹配同层，
+        // 后者必须落到扩展层，不能借 abbreviation 策略拿到 exact 待遇。
+        if Int(raw.strategy) == DURN_STRATEGY_ABBREVIATION {
+            let abbreviation = decodeField(raw.abbrev).lowercased()
+            tags.append(abbreviation == input.lowercased()
+                ? "abbreviation-exact" : "abbreviation-prefix")
+        }
+        // Rime 词典里没有真实词频的冷僻/异体词：保留召回，但不参与完全匹配层，
+        // 由 CandidatePolicy 降到扩展层，排在真实常用词之后。
+        if lowConfidence { tags.append("low-confidence") }
+        if raw.flags & UInt32(DURN_CANDIDATE_FLAG_SCRIPT_TRADITIONAL) != 0 {
+            tags.append("script-traditional")
+        } else if raw.flags & UInt32(DURN_CANDIDATE_FLAG_SCRIPT_MIXED) != 0 {
+            tags.append("script-mixed")
+        } else if raw.flags & UInt32(DURN_CANDIDATE_FLAG_SCRIPT_SIMPLIFIED) != 0 {
+            tags.append("script-simplified")
+        }
         let priority: Int
         switch Int(raw.strategy) {
         case DURN_STRATEGY_EXACT: priority = 88
@@ -373,7 +395,8 @@ public final class DurnNativeEngine: InputEngine {
             ranking: CandidateRanking(
                 priority: priority,
                 personalWeight: 0.2,
-                usageWeight: min(1.0, Double(raw.frequency) / 10000.0)
+                usageWeight: min(1.0, Double(raw.frequency) / 10000.0),
+                staticFrequency: raw.frequency
             )
         )
     }

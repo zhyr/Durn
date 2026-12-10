@@ -204,16 +204,27 @@ std::string orthographicKey(std::string_view value) {
 
 constexpr size_t kMaxSyllableLength = 6;  // zhuang / chuang
 constexpr size_t kMaxSplitResults = 24;
-constexpr size_t kShortPrefixMaxLength = 3;  // 任意短前缀覆盖 1~3 字母输入
-constexpr size_t kShortPrefixTopK = 24;
+// 前缀召回索引覆盖 1~5 字母前缀；完整音节（zhong/zhuang/shuang）额外覆盖到
+// 6 字母。短前缀的字典序区间可达数万条，按词频预选 top-K 才能既快又不漏常用词。
+constexpr size_t kPrefixIndexMaxLength = 5;
+constexpr size_t kPrefixIndexTopK = 48;
+// 召回 / 显示拆开：显示上限仍由调用方 limit 决定，召回上限保证低频正确词
+// 有机会进入排序。精确同音词只保留前 128 条（原实现 16 条）。
+constexpr size_t kExactRecallLimit = 128;
+// 6 字母以上、且不是完整音节的前缀仍按字典序扫区间，但用有界 top-K 选择，
+// 只为最终候选构造 Scored，避免对数万条命中重复打分。
+constexpr size_t kPrefixScanBudget = 8192;
+constexpr size_t kPrefixScanTopK = 48;
 // 组合串长度上限：必须与 Swift `ContinuousInputParameters.sharedMaxInputLength`
 // 以及 C ABI `DURN_MAX_READING` 保持同源。旧值 96 且散落在 Swift 侧的 16/64/96
 // 三档，长串输入时音节切分、模糊音、typo 纠错会「半截生效」（K-025）。
 constexpr size_t kMaxCompositionLength = 128;
 constexpr size_t kShortPrefixReservedSlots = 2;  // 为高频多字词保留的候选席位
 
-bool shouldIndexCompletionPrefix(std::string_view input) {
-    if (input.size() <= kShortPrefixMaxLength) return true;
+/// 当前输入是否走频率前缀索引：1~5 字母任意前缀，或 6 字母完整音节。
+bool shouldUsePrefixIndex(std::string_view input) {
+    if (input.empty()) return false;
+    if (input.size() <= kPrefixIndexMaxLength) return true;
     if (input.size() > kMaxSyllableLength) return false;
     return syllableViews().count(input) != 0;
 }
@@ -377,6 +388,8 @@ struct EntryView {
     uint8_t type = DURN_TYPE_TEXT;
     uint8_t tier = 0;  // DDB flags 低两位：0=Durn 自有，1=核心，2=扩展，3=超大词库
     bool exactOnly = false;  // flags 高位：歇后语 / 名言只允许整串全拼精确召回
+    bool lowConfidence = false;  // flags 0x40：无真实词频，只保留召回不下放权重
+    uint8_t script = DURN_SCRIPT_NEUTRAL;  // flags bit4-5：0=中性 1=简 2=繁 3=混排
     bool userSupplied = false;
 };
 
@@ -385,9 +398,14 @@ struct Scored {
     std::string reading;
     std::string abbrev;
     double score = 0.0;
+    /// 本次打分中加入的个人学习加成。静态词频主导校验需要把它单独扣除，
+    /// 否则无法区分「分数差来自词频」还是「来自学习」。
+    double personalBonus = 0.0;
     uint32_t frequency = 0;
     int type = DURN_TYPE_TEXT;
     int strategy = DURN_STRATEGY_EXACT;
+    bool lowConfidence = false;
+    uint8_t script = DURN_SCRIPT_NEUTRAL;
 };
 
 uint32_t readU32(const uint8_t *p) {
@@ -453,8 +471,10 @@ struct durn_engine {
     // 单次查询共享同一个时间基准，避免每个候选都取一次系统时钟。
     double userFrequencyClock = 0.0;
     // 全局词频学习的缩放系数。条件化选词策略（input|word）是主要排序修正，
-    // C++ 的全局 learn 只作为弱先验，默认 0.35；设为 0 等于关闭。
-    double learnScale = 0.35;
+    // C++ 的全局 learn 只作为弱先验，默认 0.382；设为 0 等于关闭。
+    double learnScale = 0.382;
+    // 运行期输出脚本（0=简体，2=繁体）。只用于词条简繁降权，不改变召回。
+    int scriptMode = DURN_SCRIPT_SIMPLIFIED;
     std::string status;
     bool sorted = false;
     bool needsSort = false;  // DDB 自带有序，只有注入个人词条后才需要重排
@@ -508,6 +528,8 @@ bool parseDictionary(durn_engine *engine) {
         view.frequency = readU32(p + 24);
         view.type = p[28];
         view.exactOnly = (p[29] & 0x80) != 0;
+        view.lowConfidence = (p[29] & 0x40) != 0;
+        view.script = static_cast<uint8_t>((p[29] >> 4) & 0x03);
         view.tier = p[29] & 0x03;  // 低两位是语料层级，高位是召回约束
         if (wordOff + wordLen > engine->poolSize ||
             readingOff + readingLen > engine->poolSize ||
@@ -736,20 +758,23 @@ void rebuildIndexes(durn_engine *engine) {
 
     auto buildShortPrefixIndex = [engine]() {
         std::unordered_map<std::string_view, std::vector<uint32_t>> index;
-        index.reserve(1 << 16);
-        // 补全高频索引：覆盖任意 1~3 字母前缀，以及 zhong 这类完整音节。
-        // bucket 始终按 frequency 降序，只保留 top K；否则按 reading 字典序
-        // 扫描时，zhongguo* 的长区间会耗尽预算，zhongwen→中文永远不可见。
+        index.reserve(1 << 17);
+        // 按词频预选每个前缀的 top-K：覆盖任意 1~5 字母前缀，以及 zhong/zhuang
+        // 这类完整音节（最长 6 字母）。包含全部 tier 而不是只含 tier<=1：
+        // 词频排序会让高频词自然占满 bucket，只有该前缀缺少高频词时才轮到
+        // 扩展层低频词——这正是「低频但正确」需要的召回，同时不增加显示层噪声。
+        // bucket 始终按 frequency 降序，避免字典序扫描时 zhongguo* 的长区间
+        // 耗尽预算，导致 zhongwen→中文 这类常用词不可见。
         for (uint32_t i = 0; i < engine->entries.size(); ++i) {
             const auto &entry = engine->entries[i];
-            if (entry.tier > 1) continue;
+            if (entry.exactOnly || entry.reading.empty()) continue;
             const size_t maxLength = std::min(kMaxSyllableLength, entry.reading.size());
             for (size_t length = 1; length <= maxLength; ++length) {
                 const std::string_view key = entry.reading.substr(0, length);
-                if (!shouldIndexCompletionPrefix(key)) continue;
+                if (length > kPrefixIndexMaxLength && !syllableViews().count(key)) continue;
                 auto &bucket = index[key];
                 const uint32_t frequency = entry.frequency;
-                if (bucket.size() < kShortPrefixTopK) {
+                if (bucket.size() < kPrefixIndexTopK) {
                     bucket.push_back(i);
                 } else if (frequency <= engine->entries[bucket.back()].frequency) {
                     continue;
@@ -855,23 +880,6 @@ void refreshStatus(durn_engine *engine, double loadMicros) {
     engine->status = stream.str();
 }
 
-/// 生僻叠字降权。上游开源词库给大量「仡仡 / 屹屹 / 蛇蛇 / 裛裛」写了
-/// 900000 的封顶词频，而「意义 / 异议 / 依依」只有 65~78 万；精确组按词频
-/// 取前 8 条时，常用词会被整组挤出去（用户实测 yiyi 看不到「意义」）。
-/// 只惩罚「两个相同汉字且不在常用叠词白名单」的精确候选，不动短语与用户词条。
-bool isRareReduplication(std::string_view word) {
-    if (word.size() != 6) return false;  // 两个 UTF-8 汉字，每个 3 字节
-    if (word.substr(0, 3) != word.substr(3, 3)) return false;
-    static const std::unordered_set<std::string> kCommon = {
-        "一一", "看看", "渐渐", "慢慢", "常常", "刚刚", "仅仅", "明明",
-        "悄悄", "微微", "深深", "轻轻", "早早", "好好", "多多", "小小",
-        "天天", "年年", "人人", "处处", "事事", "时时", "白白", "牢牢",
-        "默默", "偷偷", "缓缓", "淡淡", "静静", "稳稳", "满满", "久久",
-        "依依", "奕奕", "历历", "朗朗", "茫茫", "脉脉", "津津", "洋洋"
-    };
-    return kCommon.find(std::string(word)) == kCommon.end();
-}
-
 double scoreFor(int strategy,
                 size_t inputLength,
                 size_t readingLength,
@@ -879,7 +887,10 @@ double scoreFor(int strategy,
                                   uint8_t tier,
                                   double userCount,
                                   int segments,
-                                  std::string_view word = {}) {
+                                  std::string_view word = {},
+                                  int scriptMode = DURN_SCRIPT_NEUTRAL,
+                                  uint8_t entryScript = DURN_SCRIPT_NEUTRAL,
+                                  bool userEntry = false) {
     // 分层评分：各策略占据不重叠的分数带，避免全部被 clamp 到 1.0 后
     // Candidate.match.score 失去置信度语义（Swift 侧 RankingEngine 还会用它排序）。
     double base = 0.0;
@@ -919,10 +930,22 @@ double scoreFor(int strategy,
     const double frequencyBonus = std::min(0.06, std::log10(static_cast<double>(frequency) + 1.0) * 0.0085);
     const double tierBonus = static_cast<double>(3 - std::min<int>(tier, 3)) * 0.006;
     const double personalBonus = std::min(0.10, userCount * 0.025);
-    // 只对上游大词库的精确同音词降权，Durn 自有 tier0 词条与用户词条不受影响。
-    const double rarePenalty = (strategy == DURN_STRATEGY_EXACT && tier >= 1 &&
-                                isRareReduplication(word)) ? 0.09 : 0.0;
-    return std::max(0.0, std::min(1.0, base + frequencyBonus + tierBonus + personalBonus - rarePenalty));
+    // 简繁模式降权：简体模式压繁体/混排词条，繁体模式压简体/混排词条。
+    // 只作用于 tier1+ 词典词条的完全匹配/前缀补全；tier0 是 Durn 自有
+    // 基础词与自定义词，缩写快捷码/用户注入词同样不参与，保证用户置顶
+    // 与个人学习记录不回退。单字由 ScriptNormalizer 负责输出字形。
+    double scriptPenalty = 0.0;
+    if (!userEntry && tier >= 1 &&
+        (strategy == DURN_STRATEGY_EXACT || strategy == DURN_STRATEGY_PREFIX)) {
+        const bool mismatched =
+            (scriptMode == DURN_SCRIPT_SIMPLIFIED &&
+             (entryScript == DURN_SCRIPT_TRADITIONAL || entryScript == DURN_SCRIPT_MIXED)) ||
+            (scriptMode == DURN_SCRIPT_TRADITIONAL &&
+             (entryScript == DURN_SCRIPT_SIMPLIFIED || entryScript == DURN_SCRIPT_MIXED));
+        if (mismatched) scriptPenalty = 0.05;
+    }
+    return std::max(0.0, std::min(1.0, base + frequencyBonus + tierBonus + personalBonus -
+                                             scriptPenalty));
 }
 
 void appendCandidate(std::vector<Scored> &out,
@@ -940,8 +963,12 @@ void appendCandidate(std::vector<Scored> &out,
     scored.frequency = entry.frequency;
     scored.type = entry.type;
     scored.strategy = strategy;
+    scored.lowConfidence = entry.lowConfidence;
+    scored.script = entry.script;
+    scored.personalBonus = std::min(0.10, userCount * 0.025);
     scored.score = scoreFor(strategy, input.size(), entry.reading.size(),
-                            entry.frequency, entry.tier, userCount, segments, scored.word);
+                            entry.frequency, entry.tier, userCount, segments, scored.word,
+                            engine->scriptMode, entry.script, entry.userSupplied);
     (void)engine;
     out.push_back(std::move(scored));
 }
@@ -955,6 +982,11 @@ constexpr double kMaxUserFrequencyWeight = 1000.0;
 // 隐式负反馈：一次「删掉刚上屏的词」抵消约 0.75 次选择。宁可弱一点：
 // 误判最多让用户再多选一次就恢复，不会把常用词直接打到冷门。
 constexpr double kUserFrequencyPenalty = 0.75;
+// 静态词频主导阈值（百分比）：候选静态词频低于同串最高频 exact 候选的
+// 100/140 ≈ 71% 时，视为被高频常用词支配，个人学习加成不得把它翻到前面。
+// 140 覆盖「1.4 倍以上算量级差」的口径：谢谢/泄泻 1.60x、渲染/泫然 1.63x、
+// 转换/转圜 1.50x 都受保护，而词频相近（<1.4x）的词仍可被个人偏好微调。
+constexpr uint32_t kStaticFrequencyDominancePercent = 140;
 
 double nowSeconds() {
     return std::chrono::duration<double>(
@@ -976,7 +1008,7 @@ double userCountFor(const durn_engine *engine, const std::string &word) {
                            ? engine->userFrequencyClock
                            : nowSeconds();
     // 全局词频只作为弱先验：同一词在所有输入串下都加分，容易让生僻词乱窜。
-    // 缩放系数由 Swift 侧的条件化选词策略统一下发（默认 0.35）。
+    // 缩放系数由 Swift 侧的条件化选词策略统一下发（默认 0.382）。
     return decayedUserFrequencyWeight(found->second, now) * engine->learnScale;
 }
 
@@ -1044,10 +1076,14 @@ void compose(durn_engine *engine,
         scored.strategy = DURN_STRATEGY_COMPOSITION;
         scored.type = joined.size() >= 24 ? DURN_TYPE_SENTENCE : DURN_TYPE_PHRASE;
         scored.frequency = static_cast<uint32_t>(std::max(1.0, accumulated));
+        const double compositionUserCount = userCountFor(engine, scored.word);
+        scored.personalBonus = std::min(0.10, compositionUserCount * 0.025);
         scored.score = std::min(0.86, scoreFor(DURN_STRATEGY_COMPOSITION, input.size(),
                                                input.size(), scored.frequency, 2,
-                                               userCountFor(engine, scored.word),
-                                               static_cast<int>(words.size()), scored.word));
+                                               compositionUserCount,
+                                               static_cast<int>(words.size()), scored.word,
+                                               DURN_SCRIPT_NEUTRAL, DURN_SCRIPT_NEUTRAL,
+                                               false));
         out.push_back(std::move(scored));
         --budget;
         return;
@@ -1091,39 +1127,86 @@ static void queryPlain(durn_engine *engine, const std::string &input,
                                   [](const EntryView &entry, const std::string &value) {
                                       return entry.reading < value;
                                   });
-    size_t scanned = 0;
     size_t exactScanned = 0;
     bool hasExactMatch = false;
-    for (auto it = lower; it != engine->entries.end(); ++it) {
-        const std::string_view reading = it->reading;
-        if (reading.size() < input.size() || reading.substr(0, input.size()) != input) break;
-        const bool exact = reading.size() == input.size();
-        // 歇后语 / 名言是独立召回层：只有完整全拼才出现，短前缀永不占位。
-        if (it->exactOnly && !exact) continue;
-        if (exact) {
-            hasExactMatch = true;
-            if (it->tier != 0 && ++exactScanned > 16) continue;
+    // 1a) 精确同音：entries 已按 (reading, frequency 降序) 排列，因此前缀区间
+    // 的首段就是最高频的精确候选。召回上限与显示上限拆开：低同音字的前 128 条
+    // 都会进入候选池，之后由统一排序决定前 N 条；不再在 16 条处把候选池截断。
+    for (auto it = lower; it != engine->entries.end() && it->reading == input; ++it) {
+        hasExactMatch = true;
+        // entries 在 same reading 内按 frequency 降序；达到召回上限后只继续
+        // 捞取 tier0 / 用户注入词条，保证个人词库与自定义词不会因上限被截掉。
+        if (it->tier != 0 && exactScanned >= kExactRecallLimit) {
+            if (!it->userSupplied) continue;
+        } else if (it->tier != 0) {
+            ++exactScanned;
         }
-        // 前缀区间按 reading 字典序排列，前 128 条并不等于最高频的 128 条；
-        // 过早 break 会让 zhong 永远扫不到 zhongguo/zhongwen。候选总量仍由
-        // 下面的 scanned <= 4096 硬上限约束，之后统一按词频分数排序。
-        if (++scanned > 4096) break;
-        appendCandidate(out, engine, *it, input,
-                        exact ? DURN_STRATEGY_EXACT : DURN_STRATEGY_PREFIX,
+        appendCandidate(out, engine, *it, input, DURN_STRATEGY_EXACT,
                         userCountFor(engine, std::string(it->word)), 1);
     }
 
-    // 1b) 补全高频索引：短前缀或完整音节输入时，补入全库最高频的 24 条。
-    if (shouldIndexCompletionPrefix(input)) {
+    // 1b) 前缀召回：1~5 字母前缀与完整音节走词频索引，直接取 top-K，
+    // 不再扫描字典序区间。前缀索引已按 frequency 降序，且只补入 reading
+    // 严格长于 input 的词条（精确词条由 1a 负责），避免同一词条重复打分。
+    const auto prefixBegin = std::lower_bound(
+        engine->entries.begin(), engine->entries.end(), input,
+        [](const EntryView &entry, const std::string &value) {
+            return entry.reading < value;
+        });
+    bool usedPrefixIndex = false;
+    if (shouldUsePrefixIndex(input)) {
         auto found = engine->shortPrefixIndex.find(input);
         if (found != engine->shortPrefixIndex.end()) {
+            usedPrefixIndex = true;
             for (uint32_t index : found->second) {
                 if (index >= engine->entries.size()) continue;
                 const auto &entry = engine->entries[index];
-                if (entry.reading.size() <= input.size()) continue;
+                if (entry.exactOnly || entry.reading.size() <= input.size()) continue;
                 appendCandidate(out, engine, entry, input, DURN_STRATEGY_PREFIX,
                                 userCountFor(engine, std::string(entry.word)), 1);
             }
+        }
+    }
+
+    // 1c) 6 字母以上、非完整音节的前缀仍按字典序滑窗，但先用轻量分数做有界
+    // top-K，只为最终 ≤48 条命中构造 Scored。这样 zhongguo* 这类长区间不会
+    // 在召回阶段为成千上万条候选分配 word/reading/abbrev 字符串。
+    if (!usedPrefixIndex) {
+        std::vector<std::pair<double, uint32_t>> top;
+        top.reserve(kPrefixScanTopK + 1);
+        size_t scanned = 0;
+        for (auto it = prefixBegin;
+             it != engine->entries.end(); ++it) {
+            const std::string_view reading = it->reading;
+            if (reading.size() < input.size() ||
+                reading.substr(0, input.size()) != input) {
+                break;
+            }
+            if (reading.size() == input.size() || it->exactOnly) continue;
+            if (++scanned > kPrefixScanBudget) break;
+            const double preScore = scoreFor(
+                DURN_STRATEGY_PREFIX, input.size(), reading.size(),
+                it->frequency, it->tier, 0.0, 1, {}, engine->scriptMode,
+                it->script, it->userSupplied);
+            if (top.size() < kPrefixScanTopK) {
+                top.emplace_back(preScore, static_cast<uint32_t>(it - engine->entries.begin()));
+                std::push_heap(top.begin(), top.end(),
+                               [](const auto &a, const auto &b) { return a.first > b.first; });
+            } else if (preScore > top.front().first) {
+                std::pop_heap(top.begin(), top.end(),
+                              [](const auto &a, const auto &b) { return a.first > b.first; });
+                top.back() = {preScore, static_cast<uint32_t>(it - engine->entries.begin())};
+                std::push_heap(top.begin(), top.end(),
+                               [](const auto &a, const auto &b) { return a.first > b.first; });
+            }
+        }
+        std::sort(top.begin(), top.end(),
+                  [](const auto &a, const auto &b) { return a.first > b.first; });
+        for (const auto &[score, index] : top) {
+            (void)score;
+            const auto &entry = engine->entries[index];
+            appendCandidate(out, engine, entry, input, DURN_STRATEGY_PREFIX,
+                            userCountFor(engine, std::string(entry.word)), 1);
         }
     }
 
@@ -1198,7 +1281,8 @@ static void queryPlain(durn_engine *engine, const std::string &input,
                 out.back().score = scoreFor(DURN_STRATEGY_EXACT, input.size(),
                                             entry.reading.size(), entry.frequency,
                                             entry.tier, userCount, 1,
-                                            std::string(entry.word));
+                                            std::string(entry.word), engine->scriptMode,
+                                            entry.script, entry.userSupplied);
                 ++added;
             }
         }
@@ -1225,7 +1309,8 @@ static void queryPlain(durn_engine *engine, const std::string &input,
             out.back().score = scoreFor(DURN_STRATEGY_EXACT, input.size(),
                                         entry.reading.size(), entry.frequency,
                                         entry.tier, userCount, 1,
-                                        std::string(entry.word));
+                                        std::string(entry.word), engine->scriptMode,
+                                        entry.script, entry.userSupplied);
             ++added;
         }
     };
@@ -1253,6 +1338,28 @@ static void queryPlain(durn_engine *engine, const std::string &input,
             ++added;
         }
     }
+}
+
+/// 只查 reading == prefix 的精确词条，供前导音节段探测使用。
+/// 旧实现复用 queryPlain，会为每个前导段额外跑前缀/缩写/模糊/组句，
+/// 长串输入时把同一次查询的成本放大 10 倍以上。
+static size_t appendLeadingExact(durn_engine *engine, const std::string &prefix,
+                                 std::vector<Scored> &out, const std::string &input,
+                                 size_t cap) {
+    auto it = std::lower_bound(
+        engine->entries.begin(), engine->entries.end(), prefix,
+        [](const EntryView &entry, const std::string &value) {
+            return entry.reading < value;
+        });
+    size_t added = 0;
+    for (; it != engine->entries.end() && it->reading == prefix; ++it) {
+        if (added >= cap) break;
+        if (it->exactOnly || it->word.empty()) continue;
+        appendCandidate(out, engine, *it, input, DURN_STRATEGY_EXACT,
+                        userCountFor(engine, std::string(it->word)), 1);
+        ++added;
+    }
+    return added;
 }
 
 int queryCandidates(durn_engine *engine,
@@ -1298,19 +1405,14 @@ int queryCandidates(durn_engine *engine,
                 acc += syls[i];
                 if (acc.size() >= input.size()) break;
                 if (!tried.insert(acc).second) continue;
-                std::vector<Scored> probe;
-                probe.reserve(32);
-                queryPlain(engine, acc, probe, limit);
-                if (probe.empty()) continue;
-                for (auto &c : probe) {
-                    if (leadingMerged >= kLeadingCap) break;
-                    // 只并入前导段精确命中（reading == acc），reading 短于整串，
-                    // 会话层据此只消费该前缀、保留残余继续输入。
-                    if (c.reading != acc || c.word.empty()) continue;
-                    collected.push_back(std::move(c));
-                    ++leadingMerged;
-                    merged = true;
-                }
+                // 只并入前导段精确命中（reading == acc），reading 短于整串，
+                // 会话层据此只消费该前缀、保留残余继续输入。
+                const size_t added = appendLeadingExact(
+                    engine, acc, collected, input,
+                    std::min(kLeadingCap - leadingMerged, kLeadingCap));
+                if (added == 0) continue;
+                leadingMerged += added;
+                merged = true;
                 if (leadingMerged >= kLeadingCap) break;
                 if (merged) break;  // 该切法取最长有结果的前导段即可
             }
@@ -1335,6 +1437,29 @@ int queryCandidates(durn_engine *engine,
     }
 
     // 6) 按词去重 → 稳定排序 → 截断。
+    // 5b) 静态词频主导不变量：完全匹配层的先后由词典静态词频决定，
+    //     学习/点击加成只允许在「同一量级」的词之间微调。当某候选的静态
+    //     词频低于本输入串最高频 exact 候选的 1/1.4 时，扣除它的个人学习
+    //     加成，防止 native-user-freq 把「泄泻 / 转圜」这类词抬到高频常用
+    //     词之上（xiexie / zhuanhuan 的首候选被学习记录翻转的根因）。
+    uint32_t bestExactFrequency = 0;
+    for (const auto &item : collected) {
+        // 主导校验只针对多字词：单字同音（wei→为/未）本质是个人偏好，
+        // 不能因为词典词频差就压掉学习结果。
+        if (item.strategy == DURN_STRATEGY_EXACT && !item.lowConfidence &&
+            item.word.size() > 3) {
+            bestExactFrequency = std::max(bestExactFrequency, item.frequency);
+        }
+    }
+    if (bestExactFrequency > 0) {
+        for (auto &item : collected) {
+            if (item.strategy != DURN_STRATEGY_EXACT || item.personalBonus <= 0.0 ||
+                item.word.size() <= 3) continue;
+            if (static_cast<uint64_t>(item.frequency) * kStaticFrequencyDominancePercent >=
+                static_cast<uint64_t>(bestExactFrequency) * 100u) continue;
+            item.score = std::max(0.0, item.score - item.personalBonus);
+        }
+    }
     std::stable_sort(collected.begin(), collected.end(),
                      [](const Scored &a, const Scored &b) { return a.score > b.score; });
 
@@ -1343,7 +1468,7 @@ int queryCandidates(durn_engine *engine,
     //     排序下 `nihao→你好` 永远进不了 limit=9。这里从高频前缀索引补入的
     //     多字词里取分数最高的 2 条，强制占住列表尾部席位。
     //     只影响短前缀和完整音节，长串仍是纯分数排序；Durn 自有 tier0 前缀词优先。
-    if (shouldIndexCompletionPrefix(input) && limit >= 4) {
+    if (shouldUsePrefixIndex(input) && limit >= 4) {
         std::vector<Scored> reserved;
         std::unordered_set<std::string> reservedWords;
         bool hasSingleCharacterAnchor = false;
@@ -1395,7 +1520,7 @@ int queryCandidates(durn_engine *engine,
     for (auto &item : collected) {
         if (written >= limit) break;
         if (item.word.empty() || !seen.insert(item.word).second) continue;
-        // 组合候选最多保留 2 条，避免 DP 结果淹没真正的词库候选。
+        // 组合候选最多保留 3 条，避免 DP 结果淹没真正的词库候选。
         if (item.strategy == DURN_STRATEGY_COMPOSITION) {
             if (compositionsKept >= 3) continue;
             ++compositionsKept;
@@ -1409,6 +1534,14 @@ int queryCandidates(durn_engine *engine,
         target->frequency = item.frequency;
         target->type = item.type;
         target->strategy = item.strategy;
+        if (item.lowConfidence) target->flags |= DURN_CANDIDATE_FLAG_LOW_CONFIDENCE;
+        if (item.script == DURN_SCRIPT_SIMPLIFIED) {
+            target->flags |= DURN_CANDIDATE_FLAG_SCRIPT_SIMPLIFIED;
+        } else if (item.script == DURN_SCRIPT_TRADITIONAL) {
+            target->flags |= DURN_CANDIDATE_FLAG_SCRIPT_TRADITIONAL;
+        } else if (item.script == DURN_SCRIPT_MIXED) {
+            target->flags |= DURN_CANDIDATE_FLAG_SCRIPT_MIXED;
+        }
         target->elapsed_us = elapsedUs;
         ++written;
     }
@@ -1678,6 +1811,13 @@ void durn_engine_set_learn_scale(durn_engine_t *engine, double scale) {
     if (scale < 0.0) scale = 0.0;
     if (scale > 1.0) scale = 1.0;
     engine->learnScale = scale;
+}
+
+void durn_engine_set_output_script(durn_engine_t *engine, int script) {
+    if (engine == nullptr) return;
+    engine->scriptMode = script == DURN_SCRIPT_TRADITIONAL
+                             ? DURN_SCRIPT_TRADITIONAL
+                             : DURN_SCRIPT_SIMPLIFIED;
 }
 
 int durn_engine_load_user_freq(durn_engine_t *engine, const char *path) {

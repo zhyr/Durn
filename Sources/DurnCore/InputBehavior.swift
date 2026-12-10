@@ -141,7 +141,7 @@ public enum ScriptNormalizer {
 
     /// 归一化整批候选：转换文本、过滤英文模式、转换后重新去重、更新语言标记。
     public static func normalize(_ candidates: [Candidate], script: DurnOutputScript) -> [Candidate] {
-        var seen = Set<String>()
+        var seen: [String: Int] = [:]
         var result: [Candidate] = []
         for candidate in candidates {
             let reading = candidate.content.secondary ?? candidate.match.matchedTerms.first
@@ -155,7 +155,6 @@ public enum ScriptNormalizer {
             // 同一显示词、同一读音不能因 CandidateType 不同而出现两次；
             // 保留读音维度是为了不误伤「重 zhong/chong」这类多音候选。
             let dedupeKey = "\(primary)|\(secondary ?? "")"
-            guard seen.insert(dedupeKey).inserted else { continue }
             var next = candidate
             next.content.primary = primary
             next.content.secondary = secondary
@@ -163,6 +162,18 @@ public enum ScriptNormalizer {
                 next.metadata.title = primary
             }
             next.metadata.languages = [script.languageTag]
+            if let existing = seen[dedupeKey] {
+                // 简繁转换会把「什么 / 什麼」压成同一个显示词。若先到的是
+                // 无真实词频的低置信条目，保留后到的正常词条，否则它会被
+                // CandidatePolicy 降级，首屏只剩单字兜底。
+                let existingLow = result[existing].metadata.tags.contains("low-confidence")
+                let incomingLow = next.metadata.tags.contains("low-confidence")
+                if existingLow && !incomingLow {
+                    result[existing] = next
+                }
+                continue
+            }
+            seen[dedupeKey] = result.count
             result.append(next)
         }
         return result
@@ -190,7 +201,7 @@ public enum ScriptNormalizer {
 ///
 /// 五个对齐项的落地位置：
 ///   ① 立即重排 → Parameters.immediateReorder（默认关，开启后保留选中项位置）；
-///   ② C++ 全局 learn → Parameters.globalLearnEnabled / globalLearnScale（默认降级到 0.35）；
+///   ② C++ 全局 learn → Parameters.globalLearnEnabled / globalLearnScale（默认降级到 0.382）；
 ///   ③ 负反馈 → Signal.skip / .abandon + 降位护栏；
 ///   ④ 三个阈值 → halfLifeDays / minHitsForPermanentBoost / maxPromotion 都在持久化的 JSON 里；
 ///   ⑤ 同音跨串 → homophoneGeneralization，按 readingKey 归一化后给部分提权。
@@ -239,7 +250,7 @@ public struct SelectionRankingPolicy: Codable, Equatable {
             homophoneGeneralization: Double = 0.30,
             immediateReorder: Bool = false,
             globalLearnEnabled: Bool = true,
-            globalLearnScale: Double = 0.35
+            globalLearnScale: Double = 0.382
         ) {
             self.selectWeight = selectWeight
             self.commitWeight = commitWeight
@@ -479,11 +490,18 @@ public struct SelectionRankingPolicy: Codable, Equatable {
         let targetPrefix = String(target.prefix(min(3, target.count)))
         let readingKey = reading.map { PinyinHabitCorrector.readingKey($0) }
         var best = 0.0
+        // 同分时按 lastUpdated 再按 key 兜底，避免 Dictionary 遍历顺序导致
+        // 同一候选在不同进程 / 不同次点击下得到不同的隐式调权。
+        var bestUpdated = -Double.infinity
+        var bestKey = ""
         for (recordKey, record) in records {
             guard let separator = recordKey.firstIndex(of: "|") else { continue }
             let recordInput = String(recordKey[..<separator])
             let recordWord = String(recordKey[recordKey.index(after: separator)...])
             guard recordWord == word, recordInput != input else { continue }
+            // 负反馈只属于产生它的输入串，绝不跨串继承；只有正向确认才泛化。
+            let raw = boostValue(record, now: now)
+            guard raw > 0 else { continue }
             let normalized = PinyinHabitCorrector.readingKey(recordInput)
             let similarity: Double
             if normalized == target || (readingKey != nil && normalized == readingKey) {
@@ -494,10 +512,45 @@ public struct SelectionRankingPolicy: Codable, Equatable {
             } else {
                 continue
             }
-            let value = boostValue(record, now: now) * parameters.homophoneGeneralization * similarity
-            if abs(value) > abs(best) { best = value }
+            let value = raw * parameters.homophoneGeneralization * similarity
+            let magnitude = abs(value)
+            let bestMagnitude = abs(best)
+            if magnitude > bestMagnitude
+                || (magnitude == bestMagnitude
+                    && (record.lastUpdated > bestUpdated
+                        || (record.lastUpdated == bestUpdated && recordKey < bestKey))) {
+                best = value
+                bestUpdated = record.lastUpdated
+                bestKey = recordKey
+            }
         }
         return best
+    }
+
+    /// 该词在当前输入串下是否已被用户明确否定。个人习惯词（durn.habit）
+    /// 命中负反馈时必须让出个人层，否则用户永远无法纠正一次错误上屏。
+    public func isDemoted(input: String, word: String, now: Date = Date()) -> Bool {
+        guard let record = records[SelectionRankingPolicy.key(input: input, word: word)] else {
+            return false
+        }
+        return boostValue(record, now: now) < 0
+    }
+
+    /// 同一输入串下是否存在被强重复上屏（≥3 次 commit）的其他词。
+    /// 个人习惯词自己没有正向记录时，让位给用户反复确认的正确词。
+    public func hasStrongAlternative(
+        input: String, word: String, now: Date = Date()
+    ) -> Bool {
+        let prefix = "\(input.lowercased())|"
+        for (key, record) in records {
+            guard key.hasPrefix(prefix) else { continue }
+            let recordWord = String(key.dropFirst(prefix.count))
+            guard !recordWord.isEmpty, recordWord != word,
+                  record.commitHits >= 3,
+                  decayedScore(record, now: now) > 0 else { continue }
+            return true
+        }
+        return false
     }
 
     /// 单个候选当前累积的点击/选词调权值；全局排序策略据此判断是否应优先。
@@ -549,6 +602,8 @@ public struct SelectionRankingPolicy: Codable, Equatable {
             let myScore = finalScores[candidate.candidateID] ?? 0
             while insertAt > floor {
                 let previous = result[insertAt - 1]
+                // 静态词频主导：不能用点击加成越过一个词频高出 1.4 倍的词。
+                if CandidatePolicy.staticFrequencyDominates(previous, candidate) { break }
                 if (finalScores[previous.candidateID] ?? 0) >= myScore { break }
                 insertAt -= 1
             }
@@ -567,6 +622,8 @@ public struct SelectionRankingPolicy: Codable, Equatable {
             let myScore = finalScores[candidate.candidateID] ?? 0
             while insertAt < ceiling {
                 let next = result[insertAt + 1]
+                // 静态词频主导：不能用负反馈把一个明显更高频的词压到后面。
+                if CandidatePolicy.staticFrequencyDominates(candidate, next) { break }
                 if (finalScores[next.candidateID] ?? 0) <= myScore { break }
                 insertAt += 1
             }

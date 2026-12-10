@@ -243,16 +243,27 @@ public struct CandidateRanking: Codable, Equatable {
     public var priority: Int
     public var personalWeight: Double
     public var usageWeight: Double
+    /// 词典静态词频（原生中文引擎原始 freq）。用于「静态词频主导」校验：
+    /// 词频相差一个量级时，学习/点击/补全不得翻转先后。0 表示未知/不适用。
+    /// 设为可选是因为它属于新增协议字段，旧 JSON 没有该键时必须能正常解码。
+    public var staticFrequency: UInt32?
 
-    public init(priority: Int = 50, personalWeight: Double = 0.5, usageWeight: Double = 0.0) {
+    public init(
+        priority: Int = 50,
+        personalWeight: Double = 0.5,
+        usageWeight: Double = 0.0,
+        staticFrequency: UInt32? = nil
+    ) {
         self.priority = priority
         self.personalWeight = personalWeight
         self.usageWeight = usageWeight
+        self.staticFrequency = staticFrequency
     }
 
     enum CodingKeys: String, CodingKey {
         case priority
         case personalWeight = "personal_weight"
         case usageWeight = "usage_weight"
+        case staticFrequency = "static_frequency"
     }
 }

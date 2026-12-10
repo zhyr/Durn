@@ -205,9 +205,11 @@ public enum DurnSyncDiagnostics {
         let exportedCount = storeA.export(scopes: storeA.state().scopes).count
         deviceA.syncNow()
         let snapshotSendMessage = deviceA.lastMessage
+        // 已配对设备静默合并：等待记录真正落地；正常路径不再生成 sync 确认框。
         var snapshotPendingSeen = false
         for _ in 0..<80 {
             if deviceB.pending?.kind == "sync" { snapshotPendingSeen = true; break }
+            if storeB.records().count >= snapshotRecords.count { break }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         if deviceB.pending?.kind == "sync" { deviceB.confirmPending(accept: true) }

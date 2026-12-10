@@ -109,7 +109,11 @@ for report in reports:
 # 上屏单独计时，只含 space 提交这一步；逐键与整段刷新必须分开报告。
 budgets = {
     "ime_per_key_latency": (50.0, 16.0, "真逐键：按键→候选"),
+    "ime_per_key_latency_11_keys": (50.0, 16.0, "11 键逐键：按键→候选"),
     "ime_phrase_refresh_8_keys": (50.0, None, "8 键整段刷新"),
+    "ime_phrase_refresh_11_keys": (50.0, 80.0, "11 键整段刷新"),
+    "ime_phrase_refresh_15_keys": (100.0, None, "15 键整段刷新"),
+    "ime_phrase_refresh_20_keys": (100.0, None, "20 键整段刷新"),
     "ime_text_commit": (50.0, None, "数据上屏提交"),
     "session_full_pinyin_11_chars_commit": (50.0, 80.0, "11 键整句（含上屏）"),
     "durn_native_engine_query_nihao": (50.0, None, "普通候选查询"),

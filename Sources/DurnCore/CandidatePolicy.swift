@@ -45,9 +45,64 @@ public struct TieBreakDiagnostics: Equatable {
 }
 
 public enum CandidatePolicy {
+    /// 静态词频主导阈值：两个完整匹配候选的静态词频相差达到该倍率时，
+    /// 学习 / 点击 / 补全等运行时加成不得翻转它们的先后。与 C++ 内核
+    /// `kStaticFrequencyDominancePercent = 140` 同口径（1.4 倍）。
+    public static let staticFrequencyDominanceRatio = 1.4
+
+    /// 候选的词典静态词频（仅原生中文引擎提供；0/nil 表示不参与主导校验）。
+    public static func staticFrequency(of candidate: Candidate) -> UInt32? {
+        guard let value = candidate.ranking.staticFrequency, value > 0 else { return nil }
+        return value
+    }
+
+    /// a 的静态词频是否明显高于 b（≥ 1.4 倍）。只对多字词生效：
+    /// 单字同音（wei→为/未、shi→是/事）本质是个人偏好，仍由学习/点击决定。
+    public static func staticFrequencyDominates(_ a: Candidate, _ b: Candidate) -> Bool {
+        guard a.content.primary.count >= 2, b.content.primary.count >= 2 else { return false }
+        guard let fa = staticFrequency(of: a), let fb = staticFrequency(of: b), fb > 0 else {
+            return false
+        }
+        return Double(fa) >= Double(fb) * staticFrequencyDominanceRatio
+    }
+
+    /// 本输入串最高频、非低置信的完全匹配词频。每次候选刷新只算一次，
+    /// 供提升门禁复用，避免每个候选都重新扫一遍候选列表（O(n²)）。
+    public static func bestExactStaticFrequency(
+        among candidates: [Candidate], input: String
+    ) -> UInt32 {
+        let text = input.lowercased()
+        var best: UInt32 = 0
+        for candidate in candidates {
+            guard !candidate.metadata.tags.contains("low-confidence"),
+                  normalizedReading(candidate) == text,
+                  let frequency = staticFrequency(of: candidate) else { continue }
+            best = max(best, frequency)
+        }
+        return best
+    }
+
+    /// 是否允许把候选提升到点击层。低置信异体 / 繁体变体永不提升；
+    /// 多字候选必须与本输入串最高频的完全匹配词处于同一词频量级，
+    /// 避免「点两次就把 筦键 / 转圜 顶到 关键 / 转换 之上」。
+    public static func isPromotionEligible(
+        _ candidate: Candidate, bestExactFrequency: UInt32
+    ) -> Bool {
+        if candidate.metadata.tags.contains("low-confidence") { return false }
+        // 单字同音保留完整的个人偏好提升能力（wei→为/未）。
+        guard candidate.content.primary.count >= 2 else { return true }
+        guard let own = staticFrequency(of: candidate), bestExactFrequency > 0 else {
+            return true
+        }
+        return Double(own) * staticFrequencyDominanceRatio >= Double(bestExactFrequency)
+    }
+
     /// 个人数据来源；个人词典和连续输入习惯只有完整触发时才进入个人层，
     /// 避免 weide 这类前缀扩展词在输入 wei 时压住完全匹配。
     public static func isPersonal(_ candidate: Candidate, input: String) -> Bool {
+        // 个人习惯词被明确否定后必须让出 personal 层，否则一次错误上屏会
+        // 永久压在正确词前面；用户自定义词典 / 短语 / 快捷码不受影响。
+        if candidate.metadata.tags.contains("personal-demoted") { return false }
         let source = candidate.metadata.source
         if source == "personal_dictionary" {
             return normalizedReading(candidate) == input.lowercased()
@@ -107,17 +162,31 @@ public enum CandidatePolicy {
         // AI 生成候选固定落在扩展层：即便读音恰好等于当前输入，也不得借「完全匹配」
         // 进入 exact / clicked 抢首位；命中上浮只在扩展层内有界调权（AC-3 / AC-4）。
         if candidate.metadata.source == "ai.corpus" { return .extended }
+        // 上下文预测候选：读音以当前输入为前缀（后续词 / 后续短语），
+        // 永远不冒充「完全匹配」，也不因用户点选跨层进入点击层——
+        // 预测只在扩展层内有界排序，高置信度也需要用户显式确认才上屏。
+        if candidate.metadata.source == "durn.predict" { return .extended }
         if isPersonal(candidate, input: text) { return .personal }
         // 组合句是 DP 拼接产物：独立弱层，永远不冒充完全匹配，也不因单击跨层。
         if isComposition(candidate) { return .composition }
         // Prompt 的 keyword / fuzzy 等弱匹配统一落到扩展层，绝不置顶。
         if candidate.metadata.source == "personal_prompt_library" { return .extended }
+        // 无真实词频的词典词条（冷僻异体 / 繁体变体）：只保留召回，不占
+        // 完全匹配层。必须放在点击层提升之前——否则用户误点两次「筦键」
+        // 就能借 clicked 层绕过这条降级，重新压住「关键」。
+        if candidate.metadata.tags.contains("low-confidence"),
+           candidate.match.strategy == .exact {
+            return .extended
+        }
+        // 原样拼音兜底不是词：必须先于 clicked 判定，避免用户选择一次
+        // 拼音原样上屏后，它长期以点击层压住中文词。
+        if isRawFallback(candidate, input: text) { return .rawFallback }
         // 只有覆盖当前完整输入、且已被 commit / 多次显式选择确认的候选才能进入点击层。
         // 单击预览只让候选在本层内有界移动（reorder），不跨层提升。
         if promoted, selectionBoost > 0, normalizedReading(candidate) == text { return .clicked }
-        if isRawFallback(candidate, input: text) { return .rawFallback }
         // 正字法等价读音与精确缩写都不是「猜测式纠错」，与完全匹配同层。
-        // 缩写已在引擎/Provider 中确认 trigger == input，不能因完整读音较长而降级。
+        // 但「输入只是缩写的前缀」属于扩展匹配，不能拿 exact 待遇。
+        if candidate.metadata.tags.contains("abbreviation-prefix") { return .extended }
         if candidate.metadata.tags.contains("pinyin-equivalent")
             || candidate.match.strategy == .abbreviation { return .exact }
         if isWubi(candidate) { return .wubi }
@@ -185,6 +254,17 @@ public enum CandidatePolicy {
         return candidates.enumerated().sorted { lhs, rhs in
             let a = details[lhs.offset], b = details[rhs.offset]
             if a.tier != b.tier { return a.tier < b.tier }
+            // 静态词频主导：完全匹配 / 点击层里，词频差达到 1.4 倍时，
+            // 点击加成、最近确认、引擎分数都不得翻转先后。只有同一词频
+            // 量级的词才允许被个人偏好微调。
+            if a.tier == CandidateTier.clicked.rawValue || a.tier == CandidateTier.exact.rawValue {
+                if staticFrequencyDominates(candidates[lhs.offset], candidates[rhs.offset]) {
+                    return true
+                }
+                if staticFrequencyDominates(candidates[rhs.offset], candidates[lhs.offset]) {
+                    return false
+                }
+            }
             if a.tier == CandidateTier.clicked.rawValue {
                 if a.boost != b.boost { return a.boost > b.boost }
                 if a.recency != b.recency { return a.recency > b.recency }

@@ -274,8 +274,13 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
             note: DeviceCode.digest(identityStore.load().pairCode),
             senderPublicKey: DeviceIdentity().securityPublicKey)
         coordinator.lanTransport(lan, didReceive: envelope, fromDeviceID: "remote-device", endpoint: nil)
-        try expectEqual(coordinator.pending?.kind, "pair",
-                        "旧的 DURN-XXXX-XXXX 持久串码协议必须保持兼容")
+        try expectEqual(coordinator.pending, nil,
+                        "默认互信配置下旧持久串码应静默完成配对，不再等待人工确认")
+        try expect(coordinator.syncStore.state().pairedDevices.contains {
+            $0.deviceID == "remote-device" && $0.trusted && !($0.securityKey ?? "").isEmpty
+        }, "旧的 DURN-XXXX-XXXX 持久串码协议必须保持兼容并建立安全密钥")
+        try expect(coordinator.lastMessage.contains("完成配对"),
+                   "持久串码配对必须给出成功状态：\(coordinator.lastMessage)")
     },
 
     TestCase(name: "plugin_switches_write_real_sync_state") {
@@ -479,7 +484,7 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
                         "免确认接收必须把文本广播给观察者，由其写剪贴板 + 历史")
     },
 
-    TestCase(name: "clipboard_autosync_still_requires_confirmation_when_disabled") {
+    TestCase(name: "clipboard_autosync_is_ignored_when_disabled") {
         let root = airTempRoot()
         let (receiver, localIdentity) = makePair(root)
         let sender = DeviceIdentity()
@@ -491,6 +496,13 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
                 securityKey: key)]
             state.clipboardHistoryAutoSync = false
         }
+        var receivedText: String?
+        let token = NotificationCenter.default.addObserver(
+            forName: LocalSyncCoordinator.didAcceptTransferNotification, object: nil, queue: nil
+        ) { note in
+            receivedText = note.userInfo?["text"] as? String
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
         let lan = LANTransport(identity: DeviceIdentity())
         let envelope = PairSecurity.authenticate(SyncEnvelope(
             kind: .transferRequest, deviceID: sender.deviceID, deviceName: "Sender",
@@ -501,9 +513,11 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
         receiver.lanTransport(lan, didReceive: envelope,
                               fromDeviceID: sender.deviceID, endpoint: nil)
 
-        try expectEqual(receiver.pending?.kind, "transfer",
-                        "未开启自动同步时，即使标了自动同步 note 也必须仍经人工确认")
-        try expectEqual(receiver.pending?.payload.first?.content, "needs-confirm")
+        try expectEqual(receiver.pending, nil,
+                        "关闭剪贴板历史同步后，自动同步内容应直接忽略，不能停在人工确认")
+        try expectEqual(receivedText, nil, "关闭自动同步时不得静默写入剪贴板")
+        try expect(receiver.lastMessage.contains("已关闭剪贴板历史同步"),
+                   "状态必须说明自动同步已关闭：\(receiver.lastMessage)")
     },
 
     TestCase(name: "unauthenticated_or_tampered_transfer_is_rejected") {
@@ -592,6 +606,8 @@ let airTransferSuite = TestSuite(name: "AirTransfer", cases: [
             pairDigest: remote.digest, channel: .lan,
             note: DeviceCode.digest(pairCode), senderPublicKey: remote.securityPublicKey)
         let lan = LANTransport(identity: DeviceIdentity())
+        // 本用例验证「重复请求幂等」，显式开启人工确认以覆盖确认后再重发的路径。
+        receiver.syncStore.updateState { $0.requireReceiveConfirmation = true }
         receiver.lanTransport(lan, didReceive: request,
                               fromDeviceID: remote.deviceID, endpoint: nil)
         try expectEqual(receiver.pending?.kind, "pair", "首次请求仍需人工确认")

@@ -35,7 +35,7 @@ check '"forgedEnvelopeRejected"[[:space:]]*:[[:space:]]*true' "未签名 / 篡�
 check '"pairRetryTimedOutOnUnreachable"[[:space:]]*:[[:space:]]*true' "真实链路配对重发 / 超时未生效（不可达端点没有给出失败结论）"
 check '"snapshotAppliedOnReceiver"[[:space:]]*:[[:space:]]*true' "快照记录没有真正合并到接收端"
 check '"snapshotExportedRecords"[[:space:]]*:[[:space:]]*3' "发送端没有导出 3 条真实记录"
-check '"snapshotPendingSeen"[[:space:]]*:[[:space:]]*true' "接收端没有收到快照确认请求"
+check '"snapshotPendingSeen"[[:space:]]*:[[:space:]]*false' "已配对设备快照必须静默合并，不得再出现确认请求"
 check '"clipboardPasteboardRoundTrip"[[:space:]]*:[[:space:]]*true' "剪贴板没有完成真实读取 / 传送 / 写回"
 check '"fileBytesSent"[[:space:]]*:[[:space:]]*4096' "文件传输字节数不是 4096"
 check '"fileReceivedIdentical"[[:space:]]*:[[:space:]]*true' "文件字节经传送后不一致"

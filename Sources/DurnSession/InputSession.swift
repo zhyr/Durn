@@ -150,6 +150,9 @@ public struct SessionConfiguration {
     /// 「边写边译」插件：启用后为前面的中文候选追加一条本机词表英文候选。
     /// 默认 false，未启用时候选池与排序完全不变。
     public var inlineTranslationEnabled: Bool
+    /// 上下文预测候选：根据上文（最近上屏词）预测当前拼音可能对应的后续词 / 短语。
+    /// 只追加扩展层候选并参与排序，不改变完全匹配、点击层与上屏行为。
+    public var predictiveInputEnabled: Bool
 
     public init(
         sessionID: String = "session_" + UUID().uuidString,
@@ -174,7 +177,8 @@ public struct SessionConfiguration {
         enabledFuzzyPinyinRules: Set<String>? = nil,
         maxCompositionLength: Int = ContinuousInputParameters.sharedMaxInputLength,
         textAssistEnabled: Bool = false,
-        inlineTranslationEnabled: Bool = false
+        inlineTranslationEnabled: Bool = false,
+        predictiveInputEnabled: Bool = true
     ) {
         self.sessionID = sessionID
         self.mode = mode
@@ -199,6 +203,7 @@ public struct SessionConfiguration {
         self.maxCompositionLength = maxCompositionLength
         self.textAssistEnabled = textAssistEnabled
         self.inlineTranslationEnabled = inlineTranslationEnabled
+        self.predictiveInputEnabled = predictiveInputEnabled
     }
 
     /// 从用户偏好构造会话配置。设置中的 maxCandidates 是分页前的候选池上限。
@@ -226,7 +231,8 @@ public struct SessionConfiguration {
             enabledFuzzyPinyinRules: settings.enabledFuzzyPinyinRules,
             maxCompositionLength: ContinuousInputParameters().maxCompositionLength,
             textAssistEnabled: false,
-            inlineTranslationEnabled: false
+            inlineTranslationEnabled: false,
+            predictiveInputEnabled: settings.predictiveInputEnabled
         )
     }
 }
@@ -265,6 +271,8 @@ public final class InputSession {
     public private(set) var selectionPolicy: SelectionRankingPolicy
     /// 连续上屏片段、粘接新词与按键时间偏移统计（离线习惯模型）。
     public private(set) var continuousInput: ContinuousInputModel
+    /// 本地上下文预测模型（Runtime A）：仅本机统计，不联网、不调用模型。
+    public private(set) var contextPrediction: ContextPredictionModel
     /// 交给控制器写回本机文件的拼音修正确认事件（会话层不直接写盘）。
     public private(set) var pendingCorrectionLearnings: [CorrectionLearning] = []
     /// Shift 单击设置的标点宽度覆盖：true=全角，false=半角，nil=跟随既有偏好。
@@ -276,6 +284,13 @@ public final class InputSession {
     /// 本轮组合周期内用户是否用上下键 / 数字键 / 鼠标显式选过词。
     /// 决定标点键该上屏「选中候选」还是「原始组合串」。
     private var userExplicitlySelected = false
+    /// 本轮组合内是否用上下键移动过但尚未上屏。Esc 的 abandon 信号必须
+    /// 独立于 userExplicitlySelected：后者在移动时就会被置 true，复用会把
+    /// abandon 永久关掉。
+    private var selectionMovedWithoutCommit = false
+    /// 本轮组合内用户实际经过的全局候选位次；skip 惩罚只覆盖这里面的候选，
+    /// 而不是假定所选位置之前的整页候选都「被看到」。
+    private var visitedCandidateRanks: Set<Int> = []
     /// 预览单击的待确认反馈：双击的第一次单击不立即记 select，
     /// 只有随后没有上屏同一候选（用户继续输入 / 移动 / 翻页）时才落账。
     private var pendingPreviewSelect: (input: String, word: String, rank: Int)?
@@ -295,6 +310,8 @@ public final class InputSession {
     private var partialCommitHanzi = 0
     private var currentCorrectionHint: String?
     private var currentBondedWord: String?
+    /// 最近一次上屏的预测候选词：用于隐式否认（删除 / 改选）时回写负反馈。
+    private var lastCommittedPredictionWord: String?
     /// 用户的中文简 / 繁偏好；英文运行时把 outputScript 置为 .english 后仍据此恢复。
     private var preferredChineseOutputScript: DurnOutputScript = .simplified
 
@@ -323,6 +340,7 @@ public final class InputSession {
         candidateManager: CandidateManager = CandidateManager(),
         selectionPolicy: SelectionRankingPolicy = SelectionRankingPolicy(),
         continuousInput: ContinuousInputModel = ContinuousInputModel(),
+        contextPrediction: ContextPredictionModel = ContextPredictionModel(),
         candidateBans: CandidateBanStore = .shared
     ) {
         self.configuration = configuration
@@ -331,6 +349,7 @@ public final class InputSession {
         self.candidateManager = candidateManager
         self.selectionPolicy = selectionPolicy
         self.continuousInput = continuousInput
+        self.contextPrediction = contextPrediction
         self.candidateBans = candidateBans
         self.configuration.mode = configuration.mode
         if configuration.outputScript != .english {
@@ -346,10 +365,19 @@ public final class InputSession {
     /// 只改本机选词策略；原生引擎的弱化由控制器另行下发。
     public func recordRetraction(input: String, word: String, now: Date = Date()) {
         selectionPolicy.record(.retract, input: input, word: word, rank: 0, now: now)
+        // 隐式否认只作用于「刚上屏的预测词」：用户删掉或改选它，说明这次预测错了。
+        if lastCommittedPredictionWord == word {
+            contextPrediction.recordPredictionRejected(word: word)
+            lastCommittedPredictionWord = nil
+        }
     }
 
     public func setContinuousInput(_ model: ContinuousInputModel) {
         continuousInput = model
+    }
+
+    public func setContextPrediction(_ model: ContextPredictionModel) {
+        contextPrediction = model
     }
 
     /// 取出待注入个人词库的新词（控制器调用，避免会话层依赖原生引擎实例）。
@@ -503,6 +531,7 @@ public final class InputSession {
         lastBannedCandidate = word
         allCandidates.removeAll { $0.content.primary == word }
         relatedCandidates.removeAll { $0.content.primary == word }
+        visitedCandidateRanks.removeAll()
         applyPage(resetSelection: false)
         if candidates.isEmpty {
             state = .composing
@@ -530,21 +559,49 @@ public final class InputSession {
 
     /// 统一候选策略：个人数据 > 点击调权 > 完全匹配 > 最大子串 > 模糊纠错 > 组合句 > 扩展 > 五笔。
     private func applyCandidatePolicy(_ candidates: [Candidate]) -> [Candidate] {
+        // 没有学习记录（首次安装 / 回放）时跳过全量映射，避免给每键查询增加固定开销。
+        let hasFeedback = !selectionPolicy.records.isEmpty
+        // 个人层出口：仅对自动学习的 durn.habit 习惯词生效。被明确否定后
+        // 打上 personal-demoted，让 CandidatePolicy 将其降回普通词层；
+        // 用户自定义词典、短语库与前缀快捷码仍保持个人置顶。
+        let candidates = !hasFeedback ? candidates : candidates.map { candidate -> Candidate in
+            guard candidate.metadata.source == "durn.habit",
+                  !candidate.metadata.tags.contains("personal-demoted")
+            else { return candidate }
+            let word = candidate.content.primary
+            let ownBoost = selectionPolicy.boost(input: composition, word: word)
+            let shouldDemote = selectionPolicy.isDemoted(input: composition, word: word)
+                || (ownBoost <= 0
+                    && selectionPolicy.hasStrongAlternative(
+                        input: composition, word: word))
+            guard shouldDemote else { return candidate }
+            var demoted = candidate
+            demoted.metadata.tags.append("personal-demoted")
+            // 同时收回习惯词自带的 priority/personalWeight，否则即使离开
+            // personal 层，0.9 priority 仍会把被否定的词顶在普通词库词前面。
+            demoted.ranking.priority = 50
+            demoted.ranking.personalWeight = 0
+            return demoted
+        }
         let boosts = Dictionary(uniqueKeysWithValues: candidates.map {
             ($0.candidateID, selectionPolicy.selectionBoost(for: $0, input: composition))
         })
         // 点击层同权时用「最近一次确认」排序：单字（wei→为）反复选择才能稳定上位，
         // 不会被历史 maxRank 永久压制。
-        // 没有学习记录（首次安装 / 回放）时跳过两次全量映射，避免给每键查询增加固定开销。
-        let hasFeedback = !selectionPolicy.records.isEmpty
         let recencies = hasFeedback ? Dictionary(uniqueKeysWithValues: candidates.map {
             ($0.candidateID,
              selectionPolicy.lastConfirmed(input: composition, word: $0.content.primary))
         }) : [:]
         // 只有 commit / 多次显式选择过的词才能从 exact 提升到 clicked；
-        // 单击预览只在本层内有界移动（P0-3）。
+        // 单击预览只在本层内有界移动（P0-3）。提升还必须通过「静态词频主导」
+        // 门禁：低置信异体、以及比本串最高频完全匹配词低一个量级的词不得跨层，
+        // 否则点两次「筦键」就会把「关键」挤到第 2 位。
+        let bestExactFrequency = CandidatePolicy.bestExactStaticFrequency(
+            among: candidates, input: composition)
         let promotedIDs = hasFeedback ? Set(candidates.filter {
             selectionPolicy.isTierPromoted(input: composition, word: $0.content.primary)
+                && CandidatePolicy.isPromotionEligible(
+                    $0, bestExactFrequency: bestExactFrequency)
         }.map(\.candidateID)) : []
         func tierOf(_ candidate: Candidate) -> CandidateTier {
             CandidatePolicy.tier(
@@ -1201,6 +1258,8 @@ public final class InputSession {
             // 新的组合周期开始，清除上一轮的提交幂等标记与显式选词标记。
             committedCandidateIDs.removeAll()
             userExplicitlySelected = false
+            selectionMovedWithoutCommit = false
+            visitedCandidateRanks.removeAll()
             currentCorrectionHint = nil
             currentBondedWord = nil
             keyTimestamps.removeAll()
@@ -1213,6 +1272,8 @@ public final class InputSession {
         let typedCharacter = typed ?? (configuration.mode == .chinese ? character.lowercased() : character)
         composition += queryCharacter
         rawComposition += typedCharacter
+        // 候选列表会随组合串变化重建，旧的位次映射不再有效。
+        visitedCandidateRanks.removeAll()
         if let auto = requestCandidates() { return auto }
         return output(handled: true)
     }
@@ -1388,7 +1449,7 @@ public final class InputSession {
         //    用户直接按 Esc 只是取消本轮输入（切应用 / 放弃打字），没有任何「不想要这个词」
         //    的语义；旧逻辑在这里降权首选词，重新输入同一前缀时候选顺序会默默改变
         //    （replay: hel → 空格本应继续 hello，Esc 后却变成 help），属于错误学习。
-        if !userExplicitlySelected, selectedIndex > 0,
+        if selectionMovedWithoutCommit, selectedIndex > 0,
            let first = candidates.first, !composition.isEmpty {
             selectionPolicy.record(.abandon, input: composition, word: first.content.primary, rank: 0)
         }
@@ -1410,6 +1471,8 @@ public final class InputSession {
         lastEditAt = Date().timeIntervalSinceReferenceDate
         // 组合串变了，上一轮的显式选词不再有效，标点键应重新按「未选词」处理。
         userExplicitlySelected = false
+        selectionMovedWithoutCommit = false
+        visitedCandidateRanks.removeAll()
         if composition.isEmpty {
             resetComposition()
             state = .idle
@@ -1427,6 +1490,8 @@ public final class InputSession {
             return composition.isEmpty ? .ignored : output(handled: true)
         }
         flushPendingPreviewSelect()
+        let previousRank = candidates.indices.contains(selectedIndex)
+            ? globalRank(of: candidates[selectedIndex]) : nil
         let target = selectedIndex + delta
         if target < 0 {
             if pageIndex > 0 {
@@ -1448,6 +1513,11 @@ public final class InputSession {
             selectedIndex = target
         }
         userExplicitlySelected = true
+        selectionMovedWithoutCommit = true
+        if let previousRank { visitedCandidateRanks.insert(previousRank) }
+        if candidates.indices.contains(selectedIndex) {
+            visitedCandidateRanks.insert(globalRank(of: candidates[selectedIndex]))
+        }
         focus = .list
         refreshRelated()
         state = .presenting
@@ -1515,18 +1585,28 @@ public final class InputSession {
         committedCandidateIDs.insert(candidate.candidateID)
         // 单一上屏出口回调：含整词与连续上屏（partial commit）两种路径。
         onCandidateCommitted?(candidate)
+        // 预测候选被采纳：只提升该词后续的置信度，不改变任何候选层级。
+        if candidate.metadata.source == "durn.predict" {
+            contextPrediction.recordPredictionAccepted(word: candidate.content.primary)
+            lastCommittedPredictionWord = candidate.content.primary
+        } else {
+            lastCommittedPredictionWord = nil
+        }
         // 双击上屏：第一次单击的预览反馈不落账；上屏别的候选时才保留上次预览。
         resolvePendingPreviewSelect(committing: candidate)
         let rank = globalRank(of: candidate)
         // ③ 负反馈：用户越过排在前面的候选选了后面这项，说明前面的不是他要的。
-        //    只惩罚同一页、位于所选位置之前的最多 3 项；右侧相关列上屏不惩罚左侧，
-        //    避免「看右列同音词」被误当成「否掉左列首选」。
+        //    只惩罚同一页、位于所选位置之前、且用户实际移动经过的最多 3 项；
+        //    直接点选 / 数字键跳选不经过前面的候选，不能臆测用户看过并否掉了它们。
+        //    右侧相关列上屏不惩罚左侧，避免「看右列同音词」被误当成「否掉左列首选」。
         if signal == .commit, rank > 0, selectionPolicy.parameters.skipWeight < 0 {
             let size = max(1, configuration.pageSize)
             let pageStart = (rank / size) * size
             let end = min(rank, pageStart + 3)
             if pageStart < end {
-                for index in pageStart..<end where allCandidates.indices.contains(index) {
+                for index in pageStart..<end
+                where allCandidates.indices.contains(index)
+                    && visitedCandidateRanks.contains(index) {
                     let skipped = allCandidates[index]
                     selectionPolicy.record(.skip, input: composition, word: skipped.content.primary,
                                            rank: index)
@@ -1599,6 +1679,7 @@ public final class InputSession {
             keyOffsetMs = total / Double(keyTimestamps.count - 1)
         }
         // 连续输入粘接：只记录用户显式上屏的中文片段，跨轮次形成新词。
+        let previousWords = Array(continuousInput.segments.suffix(2).map(\.word))
         if learn, configuration.continuousBondingEnabled, configuration.mode == .chinese,
            configuration.outputScript != .english, !composition.isEmpty {
             let canonical = ScriptNormalizer.normalizedText(
@@ -1611,6 +1692,16 @@ public final class InputSession {
             if let longest = proposals.max(by: { $0.word.count < $1.word.count }) {
                 currentBondedWord = longest.word
             }
+        }
+        // 上下文预测学习：与连续组词共用同一次显式上屏，但互不依赖。
+        // 只接受「纯拼音组合串 + 含汉字的上屏词」，标点、英文、原样兜底都不会进入模型。
+        if learn, configuration.predictiveInputEnabled, configuration.mode == .chinese,
+           configuration.outputScript != .english,
+           let reading = ContextPredictionModel.normalizedReading(composition) {
+            let canonical = ScriptNormalizer.normalizedText(
+                recordWord ?? text, script: .simplified, reading: reading)
+            contextPrediction.recordCommit(
+                word: canonical, reading: reading, previousWords: previousWords, now: now)
         }
         // committedCandidateIDs 保留到下一轮输入开始，保证同一候选的连续提交请求不会重复上屏。
         resetComposition()
@@ -1708,6 +1799,7 @@ public final class InputSession {
             candidate.commitText, script: configuration.outputScript, reading: reading)
         // 连续输入粘接：用被消费的前缀读音记录，下一轮用剩余串继续粘接。
         // 纯字母的「原样前缀」不是中文词，不进习惯词库。
+        let previousWords = Array(continuousInput.segments.suffix(2).map(\.word))
         if configuration.continuousBondingEnabled, configuration.mode == .chinese,
            configuration.outputScript != .english, Self.hanziCount(of: word) > 0 {
             let canonical = ScriptNormalizer.normalizedText(
@@ -1719,6 +1811,16 @@ public final class InputSession {
             if let longest = proposals.max(by: { $0.word.count < $1.word.count }) {
                 currentBondedWord = longest.word
             }
+        }
+        // 上下文预测：部分上屏同样是一次显式确认，按被消费的前缀读音学习。
+        if configuration.predictiveInputEnabled, configuration.mode == .chinese,
+           configuration.outputScript != .english,
+           Self.hanziCount(of: word) > 0,
+           let normalized = ContextPredictionModel.normalizedReading(consumedReading) {
+            let canonical = ScriptNormalizer.normalizedText(
+                word, script: .simplified, reading: reading)
+            contextPrediction.recordCommit(
+                word: canonical, reading: normalized, previousWords: previousWords, now: now)
         }
         // 只消费前缀：组合串与原始串同步去掉相同长度的前缀，保留残余继续输入。
         let dropCount = consumedReading.count
@@ -1792,7 +1894,8 @@ public final class InputSession {
         if corrections.isEmpty { return ([], nil) }
         for correction in corrections {
             let request = MatchRequest(sessionID: configuration.sessionID,
-                                       input: correction.input, mode: configuration.mode)
+                                       input: correction.input, mode: configuration.mode,
+                                       outputScript: configuration.outputScript)
             // 修正读音要和原串走同一批数据源：个人词库 / Provider 里的词条
             // 也必须能被纠错命中，不能只查内置引擎。
             var hits = cachedEngineCandidates(for: request, limit: 6)
@@ -1893,6 +1996,54 @@ public final class InputSession {
         }
     }
 
+    /// 上下文预测候选：最近上屏词 + 当前拼音前缀 → 可能的后续词 / 短语。
+    /// 仅在中文模式、开启预测、输入为纯拼音时召回；全部落在扩展层（CandidatePolicy 门禁），
+    /// 不参与 partial commit，也不会自动上屏。
+    private func contextPredictionCandidates(for input: String) -> [Candidate] {
+        guard configuration.predictiveInputEnabled,
+              configuration.mode == .chinese,
+              configuration.outputScript != .english,
+              input.count >= 2,
+              input.count <= 64,
+              input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 })
+        else { return [] }
+        let contextWords = Array(continuousInput.segments.suffix(2).map(\.word))
+        guard !contextWords.isEmpty else { return [] }
+        let previous = contextWords.last ?? ""
+        return contextPrediction
+            .suggestions(prefix: input, after: contextWords, limit: 3)
+            .map { suggestion in
+                let high = suggestion.confidence >= 0.62
+                return Candidate(
+                    candidateID: "cand_predict_\(suggestion.reading)_\(suggestion.word)",
+                    sessionID: configuration.sessionID,
+                    type: suggestion.word.count > 3 ? .phrase : .word,
+                    content: CandidateContent(
+                        primary: suggestion.word,
+                        secondary: suggestion.reading,
+                        raw: input),
+                    metadata: CandidateMetadata(
+                        title: suggestion.word,
+                        description: "根据上文「\(previous)」预测\(suggestion.isContextConditioned ? " · 上下文相关" : "")",
+                        source: "durn.predict",
+                        tags: ["prediction", high ? "prediction-high" : "prediction-low"],
+                        languages: ["zh-CN"]
+                    ),
+                    match: CandidateMatch(
+                        strategy: .engine, trigger: input,
+                        score: suggestion.confidence,
+                        confidence: high ? "high" : "medium",
+                        matchedTerms: [suggestion.reading]
+                    ),
+                    ranking: CandidateRanking(
+                        priority: high ? 56 : 48,
+                        personalWeight: 0.1,
+                        usageWeight: 0
+                    )
+                )
+            }
+    }
+
     /// 回退链最多逐层缩短的层数：10 字母的串覆盖到 yue / yu 层足够组词，
     /// 更长串只保留最近 12 层，避免每键触发几十次词库查询。
     private static let maxBackoffDepth = 12
@@ -1945,7 +2096,8 @@ public final class InputSession {
         let request = MatchRequest(
             sessionID: configuration.sessionID,
             input: composition,
-            mode: configuration.mode
+            mode: configuration.mode,
+            outputScript: configuration.outputScript
         )
         currentRequestID = request.requestID
         latestQuery = (request.requestID, composition)
@@ -1973,6 +2125,25 @@ public final class InputSession {
         results.append(contentsOf: correction.candidates)
         currentCorrectionHint = correction.hint
         results.append(contentsOf: habitCandidates(for: composition))
+        // 上下文预测：根据最近上屏词预测当前拼音对应的后续词 / 短语。
+        // 只追加扩展层候选；同词候选只做有界的上下文可信度加成，不改变其层级。
+        let predictions = contextPredictionCandidates(for: composition)
+        if !predictions.isEmpty {
+            let existingWords = Set(results.map { $0.content.primary })
+            let predictedWords = Set(predictions.map { $0.content.primary })
+            for index in results.indices where predictedWords.contains(results[index].content.primary) {
+                if !results[index].metadata.tags.contains("context-expected") {
+                    results[index].metadata.tags = Array(Set(
+                        results[index].metadata.tags + ["context-expected"])).sorted()
+                }
+                results[index].ranking.usageWeight = min(
+                    0.30, results[index].ranking.usageWeight + 0.10)
+                results[index].match.score = min(1.0, results[index].match.score + 0.02)
+            }
+            results.append(contentsOf: predictions.filter {
+                !existingWords.contains($0.content.primary)
+            })
+        }
         // 中英混输：只在中文模式追加「原样上屏」兜底位，与词库里的 U盘 / prompt
         // 共存，由用户显式选择。英文模式由 EnglishEngine 做前缀补全，追加原样位
         // 会把 `hel` 顶到 `hello` 前面（K-025），因此这里必须限定中文模式。
@@ -1997,7 +2168,8 @@ public final class InputSession {
                 let prefix = String(composition.prefix(length))
                 let request = MatchRequest(
                     sessionID: configuration.sessionID, input: prefix,
-                    mode: configuration.mode)
+                    mode: configuration.mode,
+                    outputScript: configuration.outputScript)
                 var hits = cachedEngineCandidates(for: request, limit: 6)
                 hits.append(contentsOf: cachedProviderCandidates(request, limit: 6))
                 let matched = hits.filter {
@@ -2034,7 +2206,8 @@ public final class InputSession {
            firstSyllable.count < composition.count {
             let syllableRequest = MatchRequest(
                 sessionID: configuration.sessionID, input: firstSyllable,
-                mode: configuration.mode)
+                mode: configuration.mode,
+                outputScript: configuration.outputScript)
             var syllableHits = cachedEngineCandidates(for: syllableRequest, limit: 64)
             syllableHits.append(contentsOf: cachedProviderCandidates(
                 syllableRequest, limit: 64))
@@ -2337,6 +2510,8 @@ public final class InputSession {
         aiPromptSelectedIndex = 0
         aiPromptScrollLine = 0
         userExplicitlySelected = false
+        selectionMovedWithoutCommit = false
+        visitedCandidateRanks.removeAll()
         compositionEdited = false
         // 组合被重置（上屏 / 切换上下文 / 外部重置）时丢弃未落账的预览单击，
         // 避免下一轮输入把上一个组合的单击记到新组合上。

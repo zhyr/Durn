@@ -57,6 +57,22 @@ enum {
     DURN_STRATEGY_ENGINE = 5
 };
 
+/* 候选 flags：低置信词条来自 Rime 词典但没有任何真实词频，
+ * 只保留召回，不应与有真实词频的词条争夺完全匹配层。 */
+#define DURN_CANDIDATE_FLAG_LOW_CONFIDENCE 0x01u
+#define DURN_CANDIDATE_FLAG_SCRIPT_SIMPLIFIED 0x02u
+#define DURN_CANDIDATE_FLAG_SCRIPT_TRADITIONAL 0x04u
+#define DURN_CANDIDATE_FLAG_SCRIPT_MIXED 0x08u
+
+/* DDB 词条简繁属性（record flags bit4-5）。运行期按当前输出模式给
+ * 相反属性的词典词条降权；tier0 自定义词与用户注入词不受影响。 */
+enum {
+    DURN_SCRIPT_NEUTRAL = 0,
+    DURN_SCRIPT_SIMPLIFIED = 1,
+    DURN_SCRIPT_TRADITIONAL = 2,
+    DURN_SCRIPT_MIXED = 3
+};
+
 typedef struct {
     char word[DURN_MAX_WORD];
     char reading[DURN_MAX_READING];
@@ -66,6 +82,7 @@ typedef struct {
     uint32_t frequency;
     int type;
     int strategy;
+    uint32_t flags;
 } durn_candidate_t;
 
 typedef struct durn_engine durn_engine_t;
@@ -126,8 +143,12 @@ int durn_engine_query(durn_engine_t *engine,
 void durn_engine_learn(durn_engine_t *engine, const char *word);
 /* 隐式负反馈：弱化该词（上屏后立刻删除 / 改选）。未学习过的词不受影响。 */
 void durn_engine_penalize(durn_engine_t *engine, const char *word);
-/* 全局词频先验的缩放 [0,1]；0 表示不影响排序。默认 0.35（降级为弱先验）。 */
+/* 全局词频先验的缩放 [0,1]；0 表示不影响排序。默认 0.382（降级为弱先验）。 */
 void durn_engine_set_learn_scale(durn_engine_t *engine, double scale);
+/* 当前输出脚本：DURN_SCRIPT_SIMPLIFIED / DURN_SCRIPT_TRADITIONAL。
+ * 简体模式下繁体/混排词条降权，繁体模式下简体/混排词条降权；只影响
+ * 词典词条排序，不删除召回，也不压制 tier0 自定义词与用户注入词。 */
+void durn_engine_set_output_script(durn_engine_t *engine, int script);
 int durn_engine_load_user_freq(durn_engine_t *engine, const char *path);
 int durn_engine_save_user_freq(durn_engine_t *engine, const char *path);
 

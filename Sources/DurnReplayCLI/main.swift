@@ -317,6 +317,18 @@ if let benchRaw = argumentValue("--bench") {
             _ = imeSession.handle(KeyInput(key: String(character)))
         }
     }
+    // 长串整句刷新：同一会话逐键走完 11 / 15 / 20 键，衡量连续输入时的
+    // 前缀增长、回退链与候选刷新总耗时（不含上屏）。
+    let longPhrase = "zhongguorenminyinhang"
+    for length in [11, 15, 20] {
+        let text = String(longPhrase.prefix(length))
+        measure("ime_phrase_refresh_\(length)_keys", iterations) {
+            imeSession.reset()
+            for character in text {
+                _ = imeSession.handle(KeyInput(key: String(character)))
+            }
+        }
+    }
     // 真逐键：每个字符单独计时，作为 PRD「普通候选查询 P95 ≤ 50ms」的主口径。
     do {
         for _ in 0..<min(50, iterations) {
@@ -339,6 +351,33 @@ if let benchRaw = argumentValue("--bench") {
         let stats = statistics(perKeyDurations)
         scenarios.append(BenchScenario(
             name: "ime_per_key_latency", iterations: perKeyDurations.count,
+            p50Ms: stats.p50, p90Ms: stats.p90, p95Ms: stats.p95, p99Ms: stats.p99,
+            maxMs: stats.max, averageMs: stats.avg
+        ))
+    }
+    // 11 键逐键口径：长串输入的单键延迟与 8 键分开报告。
+    do {
+        let typing11 = String(longPhrase.prefix(11))
+        for _ in 0..<min(50, iterations) {
+            imeSession.reset()
+            for character in typing11 {
+                _ = imeSession.handle(KeyInput(key: String(character)))
+            }
+        }
+        var perKeyDurations: [Double] = []
+        perKeyDurations.reserveCapacity(iterations * typing11.count)
+        for _ in 0..<iterations {
+            imeSession.reset()
+            for character in typing11 {
+                let start = DispatchTime.now().uptimeNanoseconds
+                _ = imeSession.handle(KeyInput(key: String(character)))
+                perKeyDurations.append(
+                    Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            }
+        }
+        let stats = statistics(perKeyDurations)
+        scenarios.append(BenchScenario(
+            name: "ime_per_key_latency_11_keys", iterations: perKeyDurations.count,
             p50Ms: stats.p50, p90Ms: stats.p90, p95Ms: stats.p95, p99Ms: stats.p99,
             maxMs: stats.max, averageMs: stats.avg
         ))

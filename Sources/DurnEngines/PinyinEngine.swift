@@ -70,6 +70,12 @@ public final class PinyinEngine: InputEngine {
             if seen.contains(item.entry.word) { continue }
             seen.insert(item.entry.word)
             sequence += 1
+            var tags: [String] = []
+            if item.strategy == .abbreviation {
+                let abbreviation = item.entry.abbreviation?.lowercased() ?? ""
+                tags.append(abbreviation == input
+                    ? "abbreviation-exact" : "abbreviation-prefix")
+            }
             results.append(Candidate(
                 candidateID: "cand_pinyin_\(sequence)",
                 sessionID: request.sessionID,
@@ -79,6 +85,7 @@ public final class PinyinEngine: InputEngine {
                 metadata: CandidateMetadata(
                     title: item.entry.word,
                     source: "pinyin.fallback",
+                    tags: tags,
                     languages: ["zh-CN"]
                 ),
                 match: CandidateMatch(

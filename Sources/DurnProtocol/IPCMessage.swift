@@ -53,11 +53,14 @@ public struct CandidateQueryPayload: Codable, Equatable {
     public var input: String
     public var language: String
     public var mode: InputMode
+    public var outputScript: DurnOutputScript
 
-    public init(input: String, language: String? = nil, mode: InputMode = .chinese) {
+    public init(input: String, language: String? = nil, mode: InputMode = .chinese,
+                outputScript: DurnOutputScript = .simplified) {
         self.input = input
         self.language = language ?? (mode == .chinese ? "zh-CN" : "en-US")
         self.mode = mode
+        self.outputScript = outputScript
     }
 }
 

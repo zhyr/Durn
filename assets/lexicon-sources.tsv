@@ -8,7 +8,7 @@
 #   project     上游开源项目
 #   license     上游许可证（详见 reports/LEXICON_SOURCES.md）
 #   format      解析器：tsv / rime / rime-freq / rime-auto / rime-en / rime-phrase / rime-cnen
-#   tier        语料层级：0=Durn 自有（最高优先） 1=核心兜底 2=扩展 3=超大可选词库
+#   tier        语料层级：0=Durn 自有（最高优先） 1=核心主词库/读音补全 2=扩展 3=超大可选词库
 #   path        相对仓库根目录的文件路径；非 Durn 自有的源由 scripts/fetch-lexicons.sh 落到 vendor/lexicons/
 #   note        备注
 #
@@ -43,7 +43,7 @@ durn.domain.physics	durn	self-authored	tsv	1	assets/domains/physics.tsv	物理�
 durn.domain.mathematics	durn	self-authored	tsv	1	assets/domains/mathematics.tsv	数学基础名词
 durn.domain.philosophy	durn	self-authored	tsv	1	assets/domains/philosophy-ethics.tsv	哲学与伦理学
 durn.domain.political_economy	durn	self-authored	tsv	1	assets/domains/political-economy.tsv	政治经济学
-squirrel.luna	rime/squirrel + rime-luna-pinyin	GPL-3.0	rime	1	vendor/lexicons/squirrel/luna_pinyin.dict.yaml	朙月拼音，hallelujahIM 拼音模式同源基础数据
+squirrel.luna	rime/squirrel + rime-luna-pinyin	GPL-3.0	rime	1	vendor/lexicons/squirrel/luna_pinyin.dict.yaml	朙月拼音：仅作读音补全与简繁/异体对照；繁体/混排词条编译期降到 tier2，主词库由 rime-ice 承担
 squirrel.essay	rime/rime-essay	GPL-3.0	rime-freq	2	vendor/lexicons/squirrel/essay.txt	八股文词频，只给已有词条加权，不新增词条
 durn.chinese_freq	jieba + THUOCL	MIT / THUOCL	rime-freq	2	assets/chinese-frequency.tsv	jieba 34.9 万词 + THUOCL 成语词频；只给已有词条加权，不新增词条；由 scripts/data/build-chinese-frequency.py 生成
 durn.xiehouyu	pwxcoo/chinese-xinhua	MIT	rime-auto-literary	2	assets/chinese-xiehouyu.tsv	歇后语完整句；最低权重，仅整串全拼精确召回；由 scripts/data/build-chinese-literary.py 生成

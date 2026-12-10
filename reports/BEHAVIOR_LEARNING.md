@@ -24,17 +24,17 @@ celve   n=8  | 策略(celve, 0.96, exact) | 策略性 …     ← 词库用 v �
 | # | 开放项 | 结论 | 落地点 |
 |---|---|---|---|
 | ① | 点击后立即重排 | **默认不重排**。参数 `immediateReorder=false`；开启后列表会跳动，实现里会把选中项重新定位到新页的对应行，避免用户刚点中的行跑掉 | `Parameters.immediateReorder` / `InputSession.reorderRendered(keeping:)` |
-| ② | C++ 全局 learn 降级或关闭 | **降级，不关停**。C++ `durn_engine_learn` 仍记录 `word` 全局次数，但新增 `durn_engine_set_learn_scale`，默认缩放 **0.35**；`globalLearnEnabled=false` 时控制器完全跳过 learn 调用并把系数置 0 | `durn_engine.cpp` / `DurnNativeEngine.setLearnScale` / `DurnInputController.learnFromCommit` |
-| ③ | 是否引入负反馈 | **引入两类**：上屏非首位候选时，排在它前面的最多 3 项记 `.skip`（-0.6）；Esc 放弃组合时对首位候选记 `.abandon`（-0.25，且只在用户没显式选过词时）。降权有 `minScore=-3` 下限和 `maxDemotion=2` 位上限 | `Signal.skip/.abandon`、`SelectionRankingPolicy.reorder` 的降位循环 |
+| ② | C++ 全局 learn 降级或关闭 | **降级，不关停**。C++ `durn_engine_learn` 仍记录 `word` 全局次数，但新增 `durn_engine_set_learn_scale`，默认缩放 **0.382**；`globalLearnEnabled=false` 时控制器完全跳过 learn 调用并把系数置 0 | `durn_engine.cpp` / `DurnNativeEngine.setLearnScale` / `DurnInputController.learnFromCommit` |
+| ③ | 是否引入负反馈 | **引入两类**：上屏非首位候选时，同一页、位于所选位置之前、且用户实际移动经过的最多 3 项记 `.skip`（-0.6）；Esc 放弃组合时对首位候选记 `.abandon`（-0.25），触发条件是独立的「移动过但未上屏」标记，而不是 `userExplicitlySelected`。降权有 `minScore=-3` 下限和 `maxDemotion=2` 位上限 | `Signal.skip/.abandon`、`SelectionRankingPolicy.reorder` 的降位循环、`InputSession.visitedCandidateRanks` / `selectionMovedWithoutCommit` |
 | ④ | 30 天半衰 / 2 次确认 / 前移 3 位 | **保持默认，但全部数据化**。`selection-rank.json` 里的 `parameters` 可直接改：`halfLifeDays`、`minHitsForPermanentBoost`、`maxPromotion`；旧 JSON 缺键时逐键回退，不会清空已学记录 | `Parameters` 自定义解码器 + `--print-behavior-config` 可查生效值 |
-| ⑤ | 同音跨串泛化 | **做有限泛化**。`readingKey` 把 zh→z、ch→c、sh→s、ng→n、v→u 归一化；精确 key 无记录时，同词且读音等价的其他串继承 `0.30` 的提权，仅共享前 3 字母时再减半 | `Parameters.homophoneGeneralization` / `boost(input:word:reading:)` |
+| ⑤ | 同音跨串泛化 | **只泛化正向反馈**。`readingKey` 把 zh→z、ch→c、sh→s、ng→n、v→u 归一化；精确 key 无记录时，同词且读音等价的其他串继承 `0.30` 的提权，仅共享前 3 字母时再减半。负反馈不跨输入串继承；同绝对值按 `lastUpdated` 再按 key 稳定选择 | `Parameters.homophoneGeneralization` / `boost(input:word:reading:)` |
 
 终分公式（未变，扩展了负号）：
 
 ```
 S      ← clamp(-3…8, S·0.5^(Δt/30天) + w_signal·(1 + 0.25·log2(1+rankBefore)))
 conf   ← hits ≥ 2 ? 1 : 0.35
-boost  ← sign(S) · 0.08·log2(1+|S|)·conf  + (S>0 ? min(0.06, 0.01·maxRank)·conf : 0)
+boost  ← sign(S) · 0.08·log2(1+|S|)·conf   # 不再叠加 maxRank 位置加成
 final  ← RankingEngine.score(candidate) + boost
 护栏   ← 单次前移 ≤ 3 位 / 后移 ≤ 2 位，且不能越过分数更优的候选
 ```
@@ -64,7 +64,7 @@ final  ← RankingEngine.score(candidate) + boost
    **删除后重输入**（组合串内退格，或 5 秒内删空重打）算一次更强的确认。
 4. 首次出现的词只做弱展示；第 2 次确认后 `takePendingInjections()` 把它注入
    C++ 个人词条并落 SQLite `user_dictionary`，重启后仍在。
-5. 下次输入的拼音是已学新词读音的前缀时，该词**显式置顶**（最多 2 条），
+5. 下次输入的拼音是已学新词读音的前缀时，该词**显式置顶**（最多 3 条），
    而不是靠把评分调到荒谬的高——个人词库候选自带 priority 95 + usageWeight，
    纯评分排序压不过它。
 6. 习惯展示权重 = `0.55·置信度 + 0.30·min(1, log2(1+确认次数)/3) + 共现习惯`，

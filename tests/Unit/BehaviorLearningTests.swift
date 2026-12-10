@@ -331,14 +331,14 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
         """
         let upgraded = try JSONDecoder().decode(SelectionRankingPolicy.self, from: Data(legacy.utf8))
         try expectEqual(upgraded.records["abc|甲"]?.hits, 2, "旧文件不能丢学习记录")
-        try expectEqual(upgraded.parameters.globalLearnScale, 0.35)
+        try expectEqual(upgraded.parameters.globalLearnScale, 0.382)
         try expectEqual(upgraded.parameters.immediateReorder, false)
     },
 
     TestCase(name: "global_learn_defaults_to_downgraded_prior") {
         let parameters = SelectionRankingPolicy.Parameters()
         try expectEqual(parameters.globalLearnEnabled, true)
-        try expectEqual(parameters.globalLearnScale, 0.35)
+        try expectEqual(parameters.globalLearnScale, 0.382)
         try expectEqual(parameters.halfLifeDays, 30)
         try expectEqual(parameters.minHitsForPermanentBoost, 2)
         try expectEqual(parameters.maxPromotion, 3)
@@ -425,7 +425,9 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
         try expectEqual(committed, ["你好", "拟好"], "数字选词必须触发上屏回调")
 
         _ = typeKeys(session, "nihao")
-        guard let candidate = session.candidates.first else {
+        guard let candidate = session.candidates.first(where: {
+            $0.content.primary == "你好"
+        }) else {
             try expect(false, "面板点击路径需要候选")
             return
         }
@@ -447,6 +449,32 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
         let words = session.candidates.map(\.content.primary)
         try expectEqual(words.first, "为", "被删除的词应让出首位：\(words)")
         try expectEqual(words.firstIndex(of: "未"), 2, "负反馈最多后移 maxDemotion=2 位：\(words)")
+    },
+
+    TestCase(name: "escape_abandon_requires_navigation_without_commit") {
+        let engine = MappingEngine(["abc": ["甲", "乙", "丙"]])
+        let session = InputSession(chineseEngine: engine)
+        _ = typeKeys(session, "abc")
+        // 直接 Esc 只是取消本轮输入，没有「不想要首选词」的语义。
+        _ = session.handle(KeyInput(key: "escape"))
+        let key = SelectionRankingPolicy.key(input: "abc", word: "甲")
+        try expect(session.selectionPolicy.records[key] == nil,
+                   "未移动就 Esc 不得惩罚首选词")
+
+        // 移动过候选但最终没有上屏，才记一次 abandon。
+        _ = typeKeys(session, "abc")
+        _ = session.handle(KeyInput(key: "down"))
+        _ = session.handle(KeyInput(key: "escape"))
+        let score = session.selectionPolicy.records[key]?.score ?? 0
+        try expect(score < 0, "移动后放弃本轮组合应弱化首选词：\(score)")
+
+        // 鼠标 / 数字键直接选中不是「移动经过」，不产生 abandon。
+        let clicked = InputSession(chineseEngine: engine)
+        _ = typeKeys(clicked, "abc")
+        _ = clicked.select(at: 1)
+        _ = clicked.handle(KeyInput(key: "escape"))
+        try expect(clicked.selectionPolicy.records[key] == nil,
+                   "点击选中后 Esc 不得惩罚首选词")
     },
 
     TestCase(name: "single_char_learning_overcomes_legacy_maxrank_bias") {
@@ -562,7 +590,9 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
             try expect(false, "stub engine must return two candidates")
             return
         }
-        _ = session.commit(session.candidates[1])
+        // 只有用户实际移动经过首位、再选择后面的候选才算「跳过」。
+        _ = session.handle(KeyInput(key: "down"))
+        _ = session.commit(session.candidates[session.selectedIndex])
         try expect(session.selectionPolicy.boost(input: "abc", word: "甲") < 0,
                    "跳过首位候选必须记为负反馈")
     },
@@ -594,6 +624,153 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
     },
 
     // MARK: 2026-11-28 用户实机反馈：he / zi / disan 第一位必须是词库词
+
+    // MARK: 排序正确性回归
+
+    TestCase(name: "abbreviation_prefix_is_extended_not_exact") {
+        func candidate(tags: [String]) -> Candidate {
+            Candidate(
+                candidateID: "cand_abbrev_\(tags.joined(separator: "_"))",
+                sessionID: "test",
+                type: .word,
+                content: CandidateContent(primary: "启椟测试", secondary: "qiduceshi"),
+                metadata: CandidateMetadata(source: "durn.native", tags: tags),
+                match: CandidateMatch(
+                    strategy: .abbreviation, trigger: "qdc", score: 0.9),
+                ranking: CandidateRanking()
+            )
+        }
+        // 精确缩写（trigger == input）仍与完全匹配同层。
+        try expectEqual(
+            CandidatePolicy.tier(for: candidate(tags: ["abbreviation-exact"]), input: "qdc"),
+            .exact)
+        // 只是「输入是缩写的前缀」时不能再拿到 exact 待遇。
+        try expectEqual(
+            CandidatePolicy.tier(for: candidate(tags: ["abbreviation-prefix"]), input: "qdc"),
+            .extended)
+        // 第三方 Provider 没有标签时保持旧语义，避免兼容回退。
+        try expectEqual(CandidatePolicy.tier(for: candidate(tags: []), input: "qdc"), .exact)
+
+        // 引擎侧必须真的把「输入是缩写前缀」标出来，否则上面的策略分支不会生效。
+        let pinyin = PinyinEngine()
+        let request = MatchRequest(sessionID: "abbrev-test", input: "jg", mode: .chinese)
+        guard let prefixCandidate = pinyin.candidates(for: request, limit: 20).first(where: {
+            $0.match.strategy == .abbreviation
+        }) else {
+            try expect(false, "PinyinEngine 应召回 jg 的缩写前缀候选")
+            return
+        }
+        try expect(prefixCandidate.metadata.tags.contains("abbreviation-prefix"),
+                   "缩写前缀候选必须带 abbreviation-prefix 标签")
+        try expectEqual(
+            CandidatePolicy.tier(for: prefixCandidate, input: "jg"), .extended)
+    },
+
+    TestCase(name: "raw_fallback_never_enters_clicked_layer") {
+        let raw = Candidate(
+            candidateID: "cand_raw_pinyin",
+            sessionID: "test",
+            type: .text,
+            content: CandidateContent(primary: "nihao", secondary: "nihao"),
+            metadata: CandidateMetadata(source: "durn.native"),
+            match: CandidateMatch(strategy: .exact, trigger: "nihao", score: 0.35),
+            ranking: CandidateRanking()
+        )
+        try expect(CandidatePolicy.isRawFallback(raw, input: "nihao"),
+                   "durn.native 拼音原样位必须识别为 rawFallback")
+        try expectEqual(
+            CandidatePolicy.tier(
+                for: raw, input: "nihao", selectionBoost: 1.0, promoted: true),
+            .rawFallback,
+            "原样拼音兜底被选过一次也不能进入 clicked 层")
+        let chinese = Candidate(
+            candidateID: "cand_nihao",
+            sessionID: "test",
+            type: .word,
+            content: CandidateContent(primary: "你好", secondary: "nihao"),
+            metadata: CandidateMetadata(source: "durn.native"),
+            match: CandidateMatch(strategy: .exact, trigger: "nihao", score: 0.96),
+            ranking: CandidateRanking(staticFrequency: 9_000_000)
+        )
+        let ordered = CandidatePolicy.order(
+            [raw, chinese], input: "nihao",
+            boosts: [raw.candidateID: 1.0], promotedIDs: [raw.candidateID])
+        try expectEqual(ordered.first?.content.primary, "你好",
+                        "原样兜底不得因一次选择长期压住中文词")
+    },
+
+    TestCase(name: "negative_feedback_does_not_cross_input_strings") {
+        let now = Date()
+        var negative = SelectionRankingPolicy()
+        negative.record(.skip, input: "niha", word: "你好", rank: 0, now: now)
+        try expectEqual(
+            negative.boost(input: "nihao", word: "你好", reading: "nihao", now: now),
+            0, "负反馈不得从 niha 继承到 nihao")
+        var positive = SelectionRankingPolicy()
+        positive.record(.commit, input: "niha", word: "你好", rank: 0, now: now)
+        try expect(
+            positive.boost(input: "nihao", word: "你好", reading: "nihao", now: now) > 0,
+            "正向同音泛化必须继续生效")
+    },
+
+    TestCase(name: "homophone_generalization_tie_is_deterministic") {
+        let base = Date(timeIntervalSinceReferenceDate: 1_000)
+        var policy = SelectionRankingPolicy()
+        policy.record(.select, input: "abcd", word: "甲", rank: 0, now: base)
+        policy.record(
+            .select, input: "abce", word: "甲", rank: 0,
+            now: base.addingTimeInterval(60))
+        // 同绝对值时应按 lastUpdated / key 稳定选择，不能受 Dictionary 遍历顺序影响。
+        let values = Set((0..<32).map { _ in
+            policy.boost(input: "abcf", word: "甲", reading: "abcf",
+                         now: base.addingTimeInterval(120))
+        })
+        try expectEqual(values.count, 1, "同分泛化结果必须确定：\(values)")
+    },
+
+    TestCase(name: "negatively_learned_habit_word_leaves_personal_layer") {
+        let now = Date()
+        let stamp = now.timeIntervalSinceReferenceDate
+        let model = ContinuousInputModel(bonds: [
+            "hezi|和子": BondRecord(
+                word: "和子", reading: "hezi", confirmations: 2,
+                score: 0.9, lastUpdated: stamp)
+        ])
+        let engine = MappingEngine(["hezi": ["合子"]])
+        var policy = SelectionRankingPolicy()
+        policy.record(.skip, input: "hezi", word: "和子", rank: 0, now: now)
+        policy.record(.skip, input: "hezi", word: "和子", rank: 0, now: now)
+        try expect(policy.isDemoted(input: "hezi", word: "和子", now: now),
+                   "两次 skip 后习惯词应被标记为 demoted")
+        let session = InputSession(
+            chineseEngine: engine, selectionPolicy: policy, continuousInput: model)
+        let output = typeKeys(session, "hezi")
+        let words = output.candidates.map(\.content.primary)
+        try expectEqual(words.first, "合子",
+                        "负反馈后错误习惯词必须让出个人层：\(words)")
+        try expect(words.contains("和子"), "习惯词仍应保留召回：\(words)")
+    },
+
+    TestCase(name: "strong_repeat_commit_demotes_wrong_habit_word") {
+        let now = Date()
+        let stamp = now.timeIntervalSinceReferenceDate
+        let model = ContinuousInputModel(bonds: [
+            "hezi|和子": BondRecord(
+                word: "和子", reading: "hezi", confirmations: 2,
+                score: 0.9, lastUpdated: stamp)
+        ])
+        let engine = MappingEngine(["hezi": ["合子"]])
+        var policy = SelectionRankingPolicy()
+        // 用户连续三次上屏正确词，即使没有显式否定习惯词，也应让出个人层。
+        for _ in 0..<3 {
+            policy.record(.commit, input: "hezi", word: "合子", rank: 0, now: now)
+        }
+        let session = InputSession(
+            chineseEngine: engine, selectionPolicy: policy, continuousInput: model)
+        let words = typeKeys(session, "hezi").candidates.map(\.content.primary)
+        try expectEqual(words.first, "合子",
+                        "强重复上屏后错误习惯词必须降层：\(words)")
+    },
 
     /// 用户本机 continuous-input.json 里真实存在的脏习惯词：
     /// hezi|和子、zizi|字子、disanlieliecong|第三类列从。
