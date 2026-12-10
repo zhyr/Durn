@@ -166,6 +166,8 @@ public enum CandidatePolicy {
         // 永远不冒充「完全匹配」，也不因用户点选跨层进入点击层——
         // 预测只在扩展层内有界排序，高置信度也需要用户显式确认才上屏。
         if candidate.metadata.source == "durn.predict" { return .extended }
+        // 异步 LLM 知识同样只是扩展召回：observed / inferred 都不能跨层抢默认位。
+        if candidate.metadata.source == "durn.knowledge" { return .extended }
         if isPersonal(candidate, input: text) { return .personal }
         // 组合句是 DP 拼接产物：独立弱层，永远不冒充完全匹配，也不因单击跨层。
         if isComposition(candidate) { return .composition }

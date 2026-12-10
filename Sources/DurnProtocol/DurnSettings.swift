@@ -238,6 +238,7 @@ public enum DurnFeatureID {
         ("phrase.personal", "常用短语", "用快捷码展开短语"),
         ("prompt.library", "Prompt 与意图", "按触发词给出候选"),
         ("ai.corpus", "AI 候选语料", "AI 一键优化生成的候选，默认低优先级叠加"),
+        ("durn.knowledge", "LLM 预测知识", "经本地治理和版本发布的异步候选知识"),
     ]
 
     /// 已交付能力不再进入 roadmap：所有列出的插件都带真实实现与入口。
@@ -338,6 +339,9 @@ public struct DurnSettings: Codable, Equatable {
     /// 上下文预测候选：根据最近上屏词预测当前拼音的后续词 / 短语。
     /// 纯本地统计，只追加扩展层候选，不联网、不自动插入文本。
     public var predictiveInputEnabled: Bool
+    /// 是否允许把脱敏后的中文词频与上下文统计发给已配置 LLM 做异步知识生产。
+    /// 默认 false：未明确授权时绝不上传上屏统计；本地预测不受此开关影响。
+    public var predictiveKnowledgeEnabled: Bool
     /// 启用的模糊音规则组 ID；空集表示全部关闭，nil 语义由 FuzzyPinyinRules 解析为默认组。
     public var enabledFuzzyPinyinRules: Set<String>
 
@@ -402,6 +406,7 @@ public struct DurnSettings: Codable, Equatable {
         shiftInsertsUppercase: Bool = true,
         mixedInputEnabled: Bool = true,
         predictiveInputEnabled: Bool = true,
+        predictiveKnowledgeEnabled: Bool = false,
         enabledFuzzyPinyinRules: Set<String> = DurnFuzzyPinyin.defaultEnabledRules,
         roadmapFeatures: [String: Bool] = [:],
         syncProvider: String = "none",
@@ -466,6 +471,7 @@ public struct DurnSettings: Codable, Equatable {
         self.shiftInsertsUppercase = shiftInsertsUppercase
         self.mixedInputEnabled = mixedInputEnabled
         self.predictiveInputEnabled = predictiveInputEnabled
+        self.predictiveKnowledgeEnabled = predictiveKnowledgeEnabled
         self.enabledFuzzyPinyinRules = enabledFuzzyPinyinRules
         var roadmap: [String: Bool] = [:]
         for entry in DurnFeatureID.roadmap { roadmap[entry.id] = false }
@@ -500,7 +506,7 @@ public struct DurnSettings: Codable, Equatable {
         case enabledProviders, fuzzyMatchEnabled, semanticRecallEnabled, roadmapFeatures
         case pinyinCorrectionEnabled, continuousBondingEnabled
         case shiftInsertsUppercase, mixedInputEnabled, enabledFuzzyPinyinRules
-        case predictiveInputEnabled
+        case predictiveInputEnabled, predictiveKnowledgeEnabled
         case syncProvider, syncEndpoint, modelProvider, modelName, customGlossaryPath
         case checkUpdatesOnLaunch, shortcutBindings, clearedShortcuts
     }
@@ -557,6 +563,7 @@ public struct DurnSettings: Codable, Equatable {
             shiftInsertsUppercase: try field(.shiftInsertsUppercase, baseline.shiftInsertsUppercase),
             mixedInputEnabled: try field(.mixedInputEnabled, baseline.mixedInputEnabled),
             predictiveInputEnabled: try field(.predictiveInputEnabled, baseline.predictiveInputEnabled),
+            predictiveKnowledgeEnabled: try field(.predictiveKnowledgeEnabled, baseline.predictiveKnowledgeEnabled),
             enabledFuzzyPinyinRules: try field(.enabledFuzzyPinyinRules, baseline.enabledFuzzyPinyinRules),
             roadmapFeatures: try field(.roadmapFeatures, baseline.roadmapFeatures),
             syncProvider: try field(.syncProvider, baseline.syncProvider),

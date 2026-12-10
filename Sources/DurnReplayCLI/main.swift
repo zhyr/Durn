@@ -10,6 +10,7 @@ import DurnStorage
 /// 用法：
 ///   durn-replay [--cases <dir>] [--filter <substr>] [--json <path>]
 ///   durn-replay --bench <iterations> [--json <path>]
+///   durn-replay --context-eval [--continuous <path>] [--knowledge-db <path>] [--limit <n>] [--json <path>]
 
 struct EventResult: Codable {
     var caseID: String
@@ -182,6 +183,13 @@ func makeTemporaryRuntime() -> (DurnRuntime, String) {
 
 func cleanup(_ root: String) {
     try? FileManager.default.removeItem(atPath: root)
+}
+
+struct ContextReplayKnowledgeLookup: CandidateKnowledgeLookup {
+    let repository: CandidateKnowledgeRepository
+    func entries(forReadingPrefix prefix: String, limit: Int) -> [CandidateKnowledgeStoredEntry] {
+        repository.entries(forReadingPrefix: prefix, limit: limit)
+    }
 }
 
 /// 回放与 IME 基准必须显式使用生产同款中文引擎；DurnRuntime.makeSession 的
@@ -530,6 +538,81 @@ if let resourcesRaw = argumentValue("--resources") {
                  commit.samples, commit.p50Ms, commit.p90Ms, commit.p95Ms, commit.p99Ms, commit.maxMs))
     writeJSON(report, to: argumentValue("--json"))
     runtime.close()
+    exit(0)
+}
+
+// MARK: - Phase 5 上下文打分离线验证
+
+if CommandLine.arguments.contains("--context-eval") {
+    let continuousPath = argumentValue("--continuous")
+        ?? ("~/Library/Application Support/Durn/continuous-input.json" as NSString).expandingTildeInPath
+    let knowledgePath = argumentValue("--knowledge-db") ?? DurnPaths.applicationSupport().activeDatabasePath
+    let limit: Int?
+    if let raw = argumentValue("--limit") {
+        guard let value = Int(raw), value > 0 else { fail("--limit requires a positive integer") }
+        limit = value
+    } else {
+        limit = nil
+    }
+
+    let continuous: ContinuousInputModel
+    do {
+        let data = try Data(contentsOf: URL(fileURLWithPath: continuousPath))
+        continuous = try JSONDecoder().decode(ContinuousInputModel.self, from: data)
+    } catch {
+        fail("cannot decode continuous input \(continuousPath): \(error)")
+    }
+
+    var knowledgeEntries: [CandidateKnowledgeStoredEntry] = []
+    var knowledgeDatabase: DurnDatabase?
+    var knowledgeLookup: CandidateKnowledgeLookup?
+    defer { knowledgeDatabase?.close() }
+    if FileManager.default.fileExists(atPath: knowledgePath) {
+        do {
+            let database = try DurnDatabase(path: knowledgePath, mode: .readOnly)
+            let repository = CandidateKnowledgeRepository(database: database)
+            knowledgeEntries = repository.currentEntries()
+            knowledgeDatabase = database
+            knowledgeLookup = ContextReplayKnowledgeLookup(repository: repository)
+        } catch {
+            fail("cannot read knowledge database \(knowledgePath): \(error)")
+        }
+    } else {
+        print("[durn-replay] knowledge database not found; evaluating with empty knowledge: \(knowledgePath)")
+    }
+
+    let isolatedFrequency = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("durn-context-eval-user-freq-\(UUID().uuidString).tsv")
+    defer { try? FileManager.default.removeItem(at: isolatedFrequency) }
+    let nativeProbe = DurnNativeEngine(userFrequencyURL: isolatedFrequency)
+    let nativeAvailable = nativeProbe.isAvailable
+    if !nativeAvailable { print("[durn-replay] native engine unavailable: \(nativeProbe.statusMessage)") }
+    let engineFactory: () -> InputEngine = {
+        if nativeAvailable { return DurnNativeEngine(userFrequencyURL: isolatedFrequency) }
+        return PinyinEngine()
+    }
+    let report = ContextScoringEvaluation.evaluate(
+        continuousModel: continuous,
+        knowledgeEntries: knowledgeEntries,
+        knowledgeLookup: knowledgeLookup,
+        limit: limit,
+        engineFactory: engineFactory)
+
+    print("== durn-replay context scoring ==")
+    print("source=\(report.dataSource) temporal=\(report.hasTemporalOrder) samples=\(report.evaluatedSamples)/\(report.totalEligibleSamples) knowledge=\(report.knowledgeEntryCount) recall=\(report.knowledgeRecallMode)")
+    for variant in report.variants {
+        let top1 = variant.top1Accuracy.map { String(format: "%.4f", $0) } ?? "null"
+        let top3 = variant.top3Recall.map { String(format: "%.4f", $0) } ?? "null"
+        let savings = variant.averageKeystrokeSavings.map { String(format: "%.3f", $0) } ?? "null"
+        print(String(format: "%@ top1=%@ top3=%@ savings=%@ keys p95=%.3fms p99=%.3fms queries=%d",
+                     variant.variant.rawValue as NSString, top1 as NSString, top3 as NSString,
+                     savings as NSString, variant.perKeyLatency.p95Ms,
+                     variant.perKeyLatency.p99Ms, variant.queryCount))
+    }
+    print("GATE \(report.gate.decision.rawValue) algorithmChecks=\(report.gate.algorithmChecksPassed)")
+    for reason in report.gate.reasons { print("  - \(reason)") }
+    writeJSON(report, to: argumentValue("--json")
+        ?? (FileManager.default.currentDirectoryPath + "/dist/context-scoring-evaluation.json"))
     exit(0)
 }
 

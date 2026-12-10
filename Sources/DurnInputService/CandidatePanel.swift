@@ -155,6 +155,8 @@ final class CandidateRowView: DSView {
 
     private let indexLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(labelWithString: "")
+    /// 来源标记：上下文预测候选与普通词库候选视觉区分，避免被误认为词典词。
+    private let predictionBadge = NSTextField(labelWithString: "预测")
     private let selectionBar = DSView()
     private var selected: Bool
     private var candidateText: String
@@ -190,6 +192,10 @@ final class CandidateRowView: DSView {
 
         addSubview(indexLabel)
         addSubview(titleLabel)
+        predictionBadge.alignment = .right
+        predictionBadge.isHidden = true
+        addSubview(predictionBadge)
+        applyPredictionBadge(candidate: candidate, appearance: appearance, width: width)
 
         themeStyle = { [weak self] theme in
             guard let self = self else { return }
@@ -198,6 +204,7 @@ final class CandidateRowView: DSView {
                 : NSColor.clear).cgColor
             self.indexLabel.textColor = selected ? theme.brand : theme.textTertiary
             self.titleLabel.textColor = theme.text
+            self.predictionBadge.textColor = theme.textTertiary
         }
         applyTheme()
 
@@ -220,13 +227,39 @@ final class CandidateRowView: DSView {
         indexLabel.font = DS.Font.digits(11, weight: selected ? .semibold : .regular)
         titleLabel.stringValue = candidateText
         titleLabel.font = DS.Font.scaled(appearance.fontSize, weight: selected ? .medium : .regular)
-        titleLabel.frame = NSRect(x: 32, y: 4, width: max(40, width - 40), height: 22)
-        setAccessibilityLabel("第 \(index + 1) 个候选，\(candidateText)\(selected ? "，已选中" : "")")
+        applyPredictionBadge(candidate: candidate, appearance: appearance, width: width)
+        let predictionSuffix = predictionBadge.isHidden ? "" : "，\(predictionBadge.stringValue)候选"
+        setAccessibilityLabel("第 \(index + 1) 个候选，\(candidateText)\(predictionSuffix)\(selected ? "，已选中" : "")")
         selectionBar.applyTheme()
         applyTheme()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 预测 / LLM 知识候选仍显示在普通候选行里，只加一个右侧小标记；
+    /// 关闭「显示候选类型」时保持与既有行完全一致的布局。
+    private func applyPredictionBadge(
+        candidate: Candidate, appearance: CandidatePanelAppearance, width: CGFloat
+    ) {
+        let isPrediction = candidate.metadata.source == "durn.predict"
+            && candidate.metadata.tags.contains("prediction")
+        let isKnowledge = candidate.metadata.source == "durn.knowledge"
+        let shows = appearance.showTypeBadge && (isPrediction || isKnowledge)
+        predictionBadge.stringValue = isKnowledge
+            ? (candidate.metadata.tags.contains("knowledge-inferred") ? "推断" : "AI")
+            : "预测"
+        predictionBadge.isHidden = !shows
+        predictionBadge.font = DS.Font.scaled(max(9, appearance.fontSize - 5), weight: .medium)
+        if shows {
+            let badgeWidth: CGFloat = 26
+            predictionBadge.frame = NSRect(
+                x: width - badgeWidth - 8, y: 7, width: badgeWidth, height: 16)
+            titleLabel.frame = NSRect(
+                x: 32, y: 4, width: max(40, width - 32 - badgeWidth - 10), height: 22)
+        } else {
+            titleLabel.frame = NSRect(x: 32, y: 4, width: max(40, width - 40), height: 22)
+        }
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 

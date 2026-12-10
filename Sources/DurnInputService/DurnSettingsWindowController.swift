@@ -223,6 +223,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     private var runtime: DurnRuntime?
     private var aiCorpusStatusLabel: NSTextField?
     private var aiCorpusOptimizing = false
+    private var knowledgeStatusLabel: NSTextField?
     private var tableRows: [[String]] = []
     private var rowIDs: [String] = []
     private var dataKind = "dictionary"
@@ -818,6 +819,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         checkbox(page, "上下文预测候选", get: { $0.predictiveInputEnabled },
                  set: { $0.predictiveInputEnabled = $1 },
                  note: "根据上一个上屏词预测后续词，只在本机统计，不联网、不自动上屏。")
+        checkbox(page, "允许 LLM 异步生产预测知识", get: { $0.predictiveKnowledgeEnabled },
+                 set: { $0.predictiveKnowledgeEnabled = $1 },
+                 note: "默认关闭。授权后仅上传脱敏中文词频与上下文，手动或空闲时执行；不上传原始输入时间线。")
         checkbox(page, "英文选词后自动补空格", get: { $0.englishAutoSpaceAfterSelection },
                  set: { $0.englishAutoSpaceAfterSelection = $1 },
                  note: "英文模式下空格选词自动补一个空格，回车不补。")
@@ -916,6 +920,18 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             ("一键优化候选语料", #selector(optimizeAICorpusClicked)),
             ("清空 AI 语料", #selector(clearAICorpusClicked))
         ]), height: 28)
+
+        let knowledgeStatus = NSTextField(labelWithString: "未生成")
+        knowledgeStatus.font = DS.Font.scaled(11)
+        knowledgeStatus.lineBreakMode = .byTruncatingTail
+        knowledgeStatusLabel = knowledgeStatus
+        page.row("预测知识", knowledgeStatus,
+                 note: "独立版本库：仅展示通过本地治理的候选，推断词初始低信任，可回滚上一版。")
+        page.attach(actionRow([
+            ("生成预测知识", #selector(generateKnowledgeClicked)),
+            ("回滚上一版", #selector(rollbackKnowledgeClicked)),
+            ("清空预测知识", #selector(clearKnowledgeClicked))
+        ]), height: 28)
     }
 
     // MARK: - 一键优化候选语料
@@ -959,6 +975,62 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         if runtime == nil { runtime = DurnRuntime.shared }
         let removed = runtime?.aiCorpus.clear() ?? 0
         aiCorpusStatusLabel?.stringValue = "已清空 AI 语料（删除 \(removed) 条）"
+    }
+
+    // MARK: - Phase 3 异步候选知识
+
+    @objc private func generateKnowledgeClicked(_ sender: Any) {
+        guard store.load().predictiveKnowledgeEnabled else {
+            knowledgeStatusLabel?.stringValue = "请先在「输入习惯」中授权 LLM 异步生产预测知识"
+            return
+        }
+        guard let producer = CandidateKnowledgeProducer.shared else {
+            knowledgeStatusLabel?.stringValue = "失败 · 本机存储不可用"
+            return
+        }
+        knowledgeStatusLabel?.stringValue = "正在后台生成…"
+        let started = producer.start(
+            model: ContextPredictionStore.load(), trigger: .manual
+        ) { [weak self] result in
+            switch result {
+            case .success(let outcome):
+                if outcome.noNewData {
+                    self?.knowledgeStatusLabel?.stringValue = "暂无新的中文输入统计（新增 \(outcome.newOccurrences) 次）"
+                } else if outcome.requested {
+                    self?.knowledgeStatusLabel?.stringValue =
+                        "已发布 \(outcome.generated) 条，治理拒绝 \(outcome.rejected) 条"
+                } else {
+                    self?.knowledgeStatusLabel?.stringValue = "本轮未发起请求"
+                }
+            case .failure(.disabled):
+                self?.knowledgeStatusLabel?.stringValue = "未授权 LLM 异步知识生产"
+            case .failure(.unavailable(let reason)), .failure(.failed(let reason)):
+                self?.knowledgeStatusLabel?.stringValue = "失败 · \(reason)"
+            }
+        }
+        if !started { knowledgeStatusLabel?.stringValue = "已有生成任务在后台运行" }
+    }
+
+    @objc private func rollbackKnowledgeClicked(_ sender: Any) {
+        if runtime == nil { runtime = DurnRuntime.shared }
+        guard let repository = runtime?.candidateKnowledge else {
+            knowledgeStatusLabel?.stringValue = "失败 · 本机存储不可用"
+            return
+        }
+        do {
+            let version = try repository.rollback()
+            knowledgeStatusLabel?.stringValue = "已回滚到 \(version.recordCount) 条候选的版本"
+        } catch CandidateKnowledgeRepositoryError.noPreviousVersion {
+            knowledgeStatusLabel?.stringValue = "没有可回滚的上一版"
+        } catch {
+            knowledgeStatusLabel?.stringValue = "回滚失败 · \(error.localizedDescription)"
+        }
+    }
+
+    @objc private func clearKnowledgeClicked(_ sender: Any) {
+        if runtime == nil { runtime = DurnRuntime.shared }
+        let removed = runtime?.candidateKnowledge.clear() ?? 0
+        knowledgeStatusLabel?.stringValue = "已清空预测知识（当前版本 \(removed) 条）"
     }
 
     private func buildCommit(_ page: SettingsPage) {

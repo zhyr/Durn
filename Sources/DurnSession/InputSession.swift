@@ -153,6 +153,9 @@ public struct SessionConfiguration {
     /// 上下文预测候选：根据上文（最近上屏词）预测当前拼音可能对应的后续词 / 短语。
     /// 只追加扩展层候选并参与排序，不改变完全匹配、点击层与上屏行为。
     public var predictiveInputEnabled: Bool
+    /// Phase 5 离线验证开关：把最近上屏词传给知识 Provider 做有界上下文加分。
+    /// 默认关闭；只有评测组显式开启，不改变生产候选排序。
+    public var predictiveKnowledgeContextScoringEnabled: Bool
 
     public init(
         sessionID: String = "session_" + UUID().uuidString,
@@ -178,7 +181,8 @@ public struct SessionConfiguration {
         maxCompositionLength: Int = ContinuousInputParameters.sharedMaxInputLength,
         textAssistEnabled: Bool = false,
         inlineTranslationEnabled: Bool = false,
-        predictiveInputEnabled: Bool = true
+        predictiveInputEnabled: Bool = true,
+        predictiveKnowledgeContextScoringEnabled: Bool = false
     ) {
         self.sessionID = sessionID
         self.mode = mode
@@ -204,16 +208,21 @@ public struct SessionConfiguration {
         self.textAssistEnabled = textAssistEnabled
         self.inlineTranslationEnabled = inlineTranslationEnabled
         self.predictiveInputEnabled = predictiveInputEnabled
+        self.predictiveKnowledgeContextScoringEnabled = predictiveKnowledgeContextScoringEnabled
     }
 
     /// 从用户偏好构造会话配置。设置中的 maxCandidates 是分页前的候选池上限。
     /// 输出脚本选「英文」时默认进入英文输入模式，避免汉字候选被过滤后列表为空。
     public static func applying(_ settings: DurnSettings) -> SessionConfiguration {
-        SessionConfiguration(
+        var enabledProviderIDs = settings.enabledProviderIDs
+        if !settings.predictiveKnowledgeEnabled {
+            enabledProviderIDs.remove("durn.knowledge")
+        }
+        return SessionConfiguration(
             mode: (settings.outputScript == .english || settings.defaultMode == .english) ? .english : .chinese,
             maxCandidates: settings.normalized().maxCandidates,
             pageSize: settings.pagingEnabled ? settings.normalized().pageSize : settings.normalized().maxCandidates,
-            enabledProviderIDs: settings.enabledProviderIDs,
+            enabledProviderIDs: enabledProviderIDs,
             spacePolicy: settings.spacePolicy,
             returnPolicy: settings.returnPolicy,
             digitPolicy: settings.digitPolicy,
@@ -1679,7 +1688,7 @@ public final class InputSession {
             keyOffsetMs = total / Double(keyTimestamps.count - 1)
         }
         // 连续输入粘接：只记录用户显式上屏的中文片段，跨轮次形成新词。
-        let previousWords = Array(continuousInput.segments.suffix(2).map(\.word))
+        var previousWords = Array(continuousInput.segments.suffix(2).map(\.word))
         if learn, configuration.continuousBondingEnabled, configuration.mode == .chinese,
            configuration.outputScript != .english, !composition.isEmpty {
             let canonical = ScriptNormalizer.normalizedText(
@@ -1689,6 +1698,11 @@ public final class InputSession {
                 editedBeforeCommit: edited, keyOffsetMs: keyOffsetMs,
                 now: now, boundary: boundary
             )
+            // 长停顿 / 标点会让习惯模型自动断句；预测沿用同一断句结果，
+            // 避免把「隔了很久的上一句」当成当前上下文。
+            if continuousInput.segments.last?.word == canonical {
+                previousWords = Array(continuousInput.segments.dropLast().suffix(2).map(\.word))
+            }
             if let longest = proposals.max(by: { $0.word.count < $1.word.count }) {
                 currentBondedWord = longest.word
             }
@@ -2097,7 +2111,9 @@ public final class InputSession {
             sessionID: configuration.sessionID,
             input: composition,
             mode: configuration.mode,
-            outputScript: configuration.outputScript
+            outputScript: configuration.outputScript,
+            contextWords: configuration.predictiveKnowledgeContextScoringEnabled
+                ? Array(continuousInput.segments.suffix(2).map(\.word)) : []
         )
         currentRequestID = request.requestID
         latestQuery = (request.requestID, composition)
@@ -2417,15 +2433,17 @@ public final class InputSession {
     /// 部分上屏 / 配置变化后旧异步结果必须作废，不能把上一轮候选写回缓存。
     private var providerCacheGeneration = 0
 
-    private func providerGroup(limit: Int) -> String {
+    private func providerGroup(limit: Int, contextWords: [String] = []) -> String {
         let providers = configuration.enabledProviderIDs?
             .sorted().joined(separator: ",") ?? "*"
-        return "\(configuration.mode.rawValue)|\(limit)|\(providers)"
+        let base = "\(configuration.mode.rawValue)|\(limit)|\(providers)"
+        guard configuration.predictiveKnowledgeContextScoringEnabled else { return base }
+        return base + "|context=" + contextWords.suffix(2).joined(separator: "\u{1F}")
     }
 
     /// 带缓存的 Provider 召回；只在一次组合周期内复用，不跨上屏。
     private func cachedProviderCandidates(_ request: MatchRequest, limit: Int) -> [Candidate] {
-        let group = providerGroup(limit: limit)
+        let group = providerGroup(limit: limit, contextWords: request.contextWords)
         if let cached = providerCache.cached(group: group, input: request.input) {
             return cached
         }

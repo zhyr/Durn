@@ -315,7 +315,7 @@ public struct ContextPredictionModel: Codable, Equatable {
     // MARK: 内部
 
     /// 上下文键：单词直接用词本身；上两词用不可见分隔符，避免与真实词冲突。
-    static func contextKey(for words: [String]) -> String {
+    public static func contextKey(for words: [String]) -> String {
         words.joined(separator: "\u{1F}")
     }
 
@@ -375,7 +375,7 @@ public struct ContextPredictionModel: Codable, Equatable {
     }
 
     /// 纯 ASCII 小写拼音；中文组合串在会话层已小写，这里只做防御性归一。
-    static func normalizedReading(_ reading: String) -> String? {
+    public static func normalizedReading(_ reading: String) -> String? {
         let lower = reading.lowercased()
         guard !lower.isEmpty, lower.count <= 128,
               lower.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }) else {

@@ -74,6 +74,7 @@ public final class DurnRuntime {
     public let preferences: PreferenceRepository
     public let feedback: FeedbackRepository
     public let aiCorpus: AICorpusRepository
+    public let candidateKnowledge: CandidateKnowledgeRepository
     public let candidateManager: CandidateManager
     public let errorLog: StorageErrorLog
 
@@ -91,6 +92,7 @@ public final class DurnRuntime {
         self.preferences = PreferenceRepository(database: database)
         self.feedback = FeedbackRepository(database: database)
         self.aiCorpus = AICorpusRepository(database: database)
+        self.candidateKnowledge = CandidateKnowledgeRepository(database: database)
 
         let log = StorageErrorLog()
         self.errorLog = log
@@ -109,6 +111,9 @@ public final class DurnRuntime {
         let aiCorpusProvider = AICorpusCandidateProvider(
             lookup: AICorpusStorageLookup(repository: aiCorpus)
         )
+        let knowledgeProvider = CandidateKnowledgeProvider(
+            lookup: CandidateKnowledgeStorageLookup(repository: candidateKnowledge)
+        )
         // K-038：编程优化插件的三个真实 Provider。插件开关通过
         // SessionConfiguration.enabledProviderIDs 控制它们是否参与召回，
         // 注册表本身不持有插件状态，避免两套配置真源。
@@ -116,6 +121,7 @@ public final class DurnRuntime {
         self.candidateManager = CandidateManager(providers: [
             dictionaryProvider, phraseProvider, promptProvider,
             aiCorpusProvider,
+            knowledgeProvider,
             DurnCommandCompletionProvider(catalog: textAssistCatalog),
             DurnURLCompletionProvider(catalog: textAssistCatalog),
             DurnEmailCompletionProvider(catalog: textAssistCatalog),

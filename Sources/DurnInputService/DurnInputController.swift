@@ -68,6 +68,8 @@ public final class DurnInputController: IMKInputController {
     private var lastCapsLockState: DurnCapsLockFlagState = .idle
     private var lastSavedSelectionPolicy: SelectionRankingPolicy?
     private var lastSavedContinuousModel: ContinuousInputModel?
+    /// 上下文预测模型快照：内容变化才落盘，避免每个键都 encode。
+    private var lastSavedContextPredictionModel: ContextPredictionModel?
     /// 隐式负反馈：上屏后短时间删除 / 改选的检测状态机。
     private var correctionTracker = ImplicitCorrectionTracker()
     /// 偏好文件变更令牌的兜底轮询：通知被系统丢掉、或用户直接改 settings.json 时仍能生效。
@@ -190,6 +192,9 @@ public final class DurnInputController: IMKInputController {
         var configuration = SessionConfiguration.applying(settings)
         // 插件开关真正参与召回：被关闭插件负责的 Provider 不进入候选池。
         configuration.enabledProviderIDs = plugins.enabledProviderIDs(from: settings)
+        if !settings.predictiveKnowledgeEnabled {
+            configuration.enabledProviderIDs?.remove("durn.knowledge")
+        }
         // K-038：只有显式启用了「编程优化」才改变 @ / . / 命令空格的输入语义。
         configuration.textAssistEnabled = plugins.isEnabled("programmingAssist")
         // 「边写边译」：启用后由本机词表为中文候选追加英文候选。
@@ -203,18 +208,27 @@ public final class DurnInputController: IMKInputController {
             englishEngine: english,
             candidateManager: runtime?.candidateManager ?? CandidateManager(),
             selectionPolicy: policy,
-            continuousInput: ContinuousInputStore.load()
+            continuousInput: ContinuousInputStore.load(),
+            contextPrediction: ContextPredictionStore.load()
         )
         // AI 候选上屏即记命中（hit_count+1）：走会话单一上屏出口，键盘选词与面板点击都覆盖。
         // reading 用候选自带的存储读音并小写，与 provider 查询口径一致；下次在 extended 层内有界上浮。
         // 写库放到后台队列：避免 SQLite busy_timeout(3s) 在极端并发下卡住 IMK 主线程的上屏；
         // DurnDatabase 内部有递归锁且 FULLMUTEX，跨线程写入安全。
         session.onCandidateCommitted = { candidate in
-            guard candidate.metadata.source == "ai.corpus",
-                  let reading = candidate.content.secondary?.lowercased() else { return }
+            guard let reading = candidate.content.secondary?.lowercased() else { return }
             let word = candidate.content.primary
-            DispatchQueue.global(qos: .utility).async {
-                runtime?.aiCorpus.recordHit(reading: reading, word: word)
+            switch candidate.metadata.source {
+            case "ai.corpus":
+                DispatchQueue.global(qos: .utility).async {
+                    runtime?.aiCorpus.recordHit(reading: reading, word: word)
+                }
+            case "durn.knowledge":
+                DispatchQueue.global(qos: .utility).async {
+                    runtime?.candidateKnowledge.recordHit(reading: reading, text: word)
+                }
+            default:
+                return
             }
         }
         return (session, native)
@@ -451,6 +465,9 @@ public final class DurnInputController: IMKInputController {
         } else {
             var configuration = SessionConfiguration.applying(settings)
             configuration.enabledProviderIDs = pluginRegistry.enabledProviderIDs(from: settings)
+            if !settings.predictiveKnowledgeEnabled {
+                configuration.enabledProviderIDs?.remove("durn.knowledge")
+            }
             configuration.textAssistEnabled = pluginRegistry.isEnabled("programmingAssist")
             configuration.inlineTranslationEnabled = pluginRegistry.isEnabled("translation")
             session.apply(configuration)
@@ -666,6 +683,13 @@ public final class DurnInputController: IMKInputController {
         // 保证切换输入源 / 宿主退出时最后一次学习结果不丢。
         ContinuousInputStore.flush()
         SelectionRankingStore.flush()
+        ContextPredictionStore.flush()
+        // Runtime B 只在输入会话结束（空闲）后启动；内部有增量阈值、任务互斥和失败退避。
+        // 未明确授权时不会读取统计或发起网络请求。
+        if settings.predictiveKnowledgeEnabled {
+            CandidateKnowledgeProducer.shared?.start(
+                model: ContextPredictionStore.load(), trigger: .idle) { _ in }
+        }
         super.deactivateServer(sender)
     }
 
@@ -690,6 +714,7 @@ public final class DurnInputController: IMKInputController {
         dismissComposer()
         ContinuousInputStore.flush()
         SelectionRankingStore.flush()
+        ContextPredictionStore.flush()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
@@ -1194,6 +1219,11 @@ public final class DurnInputController: IMKInputController {
         if model != lastSavedContinuousModel {
             ContinuousInputStore.save(model)
             lastSavedContinuousModel = model
+        }
+        let prediction = session.contextPrediction
+        if prediction != lastSavedContextPredictionModel {
+            ContextPredictionStore.save(prediction)
+            lastSavedContextPredictionModel = prediction
         }
         for learning in session.takeCorrectionLearnings() {
             PinyinHabitStore.record(raw: learning.raw, corrected: learning.corrected)
