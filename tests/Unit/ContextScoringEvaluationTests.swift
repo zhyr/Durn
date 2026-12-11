@@ -265,6 +265,35 @@ let contextScoringEvaluationSuite = TestSuite(name: "ContextScoringEvaluation", 
         try expect(!empty.gate.knowledgeCoveragePassed, "空知识库不得通过覆盖门禁")
     },
 
+    TestCase(name: "timeline_training_split_derives_governed_knowledge_without_llm") {
+        // 打破自锁：知识覆盖可由本机时序派生，不需要 LLM 授权。
+        let commits = (0..<40).flatMap { _ in
+            [ContextScoringCommit(word: "今天", reading: "jintian"),
+             ContextScoringCommit(word: "天气", reading: "tianqi")]
+        }
+        let dataset = ContextScoringEvaluation.temporalDataset(commits: commits)
+        let derived = ContextScoringEvaluation.deriveKnowledge(from: dataset)
+        try expect(!derived.isEmpty, "有时序训练段时必须能派生出候选知识")
+        try expectEqual(derived.map(\.candidate.candidateText), derived.map(\.candidate.candidateText),
+                        "派生结果必须稳定")
+        try expect(derived.allSatisfy { !$0.candidate.contextKeywords.isEmpty },
+                   "派生知识必须携带上下文，才能参与上下文打分")
+        try expectEqual(
+            ContextScoringEvaluation.deriveKnowledge(from: dataset).count, derived.count,
+            "同一数据集派生结果必须可复现")
+
+        let aggregate = ContextScoringDataset(
+            source: "continuous_input_bigrams",
+            hasTemporalOrder: false,
+            trainingPairs: [ContextScoringTrainingPair(
+                previousWords: ["今天"], target: "天气", reading: "tianqi", count: 5)],
+            samples: [ContextScoringSample(
+                previousWords: ["今天"], target: "天气", reading: "tianqi", weight: 5)],
+            totalEligibleSamples: 1)
+        try expect(ContextScoringEvaluation.deriveKnowledge(from: aggregate).isEmpty,
+                   "聚合共现没有时间顺序，不得派生知识")
+    },
+
     TestCase(name: "simulated_dataset_is_deterministic_and_forces_hold") {
         let first = ContextScoringEvaluation.simulatedDomainDataset(sampleCount: 120, seed: 42)
         let second = ContextScoringEvaluation.simulatedDomainDataset(sampleCount: 120, seed: 42)

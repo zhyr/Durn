@@ -316,6 +316,69 @@ public enum ContextScoringEvaluation {
         )
     }
 
+    /// 从同一时序数据的训练部分派生候选知识，并走与 LLM 知识完全相同的治理。
+    ///
+    /// 目的：知识覆盖不再依赖「LLM 知识生产」授权，从而打破
+    /// 「默认关闭 → 没有知识 → 无法通过门禁 → 永远默认关闭」的自锁。
+    /// 派生只使用本机时序训练段，不上传、不联网；仍然只是评测输入，
+    /// 不等于自动开启生产打分。
+    public static func deriveKnowledge(
+        from dataset: ContextScoringDataset,
+        maximumCandidates: Int = 200
+    ) -> [CandidateKnowledgeStoredEntry] {
+        guard dataset.hasTemporalOrder, !dataset.trainingPairs.isEmpty else { return [] }
+        var aggregates: [String: (reading: String, count: Int, contexts: [String])] = [:]
+        for pair in dataset.trainingPairs {
+            guard let reading = ContextPredictionModel.normalizedReading(pair.reading) else { continue }
+            var entry = aggregates[pair.target] ?? (reading, 0, [])
+            entry.count += max(1, pair.count)
+            for word in pair.previousWords.reversed() where !word.isEmpty {
+                if entry.contexts.count < 3 && !entry.contexts.contains(word) {
+                    entry.contexts.append(word)
+                }
+            }
+            aggregates[pair.target] = entry
+        }
+        let observations = aggregates.keys.sorted().map { word in
+            let entry = aggregates[word]!
+            return CandidateKnowledgeObservation(
+                word: word, reading: entry.reading,
+                occurrences: entry.count, contexts: entry.contexts)
+        }
+        // temporalDataset 的每条训练对 count 都是 1，必须先按「上文 + 目标」聚合，
+        // 才能用出现次数过滤一次性噪声搭配。
+        var pairCounts: [String: (context: String, target: String, reading: String, count: Int)] = [:]
+        for pair in dataset.trainingPairs {
+            guard let reading = ContextPredictionModel.normalizedReading(pair.reading),
+                  let context = pair.previousWords.last, !context.isEmpty else { continue }
+            let key = context + "\u{1F}" + pair.target
+            var item = pairCounts[key] ?? (context, pair.target, reading, 0)
+            item.count += max(1, pair.count)
+            pairCounts[key] = item
+        }
+        var proposed: [CandidateKnowledgeCandidate] = []
+        for key in pairCounts.keys.sorted() {
+            guard let item = pairCounts[key], item.count >= 2 else { continue }
+            proposed.append(CandidateKnowledgeCandidate(
+                candidateText: item.target, candidateType: .word, reading: item.reading,
+                sourceContext: [item.context], contextKeywords: [item.context],
+                transitionTerms: [item.target], language: "zh-CN", domain: "local-derived",
+                confidence: 0.7, provenance: .observed))
+        }
+        guard !proposed.isEmpty else { return [] }
+        let batch = CandidateKnowledgeBatch(
+            observations: observations, analyzedCounts: [:],
+            newOccurrences: observations.reduce(0) { $0 + $1.occurrences })
+        let governed = CandidateKnowledgeGovernance.review(
+            proposed, batch: batch, existingKeys: [], maxCandidates: maximumCandidates)
+        return governed.accepted.map { candidate in
+            CandidateKnowledgeStoredEntry(
+                candidate: candidate, hitCount: 0,
+                createdAt: Date().timeIntervalSinceReferenceDate,
+                versionID: "local_derived")
+        }
+    }
+
     /// 用来做机制仿真的域内搭配；全部为真实中文词，读音为纯小写拼音。
     public static func simulatedDomainPairs() -> [ContextScoringDomainPair] {
         [

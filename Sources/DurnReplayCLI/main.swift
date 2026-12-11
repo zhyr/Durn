@@ -654,7 +654,13 @@ if CommandLine.arguments.contains("--context-eval") {
             fail("cannot read knowledge database \(knowledgePath): \(error)")
         }
     } else {
-        print("[durn-replay] knowledge database not found; evaluating with empty knowledge: \(knowledgePath)")
+        print("[durn-replay] knowledge database not found: \(knowledgePath)")
+    }
+    // 知识覆盖不再依赖 LLM 授权：知识库为空且数据具有时序时，
+    // 从同一时序的训练段派生候选知识（同一套治理，仅本机）。
+    if knowledgeEntries.isEmpty, dataset.hasTemporalOrder, !dataset.isSimulated {
+        knowledgeEntries = ContextScoringEvaluation.deriveKnowledge(from: dataset)
+        print("[durn-replay] derived \(knowledgeEntries.count) local knowledge entries from timeline training split")
     }
 
     let isolatedFrequency = URL(fileURLWithPath: NSTemporaryDirectory())
