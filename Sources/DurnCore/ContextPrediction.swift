@@ -88,6 +88,11 @@ public struct ContextPredictionParameters: Codable, Equatable {
     }
 }
 
+public enum ContextPredictionLanguage: String, Codable {
+    case chinese
+    case english
+}
+
 /// 一个本地观测到的词：上屏次数、最近使用时间、预测采纳 / 否认计数。
 public struct ContextWordStat: Codable, Equatable {
     public var word: String
@@ -96,10 +101,13 @@ public struct ContextWordStat: Codable, Equatable {
     public var lastUsed: TimeInterval
     public var accepted: Int
     public var rejected: Int
+    /// 旧模型没有该键，解码默认中文；英文实验数据不会进入中文召回。
+    public var language: ContextPredictionLanguage
 
     public init(
         word: String, reading: String, count: Int = 0,
-        lastUsed: TimeInterval = 0, accepted: Int = 0, rejected: Int = 0
+        lastUsed: TimeInterval = 0, accepted: Int = 0, rejected: Int = 0,
+        language: ContextPredictionLanguage = .chinese
     ) {
         self.word = word
         self.reading = reading
@@ -107,6 +115,24 @@ public struct ContextWordStat: Codable, Equatable {
         self.lastUsed = lastUsed
         self.accepted = accepted
         self.rejected = rejected
+        self.language = language
+    }
+
+    private enum Keys: String, CodingKey {
+        case word, reading, count, lastUsed, accepted, rejected, language
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        self.init(
+            word: try c.decode(String.self, forKey: .word),
+            reading: try c.decode(String.self, forKey: .reading),
+            count: (try? c.decodeIfPresent(Int.self, forKey: .count)) ?? 0,
+            lastUsed: (try? c.decodeIfPresent(TimeInterval.self, forKey: .lastUsed)) ?? 0,
+            accepted: (try? c.decodeIfPresent(Int.self, forKey: .accepted)) ?? 0,
+            rejected: (try? c.decodeIfPresent(Int.self, forKey: .rejected)) ?? 0,
+            language: (try? c.decodeIfPresent(ContextPredictionLanguage.self, forKey: .language)) ?? .chinese
+        )
     }
 }
 
@@ -122,6 +148,52 @@ public struct ContextTransitionStat: Codable, Equatable {
         self.reading = reading
         self.count = count
         self.lastUsed = lastUsed
+    }
+}
+
+/// 内容无关的反馈聚合：只保存次数，不保存候选文本、输入串或上文。
+public struct ContextPredictionObservability: Codable, Equatable {
+    public var shown: Int
+    public var modified: Int
+    public var skipped: Int
+    public var suppressed: Int
+
+    public init(shown: Int = 0, modified: Int = 0, skipped: Int = 0, suppressed: Int = 0) {
+        self.shown = shown
+        self.modified = modified
+        self.skipped = skipped
+        self.suppressed = suppressed
+    }
+
+    private enum Keys: String, CodingKey {
+        case shown, modified, skipped, suppressed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        self.init(
+            shown: (try? c.decodeIfPresent(Int.self, forKey: .shown)) ?? 0,
+            modified: (try? c.decodeIfPresent(Int.self, forKey: .modified)) ?? 0,
+            skipped: (try? c.decodeIfPresent(Int.self, forKey: .skipped)) ?? 0,
+            suppressed: (try? c.decodeIfPresent(Int.self, forKey: .suppressed)) ?? 0
+        )
+    }
+}
+
+/// 设置页与诊断共用的只读摘要；采纳 / 拒绝由词级反馈求和，抑制状态实时计算。
+public struct ContextPredictionObservabilitySummary: Equatable {
+    public var shown: Int
+    public var accepted: Int
+    public var rejected: Int
+    public var modified: Int
+    public var skipped: Int
+    public var suppressed: Int
+    public var currentlySuppressed: Int
+
+    public var displayText: String {
+        "展示 \(shown) · 采纳 \(accepted) · 显式拒绝 \(rejected)\n"
+            + "修改 \(modified) · 跳过 \(skipped) · 未选择不计负反馈\n"
+            + "抑制触发 \(suppressed) 次 · 当前抑制 \(currentlySuppressed) 个词条"
     }
 }
 
@@ -153,19 +225,23 @@ public struct ContextPredictionModel: Codable, Equatable {
     public var words: [String: ContextWordStat]
     /// 上下文键 → 后续词列表。上下文键由 `contextKey(for:)` 生成。
     public var transitions: [String: [ContextTransitionStat]]
+    /// 仅聚合计数；文本仍只存在于既有词级模型中，观测面板不读取它。
+    public var observability: ContextPredictionObservability
 
     public init(
         parameters: ContextPredictionParameters = ContextPredictionParameters(),
         words: [String: ContextWordStat] = [:],
-        transitions: [String: [ContextTransitionStat]] = [:]
+        transitions: [String: [ContextTransitionStat]] = [:],
+        observability: ContextPredictionObservability = ContextPredictionObservability()
     ) {
         self.parameters = parameters
         self.words = words
         self.transitions = transitions
+        self.observability = observability
     }
 
     private enum Keys: String, CodingKey {
-        case parameters, words, transitions
+        case parameters, words, transitions, observability
     }
 
     public init(from decoder: Decoder) throws {
@@ -177,7 +253,8 @@ public struct ContextPredictionModel: Codable, Equatable {
         self.init(
             parameters: value(.parameters, ContextPredictionParameters()),
             words: value(.words, [:]),
-            transitions: value(.transitions, [:])
+            transitions: value(.transitions, [:]),
+            observability: value(.observability, ContextPredictionObservability())
         )
     }
 
@@ -199,6 +276,7 @@ public struct ContextPredictionModel: Codable, Equatable {
 
         var stat = words[cleaned] ?? ContextWordStat(word: cleaned, reading: normalizedReading)
         stat.reading = normalizedReading
+        stat.language = .chinese
         stat.count = min(9_999, stat.count + 1)
         stat.lastUsed = stamp
         words[cleaned] = stat
@@ -215,6 +293,41 @@ public struct ContextPredictionModel: Codable, Equatable {
         pruneIfNeeded(now: stamp)
     }
 
+    /// 英文 / 中文模式里的 ASCII 英文片段。只有字面上屏词与读音一致才学习，
+    /// 避免把中文翻译、网址或混合兜底文本写进英文预测。
+    public mutating func recordEnglishCommit(
+        word: String,
+        reading: String,
+        previousWords: [String],
+        now: Date = Date()
+    ) {
+        let cleaned = word.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let normalizedReading = Self.normalizedReading(reading),
+              cleaned.lowercased() == normalizedReading,
+              Self.isPredictableEnglishWord(cleaned, limit: parameters.maxSuggestionLength)
+        else { return }
+        let stamp = now.timeIntervalSinceReferenceDate
+        var stat = words[normalizedReading] ?? ContextWordStat(
+            word: normalizedReading, reading: normalizedReading, language: .english)
+        stat.word = normalizedReading
+        stat.reading = normalizedReading
+        stat.language = .english
+        stat.count = min(9_999, stat.count + 1)
+        stat.lastUsed = stamp
+        words[normalizedReading] = stat
+
+        let recent = Array(previousWords.suffix(2)).map { $0.lowercased() }
+        if let last = recent.last, !last.isEmpty {
+            recordTransition(context: Self.contextKey(for: [last]), next: normalizedReading,
+                             reading: normalizedReading, now: stamp)
+        }
+        if recent.count == 2 {
+            recordTransition(context: Self.contextKey(for: recent), next: normalizedReading,
+                             reading: normalizedReading, now: stamp)
+        }
+        pruneIfNeeded(now: stamp)
+    }
+
     /// 用户确认了某条预测（上屏）：提升该词后续的置信度，但只作用于已观测词。
     public mutating func recordPredictionAccepted(word: String, now: Date = Date()) {
         guard var stat = words[word] else { return }
@@ -223,24 +336,129 @@ public struct ContextPredictionModel: Codable, Equatable {
         words[word] = stat
     }
 
-    /// 用户删除了刚上屏的预测词（隐式否认）：降低置信度，但不删除观测记录。
+    /// 整词撤回 / 同串改选才是显式拒绝；普通未选择不会调用这里。
     public mutating func recordPredictionRejected(word: String) {
         guard var stat = words[word] else { return }
+        // 拒绝来自刚上屏预测的撤回 / 改选，抵消同一交互刚记录的采纳；
+        // 否则 accepted 与 rejected 同步增长，连续错误预测永远无法触发抑制。
+        stat.accepted = max(0, stat.accepted - 1)
         stat.rejected = min(999, stat.rejected + 1)
         words[word] = stat
     }
 
+    public mutating func recordEnglishPredictionAccepted(word: String, now: Date = Date()) {
+        let key = word.lowercased()
+        guard var stat = words[key], stat.language == .english else { return }
+        stat.accepted = min(999, stat.accepted + 1)
+        stat.lastUsed = max(stat.lastUsed, now.timeIntervalSinceReferenceDate)
+        words[key] = stat
+    }
+
+    public mutating func recordEnglishPredictionRejected(word: String) {
+        let key = word.lowercased()
+        guard var stat = words[key], stat.language == .english else { return }
+        stat.accepted = max(0, stat.accepted - 1)
+        stat.rejected = min(999, stat.rejected + 1)
+        words[key] = stat
+    }
+
+    public mutating func recordPredictionShown(word: String) {
+        guard words[word] != nil else { return }
+        observability.shown = min(999_999_999, observability.shown + 1)
+    }
+
+    public mutating func recordEnglishPredictionShown(word: String) {
+        guard words[word.lowercased()]?.language == .english else { return }
+        observability.shown = min(999_999_999, observability.shown + 1)
+    }
+
+    /// 预测仍可见时发生首次退格改写；同一组合不重复计数。
+    public mutating func recordPredictionModified(words visibleWords: Set<String>) {
+        let count = visibleWords.reduce(0) { $0 + (words[$1] == nil ? 0 : 1) }
+        observability.modified = min(999_999_999, observability.modified + count)
+    }
+
+    public mutating func recordPredictionSkipped(word: String) {
+        guard words[word] != nil else { return }
+        observability.skipped = min(999_999_999, observability.skipped + 1)
+    }
+
+    public var observabilitySummary: ContextPredictionObservabilitySummary {
+        ContextPredictionObservabilitySummary(
+            shown: observability.shown,
+            accepted: words.values.reduce(0) { $0 + $1.accepted },
+            rejected: words.values.reduce(0) { $0 + $1.rejected },
+            modified: observability.modified,
+            skipped: observability.skipped,
+            suppressed: observability.suppressed,
+            currentlySuppressed: words.values.reduce(0) {
+                $0 + ($1.rejected > $1.accepted + 1 ? 1 : 0)
+            }
+        )
+    }
+
     // MARK: 召回
 
-    /// 以当前输入前缀 + 上文生成后续词候选。返回按置信度降序、词稳定排序的结果。
+    /// 以当前输入前缀 + 上文生成后续词候选。被拒绝达到抑制条件的词不再返回。
     public func suggestions(
         prefix: String,
         after contextWords: [String],
         limit: Int = 3,
         now: Date = Date()
     ) -> [ContextSuggestion] {
+        guard limit > 0 else { return [] }
+        return rankedSuggestions(prefix: prefix, after: contextWords, now: now, language: .chinese)
+            .filter { !isRejected($0.word) }
+            .prefix(limit).map { $0 }
+    }
+
+    /// 真实会话召回入口：与纯查询共用同一排序，只额外记录被抑制条数。
+    public mutating func observableSuggestions(
+        prefix: String,
+        after contextWords: [String],
+        limit: Int = 3,
+        now: Date = Date()
+    ) -> [ContextSuggestion] {
+        guard limit > 0 else { return [] }
+        let ranked = rankedSuggestions(prefix: prefix, after: contextWords, now: now, language: .chinese)
+        let suppressed = ranked.prefix(limit).reduce(0) { $0 + (isRejected($1.word) ? 1 : 0) }
+        observability.suppressed = min(999_999_999, observability.suppressed + suppressed)
+        return ranked.filter { !isRejected($0.word) }.prefix(limit).map { $0 }
+    }
+
+    public func englishSuggestions(
+        prefix: String,
+        after contextWords: [String],
+        limit: Int = 3,
+        now: Date = Date()
+    ) -> [ContextSuggestion] {
+        guard limit > 0 else { return [] }
+        return rankedSuggestions(prefix: prefix, after: contextWords, now: now, language: .english)
+            .filter { !isRejected($0.word) }
+            .prefix(limit).map { $0 }
+    }
+
+    public mutating func observableEnglishSuggestions(
+        prefix: String,
+        after contextWords: [String],
+        limit: Int = 3,
+        now: Date = Date()
+    ) -> [ContextSuggestion] {
+        guard limit > 0 else { return [] }
+        let ranked = rankedSuggestions(prefix: prefix, after: contextWords, now: now, language: .english)
+        let suppressed = ranked.prefix(limit).reduce(0) { $0 + (isRejected($1.word) ? 1 : 0) }
+        observability.suppressed = min(999_999_999, observability.suppressed + suppressed)
+        return ranked.filter { !isRejected($0.word) }.prefix(limit).map { $0 }
+    }
+
+    private func rankedSuggestions(
+        prefix: String,
+        after contextWords: [String],
+        now: Date,
+        language: ContextPredictionLanguage
+    ) -> [ContextSuggestion] {
         let text = prefix.lowercased()
-        guard limit > 0, text.count >= max(1, parameters.minPrefixLength) else { return [] }
+        guard text.count >= max(1, parameters.minPrefixLength) else { return [] }
         let stamp = now.timeIntervalSinceReferenceDate
 
         // 上下文画像只算一次：每个上下文的总转移次数 + 各后续词次数。
@@ -264,7 +482,8 @@ public struct ContextPredictionModel: Codable, Equatable {
         let halfLife = max(0.5, parameters.halfLifeDays)
         var scored: [(ContextSuggestion, Double)] = []
         for stat in words.values {
-            guard stat.reading.hasPrefix(text),
+            guard stat.language == language,
+                  stat.reading.hasPrefix(text),
                   stat.reading.count >= text.count,
                   stat.reading.count <= text.count + parameters.maxSuggestionLength else { continue }
 
@@ -303,7 +522,7 @@ public struct ContextPredictionModel: Codable, Equatable {
         return scored.sorted { lhs, rhs in
             if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
             return lhs.0.word < rhs.0.word
-        }.prefix(limit).map { $0.0 }
+        }.map { $0.0 }
     }
 
     /// 某条预测目前是否已被用户明确否认（用于抑制短期重复推荐）。
@@ -382,6 +601,14 @@ public struct ContextPredictionModel: Codable, Equatable {
             return nil
         }
         return lower
+    }
+
+    /// 英文实验只学习普通 ASCII 单词；网址、路径、数字与混输片段仍不进入模型。
+    public static func isPredictableEnglishWord(_ text: String, limit: Int) -> Bool {
+        guard !text.isEmpty, text.count <= max(2, limit) else { return false }
+        return text.unicodeScalars.allSatisfy {
+            (65...90) ~= $0.value || (97...122) ~= $0.value
+        }
     }
 
     /// 只接受中文词 / 短语：含汉字、无 ASCII 字母、长度受限。

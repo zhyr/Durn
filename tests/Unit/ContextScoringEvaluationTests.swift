@@ -222,6 +222,15 @@ let contextScoringEvaluationSuite = TestSuite(name: "ContextScoringEvaluation", 
             try expect(variant.queryCount > 0, "每个对照组都必须实际驱动逐键查询")
             try expect(variant.correctionRate == nil, "没有编辑序列时纠正率必须为 null")
             try expect(variant.perKeyLatency.samples > 0, "每组都必须记录真实逐键延迟")
+            try expect((variant.averageVisibleKeystrokeSavings ?? -1)
+                       >= (variant.averageKeystrokeSavings ?? 0),
+                       "可见辅助选择的击键节省不得小于仅首选口径")
+            try expectEqual(variant.commitLatency.samples, report.evaluatedSamples,
+                            "每个目标都必须单独实测一次空格上屏延迟")
+            try expect(variant.continuousFullReadingAccuracy != nil,
+                       "连续全拼上屏准确率必须来自实际 committedText")
+            try expect((0...1).contains(variant.continuousFullReadingAccuracy ?? -1),
+                       "上屏准确率必须是由真实命中数计算的 0...1 比例")
         }
     },
 
@@ -254,6 +263,41 @@ let contextScoringEvaluationSuite = TestSuite(name: "ContextScoringEvaluation", 
             engineFactory: { ContextScoringEmptyEngine() })
         try expectEqual(empty.gate.decision, .hold)
         try expect(!empty.gate.knowledgeCoveragePassed, "空知识库不得通过覆盖门禁")
+    },
+
+    TestCase(name: "simulated_dataset_is_deterministic_and_forces_hold") {
+        let first = ContextScoringEvaluation.simulatedDomainDataset(sampleCount: 120, seed: 42)
+        let second = ContextScoringEvaluation.simulatedDomainDataset(sampleCount: 120, seed: 42)
+        try expect(first.dataset.isSimulated, "仿真数据集必须带 isSimulated 标记")
+        try expect(first.dataset.hasTemporalOrder, "仿真按提交顺序生成，具有时序结构")
+        try expectEqual(first.dataset.samples.map(\.target), second.dataset.samples.map(\.target),
+                        "同一 seed 必须完全可复现")
+        try expect(!first.knowledgeEntries.isEmpty, "仿真必须产出治理通过的合成知识")
+        try expectEqual(first.dataset.source, "simulated_domain_pairs")
+
+        let report = ContextScoringEvaluation.evaluate(
+            dataset: first.dataset,
+            knowledgeEntries: first.knowledgeEntries,
+            engineFactory: { ContextScoringEmptyEngine() })
+        try expect(report.simulated, "报告必须标明数据为仿真")
+        try expectEqual(report.gate.decision, .hold, "仿真数据不得作为门禁 PASS 依据")
+        try expect(report.gate.reasons.contains { $0.contains("仿真") },
+                   "HOLD 原因必须说明这是仿真数据")
+    },
+
+    TestCase(name: "simulated_knowledge_scoring_is_exposed_without_top1_regression") {
+        let simulation = ContextScoringEvaluation.simulatedDomainDataset(sampleCount: 200, seed: 7)
+        let report = ContextScoringEvaluation.evaluate(
+            dataset: simulation.dataset,
+            knowledgeEntries: simulation.knowledgeEntries,
+            engineFactory: { ContextScoringEmptyEngine() })
+        let unscored = report.variants[3]
+        let scored = report.variants[4]
+        try expect(scored.knowledgeImpressions > 0, "合成知识必须被真实召回并曝光")
+        try expect((scored.top1Accuracy ?? 0) + 0.005 >= (unscored.top1Accuracy ?? 0),
+                   "打分不得降低 Top-1")
+        try expectEqual(scored.commitLatency.samples, report.evaluatedSamples,
+                        "每个仿真样本都必须实测一次空格上屏")
     },
 
     TestCase(name: "context_scored_provider_p95_under_30ms_with_2000_entries") {

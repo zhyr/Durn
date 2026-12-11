@@ -98,6 +98,46 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
         UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
     },
 
+    TestCase(name: "knowledge_context_scoring_preference_is_persistent_and_gated") {
+        var value = DurnSettings.default
+        try expect(!value.predictiveKnowledgeContextScoringEnabled, "知识上下文打分必须默认关闭")
+        value.predictiveKnowledgeContextScoringEnabled = true
+        try expect(!SessionConfiguration.applying(value).predictiveKnowledgeContextScoringEnabled,
+                   "未授权知识生产时不得向上文 Provider 传上文或启用打分")
+        value.predictiveKnowledgeEnabled = true
+        try expect(SessionConfiguration.applying(value).predictiveKnowledgeContextScoringEnabled,
+                   "两个偏好同时开启才会话生效")
+
+        let data = try JSONEncoder().encode(value)
+        let decoded = try JSONDecoder().decode(DurnSettings.self, from: data)
+        try expect(decoded.predictiveKnowledgeContextScoringEnabled, "用户选择必须持久化")
+        var object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        object.removeValue(forKey: "predictiveKnowledgeContextScoringEnabled")
+        let legacyData = try JSONSerialization.data(withJSONObject: object)
+        let legacy = try JSONDecoder().decode(DurnSettings.self, from: legacyData)
+        try expect(!legacy.predictiveKnowledgeContextScoringEnabled, "旧偏好缺键必须保持默认关闭")
+    },
+
+    TestCase(name: "recommended_strategy_defaults_are_locked") {
+        let defaults = DurnSettings.default
+        // 个人频率学习（ContinuousInputModel）没有独立偏好开关，始终参与上屏学习；
+        // 这里锁定的是「上下文 prefill 默认开启但只做扩展层补全」这条推荐策略。
+        try expect(defaults.predictiveInputEnabled, "上下文 prefill 默认开启")
+        try expect(!defaults.predictiveKnowledgeEnabled, "LLM 知识生产必须默认关闭")
+        try expect(!defaults.predictiveKnowledgeContextScoringEnabled,
+                   "LLM 知识上下文打分必须默认关闭，由用户显式配置")
+
+        let configuration = SessionConfiguration.applying(defaults)
+        try expect(configuration.predictiveInputEnabled,
+                   "prefill 默认参与召回，但排序由 CandidatePolicy 限制在扩展层")
+        try expect(!configuration.predictiveKnowledgeContextScoringEnabled,
+                   "默认不得向 Provider 传上文或开启知识打分")
+        try expect(!configuration.predictiveEnglishInputEnabled, "英文预测实验默认关闭")
+        try expect(!configuration.predictiveMixedInputEnabled, "混输预测实验默认关闭")
+        try expect(configuration.enabledProviderIDs?.contains("durn.knowledge") == false,
+                   "未授权知识生产时不得召回 durn.knowledge")
+    },
+
     TestCase(name: "english_glossary_formats_parenthesized_brief") {
         let glossary = EnglishGlossary()
         let hit = glossary.gloss(for: "输入法")

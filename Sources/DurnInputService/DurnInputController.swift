@@ -155,6 +155,17 @@ public final class DurnInputController: IMKInputController {
         return glossary
     }
 
+    private static func applyKnowledgeContextScoring(
+        settings: DurnSettings,
+        runtime: DurnRuntime?
+    ) {
+        let enabled = settings.predictiveKnowledgeEnabled
+            && settings.predictiveKnowledgeContextScoringEnabled
+        runtime?.knowledgeProvider.setContextScoringEnabled(
+            enabled,
+            entries: enabled ? runtime?.candidateKnowledge.currentEntries() ?? [] : [])
+    }
+
     /// 组装会话。默认中文引擎是 Durn 自有 C++17 内核；Rime 仅作为可选兼容项。
     /// 返回原生引擎引用是为了在用户上屏时写回词频学习结果。
     private static func makeSession(
@@ -190,6 +201,8 @@ public final class DurnInputController: IMKInputController {
             ? EnglishEngine(lexicon: EnglishGlossary.sharedEnglishLexicon,
                             frequency: EnglishGlossary.sharedEnglishFrequency) : DisabledEngine()
         var configuration = SessionConfiguration.applying(settings)
+        // 只有真实 IMK 会话允许投递时序；是否实际落盘仍由采集脚本的本机 enabled 文件决定。
+        configuration.contextTimelineCollectionEnabled = true
         // 插件开关真正参与召回：被关闭插件负责的 Provider 不进入候选池。
         configuration.enabledProviderIDs = plugins.enabledProviderIDs(from: settings)
         if !settings.predictiveKnowledgeEnabled {
@@ -231,6 +244,7 @@ public final class DurnInputController: IMKInputController {
                 return
             }
         }
+        applyKnowledgeContextScoring(settings: settings, runtime: runtime)
         return (session, native)
     }
 
@@ -464,12 +478,14 @@ public final class DurnInputController: IMKInputController {
             rebuildSession()
         } else {
             var configuration = SessionConfiguration.applying(settings)
+            configuration.contextTimelineCollectionEnabled = true
             configuration.enabledProviderIDs = pluginRegistry.enabledProviderIDs(from: settings)
             if !settings.predictiveKnowledgeEnabled {
                 configuration.enabledProviderIDs?.remove("durn.knowledge")
             }
             configuration.textAssistEnabled = pluginRegistry.isEnabled("programmingAssist")
             configuration.inlineTranslationEnabled = pluginRegistry.isEnabled("translation")
+            Self.applyKnowledgeContextScoring(settings: settings, runtime: runtime)
             session.apply(configuration)
             if requestedMode != previousRequestedMode {
                 _ = session.switchToFreshMode(requestedMode,
@@ -682,13 +698,18 @@ public final class DurnInputController: IMKInputController {
         // 习惯模型与选词策略改为后台合并写盘：失活时同步落盘一次，
         // 保证切换输入源 / 宿主退出时最后一次学习结果不丢。
         ContinuousInputStore.flush()
+        ContextTimelineStore.shared.flush()
         SelectionRankingStore.flush()
         ContextPredictionStore.flush()
         // Runtime B 只在输入会话结束（空闲）后启动；内部有增量阈值、任务互斥和失败退避。
         // 未明确授权时不会读取统计或发起网络请求。
         if settings.predictiveKnowledgeEnabled {
             CandidateKnowledgeProducer.shared?.start(
-                model: ContextPredictionStore.load(), trigger: .idle) { _ in }
+                model: ContextPredictionStore.load(), trigger: .idle) { [weak self] result in
+                    guard let self, case .success = result else { return }
+                    Self.applyKnowledgeContextScoring(
+                        settings: self.settingsStore.load(), runtime: self.runtime)
+                }
         }
         super.deactivateServer(sender)
     }
@@ -713,6 +734,7 @@ public final class DurnInputController: IMKInputController {
         lastCaretAnchorOutcome = nil
         dismissComposer()
         ContinuousInputStore.flush()
+        ContextTimelineStore.shared.flush()
         SelectionRankingStore.flush()
         ContextPredictionStore.flush()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }

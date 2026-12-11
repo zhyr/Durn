@@ -230,6 +230,234 @@ let contextPredictionSuite = TestSuite(name: "ContextPrediction", cases: [
         try expectEqual(transitions.first?.next, "天气", "应记录 今天 → 天气 的转移")
     },
 
+    TestCase(name: "observability_is_content_free_and_suppression_is_real") {
+        var model = seededModel()
+        model.recordPredictionShown(word: "天气")
+        model.recordPredictionShown(word: "天气")
+        model.recordPredictionModified(words: ["天气", "未观测"])
+        model.recordPredictionSkipped(word: "天气")
+        model.recordPredictionRejected(word: "天气")
+        model.recordPredictionRejected(word: "天气")
+
+        var summary = model.observabilitySummary
+        try expectEqual(summary.shown, 2)
+        try expectEqual(summary.accepted, 0)
+        try expectEqual(summary.rejected, 2)
+        try expectEqual(summary.modified, 1, "未观测词不得计入修改")
+        try expectEqual(summary.skipped, 1)
+        try expectEqual(summary.currentlySuppressed, 1)
+        try expect(!summary.displayText.contains("天气") && !summary.displayText.contains("tian"),
+                   "可观测摘要只能包含聚合计数，不能泄漏词或拼音")
+
+        let visible = model.observableSuggestions(prefix: "tian", after: ["今天"], limit: 3)
+        try expect(visible.isEmpty, "达到抑制条件的预测不得再次进入候选")
+        try expectEqual(model.observability.suppressed, 1, "实际抑制次数必须可观测")
+        summary = model.observabilitySummary
+        try expectEqual(summary.suppressed, 1)
+
+        let data = try JSONEncoder().encode(model)
+        let decoded = try JSONDecoder().decode(ContextPredictionModel.self, from: data)
+        try expectEqual(decoded.observability, model.observability, "聚合计数必须随本机模型持久化")
+    },
+
+    TestCase(name: "session_counts_visible_prediction_and_first_edit_only") {
+        let continuous = ContinuousInputModel(segments: [recentSegment("今天", "jintian")])
+        let session = InputSession(
+            chineseEngine: PredictionMappingEngine(["tian": ["天"], "tia": ["天"], "ti": ["天"]]),
+            englishEngine: PredictionMappingEngine([:]),
+            continuousInput: continuous,
+            contextPrediction: seededModel()
+        )
+        _ = typePredictionKeys(session, "tian")
+        try expectEqual(session.contextPrediction.observability.shown, 1,
+                        "预测持续可见时逐键刷新不得重复计展示")
+        _ = session.handle(KeyInput(key: "backspace"))
+        _ = session.handle(KeyInput(key: "backspace"))
+        try expectEqual(session.contextPrediction.observability.modified, 1,
+                        "同一组合的连续退格只计一次预测修改")
+        try expectEqual(session.contextPrediction.observabilitySummary.rejected, 0,
+                        "退格修改不是显式拒绝")
+    },
+
+    TestCase(name: "session_retraction_is_explicit_rejection_not_unselected") {
+        let continuous = ContinuousInputModel(segments: [recentSegment("今天", "jintian")])
+        let session = InputSession(
+            chineseEngine: PredictionMappingEngine(["tian": ["天"]]),
+            englishEngine: PredictionMappingEngine([:]),
+            continuousInput: continuous,
+            contextPrediction: seededModel()
+        )
+        _ = typePredictionKeys(session, "tian")
+        guard let prediction = session.allCandidates.first(where: {
+            $0.metadata.source == "durn.predict"
+        }) else {
+            throw AssertionFailure(message: "缺少预测候选", file: #file, line: #line)
+        }
+        try expectEqual(session.contextPrediction.observabilitySummary.rejected, 0,
+                        "仅展示但未选择不得计拒绝")
+        _ = session.commit(prediction)
+        try expectEqual(session.contextPrediction.observabilitySummary.accepted, 1)
+        session.recordRetraction(input: "tian", word: "天气")
+        let summary = session.contextPrediction.observabilitySummary
+        try expectEqual(summary.accepted, 0, "撤回必须抵消本次预测采纳")
+        try expectEqual(summary.rejected, 1, "整词撤回必须计一次显式拒绝")
+        session.recordRetraction(input: "other", word: "天气")
+        try expectEqual(session.contextPrediction.observabilitySummary.rejected, 1,
+                        "其他组合的撤回不得误伤这次预测")
+    },
+
+    TestCase(name: "english_model_is_language_isolated") {
+        var model = ContextPredictionModel()
+        let now = Date()
+        model.recordEnglishCommit(word: "use", reading: "use", previousWords: [], now: now)
+        model.recordEnglishCommit(word: "prompt", reading: "prompt", previousWords: ["use"], now: now)
+        model.recordCommit(word: "提示", reading: "tishi", previousWords: [], now: now)
+
+        let english = model.englishSuggestions(prefix: "pr", after: ["use"], limit: 3, now: now)
+        try expectEqual(english.first?.word, "prompt")
+        try expectEqual(model.words["prompt"]?.language, .english)
+        try expect(model.suggestions(prefix: "pr", after: ["use"], limit: 3, now: now).isEmpty,
+                   "英文词不得进入中文预测召回")
+        try expect(model.englishSuggestions(prefix: "ti", after: [], limit: 3, now: now).isEmpty,
+                   "中文词不得进入英文预测召回")
+        try expect(model.words["use"] == nil || model.words["use"]?.language == .english,
+                   "英文词条应使用归一化英文键")
+
+        model.recordEnglishCommit(word: "report.md", reading: "report", previousWords: [], now: now)
+        try expectEqual(model.words["report"], nil, "路径 / 网址类片段不得进入英文模型")
+        let batch = CandidateKnowledgeBatchBuilder.makeBatch(
+            model: model, state: CandidateKnowledgeState(), trigger: .manual,
+            minimumIdleOccurrences: 0)
+        try expect(!batch.observations.contains(where: {
+            $0.word == "use" || $0.word == "prompt"
+        }), "英文实验词不得进入中文 LLM 知识采样")
+        let data = try JSONEncoder().encode(model)
+        let decoded = try JSONDecoder().decode(ContextPredictionModel.self, from: data)
+        try expectEqual(decoded.words["prompt"]?.language, .english, "语言标记必须持久化")
+    },
+
+    TestCase(name: "session_english_prediction_is_opt_in_and_extended") {
+        var configuration = SessionConfiguration(mode: .english, outputScript: .english)
+        configuration.predictiveEnglishInputEnabled = true
+        let engine = PredictionMappingEngine([
+            "use": ["use"], "prompt": ["prompt"], "pr": ["private"]
+        ])
+        let session = InputSession(
+            configuration: configuration,
+            chineseEngine: engine,
+            englishEngine: engine
+        )
+        for word in ["use", "prompt", "use"] {
+            _ = typePredictionKeys(session, word)
+            guard let candidate = session.allCandidates.first(where: {
+                $0.content.primary == word && $0.metadata.source == "test.mapping"
+            }) else {
+                throw AssertionFailure(message: "缺少英文训练候选 \(word)", file: #file, line: #line)
+            }
+            _ = session.commit(candidate)
+        }
+        _ = typePredictionKeys(session, "pr")
+        guard let prediction = session.allCandidates.first(where: {
+            $0.metadata.source == "durn.predict.english"
+        }) else {
+            throw AssertionFailure(message: "英文 use → prompt 预测未召回", file: #file, line: #line)
+        }
+        try expectEqual(prediction.content.primary, "prompt")
+        try expectEqual(CandidatePolicy.tier(for: prediction, input: "pr"), .extended)
+        let exactIndex = session.allCandidates.firstIndex(where: { $0.content.primary == "private" })
+        let predictionIndex = session.allCandidates.firstIndex(where: {
+            $0.candidateID == prediction.candidateID
+        })
+        try expect(exactIndex != nil && predictionIndex != nil && exactIndex! < predictionIndex!,
+                   "英文预测不得越过完全匹配候选")
+        _ = session.commit(prediction)
+        try expectEqual(session.contextPrediction.words["prompt"]?.accepted, 1)
+    },
+
+    TestCase(name: "session_mixed_english_prediction_is_opt_in") {
+        var configuration = SessionConfiguration(mode: .chinese)
+        configuration.predictiveMixedInputEnabled = true
+        configuration.mixedInputEnabled = true
+        let engine = PredictionMappingEngine([
+            "use": ["use"], "prompt": ["prompt"], "pr": ["private"]
+        ])
+        let session = InputSession(
+            configuration: configuration,
+            chineseEngine: engine,
+            englishEngine: PredictionMappingEngine([:])
+        )
+        for word in ["use", "prompt", "use"] {
+            _ = typePredictionKeys(session, word)
+            guard let candidate = session.allCandidates.first(where: {
+                $0.content.primary == word && $0.metadata.source == "test.mapping"
+            }) else {
+                throw AssertionFailure(message: "缺少混输训练候选 \(word)", file: #file, line: #line)
+            }
+            _ = session.commit(candidate)
+        }
+        _ = typePredictionKeys(session, "pr")
+        try expect(session.allCandidates.contains(where: {
+            $0.metadata.source == "durn.predict.english" && $0.content.primary == "prompt"
+        }), "中文模式里的英文片段应使用同一隔离英文 bigram")
+        try expectEqual(session.contextPrediction.words["prompt"]?.language, .english)
+    },
+
+    TestCase(name: "english_and_mixed_default_off_do_not_learn") {
+        let engine = PredictionMappingEngine(["use": ["use"]])
+        let english = InputSession(
+            configuration: SessionConfiguration(mode: .english, outputScript: .english),
+            chineseEngine: engine, englishEngine: engine)
+        _ = typePredictionKeys(english, "use")
+        _ = english.commit(english.allCandidates.first { $0.content.primary == "use" }!)
+
+        var chineseConfiguration = SessionConfiguration(mode: .chinese)
+        chineseConfiguration.mixedInputEnabled = true
+        let mixed = InputSession(
+            configuration: chineseConfiguration,
+            chineseEngine: engine, englishEngine: PredictionMappingEngine([:]))
+        _ = typePredictionKeys(mixed, "use")
+        _ = mixed.commit(mixed.allCandidates.first { $0.content.primary == "use" }!)
+        try expect(english.contextPrediction.words.isEmpty, "英文实验默认关闭时不得学习")
+        try expect(mixed.contextPrediction.words.isEmpty, "混输实验默认关闭时不得学习")
+    },
+
+    TestCase(name: "english_bigram_synthetic_recall_and_latency_smoke") {
+        var model = ContextPredictionModel()
+        let now = Date()
+        func letters(_ value: Int) -> String {
+            var remaining = value
+            var result = ""
+            for _ in 0..<3 {
+                result.append(Character(UnicodeScalar(97 + remaining % 26)!))
+                remaining /= 26
+            }
+            return result
+        }
+        var contexts: [String] = []
+        var targets: [String] = []
+        for index in 0..<100 {
+            let context = "ctx" + letters(index)
+            let target = "target" + letters(index)
+            contexts.append(context)
+            targets.append(target)
+            model.recordEnglishCommit(word: context, reading: context, previousWords: [], now: now)
+            model.recordEnglishCommit(word: target, reading: target, previousWords: [context], now: now)
+        }
+        var top1 = 0
+        var samples: [Double] = []
+        for (context, target) in zip(contexts, targets) {
+            let started = CFAbsoluteTimeGetCurrent()
+            let result = model.englishSuggestions(
+                prefix: String(target.prefix(2)), after: [context], limit: 3, now: now)
+            samples.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
+            if result.first?.word == target { top1 += 1 }
+        }
+        samples.sort()
+        let p95 = samples[min(samples.count - 1, Int(Double(samples.count) * 0.95))]
+        try expectEqual(top1, 100, "100 对隔离合成英文 bigram 应全部 Top-1 召回")
+        try expect(p95 < 30, "英文合成烟测 P95 应 ≤ 30ms，实际 \(p95)ms")
+    },
+
     // MARK: 性能
 
     TestCase(name: "suggestion_latency_p95_under_30ms") {

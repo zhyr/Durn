@@ -153,9 +153,16 @@ public struct SessionConfiguration {
     /// 上下文预测候选：根据上文（最近上屏词）预测当前拼音可能对应的后续词 / 短语。
     /// 只追加扩展层候选并参与排序，不改变完全匹配、点击层与上屏行为。
     public var predictiveInputEnabled: Bool
+    /// 隔离实验：英文模式预测。默认 false，不从用户设置开启。
+    public var predictiveEnglishInputEnabled: Bool
+    /// 隔离实验：中文模式中的 ASCII 英文片段预测。默认 false，不从用户设置开启。
+    public var predictiveMixedInputEnabled: Bool
     /// Phase 5 离线验证开关：把最近上屏词传给知识 Provider 做有界上下文加分。
     /// 默认关闭；只有评测组显式开启，不改变生产候选排序。
     public var predictiveKnowledgeContextScoringEnabled: Bool
+    /// 真实 IMK 控制器专用：允许把有效提交投递到本机时序采集器。
+    /// 默认 false，回放、评测与普通会话不会写入测试语料。
+    public var contextTimelineCollectionEnabled: Bool
 
     public init(
         sessionID: String = "session_" + UUID().uuidString,
@@ -182,7 +189,10 @@ public struct SessionConfiguration {
         textAssistEnabled: Bool = false,
         inlineTranslationEnabled: Bool = false,
         predictiveInputEnabled: Bool = true,
-        predictiveKnowledgeContextScoringEnabled: Bool = false
+        predictiveEnglishInputEnabled: Bool = false,
+        predictiveMixedInputEnabled: Bool = false,
+        predictiveKnowledgeContextScoringEnabled: Bool = false,
+        contextTimelineCollectionEnabled: Bool = false
     ) {
         self.sessionID = sessionID
         self.mode = mode
@@ -208,7 +218,10 @@ public struct SessionConfiguration {
         self.textAssistEnabled = textAssistEnabled
         self.inlineTranslationEnabled = inlineTranslationEnabled
         self.predictiveInputEnabled = predictiveInputEnabled
+        self.predictiveEnglishInputEnabled = predictiveEnglishInputEnabled
+        self.predictiveMixedInputEnabled = predictiveMixedInputEnabled
         self.predictiveKnowledgeContextScoringEnabled = predictiveKnowledgeContextScoringEnabled
+        self.contextTimelineCollectionEnabled = contextTimelineCollectionEnabled
     }
 
     /// 从用户偏好构造会话配置。设置中的 maxCandidates 是分页前的候选池上限。
@@ -241,7 +254,9 @@ public struct SessionConfiguration {
             maxCompositionLength: ContinuousInputParameters().maxCompositionLength,
             textAssistEnabled: false,
             inlineTranslationEnabled: false,
-            predictiveInputEnabled: settings.predictiveInputEnabled
+            predictiveInputEnabled: settings.predictiveInputEnabled,
+            predictiveKnowledgeContextScoringEnabled: settings.predictiveKnowledgeEnabled
+                && settings.predictiveKnowledgeContextScoringEnabled
         )
     }
 }
@@ -319,8 +334,15 @@ public final class InputSession {
     private var partialCommitHanzi = 0
     private var currentCorrectionHint: String?
     private var currentBondedWord: String?
-    /// 最近一次上屏的预测候选词：用于隐式否认（删除 / 改选）时回写负反馈。
+    /// 最近一次上屏的预测候选词：用于显式否认（整词撤回 / 同串改选）时回写负反馈。
     private var lastCommittedPredictionWord: String?
+    private var lastCommittedPredictionInput: String?
+    private var lastCommittedPredictionWasEnglish = false
+    /// 英文实验只跟踪本会话内显式上屏的普通英文单词，不读取宿主文本。
+    private var recentEnglishPredictionWords: [String] = []
+    /// 当前页新出现的预测项；同一项持续可见时不按每次刷新重复计展示。
+    private var visiblePredictionIDs: Set<String> = []
+    private var predictionModificationRecorded = false
     /// 用户的中文简 / 繁偏好；英文运行时把 outputScript 置为 .english 后仍据此恢复。
     private var preferredChineseOutputScript: DurnOutputScript = .simplified
 
@@ -375,9 +397,16 @@ public final class InputSession {
     public func recordRetraction(input: String, word: String, now: Date = Date()) {
         selectionPolicy.record(.retract, input: input, word: word, rank: 0, now: now)
         // 隐式否认只作用于「刚上屏的预测词」：用户删掉或改选它，说明这次预测错了。
-        if lastCommittedPredictionWord == word {
-            contextPrediction.recordPredictionRejected(word: word)
+        if lastCommittedPredictionInput == input, let predicted = lastCommittedPredictionWord {
+            // 整词撤回与同串改选都是显式拒绝；其他组合的撤回不影响这次预测。
+            if lastCommittedPredictionWasEnglish {
+                contextPrediction.recordEnglishPredictionRejected(word: predicted)
+            } else {
+                contextPrediction.recordPredictionRejected(word: predicted)
+            }
             lastCommittedPredictionWord = nil
+            lastCommittedPredictionInput = nil
+            lastCommittedPredictionWasEnglish = false
         }
     }
 
@@ -1473,6 +1502,14 @@ public final class InputSession {
     private func handleBackspace() -> SessionOutput {
         guard !composition.isEmpty else { return .ignored }
         flushPendingPreviewSelect()
+        if !compositionEdited && !predictionModificationRecorded {
+            let visible = Set(candidates.filter { CandidatePolicy.isContextPrediction($0) }
+                .map(\.content.primary))
+            if !visible.isEmpty {
+                contextPrediction.recordPredictionModified(words: visible)
+                predictionModificationRecorded = true
+            }
+        }
         composition.removeLast()
         if !rawComposition.isEmpty { rawComposition.removeLast() }
         // 删除后重输入是一次更强的确认信号：同一词被改写后再上屏应加权更多。
@@ -1595,11 +1632,27 @@ public final class InputSession {
         // 单一上屏出口回调：含整词与连续上屏（partial commit）两种路径。
         onCandidateCommitted?(candidate)
         // 预测候选被采纳：只提升该词后续的置信度，不改变任何候选层级。
-        if candidate.metadata.source == "durn.predict" {
+        if candidate.metadata.source == "durn.predict.english" {
+            contextPrediction.recordEnglishPredictionAccepted(word: candidate.content.primary)
+            lastCommittedPredictionWord = candidate.content.primary
+            lastCommittedPredictionInput = composition
+            lastCommittedPredictionWasEnglish = true
+        } else if candidate.metadata.source == "durn.predict" {
             contextPrediction.recordPredictionAccepted(word: candidate.content.primary)
             lastCommittedPredictionWord = candidate.content.primary
+            lastCommittedPredictionInput = composition
+            lastCommittedPredictionWasEnglish = false
         } else {
+            if lastCommittedPredictionInput == composition, let predicted = lastCommittedPredictionWord {
+                if lastCommittedPredictionWasEnglish {
+                    contextPrediction.recordEnglishPredictionRejected(word: predicted)
+                } else {
+                    contextPrediction.recordPredictionRejected(word: predicted)
+                }
+            }
             lastCommittedPredictionWord = nil
+            lastCommittedPredictionInput = nil
+            lastCommittedPredictionWasEnglish = false
         }
         // 双击上屏：第一次单击的预览反馈不落账；上屏别的候选时才保留上次预览。
         resolvePendingPreviewSelect(committing: candidate)
@@ -1619,6 +1672,9 @@ public final class InputSession {
                     let skipped = allCandidates[index]
                     selectionPolicy.record(.skip, input: composition, word: skipped.content.primary,
                                            rank: index)
+                    if skipped.metadata.source == "durn.predict" {
+                        contextPrediction.recordPredictionSkipped(word: skipped.content.primary)
+                    }
                 }
             }
         }
@@ -1709,13 +1765,35 @@ public final class InputSession {
         }
         // 上下文预测学习：与连续组词共用同一次显式上屏，但互不依赖。
         // 只接受「纯拼音组合串 + 含汉字的上屏词」，标点、英文、原样兜底都不会进入模型。
-        if learn, configuration.predictiveInputEnabled, configuration.mode == .chinese,
+        if learn, configuration.mode == .chinese,
            configuration.outputScript != .english,
            let reading = ContextPredictionModel.normalizedReading(composition) {
             let canonical = ScriptNormalizer.normalizedText(
                 recordWord ?? text, script: .simplified, reading: reading)
-            contextPrediction.recordCommit(
-                word: canonical, reading: reading, previousWords: previousWords, now: now)
+            if configuration.predictiveInputEnabled {
+                contextPrediction.recordCommit(
+                    word: canonical, reading: reading, previousWords: previousWords, now: now)
+            }
+            if configuration.contextTimelineCollectionEnabled {
+                ContextTimelineStore.shared.record(
+                    word: canonical, reading: reading, timestamp: now,
+                    sessionID: configuration.sessionID)
+            }
+        }
+        // 英文 / 混输实验：只学习字面上屏的普通 ASCII 单词；默认两个开关都关闭。
+        let englishExperimentEnabled = configuration.mode == .english
+            ? configuration.predictiveEnglishInputEnabled
+            : configuration.mode == .chinese && configuration.mixedInputEnabled
+                && configuration.predictiveMixedInputEnabled
+        if learn, englishExperimentEnabled,
+           let reading = ContextPredictionModel.normalizedReading(composition),
+           ContextPredictionModel.normalizedReading(recordWord ?? text) == reading {
+            let previousEnglish = Array(recentEnglishPredictionWords.suffix(2))
+            contextPrediction.recordEnglishCommit(
+                word: recordWord ?? text, reading: reading,
+                previousWords: previousEnglish, now: now)
+            recentEnglishPredictionWords.append(reading)
+            recentEnglishPredictionWords = Array(recentEnglishPredictionWords.suffix(2))
         }
         // committedCandidateIDs 保留到下一轮输入开始，保证同一候选的连续提交请求不会重复上屏。
         resetComposition()
@@ -1827,14 +1905,21 @@ public final class InputSession {
             }
         }
         // 上下文预测：部分上屏同样是一次显式确认，按被消费的前缀读音学习。
-        if configuration.predictiveInputEnabled, configuration.mode == .chinese,
+        if configuration.mode == .chinese,
            configuration.outputScript != .english,
            Self.hanziCount(of: word) > 0,
            let normalized = ContextPredictionModel.normalizedReading(consumedReading) {
             let canonical = ScriptNormalizer.normalizedText(
                 word, script: .simplified, reading: reading)
-            contextPrediction.recordCommit(
-                word: canonical, reading: normalized, previousWords: previousWords, now: now)
+            if configuration.predictiveInputEnabled {
+                contextPrediction.recordCommit(
+                    word: canonical, reading: normalized, previousWords: previousWords, now: now)
+            }
+            if configuration.contextTimelineCollectionEnabled {
+                ContextTimelineStore.shared.record(
+                    word: canonical, reading: normalized, timestamp: now,
+                    sessionID: configuration.sessionID)
+            }
         }
         // 只消费前缀：组合串与原始串同步去掉相同长度的前缀，保留残余继续输入。
         let dropCount = consumedReading.count
@@ -2025,7 +2110,7 @@ public final class InputSession {
         guard !contextWords.isEmpty else { return [] }
         let previous = contextWords.last ?? ""
         return contextPrediction
-            .suggestions(prefix: input, after: contextWords, limit: 3)
+            .observableSuggestions(prefix: input, after: contextWords, limit: 3)
             .map { suggestion in
                 let high = suggestion.confidence >= 0.62
                 return Candidate(
@@ -2042,6 +2127,53 @@ public final class InputSession {
                         source: "durn.predict",
                         tags: ["prediction", high ? "prediction-high" : "prediction-low"],
                         languages: ["zh-CN"]
+                    ),
+                    match: CandidateMatch(
+                        strategy: .engine, trigger: input,
+                        score: suggestion.confidence,
+                        confidence: high ? "high" : "medium",
+                        matchedTerms: [suggestion.reading]
+                    ),
+                    ranking: CandidateRanking(
+                        priority: high ? 56 : 48,
+                        personalWeight: 0.1,
+                        usageWeight: 0
+                    )
+                )
+            }
+    }
+
+    /// 英文与中文模式中的 ASCII 英文片段共用本地 bigram；两个实验开关默认关闭。
+    private func englishContextPredictionCandidates(for input: String) -> [Candidate] {
+        let enabled = configuration.mode == .english
+            ? configuration.predictiveEnglishInputEnabled
+            : configuration.mode == .chinese && configuration.mixedInputEnabled
+                && configuration.predictiveMixedInputEnabled
+        guard enabled,
+              input.count >= 2, input.count <= 64,
+              input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }),
+              !recentEnglishPredictionWords.isEmpty
+        else { return [] }
+        let contextWords = Array(recentEnglishPredictionWords.suffix(2))
+        let previous = contextWords.last ?? ""
+        return contextPrediction
+            .observableEnglishSuggestions(prefix: input, after: contextWords, limit: 3)
+            .map { suggestion in
+                let high = suggestion.confidence >= 0.62
+                return Candidate(
+                    candidateID: "cand_predict_en_\(suggestion.reading)_\(suggestion.word)",
+                    sessionID: configuration.sessionID,
+                    type: .word,
+                    content: CandidateContent(
+                        primary: suggestion.word,
+                        secondary: suggestion.reading,
+                        raw: input),
+                    metadata: CandidateMetadata(
+                        title: suggestion.word,
+                        description: "Predicted after \(previous)",
+                        source: "durn.predict.english",
+                        tags: ["prediction", high ? "prediction-high" : "prediction-low"],
+                        languages: ["en"]
                     ),
                     match: CandidateMatch(
                         strategy: .engine, trigger: input,
@@ -2143,7 +2275,8 @@ public final class InputSession {
         results.append(contentsOf: habitCandidates(for: composition))
         // 上下文预测：根据最近上屏词预测当前拼音对应的后续词 / 短语。
         // 只追加扩展层候选；同词候选只做有界的上下文可信度加成，不改变其层级。
-        let predictions = contextPredictionCandidates(for: composition)
+        var predictions = contextPredictionCandidates(for: composition)
+        predictions.append(contentsOf: englishContextPredictionCandidates(for: composition))
         if !predictions.isEmpty {
             let existingWords = Set(results.map { $0.content.primary })
             let predictedWords = Set(predictions.map { $0.content.primary })
@@ -2405,6 +2538,18 @@ public final class InputSession {
         let start = pageIndex * size
         let end = min(start + size, allCandidates.count)
         candidates = start < end ? Array(allCandidates[start..<end]) : []
+        let visible = Set(candidates.filter { CandidatePolicy.isContextPrediction($0) }
+            .map(\.candidateID))
+        for candidate in candidates
+        where CandidatePolicy.isContextPrediction(candidate)
+            && !visiblePredictionIDs.contains(candidate.candidateID) {
+            if candidate.metadata.source == "durn.predict.english" {
+                contextPrediction.recordEnglishPredictionShown(word: candidate.content.primary)
+            } else {
+                contextPrediction.recordPredictionShown(word: candidate.content.primary)
+            }
+        }
+        visiblePredictionIDs = visible
         if resetSelection { selectedIndex = 0 }
         refreshRelated()
     }
@@ -2536,6 +2681,8 @@ public final class InputSession {
         pendingPreviewSelect = nil
         keyTimestamps.removeAll()
         partialCommitHanzi = 0
+        visiblePredictionIDs.removeAll()
+        predictionModificationRecorded = false
     }
 
     private func output(handled: Bool, committedText: String? = nil) -> SessionOutput {

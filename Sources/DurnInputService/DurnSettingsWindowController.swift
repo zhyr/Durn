@@ -224,6 +224,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     private var aiCorpusStatusLabel: NSTextField?
     private var aiCorpusOptimizing = false
     private var knowledgeStatusLabel: NSTextField?
+    private var predictionObservabilityLabel: NSTextField?
     private var tableRows: [[String]] = []
     private var rowIDs: [String] = []
     private var dataKind = "dictionary"
@@ -822,6 +823,9 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         checkbox(page, "允许 LLM 异步生产预测知识", get: { $0.predictiveKnowledgeEnabled },
                  set: { $0.predictiveKnowledgeEnabled = $1 },
                  note: "默认关闭。授权后仅上传脱敏中文词频与上下文，手动或空闲时执行；不上传原始输入时间线。")
+        checkbox(page, "LLM 知识上下文打分", get: { $0.predictiveKnowledgeContextScoringEnabled },
+                 set: { $0.predictiveKnowledgeContextScoringEnabled = $1 },
+                 note: "默认关闭。按最近上屏词给本机已发布知识有界加分，不触发网络；需同时允许 LLM 异步生产预测知识才生效。")
         checkbox(page, "英文选词后自动补空格", get: { $0.englishAutoSpaceAfterSelection },
                  set: { $0.englishAutoSpaceAfterSelection = $1 },
                  note: "英文模式下空格选词自动补一个空格，回车不补。")
@@ -932,6 +936,28 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             ("回滚上一版", #selector(rollbackKnowledgeClicked)),
             ("清空预测知识", #selector(clearKnowledgeClicked))
         ]), height: 28)
+
+        page.section("预测反馈（仅本机聚合）")
+        let predictionStatus = NSTextField(labelWithString: "")
+        predictionStatus.font = DS.Font.scaled(11)
+        predictionStatus.lineBreakMode = .byWordWrapping
+        predictionStatus.maximumNumberOfLines = 0
+        predictionObservabilityLabel = predictionStatus
+        refreshPredictionObservability()
+        page.attach(predictionStatus, height: 58)
+        page.paragraph("展示按可见页新出现计数；未选择不算拒绝。抑制只影响预测候选，不删除学习数据，也不显示输入文本。")
+        page.attach(actionRow([
+            ("刷新预测统计", #selector(refreshPredictionObservabilityClicked))
+        ]), height: 28)
+    }
+
+    @objc private func refreshPredictionObservabilityClicked(_ sender: Any) {
+        refreshPredictionObservability()
+    }
+
+    private func refreshPredictionObservability() {
+        predictionObservabilityLabel?.stringValue =
+            ContextPredictionStore.load().observabilitySummary.displayText
     }
 
     // MARK: - 一键优化候选语料
@@ -979,6 +1005,16 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     // MARK: - Phase 3 异步候选知识
 
+    private func refreshPublishedKnowledgeScoring() {
+        if runtime == nil { runtime = DurnRuntime.shared }
+        let current = store.load()
+        let enabled = current.predictiveKnowledgeEnabled
+            && current.predictiveKnowledgeContextScoringEnabled
+        runtime?.knowledgeProvider.setContextScoringEnabled(
+            enabled,
+            entries: enabled ? runtime?.candidateKnowledge.currentEntries() ?? [] : [])
+    }
+
     @objc private func generateKnowledgeClicked(_ sender: Any) {
         guard store.load().predictiveKnowledgeEnabled else {
             knowledgeStatusLabel?.stringValue = "请先在「输入习惯」中授权 LLM 异步生产预测知识"
@@ -994,6 +1030,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         ) { [weak self] result in
             switch result {
             case .success(let outcome):
+                self?.refreshPublishedKnowledgeScoring()
                 if outcome.noNewData {
                     self?.knowledgeStatusLabel?.stringValue = "暂无新的中文输入统计（新增 \(outcome.newOccurrences) 次）"
                 } else if outcome.requested {
@@ -1019,6 +1056,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
         do {
             let version = try repository.rollback()
+            refreshPublishedKnowledgeScoring()
             knowledgeStatusLabel?.stringValue = "已回滚到 \(version.recordCount) 条候选的版本"
         } catch CandidateKnowledgeRepositoryError.noPreviousVersion {
             knowledgeStatusLabel?.stringValue = "没有可回滚的上一版"
@@ -1030,6 +1068,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     @objc private func clearKnowledgeClicked(_ sender: Any) {
         if runtime == nil { runtime = DurnRuntime.shared }
         let removed = runtime?.candidateKnowledge.clear() ?? 0
+        refreshPublishedKnowledgeScoring()
         knowledgeStatusLabel?.stringValue = "已清空预测知识（当前版本 \(removed) 条）"
     }
 

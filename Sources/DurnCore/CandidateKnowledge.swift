@@ -389,9 +389,10 @@ public struct CandidateKnowledgeContextScorer {
 public final class CandidateKnowledgeProvider: CandidateProvider {
     public let identifier = "durn.knowledge"
     private let lookup: CandidateKnowledgeLookup
-    private let contextScoringEnabled: Bool
+    private var contextScoringEnabled: Bool
     private let contextWeight: Double
-    private let contextScorer: CandidateKnowledgeContextScorer?
+    private var contextScorer: CandidateKnowledgeContextScorer?
+    private let scoringLock = NSLock()
 
     public init(
         lookup: CandidateKnowledgeLookup,
@@ -406,15 +407,29 @@ public final class CandidateKnowledgeProvider: CandidateProvider {
             ? CandidateKnowledgeContextScorer(entries: snapshot()) : nil
     }
 
+    /// 偏好设置与知识版本发布共用同一更新入口；查询只读锁内快照，不阻塞 SQLite。
+    public func setContextScoringEnabled(
+        _ enabled: Bool,
+        entries: [CandidateKnowledgeStoredEntry]
+    ) {
+        let scorer = enabled ? CandidateKnowledgeContextScorer(entries: entries) : nil
+        scoringLock.lock()
+        contextScoringEnabled = enabled
+        contextScorer = scorer
+        scoringLock.unlock()
+    }
+
     public func match(_ request: MatchRequest) -> [Candidate] {
+        scoringLock.lock()
+        let scorer = contextScoringEnabled ? contextScorer : nil
+        scoringLock.unlock()
         let prefix = request.input.lowercased()
         guard request.mode == .chinese, prefix.count >= 2,
               ContextPredictionModel.normalizedReading(prefix) != nil else { return [] }
         return lookup.entries(forReadingPrefix: prefix, limit: 8).map { entry in
             let item = entry.candidate
             let hitBoost = min(0.30, Double(entry.hitCount) * 0.06)
-            let contextScore = contextScoringEnabled
-                ? contextScorer?.score(item, contextWords: request.contextWords).total ?? 0 : 0
+            let contextScore = scorer?.score(item, contextWords: request.contextWords).total ?? 0
             let score = min(1.0, item.confidence + hitBoost + contextWeight * contextScore)
             let type: CandidateType
             switch item.candidateType {

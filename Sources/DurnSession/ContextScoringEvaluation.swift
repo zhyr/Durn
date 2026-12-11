@@ -48,6 +48,8 @@ public struct ContextScoringDataset: Equatable {
     public var samples: [ContextScoringSample]
     public var totalEligibleSamples: Int
     public var skippedMissingReading: Int
+    /// 仿真数据只验证机制方向与性能，永不作为门禁 PASS 依据。
+    public var isSimulated: Bool
 
     public init(
         source: String,
@@ -55,7 +57,8 @@ public struct ContextScoringDataset: Equatable {
         trainingPairs: [ContextScoringTrainingPair],
         samples: [ContextScoringSample],
         totalEligibleSamples: Int,
-        skippedMissingReading: Int = 0
+        skippedMissingReading: Int = 0,
+        isSimulated: Bool = false
     ) {
         self.source = source
         self.hasTemporalOrder = hasTemporalOrder
@@ -63,6 +66,61 @@ public struct ContextScoringDataset: Equatable {
         self.samples = samples
         self.totalEligibleSamples = totalEligibleSamples
         self.skippedMissingReading = skippedMissingReading
+        self.isSimulated = isSimulated
+    }
+}
+
+/// 仿真用的受控「上文 → 目标词」对，全部是真实中文域内词，读音为纯小写拼音。
+public struct ContextScoringDomainPair: Equatable {
+    public var context: String
+    public var contextReading: String
+    public var target: String
+    public var targetReading: String
+
+    public init(context: String, contextReading: String, target: String, targetReading: String) {
+        self.context = context
+        self.contextReading = contextReading
+        self.target = target
+        self.targetReading = targetReading
+    }
+}
+
+/// 一次仿真的输入：时序数据集 + 治理通过的合成知识 + 当时使用的种子。
+public struct ContextScoringSimulation: Equatable {
+    public var dataset: ContextScoringDataset
+    public var knowledgeEntries: [CandidateKnowledgeStoredEntry]
+    public var seed: UInt64
+    public var pairCount: Int
+
+    public init(
+        dataset: ContextScoringDataset,
+        knowledgeEntries: [CandidateKnowledgeStoredEntry],
+        seed: UInt64,
+        pairCount: Int
+    ) {
+        self.dataset = dataset
+        self.knowledgeEntries = knowledgeEntries
+        self.seed = seed
+        self.pairCount = pairCount
+    }
+}
+
+private struct ContextScoringSplitMix64 {
+    private var state: UInt64
+
+    init(seed: UInt64) { state = seed }
+
+    mutating func next() -> UInt64 {
+        state = state &+ 0x9E37_79B9_7F4A_7C15
+        var value = state
+        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
+        return value ^ (value >> 31)
+    }
+
+    mutating func index(_ upperBound: Int) -> Int {
+        guard upperBound > 0 else { return 0 }
+        return Int(next() % UInt64(upperBound))
     }
 }
 
@@ -98,9 +156,15 @@ public struct ContextScoringMetrics: Codable, Equatable {
     public var falsePredictionRate: Double?
     public var knowledgeImpressions: Int
     public var averageKeystrokeSavings: Double?
+    /// 目标进入可见页后，用空格 / 数字键确认相对完整全拼 + 空格的平均节省。
+    public var averageVisibleKeystrokeSavings: Double?
+    /// 连续输入目标全拼后按空格，实际上屏文本与目标完全一致的比例。
+    public var continuousFullReadingAccuracy: Double?
     /// 没有逐键编辑序列时始终为 nil，不能从最终上屏词反推纠正率。
     public var correctionRate: Double?
     public var perKeyLatency: ContextScoringLatency
+    /// 只测最后一次空格选词上屏，不包含前面逐键计算。
+    public var commitLatency: ContextScoringLatency
 }
 
 public enum ContextScoringGateDecision: String, Codable {
@@ -129,6 +193,8 @@ public struct ContextScoringEvaluationReport: Codable, Equatable {
     public var schemaVersion: String
     public var generatedAt: String
     public var dataSource: String
+    /// 仿真数据只验证机制与性能，不构成真实收益证据，也不参与门禁判定。
+    public var simulated: Bool
     public var hasTemporalOrder: Bool
     public var totalEligibleSamples: Int
     public var evaluatedSamples: Int
@@ -250,6 +316,155 @@ public enum ContextScoringEvaluation {
         )
     }
 
+    /// 用来做机制仿真的域内搭配；全部为真实中文词，读音为纯小写拼音。
+    public static func simulatedDomainPairs() -> [ContextScoringDomainPair] {
+        [
+            // 目标刻意使用域内长尾复合词：原生词库通常不收录，
+            // 才能观察知识召回与上下文打分是否真的把它们带到前面。
+            .init(context: "电力", contextReading: "dianli",
+                  target: "电力交易", targetReading: "dianlijiaoyi"),
+            .init(context: "市场", contextReading: "shichang",
+                  target: "市场出清", targetReading: "shichangchuqing"),
+            .init(context: "偏差", contextReading: "piancha",
+                  target: "偏差考核", targetReading: "pianchakaohe"),
+            .init(context: "负荷", contextReading: "fuhe",
+                  target: "负荷预测", targetReading: "fuheyuce"),
+            .init(context: "结算", contextReading: "jiesuan",
+                  target: "结算周期", targetReading: "jiesuanzhouqi"),
+            .init(context: "辅助", contextReading: "fuzhu",
+                  target: "辅助服务", targetReading: "fuzhufuwu"),
+            .init(context: "调频", contextReading: "tiaopin",
+                  target: "调频容量", targetReading: "tiaopinrongliang"),
+            .init(context: "备用", contextReading: "beiyong",
+                  target: "备用裕度", targetReading: "beiyongyudu"),
+            .init(context: "边际", contextReading: "bianji",
+                  target: "边际成本", targetReading: "bianjichengben"),
+            .init(context: "零售", contextReading: "lingshou",
+                  target: "零售套餐", targetReading: "lingshoutaocan"),
+            .init(context: "安全", contextReading: "anquan",
+                  target: "安全校核", targetReading: "anquanjiaohe"),
+            .init(context: "新能源", contextReading: "xinnengyuan",
+                  target: "新能源消纳", targetReading: "xinnengyuanxiana"),
+            .init(context: "绿证", contextReading: "lvzheng",
+                  target: "绿证核发", targetReading: "lvzhenghefa"),
+            .init(context: "中长期", contextReading: "zhongchangqi",
+                  target: "中长期合约", targetReading: "zhongchangqiheyue"),
+            .init(context: "现货", contextReading: "xianhuo",
+                  target: "现货市场", targetReading: "xianhuoshichang"),
+            .init(context: "断面", contextReading: "duanmian",
+                  target: "断面约束", targetReading: "duanmianyueshu")
+        ]
+    }
+
+    /// 固定种子的受控仿真：按「上文 → 目标词」生成时序提交序列，
+    /// 并按同一批训练样本构造治理通过的合成知识。
+    ///
+    /// 只用于验证 prefill / 知识上下文打分的方向与性能，不能代表真实用户收益；
+    /// 数据集标记 `isSimulated`，门禁强制 HOLD。
+    public static func simulatedDomainDataset(
+        sampleCount: Int = 1000,
+        seed: UInt64 = 20_261_211,
+        noisePercent: Int = 30,
+        pairs: [ContextScoringDomainPair] = simulatedDomainPairs()
+    ) -> ContextScoringSimulation {
+        // 词面合法性由治理与 recordCommit 再校验一次，这里只要求读音是纯小写拼音。
+        let usablePairs = pairs.filter {
+            ContextPredictionModel.normalizedReading($0.contextReading) != nil
+                && ContextPredictionModel.normalizedReading($0.targetReading) != nil
+        }
+        guard !usablePairs.isEmpty, sampleCount > 0 else {
+            return ContextScoringSimulation(
+                dataset: ContextScoringDataset(
+                    source: "simulated_domain_pairs", hasTemporalOrder: true,
+                    trainingPairs: [], samples: [], totalEligibleSamples: 0,
+                    isSimulated: true),
+                knowledgeEntries: [], seed: seed, pairCount: 0)
+        }
+        let boundedNoise = min(90, max(0, noisePercent))
+        // 每对「上文 + 目标」产生 2 条提交；70% 训练后约 60% 的提交成为测试样本。
+        // sampleCount 表示期望的测试样本数（预测机会），内部据此补足提交量。
+        let pairRuns = max(1, Int((Double(sampleCount) / 0.6).rounded(.up)))
+        var rng = ContextScoringSplitMix64(seed: seed)
+        var commits: [ContextScoringCommit] = []
+        commits.reserveCapacity(pairRuns * 2)
+        // (上文词, 上文读音, 实际上屏词, 上屏读音, 该词在提交序列中的下标, 是否为主搭配)
+        var records: [(context: String, target: String, index: Int, dominant: Bool)] = []
+        for _ in 0..<pairRuns {
+            let pair = usablePairs[rng.index(usablePairs.count)]
+            var target = pair.target
+            var dominant = true
+            if rng.index(100) < boundedNoise {
+                let others = usablePairs.filter { $0.target != pair.target }
+                if !others.isEmpty {
+                    target = others[rng.index(others.count)].target
+                    dominant = false
+                }
+            }
+            commits.append(ContextScoringCommit(word: pair.context, reading: pair.contextReading))
+            records.append((pair.context, target, commits.count, dominant))
+            commits.append(ContextScoringCommit(
+                word: target,
+                reading: dominant
+                    ? pair.targetReading
+                    : (usablePairs.first { $0.target == target }?.targetReading ?? pair.targetReading)))
+        }
+
+        var dataset = temporalDataset(commits: commits)
+        dataset.source = "simulated_domain_pairs"
+        dataset.isSimulated = true
+
+        let split = min(commits.count - 1, max(2, Int((Double(commits.count) * 0.70).rounded(.down))))
+        var aggregates: [String: (reading: String, count: Int, contexts: [String])] = [:]
+        for index in 1..<split {
+            let word = commits[index].word
+            let reading = commits[index].reading
+            var entry = aggregates[word] ?? (reading, 0, [])
+            entry.reading = reading
+            entry.count += 1
+            for offset in 1...2 where index - offset >= 0 {
+                let context = commits[index - offset].word
+                if !entry.contexts.contains(context) && entry.contexts.count < 3 {
+                    entry.contexts.append(context)
+                }
+            }
+            aggregates[word] = entry
+        }
+        let observations = aggregates.keys.sorted().map { word in
+            let entry = aggregates[word]!
+            return CandidateKnowledgeObservation(
+                word: word, reading: entry.reading,
+                occurrences: entry.count, contexts: entry.contexts)
+        }
+        var seenPairs = Set<String>()
+        var proposed: [CandidateKnowledgeCandidate] = []
+        for record in records where record.index < split && record.dominant {
+            guard seenPairs.insert(record.context + "\u{1F}" + record.target).inserted,
+                  let pair = usablePairs.first(where: {
+                      $0.context == record.context && $0.target == record.target
+                  }) else { continue }
+            proposed.append(CandidateKnowledgeCandidate(
+                candidateText: pair.target, candidateType: .word, reading: pair.targetReading,
+                sourceContext: [pair.context], contextKeywords: [pair.context],
+                transitionTerms: [pair.target], language: "zh-CN", domain: "simulated",
+                confidence: 0.7, provenance: .observed))
+        }
+        let batch = CandidateKnowledgeBatch(
+            observations: observations,
+            analyzedCounts: [:],
+            newOccurrences: observations.reduce(0) { $0 + $1.occurrences })
+        let governed = CandidateKnowledgeGovernance.review(
+            proposed, batch: batch, existingKeys: [], maxCandidates: 400)
+        let stored = governed.accepted.map { candidate in
+            CandidateKnowledgeStoredEntry(
+                candidate: candidate, hitCount: 0,
+                createdAt: Date().timeIntervalSinceReferenceDate,
+                versionID: "simulated_v1")
+        }
+        return ContextScoringSimulation(
+            dataset: dataset, knowledgeEntries: stored, seed: seed,
+            pairCount: usablePairs.count)
+    }
+
     public static func evaluate(
         commits: [ContextScoringCommit],
         knowledgeEntries: [CandidateKnowledgeStoredEntry] = [],
@@ -288,6 +503,10 @@ public enum ContextScoringEvaluation {
         engineFactory: () -> InputEngine = { PinyinEngine() },
         now: Date = Date()
     ) -> ContextScoringEvaluationReport {
+        // 只预热引擎 / 动态库，不预热任何对照组的 Provider 或输入前缀缓存。
+        let warmupEngine = engineFactory()
+        _ = warmupEngine.candidates(for: MatchRequest(
+            sessionID: "context_eval_warmup", input: "ce"), limit: 9)
         let contextModel = trainContextModel(dataset: dataset, now: now)
         let frequencyModel = trainFrequencyModel(dataset: dataset, now: now)
         var variants: [ContextScoringMetrics] = []
@@ -312,10 +531,16 @@ public enum ContextScoringEvaluation {
             "采纳率采用保守口径：预测候选成为 Top-1 且等于目标词才记一次模拟采纳。",
             "False Prediction Rate = 错误预测 Top-1 / 全部预测 Top-1；没有预测 Top-1 时为 nil（JSON 省略字段）。",
             "击键节省按目标词首次成为 Top-1 的最短前缀计算；未成为 Top-1 记 0。",
+            "可见辅助击键节省允许目标进入当前页后用一次空格 / 数字键确认；未进入可见页记 0。",
+            "连续全拼准确率逐目标输入完整读音后按空格，以实际上屏文本完全匹配计命中；commitLatency 只计空格上屏。",
+            "逐键前预热引擎，每组另行预热固定 ce 的空格上屏路径；均不预热评测前缀。",
             "没有逐键编辑序列，Correction Rate 不计算。"
         ]
         if !dataset.hasTemporalOrder {
             notes.append("聚合 bigram 不含时间顺序；即使算法检查通过，也不能据此开启实时默认上下文打分。")
+        }
+        if dataset.isSimulated {
+            notes.append("数据为受控仿真（固定种子 + 合成搭配），只验证 prefill 与知识打分的方向和性能，不代表真实用户收益。")
         }
         if dataset.samples.count < dataset.totalEligibleSamples {
             notes.append("limit 使用排序后的等距系统抽样；训练仍使用全部合格训练对，报告同时保留总数与实际评测数。")
@@ -324,6 +549,7 @@ public enum ContextScoringEvaluation {
             schemaVersion: "context-scoring-v1",
             generatedAt: ISO8601DateFormatter().string(from: now),
             dataSource: dataset.source,
+            simulated: dataset.isSimulated,
             hasTemporalOrder: dataset.hasTemporalOrder,
             totalEligibleSamples: dataset.totalEligibleSamples,
             evaluatedSamples: dataset.samples.count,
@@ -422,6 +648,11 @@ public enum ContextScoringEvaluation {
             contextPrediction: contextModel,
             candidateBans: CandidateBanStore(url: URL(fileURLWithPath: NSTemporaryDirectory())
                 .appendingPathComponent("durn-context-eval-bans-\(UUID().uuidString).tsv")))
+        // 每组分别预热一次完整组合与空格上屏路径，避免 baseline 独占一次性 commit 成本。
+        // 仅使用固定 ce，评测前缀与 Provider 结果仍由后续真实样本首次计算。
+        _ = session.handle(KeyInput(key: "c"))
+        _ = session.handle(KeyInput(key: "e"))
+        _ = session.handle(KeyInput(key: "space"))
 
         var queryCount = 0
         var weightedQueryCount = 0
@@ -433,11 +664,17 @@ public enum ContextScoringEvaluation {
         var predictionTop1Count = 0
         var knowledgeImpressions = 0
         var keystrokeSavings = 0
+        var visibleKeystrokeSavings = 0
         var testOccurrences = 0
+        var commitHits = 0
         var durations: [Double] = []
+        var commitDurations: [Double] = []
 
         for sample in dataset.samples where sample.weight > 0 {
             session.reset()
+            // 上一条样本的空格上屏会产生学习反馈；下一指标样本必须恢复训练快照，避免测试泄漏。
+            session.setContextPrediction(contextModel)
+            session.setSelectionPolicy(SelectionRankingPolicy())
             var context = frequencyModel
             context.segments = sample.previousWords.enumerated().map { index, word in
                 CommittedSegment(
@@ -447,6 +684,7 @@ public enum ContextScoringEvaluation {
             session.setContinuousInput(context)
             testOccurrences += sample.weight
             var earliestTop1Prefix: Int?
+            var earliestVisiblePrefix: Int?
             for (offset, character) in sample.reading.enumerated() {
                 let started = DispatchTime.now().uptimeNanoseconds
                 let output = session.handle(KeyInput(key: String(character)))
@@ -463,6 +701,10 @@ public enum ContextScoringEvaluation {
                 }
                 if candidates.prefix(3).contains(where: { $0.content.primary == sample.target }) {
                     top3Hits += weight
+                }
+                if earliestVisiblePrefix == nil,
+                   candidates.contains(where: { $0.content.primary == sample.target }) {
+                    earliestVisiblePrefix = prefixLength
                 }
                 let hasPrediction = candidates.contains {
                     $0.metadata.source == "durn.predict" || $0.metadata.source == "durn.knowledge"
@@ -481,8 +723,17 @@ public enum ContextScoringEvaluation {
                     }
                 }
             }
+            let commitStarted = DispatchTime.now().uptimeNanoseconds
+            let committed = session.handle(KeyInput(key: "space"))
+            commitDurations.append(
+                Double(DispatchTime.now().uptimeNanoseconds - commitStarted) / 1_000_000)
+            if committed.committedText == sample.target { commitHits += sample.weight }
             if let earliestTop1Prefix {
                 keystrokeSavings += max(0, sample.reading.count - earliestTop1Prefix) * sample.weight
+            }
+            if let earliestVisiblePrefix {
+                visibleKeystrokeSavings += max(
+                    0, sample.reading.count - earliestVisiblePrefix) * sample.weight
             }
         }
 
@@ -503,8 +754,12 @@ public enum ContextScoringEvaluation {
             knowledgeImpressions: knowledgeImpressions,
             averageKeystrokeSavings: testOccurrences > 0
                 ? Double(keystrokeSavings) / Double(testOccurrences) : nil,
+            averageVisibleKeystrokeSavings: testOccurrences > 0
+                ? Double(visibleKeystrokeSavings) / Double(testOccurrences) : nil,
+            continuousFullReadingAccuracy: ratio(commitHits, testOccurrences),
             correctionRate: nil,
-            perKeyLatency: latency(durations))
+            perKeyLatency: latency(durations),
+            commitLatency: latency(commitDurations))
     }
 
     private static func ratio(_ numerator: Int, _ denominator: Int) -> Double? {
@@ -547,7 +802,9 @@ public enum ContextScoringEvaluation {
             <= (unscored.falsePredictionRate ?? 0) + falseTolerance
         let latencyPassed = scored.queryCount > 0 && scored.perKeyLatency.p95Ms <= 30
         let algorithmPassed = coverage && top3Improved && top1Stable && falseStable && latencyPassed
-        let decision: ContextScoringGateDecision = algorithmPassed && dataset.hasTemporalOrder ? .pass : .hold
+        // 仿真数据即使算法检查通过也强制 HOLD：它不能替代真实时序与真实知识覆盖。
+        let decision: ContextScoringGateDecision =
+            algorithmPassed && dataset.hasTemporalOrder && !dataset.isSimulated ? .pass : .hold
         var reasons: [String] = []
         if knowledgeEntryCount == 0 {
             reasons.append("当前知识库为空，无法验证知识上下文打分，保持 HOLD。")
@@ -559,6 +816,9 @@ public enum ContextScoringEvaluation {
         if knowledgeEntryCount > 0 && !falseStable { reasons.append("False Prediction Rate 恶化超过 0.5 个百分点。") }
         if knowledgeEntryCount > 0 && !latencyPassed { reasons.append("知识上下文打分组 P95 未达标或没有有效查询。") }
         if !dataset.hasTemporalOrder { reasons.append("数据只有聚合共现，没有真实时序，默认启用门禁保持 HOLD。") }
+        if dataset.isSimulated {
+            reasons.append("仿真数据只验证机制方向与性能，不作为门禁 PASS 依据。")
+        }
         if decision == .pass { reasons.append("全部算法检查通过，且数据具有真实时序。") }
         return ContextScoringGate(
             decision: decision,

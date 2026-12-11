@@ -10,7 +10,26 @@ import DurnStorage
 /// 用法：
 ///   durn-replay [--cases <dir>] [--filter <substr>] [--json <path>]
 ///   durn-replay --bench <iterations> [--json <path>]
-///   durn-replay --context-eval [--continuous <path>] [--knowledge-db <path>] [--limit <n>] [--json <path>]
+///   durn-replay --context-eval [--continuous <path> | --timeline <path>] [--knowledge-db <path>] [--limit <n>] [--json <path>]
+
+struct ContextTimelineExport: Decodable {
+    struct Commit: Decodable {
+        var word: String
+        var reading: String
+        var timestamp: Double
+    }
+    var schemaVersion: String
+    var source: String
+    var hasTemporalOrder: Bool
+    var commits: [Commit]
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case source
+        case hasTemporalOrder = "has_temporal_order"
+        case commits
+    }
+}
 
 struct EventResult: Codable {
     var caseID: String
@@ -541,6 +560,15 @@ if let resourcesRaw = argumentValue("--resources") {
     exit(0)
 }
 
+/// 仿真隔离模式专用：不提供任何词库候选，只剩个人习惯与知识链路。
+private final class ReplayDisabledEngine: InputEngine {
+    let identifier = "replay.disabled"
+    var isAvailable: Bool { true }
+    var statusMessage: String { "simulation only" }
+
+    func candidates(for request: MatchRequest, limit: Int) -> [Candidate] { [] }
+}
+
 // MARK: - Phase 5 上下文打分离线验证
 
 if CommandLine.arguments.contains("--context-eval") {
@@ -555,19 +583,67 @@ if CommandLine.arguments.contains("--context-eval") {
         limit = nil
     }
 
-    let continuous: ContinuousInputModel
-    do {
-        let data = try Data(contentsOf: URL(fileURLWithPath: continuousPath))
-        continuous = try JSONDecoder().decode(ContinuousInputModel.self, from: data)
-    } catch {
-        fail("cannot decode continuous input \(continuousPath): \(error)")
+    // 受控仿真：固定种子 + 合成搭配 + 治理通过的合成知识。
+    // 只用于验证机制方向与性能，报告 simulated=true，门禁强制 HOLD。
+    var simulation: ContextScoringSimulation?
+    if CommandLine.arguments.contains("--simulate") {
+        let rawSamples = argumentValue("--simulate-samples") ?? "1000"
+        guard let samples = Int(rawSamples), samples > 0 else {
+            fail("--simulate-samples requires a positive integer")
+        }
+        let rawSeed = argumentValue("--simulate-seed") ?? "20261211"
+        guard let seed = UInt64(rawSeed) else { fail("--simulate-seed requires a non-negative integer") }
+        simulation = ContextScoringEvaluation.simulatedDomainDataset(
+            sampleCount: samples, seed: seed)
+    }
+
+    let dataset: ContextScoringDataset
+    if let simulated = simulation {
+        dataset = simulated.dataset
+    } else if let timelinePath = argumentValue("--timeline") {
+        guard limit == nil else { fail("--limit 仅用于聚合评测；时序请用采集脚本 export --limit") }
+        do {
+            let data = try Data(contentsOf: URL(fileURLWithPath: timelinePath))
+            let exported = try JSONDecoder().decode(ContextTimelineExport.self, from: data)
+            guard exported.schemaVersion == "durn.context-timeline-export-v1",
+                  exported.source == "real_commits", exported.hasTemporalOrder,
+                  exported.commits.count >= 3 else {
+                fail("timeline 必须是至少含 3 条真实提交的 durn.context-timeline-export-v1")
+            }
+            let timestamps = exported.commits.map(\.timestamp)
+            guard zip(timestamps, timestamps.dropFirst()).allSatisfy({ $0 <= $1 }),
+                  exported.commits.allSatisfy({
+                      !$0.word.isEmpty
+                          && ContextPredictionModel.normalizedReading($0.reading) != nil
+                  }) else {
+                fail("timeline 必须按 timestamp 排序，且每条都含有效 word/reading")
+            }
+            var temporal = ContextScoringEvaluation.temporalDataset(
+                commits: exported.commits.map {
+                    ContextScoringCommit(word: $0.word, reading: $0.reading)
+                })
+            temporal.source = "real_timeline_commits"
+            dataset = temporal
+        } catch {
+            fail("cannot decode timeline \(timelinePath): \(error)")
+        }
+    } else {
+        do {
+            let data = try Data(contentsOf: URL(fileURLWithPath: continuousPath))
+            let continuous = try JSONDecoder().decode(ContinuousInputModel.self, from: data)
+            dataset = ContextScoringEvaluation.aggregateDataset(from: continuous, limit: limit)
+        } catch {
+            fail("cannot decode continuous input \(continuousPath): \(error)")
+        }
     }
 
     var knowledgeEntries: [CandidateKnowledgeStoredEntry] = []
     var knowledgeDatabase: DurnDatabase?
     var knowledgeLookup: CandidateKnowledgeLookup?
     defer { knowledgeDatabase?.close() }
-    if FileManager.default.fileExists(atPath: knowledgePath) {
+    if let simulated = simulation {
+        knowledgeEntries = simulated.knowledgeEntries
+    } else if FileManager.default.fileExists(atPath: knowledgePath) {
         do {
             let database = try DurnDatabase(path: knowledgePath, mode: .readOnly)
             let repository = CandidateKnowledgeRepository(database: database)
@@ -587,27 +663,37 @@ if CommandLine.arguments.contains("--context-eval") {
     let nativeProbe = DurnNativeEngine(userFrequencyURL: isolatedFrequency)
     let nativeAvailable = nativeProbe.isAvailable
     if !nativeAvailable { print("[durn-replay] native engine unavailable: \(nativeProbe.statusMessage)") }
+    // 隔离模式：关闭词库召回，只保留个人习惯 + 知识链路，
+    // 用来测知识上下文打分的机制上限；不能替代真实引擎下的增量结论。
+    let useEmptyEngine = CommandLine.arguments.contains("--simulate-empty-engine")
+    if useEmptyEngine {
+        print("[durn-replay] simulation uses disabled engine (mechanism ceiling only)")
+    }
     let engineFactory: () -> InputEngine = {
+        if useEmptyEngine { return ReplayDisabledEngine() }
         if nativeAvailable { return DurnNativeEngine(userFrequencyURL: isolatedFrequency) }
         return PinyinEngine()
     }
     let report = ContextScoringEvaluation.evaluate(
-        continuousModel: continuous,
+        dataset: dataset,
         knowledgeEntries: knowledgeEntries,
         knowledgeLookup: knowledgeLookup,
-        limit: limit,
         engineFactory: engineFactory)
 
     print("== durn-replay context scoring ==")
-    print("source=\(report.dataSource) temporal=\(report.hasTemporalOrder) samples=\(report.evaluatedSamples)/\(report.totalEligibleSamples) knowledge=\(report.knowledgeEntryCount) recall=\(report.knowledgeRecallMode)")
+    print("source=\(report.dataSource) simulated=\(report.simulated) temporal=\(report.hasTemporalOrder) samples=\(report.evaluatedSamples)/\(report.totalEligibleSamples) knowledge=\(report.knowledgeEntryCount) recall=\(report.knowledgeRecallMode)")
     for variant in report.variants {
         let top1 = variant.top1Accuracy.map { String(format: "%.4f", $0) } ?? "null"
         let top3 = variant.top3Recall.map { String(format: "%.4f", $0) } ?? "null"
         let savings = variant.averageKeystrokeSavings.map { String(format: "%.3f", $0) } ?? "null"
-        print(String(format: "%@ top1=%@ top3=%@ savings=%@ keys p95=%.3fms p99=%.3fms queries=%d",
+        let visibleSavings = variant.averageVisibleKeystrokeSavings.map {
+            String(format: "%.3f", $0)
+        } ?? "null"
+        let continuous = variant.continuousFullReadingAccuracy.map { String(format: "%.4f", $0) } ?? "null"
+        print(String(format: "%@ top1=%@ top3=%@ continuous=%@ top1Keys=%@ visibleKeys=%@ p95=%.3fms commitP95=%.3fms queries=%d",
                      variant.variant.rawValue as NSString, top1 as NSString, top3 as NSString,
-                     savings as NSString, variant.perKeyLatency.p95Ms,
-                     variant.perKeyLatency.p99Ms, variant.queryCount))
+                     continuous as NSString, savings as NSString, visibleSavings as NSString,
+                     variant.perKeyLatency.p95Ms, variant.commitLatency.p95Ms, variant.queryCount))
     }
     print("GATE \(report.gate.decision.rawValue) algorithmChecks=\(report.gate.algorithmChecksPassed)")
     for reason in report.gate.reasons { print("  - \(reason)") }

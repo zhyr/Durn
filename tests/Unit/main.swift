@@ -22,6 +22,7 @@ let suites: [TestSuite] = [
     contextPredictionSuite,
     candidateKnowledgeSuite,
     contextScoringEvaluationSuite,
+    contextTimelineSuite,
     featureParitySuite,
     recorderSuite,
     voiceInputSuite,

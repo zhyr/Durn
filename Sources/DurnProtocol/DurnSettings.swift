@@ -342,6 +342,9 @@ public struct DurnSettings: Codable, Equatable {
     /// 是否允许把脱敏后的中文词频与上下文统计发给已配置 LLM 做异步知识生产。
     /// 默认 false：未明确授权时绝不上传上屏统计；本地预测不受此开关影响。
     public var predictiveKnowledgeEnabled: Bool
+    /// 是否按最近上屏词给本机已发布知识做有界上下文加分。
+    /// 独立默认关闭；只在知识生产授权同时开启时生效，本身不触发网络。
+    public var predictiveKnowledgeContextScoringEnabled: Bool
     /// 启用的模糊音规则组 ID；空集表示全部关闭，nil 语义由 FuzzyPinyinRules 解析为默认组。
     public var enabledFuzzyPinyinRules: Set<String>
 
@@ -407,6 +410,7 @@ public struct DurnSettings: Codable, Equatable {
         mixedInputEnabled: Bool = true,
         predictiveInputEnabled: Bool = true,
         predictiveKnowledgeEnabled: Bool = false,
+        predictiveKnowledgeContextScoringEnabled: Bool = false,
         enabledFuzzyPinyinRules: Set<String> = DurnFuzzyPinyin.defaultEnabledRules,
         roadmapFeatures: [String: Bool] = [:],
         syncProvider: String = "none",
@@ -472,6 +476,7 @@ public struct DurnSettings: Codable, Equatable {
         self.mixedInputEnabled = mixedInputEnabled
         self.predictiveInputEnabled = predictiveInputEnabled
         self.predictiveKnowledgeEnabled = predictiveKnowledgeEnabled
+        self.predictiveKnowledgeContextScoringEnabled = predictiveKnowledgeContextScoringEnabled
         self.enabledFuzzyPinyinRules = enabledFuzzyPinyinRules
         var roadmap: [String: Bool] = [:]
         for entry in DurnFeatureID.roadmap { roadmap[entry.id] = false }
@@ -506,7 +511,7 @@ public struct DurnSettings: Codable, Equatable {
         case enabledProviders, fuzzyMatchEnabled, semanticRecallEnabled, roadmapFeatures
         case pinyinCorrectionEnabled, continuousBondingEnabled
         case shiftInsertsUppercase, mixedInputEnabled, enabledFuzzyPinyinRules
-        case predictiveInputEnabled, predictiveKnowledgeEnabled
+        case predictiveInputEnabled, predictiveKnowledgeEnabled, predictiveKnowledgeContextScoringEnabled
         case syncProvider, syncEndpoint, modelProvider, modelName, customGlossaryPath
         case checkUpdatesOnLaunch, shortcutBindings, clearedShortcuts
     }
@@ -564,6 +569,9 @@ public struct DurnSettings: Codable, Equatable {
             mixedInputEnabled: try field(.mixedInputEnabled, baseline.mixedInputEnabled),
             predictiveInputEnabled: try field(.predictiveInputEnabled, baseline.predictiveInputEnabled),
             predictiveKnowledgeEnabled: try field(.predictiveKnowledgeEnabled, baseline.predictiveKnowledgeEnabled),
+            predictiveKnowledgeContextScoringEnabled: try field(
+                .predictiveKnowledgeContextScoringEnabled,
+                baseline.predictiveKnowledgeContextScoringEnabled),
             enabledFuzzyPinyinRules: try field(.enabledFuzzyPinyinRules, baseline.enabledFuzzyPinyinRules),
             roadmapFeatures: try field(.roadmapFeatures, baseline.roadmapFeatures),
             syncProvider: try field(.syncProvider, baseline.syncProvider),

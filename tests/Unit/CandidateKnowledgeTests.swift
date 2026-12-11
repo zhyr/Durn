@@ -283,6 +283,32 @@ let candidateKnowledgeSuite = TestSuite(name: "CandidateKnowledge", cases: [
         }
     },
 
+    TestCase(name: "knowledge_context_scoring_preference_updates_live_provider") {
+        let lookup = KnowledgeLookupStub()
+        lookup.values = [CandidateKnowledgeStoredEntry(
+            candidate: knowledgeCandidate("明天", reading: "mingtian", confidence: 0.45),
+            createdAt: Date().timeIntervalSinceReferenceDate, versionID: "v1")]
+        let provider = CandidateKnowledgeProvider(lookup: lookup)
+        let request = MatchRequest(
+            sessionID: "test", input: "ming", contextWords: ["今天"])
+        let unscored = provider.match(request).first
+        try expectEqual(unscored?.match.score, 0.45)
+        try expect(unscored?.metadata.tags.contains("knowledge-context") == false,
+                   "默认关闭时不得附加上下文标签")
+
+        provider.setContextScoringEnabled(true, entries: lookup.values)
+        let scored = provider.match(request).first
+        try expect((scored?.match.score ?? 0) > 0.45, "开启偏好后同一知识必须实际上下文加分")
+        try expect(scored?.metadata.tags.contains("knowledge-context") == true,
+                   "实际加分后应附加上下文标签")
+
+        provider.setContextScoringEnabled(false, entries: lookup.values)
+        let disabled = provider.match(request).first
+        try expectEqual(disabled?.match.score, 0.45, "关闭偏好后必须恢复原分数")
+        try expect(disabled?.metadata.tags.contains("knowledge-context") == false,
+                   "关闭后应移除上下文标签")
+    },
+
     TestCase(name: "production_pipeline_publishes_governed_candidates_and_advances_watermarks") {
         let (database, repository, root) = makeKnowledgeTestDB("pipeline")
         defer { cleanupKnowledgeTestDB(database, root) }

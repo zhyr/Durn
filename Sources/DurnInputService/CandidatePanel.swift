@@ -241,7 +241,7 @@ final class CandidateRowView: DSView {
     private func applyPredictionBadge(
         candidate: Candidate, appearance: CandidatePanelAppearance, width: CGFloat
     ) {
-        let isPrediction = candidate.metadata.source == "durn.predict"
+        let isPrediction = CandidatePolicy.isContextPrediction(candidate)
             && candidate.metadata.tags.contains("prediction")
         let isKnowledge = candidate.metadata.source == "durn.knowledge"
         let shows = appearance.showTypeBadge && (isPrediction || isKnowledge)

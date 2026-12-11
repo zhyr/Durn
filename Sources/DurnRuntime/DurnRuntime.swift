@@ -75,6 +75,7 @@ public final class DurnRuntime {
     public let feedback: FeedbackRepository
     public let aiCorpus: AICorpusRepository
     public let candidateKnowledge: CandidateKnowledgeRepository
+    public let knowledgeProvider: CandidateKnowledgeProvider
     public let candidateManager: CandidateManager
     public let errorLog: StorageErrorLog
 
@@ -111,7 +112,7 @@ public final class DurnRuntime {
         let aiCorpusProvider = AICorpusCandidateProvider(
             lookup: AICorpusStorageLookup(repository: aiCorpus)
         )
-        let knowledgeProvider = CandidateKnowledgeProvider(
+        self.knowledgeProvider = CandidateKnowledgeProvider(
             lookup: CandidateKnowledgeStorageLookup(repository: candidateKnowledge)
         )
         // K-038：编程优化插件的三个真实 Provider。插件开关通过

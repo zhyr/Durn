@@ -154,6 +154,11 @@ public enum CandidatePolicy {
         return false
     }
 
+    public static func isContextPrediction(_ candidate: Candidate) -> Bool {
+        candidate.metadata.source == "durn.predict"
+            || candidate.metadata.source == "durn.predict.english"
+    }
+
     public static func tier(
         for candidate: Candidate, input: String, selectionBoost: Double = 0,
         promoted: Bool = false
@@ -165,7 +170,7 @@ public enum CandidatePolicy {
         // 上下文预测候选：读音以当前输入为前缀（后续词 / 后续短语），
         // 永远不冒充「完全匹配」，也不因用户点选跨层进入点击层——
         // 预测只在扩展层内有界排序，高置信度也需要用户显式确认才上屏。
-        if candidate.metadata.source == "durn.predict" { return .extended }
+        if isContextPrediction(candidate) { return .extended }
         // 异步 LLM 知识同样只是扩展召回：observed / inferred 都不能跨层抢默认位。
         if candidate.metadata.source == "durn.knowledge" { return .extended }
         if isPersonal(candidate, input: text) { return .personal }
