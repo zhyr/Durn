@@ -10,6 +10,7 @@ import org.junit.Test
  *  - Z 落在 A、S 正中间
  *  - H 落在 Y、U 之间且偏 Y 一侧
  *  - N 落在 H、J 之间
+ *  - 底部功能行与字母行等宽，空格占比落在主流区间（不是被挤窄的小键）
  */
 class KeyboardGeometryTest {
 
@@ -71,8 +72,23 @@ class KeyboardGeometryTest {
     }
 
     @Test
+    fun full_backspace_is_wider_than_letter_like_mainstream() {
+        // Gboard / iOS / 搜狗 / 微信的退格约为 1.3–1.5 个字母宽；Durn 取 1.5。
+        assertTrue(
+            "退格权重应明显大于字母键",
+            KeyboardGeometry.FULL_BACKSPACE >= 1.4f,
+        )
+        assertEquals(
+            "首行 = 10 字母 + 退格",
+            KeyboardGeometry.FULL_TOTAL,
+            10f + KeyboardGeometry.FULL_BACKSPACE,
+            eps,
+        )
+    }
+
+    @Test
     fun numeric_and_symbol_rows_have_same_key_width_as_letters() {
-        // 整幅：数字 10 键 + 退格、两条符号行 10 键 + 右侧空白，必须与字母行同为 11 格。
+        // 整幅：数字 10 键 + 退格、两条符号行 10 键 + 右侧空白，必须与字母行同宽。
         for (r in KeyboardGeometry.fullNumericRows()) {
             assertEquals("${r.name} 行总权重应等于 FULL_TOTAL（长按/滑动命中宽度一致）",
                 KeyboardGeometry.FULL_TOTAL, r.total, eps)
@@ -81,6 +97,32 @@ class KeyboardGeometryTest {
         for (r in KeyboardGeometry.splitNumericRows()) {
             assertEquals("${r.name} 行总权重应等于 SPLIT_TOTAL（长按/滑动命中宽度一致）",
                 KeyboardGeometry.SPLIT_TOTAL, r.total, eps)
+        }
+    }
+
+    @Test
+    fun bottom_row_fills_width_and_space_is_the_widest_key() {
+        // 四种组合：中文窄屏（9键切换开/关）× 是否带回车（分栏时回车在字母区）。
+        for (hasT9 in listOf(true, false)) {
+            for (hasEnter in listOf(true, false)) {
+                val space = KeyboardGeometry.bottomSpaceWeight(hasT9, hasEnter)
+                val total = space + KeyboardGeometry.BOTTOM_MODE + KeyboardGeometry.BOTTOM_LAYOUT +
+                    KeyboardGeometry.BOTTOM_MIC +
+                    (if (hasT9) KeyboardGeometry.BOTTOM_T9 else 0f) +
+                    (if (hasEnter) KeyboardGeometry.BOTTOM_ENTER else 0f)
+                assertEquals(
+                    "底部行（hasT9=$hasT9, hasEnter=$hasEnter）应与字母行等宽",
+                    KeyboardGeometry.FULL_TOTAL,
+                    total,
+                    eps,
+                )
+                assertTrue("空格不能小于最小权重", space >= KeyboardGeometry.SPACE_MIN)
+                val ratio = space / KeyboardGeometry.FULL_TOTAL
+                assertTrue(
+                    "空格占比 $ratio 应落在主流区间 0.36–0.68",
+                    ratio in 0.36f..0.68f,
+                )
+            }
         }
     }
 }

@@ -2046,6 +2046,7 @@ public final class InputSession {
     /// 词条」时才触发，避免 `ni hao` 这类正常前缀每键都多跑几次查询。
     private func correctionCandidates(
         for input: String,
+        raw: String,
         existing: [Candidate]
     ) -> (candidates: [Candidate], hint: String?) {
         guard configuration.pinyinCorrectionEnabled,
@@ -2068,6 +2069,10 @@ public final class InputSession {
             return reading == input.lowercased()
         }
         let active = FuzzyPinyinRules.resolved(configuration.enabledFuzzyPinyinRules)
+        // 拼音合法性门控：只有整串不可切分时才做邻键/漏字/换位/多打元音
+        // 这类「猜测式纠错」。合法串（nihai / zhonggu / wome）保持原有的
+        // 完整词保护、正字法等价与模糊音行为不变。
+        let isIllegalPinyin = PinyinSyllables.segmentation(input) == nil
         let corrections: [PinyinCorrection]
         if hasCompleteOriginal || input.count < 3 {
             corrections = PinyinOrthography.variants(for: input, enabled: active).map {
@@ -2077,10 +2082,20 @@ public final class InputSession {
         } else {
             corrections = PinyinHabitCorrector.corrections(
                 for: input, limit: 4, habitCounts: PinyinHabitStore.snapshot(),
-                enabled: configuration.enabledFuzzyPinyinRules
+                enabled: configuration.enabledFuzzyPinyinRules,
+                guessRulesEnabled: isIllegalPinyin
             )
         }
-        if corrections.isEmpty { return ([], nil) }
+        // 近键修正（末位优先、同排左右、整串命中）：严格限定在非法整串，
+        // 且没有完整原词 / 精确缩写、不是大写混输。只查原生引擎。
+        var nearKey: [Candidate] = []
+        if isIllegalPinyin, !hasCompleteOriginal,
+           !MixedInputDetector.containsUppercase(raw) {
+            nearKey = nearKeyCorrectionCandidates(for: input)
+        }
+        if corrections.isEmpty {
+            return (nearKey, nearKeyHint(input: input, candidates: nearKey))
+        }
         for correction in corrections {
             let request = MatchRequest(sessionID: configuration.sessionID,
                                        input: correction.input, mode: configuration.mode,
@@ -2139,10 +2154,52 @@ public final class InputSession {
                 let hint = hasEquivalent
                     ? "拼音等价 \(input) ≡ \(correction.input)"
                     : "拼音修正 \(input) → \(correction.input)"
-                return (mapped, hint)
+                // 近键修正排在通用纠错之前：去重时优先保留可提前分层的近键候选。
+                return (nearKey + mapped, hint)
             }
         }
-        return ([], nil)
+        return (nearKey, nearKeyHint(input: input, candidates: nearKey))
+    }
+
+    /// 近键修正候选：同排左右邻键、末位优先、最多 8 个变体；只查原生引擎，
+    /// 只接受「读音 == 变体」的整串命中，不递归前缀回退。
+    private func nearKeyCorrectionCandidates(for input: String) -> [Candidate] {
+        var mapped: [Candidate] = []
+        var seenWords = Set<String>()
+        for variant in PinyinHabitCorrector.nearKeyVariants(for: input, max: 8) {
+            let request = MatchRequest(sessionID: configuration.sessionID,
+                                       input: variant, mode: configuration.mode,
+                                       outputScript: configuration.outputScript)
+            for hit in cachedEngineCandidates(for: request, limit: 4) {
+                guard hit.content.secondary?.lowercased() == variant,
+                      hit.content.primary.containsChineseCharacter,
+                      !CandidatePolicy.isRawFallback(hit, input: variant),
+                      hit.match.strategy == .exact || hit.match.strategy == .engine,
+                      hit.match.score >= 0.50,
+                      !seenWords.contains(hit.content.primary) else { continue }
+                seenWords.insert(hit.content.primary)
+                var candidate = hit
+                candidate.candidateID = hit.candidateID + "_nearkey_\(variant)"
+                candidate.content.raw = variant
+                candidate.metadata.description = "近键修正：\(input) → \(variant)"
+                candidate.metadata.tags = Array(Set(hit.metadata.tags
+                    + ["pinyin-correction", "near-key-correction", "near-key"])).sorted()
+                candidate.match = CandidateMatch(
+                    strategy: .engine, trigger: input,
+                    score: min(0.84, hit.match.score),
+                    confidence: "medium", matchedTerms: [variant]
+                )
+                candidate.ranking = CandidateRanking(
+                    priority: 76, personalWeight: 0.10, usageWeight: 0)
+                mapped.append(candidate)
+            }
+        }
+        return mapped
+    }
+
+    private func nearKeyHint(input: String, candidates: [Candidate]) -> String? {
+        guard let variant = candidates.first?.content.raw, !variant.isEmpty else { return nil }
+        return "近键修正 \(input) → \(variant)"
     }
 
     /// 连续输入粘接产生的新词：按用户已确认的习惯展示，不调用模型、不联网。
@@ -2366,7 +2423,8 @@ public final class InputSession {
         // 与用户已经声明的边界冲突（xian → xiang 之类会重新引入整音节候选）。
         let correction: (candidates: [Candidate], hint: String?)
         if explicitSegments == nil {
-            correction = correctionCandidates(for: composition, existing: results)
+            correction = correctionCandidates(
+                for: composition, raw: rawComposition, existing: results)
         } else {
             correction = ([], nil)
         }
@@ -2514,9 +2572,13 @@ public final class InputSession {
                 let existing = merged[index]
                 let existingEquivalent = existing.metadata.tags.contains("pinyin-equivalent")
                 let newEquivalent = candidate.metadata.tags.contains("pinyin-equivalent")
-                // 原生内核可能先把 liu→流 标成 fuzzy；随后严格正字法召回的
-                // 同词必须替换它，否则去重会把 equivalence 标签和高置信分丢掉。
-                if newEquivalent && !existingEquivalent {
+                // 近键修正必须保留显式标签，否则引擎先到的同名候选会吞掉它，
+                // 排序层就看不到「非法串下整串命中的纠错」。
+                let existingNearKey = existing.metadata.tags.contains("near-key-correction")
+                let newNearKey = candidate.metadata.tags.contains("near-key-correction")
+                if newNearKey && !existingNearKey {
+                    merged[index] = candidate
+                } else if newEquivalent && !existingEquivalent {
                     merged[index] = candidate
                 } else if candidate.metadata.source == "durn.habit",
                           existing.metadata.source != "durn.habit" {

@@ -24,6 +24,8 @@ data class ImeCandidate(
     val isPhrase: Boolean,
     val score: Int,
     val reading: String = "",
+    /** 近键纠错召回的结果：不写入学习库，避免纠错自我强化。 */
+    val corrected: Boolean = false,
 )
 
 /**

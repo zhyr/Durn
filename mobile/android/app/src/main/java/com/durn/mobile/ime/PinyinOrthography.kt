@@ -217,4 +217,17 @@ object PinyinOrthography {
         if (phonemicKey(l) != phonemicKey(r)) return false
         return syllablesEquivalent(l, r)
     }
+
+    /**
+     * 是否能被完整切分为标准音节（「明确非法」判定）。
+     *
+     * 只用于近键纠错的前置门控：正常输入（含 `zhongg` 这类未打完的合法前缀）在
+     * 候选非空时不会走到这里；只有候选为空才会调用，因此不进入逐键热路径。
+     * 纯 ASCII 小写字母才参与判定（v 代表 ü，与 normalize 一致）。
+     */
+    fun isLegal(value: String): Boolean {
+        if (value.isEmpty() || value.length > 64) return false
+        for (ch in value) if (ch !in 'a'..'z') return false
+        return splitSyllables(value).isNotEmpty()
+    }
 }

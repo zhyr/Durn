@@ -8,26 +8,31 @@ import DurnProtocol
 ///   1. 点击调权（一次上屏或多次显式选择后的完整读音候选）
 ///   2. 完全匹配（中文读音 == 输入；英文输入本身是词典词）
 ///      以及正字法等价读音：celue ≡ celve、jv ≡ ju、liou ≡ liu。
-///   3. 最大子串匹配（读音是输入的前缀，用于连续部分上屏）
-///   4. 模糊音纠错（平翘舌、前后鼻音等，用户已确认「模糊纠错 > 扩展词」）
-///   5. 组合句（DP 拼接，独立弱层：不冒充完全匹配，也不参与回退链取词）
-///   6. 扩展词汇（读音比输入更长、短语、AI / 翻译扩展）
-///   7. 五笔扩展
-///   8. 原样输入兜底
+///   3. 经过校验的近键修正（整串非法 + 变体整串命中词库）：它是「明确的
+///      误击恢复」，不是猜测式前缀分段，必须排在 substring / partial 之前，
+///      否则 zhonggup 这类输入的空格默认上屏仍会落到「中古」。
+///   4. 最大子串匹配（读音是输入的前缀，用于连续部分上屏）
+///   5. 模糊音纠错（平翘舌、前后鼻音等，用户已确认「模糊纠错 > 扩展词」）
+///   6. 组合句（DP 拼接，独立弱层：不冒充完全匹配，也不参与回退链取词）
+///   7. 扩展词汇（读音比输入更长、短语、AI / 翻译扩展）
+///   8. 五笔扩展
+///   9. 原样输入兜底
 ///
 /// 屏蔽 / 删除的候选在进入本策略前已由 CandidateBanStore 过滤。
 public enum CandidateTier: Int, CaseIterable {
     case personal = 0
     case clicked = 1
     case exact = 2
-    case substring = 3
-    case fuzzy = 4
+    /// 近键修正：原串非法，变体整串命中；只在非法串下出现，不参与学习跨层。
+    case nearKey = 3
+    case substring = 4
+    case fuzzy = 5
     /// DP 组合句：读音由引擎强行写成整串输入，但它是拼接产物，不是词典真词。
-    case composition = 5
-    case extended = 6
-    case wubi = 7
+    case composition = 6
+    case extended = 7
+    case wubi = 8
     /// 原样输入 / 拼音原样兜底：不是词，永远排在纠错之后。
-    case rawFallback = 8
+    case rawFallback = 9
 }
 
 /// 同分兜底来源诊断：先观察同分是被哪一级打破的，再决定是否调整全局先验系数。
@@ -138,6 +143,12 @@ public enum CandidatePolicy {
             || candidate.metadata.tags.contains("fuzzy")
     }
 
+    /// 经过合法性校验的近键修正（原串非法 + 变体整串命中词库）。
+    /// 与普通拼音纠错分开：只有这一类允许排到前缀分段候选之前。
+    public static func isNearKeyCorrection(_ candidate: Candidate) -> Bool {
+        candidate.metadata.tags.contains("near-key-correction")
+    }
+
     /// 原样上屏位：混输兜底、回退链里的纯字母占位、原生引擎的拼音原样位。
     public static func isRawFallback(_ candidate: Candidate, input: String) -> Bool {
         if candidate.metadata.tags.contains("raw-fallback") { return true }
@@ -196,6 +207,9 @@ public enum CandidatePolicy {
         if candidate.metadata.tags.contains("abbreviation-prefix") { return .extended }
         if candidate.metadata.tags.contains("pinyin-equivalent")
             || candidate.match.strategy == .abbreviation { return .exact }
+        // 非法整串下「整串命中」的近键修正：排在 exact / abbreviation 之后，
+        // 但必须早于 substring（前导音节词 / 部分上屏）与模糊纠错。
+        if isNearKeyCorrection(candidate) { return .nearKey }
         if isWubi(candidate) { return .wubi }
         if isFuzzy(candidate) { return .fuzzy }
 

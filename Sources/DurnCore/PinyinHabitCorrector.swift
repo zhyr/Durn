@@ -152,7 +152,8 @@ public enum PinyinHabitCorrector {
         for raw: String,
         limit: Int = 4,
         habitCounts: [String: Int] = [:],
-        enabled: Set<String>? = nil
+        enabled: Set<String>? = nil,
+        guessRulesEnabled: Bool = true
     ) -> [PinyinCorrection] {
         let active = FuzzyPinyinRules.resolved(enabled)
         let input = raw.lowercased()
@@ -242,49 +243,53 @@ public enum PinyinHabitCorrector {
         }
 
         // ⑤ QWERTY 相邻键误触。只覆盖常见字母，避免组合爆炸。
-        let neighbors: [Character: String] = [
-            "a": "qws", "b": "vgn", "c": "xdv", "d": "sfc", "e": "wrd", "f": "dgt",
-            "g": "fht", "h": "gjy", "i": "uok", "j": "hkn", "k": "jlm", "l": "kmo",
-            "m": "njk", "n": "bhj", "o": "ipl", "p": "ol", "q": "wa", "r": "etf",
-            "s": "awed", "t": "rfg", "u": "yij", "v": "cfb", "w": "qea", "x": "zsc",
-            "y": "tuh", "z": "xsa"
-        ]
-        for (index, ch) in chars.enumerated() {
-            guard let alternatives = neighbors[ch] else { continue }
-            for replacement in alternatives.prefix(3) {
-                var replaced = chars
-                replaced[index] = replacement
-                add(String(replaced), rule: "adjacent-key", confidence: 0.60,
-                    note: "键位相邻：\(ch) → \(replacement)")
+        //    「猜测式纠错」只在整串不可切分时启用：合法拼音（nihai / zhonggu）
+        //    已有完整读音，不应再被邻键变体猜测；正字法等价与模糊音不受此限。
+        if guessRulesEnabled {
+            let neighbors: [Character: String] = [
+                "a": "qws", "b": "vgn", "c": "xdv", "d": "sfc", "e": "wrd", "f": "dgt",
+                "g": "fht", "h": "gjy", "i": "uok", "j": "hkn", "k": "jlm", "l": "kmo",
+                "m": "njk", "n": "bhj", "o": "ipl", "p": "ol", "q": "wa", "r": "etf",
+                "s": "awed", "t": "rfg", "u": "yij", "v": "cfb", "w": "qea", "x": "zsc",
+                "y": "tuh", "z": "xsa"
+            ]
+            for (index, ch) in chars.enumerated() {
+                guard let alternatives = neighbors[ch] else { continue }
+                for replacement in alternatives.prefix(3) {
+                    var replaced = chars
+                    replaced[index] = replacement
+                    add(String(replaced), rule: "adjacent-key", confidence: 0.60,
+                        note: "键位相邻：\(ch) → \(replacement)")
+                }
             }
-        }
 
-        // ⑥ 漏字 / 相邻换位 / 多打一个元音。这些是低置信度兜底，
-        //    只在音节切分仍然成立时才保留（否则会把英文缩写误判成拼音）。
-        //    旧实现只对 <= 16 字符生效，长串输入时整组规则静默失效；
-        //    现在统一到 sharedMaxInputLength，并用生成数量上限控制每键开销。
-        for index in chars.indices {
-            guard generated.count < 192 else { break }
-            var removed = chars
-            removed.remove(at: index)
-            add(String(removed), rule: "missing-letter", confidence: 0.56,
-                note: "漏打一个字母")
-        }
-        for index in 0..<max(0, chars.count - 1) {
-            guard generated.count < 192 else { break }
-            var swapped = chars
-            swapped.swapAt(index, index + 1)
-            if swapped == chars { continue }
-            add(String(swapped), rule: "transposition", confidence: 0.60,
-                note: "相邻字母换位")
-        }
-        outer: for index in 0...chars.count {
-            for vowel in "aeiou" {
-                guard generated.count < 192 else { break outer }
-                var inserted = chars
-                inserted.insert(vowel, at: index)
-                add(String(inserted), rule: "extra-vowel", confidence: 0.52,
-                    note: "多打一个元音")
+            // ⑥ 漏字 / 相邻换位 / 多打一个元音。这些是低置信度兜底，
+            //    只在音节切分仍然成立时才保留（否则会把英文缩写误判成拼音）。
+            //    旧实现只对 <= 16 字符生效，长串输入时整组规则静默失效；
+            //    现在统一到 sharedMaxInputLength，并用生成数量上限控制每键开销。
+            for index in chars.indices {
+                guard generated.count < 192 else { break }
+                var removed = chars
+                removed.remove(at: index)
+                add(String(removed), rule: "missing-letter", confidence: 0.56,
+                    note: "漏打一个字母")
+            }
+            for index in 0..<max(0, chars.count - 1) {
+                guard generated.count < 192 else { break }
+                var swapped = chars
+                swapped.swapAt(index, index + 1)
+                if swapped == chars { continue }
+                add(String(swapped), rule: "transposition", confidence: 0.60,
+                    note: "相邻字母换位")
+            }
+            outer: for index in 0...chars.count {
+                for vowel in "aeiou" {
+                    guard generated.count < 192 else { break outer }
+                    var inserted = chars
+                    inserted.insert(vowel, at: index)
+                    add(String(inserted), rule: "extra-vowel", confidence: 0.52,
+                        note: "多打一个元音")
+                }
             }
         }
 
@@ -311,6 +316,44 @@ public enum PinyinHabitCorrector {
             if leftDelta != rightDelta { return leftDelta < rightDelta }
             return lhs.input < rhs.input
         }.prefix(limit).map { $0 }
+    }
+
+    /// QWERTY 同排左右邻键变体：从输入串末尾往前、每个位置先左后右，
+    /// 最多返回 `max` 个合法拼音串。只用于「整串不可切分」的明显误击，
+    /// 与 `corrections()` 里混合了上下/斜向、漏字换位的通用规则分开，
+    /// 便于会话层把「经过校验的邻键修正」单独分层排序。
+    public static func nearKeyVariants(for raw: String, max: Int = 8) -> [String] {
+        let input = raw.lowercased()
+        guard max > 0, input.count >= 2,
+              input.count <= ContinuousInputParameters.sharedMaxInputLength,
+              input.unicodeScalars.allSatisfy({ 97...122 ~= $0.value }) else { return [] }
+        let rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
+        var neighbors: [Character: [Character]] = [:]
+        for row in rows {
+            let chars = Array(row)
+            for (index, ch) in chars.enumerated() {
+                var list: [Character] = []
+                if index > 0 { list.append(chars[index - 1]) }
+                if index + 1 < chars.count { list.append(chars[index + 1]) }
+                if !list.isEmpty { neighbors[ch] = list }
+            }
+        }
+        let chars = Array(input)
+        var seen = Set<String>()
+        var out: [String] = []
+        for index in chars.indices.reversed() {
+            for replacement in neighbors[chars[index]] ?? [] {
+                var variant = chars
+                variant[index] = replacement
+                let value = String(variant)
+                guard value != input, !seen.contains(value),
+                      PinyinSyllables.isValidSequence(value) else { continue }
+                seen.insert(value)
+                out.append(value)
+                if out.count >= max { return out }
+            }
+        }
+        return out
     }
 }
 

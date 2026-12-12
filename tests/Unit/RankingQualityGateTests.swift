@@ -97,6 +97,57 @@ let rankingQualityGateSuite = TestSuite(name: "RankingQualityGate", cases: [
                    .joined(separator: "; "))
     },
 
+    TestCase(name: "near_key_correction_fixes_illegal_typos_and_keeps_legal_inputs") {
+        let (engine, temp) = isolatedNativeEngine()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try expect(engine.isAvailable, "近键纠错回归需要真实 DDB：\(engine.statusMessage)")
+        let configuration = SessionConfiguration(
+            sessionID: "near-key", maxCandidates: 9, pageSize: 9)
+
+        func firstCandidateAndCommit(_ typed: String) -> (String, String?, String) {
+            let session = InputSession(configuration: configuration, chineseEngine: engine)
+            var output: SessionOutput?
+            for character in typed {
+                output = session.handle(KeyInput(key: String(character)))
+            }
+            let first = output?.candidates.first?.content.primary ?? "<none>"
+            let committed = session.handle(KeyInput(key: "space"))
+            return (first, committed.committedText, committed.composition)
+        }
+
+        // 非法整串 + 末位左右邻键 + 整串命中：空格必须直接上屏修正词。
+        for (typed, expected) in [("zhonggup", "中国"), ("nihso", "你好"),
+                                  ("womeb", "我们"), ("shurufs", "输入法")] {
+            let (first, committed, residual) = firstCandidateAndCommit(typed)
+            try expectEqual(first, expected, "\(typed) 首候选必须是近键修正结果")
+            try expectEqual(committed, expected, "\(typed) 空格默认上屏必须是修正词")
+            try expectEqual(residual, "", "\(typed) 上屏后不得残留字母")
+        }
+
+        // 合法输入的首候选必须与改动前一致：合法性门控不允许误纠。
+        for (typed, expected) in [("nihai", "你还"), ("zhonggu", "中古"),
+                                  ("xuexu", "血虚"), ("wome", "我么"),
+                                  ("wangxiao", "网校"), ("lihua", "梨花"),
+                                  ("zhangwei", "张伟")] {
+            let (first, _, _) = firstCandidateAndCommit(typed)
+            try expectEqual(first, expected, "\(typed) 首候选不得被近键纠错改变")
+        }
+        // 中英混输 token：允许简拼/英文补全决定首候选，但绝不能出现近键纠错。
+        for typed in ["app", "ok", "vlog", "email", "prompt"] {
+            let session = InputSession(configuration: configuration, chineseEngine: engine)
+            var output: SessionOutput?
+            for character in typed {
+                output = session.handle(KeyInput(key: String(character)))
+            }
+            let nearKey = output?.candidates.filter {
+                $0.metadata.tags.contains("near-key-correction")
+            } ?? []
+            try expect(nearKey.isEmpty,
+                       "\(typed) 是混输 token，不得被近键纠错污染："
+                       + nearKey.map(\.content.primary).joined(separator: ","))
+        }
+    },
+
     TestCase(name: "selection_click_cannot_promote_rare_variant_past_common_word") {
         let (engine, temp) = isolatedNativeEngine()
         defer { try? FileManager.default.removeItem(at: temp) }

@@ -60,6 +60,45 @@ object ImeLexicon {
         return kotlinFallback(context, input, limit)
     }
 
+    /**
+     * 近键纠错召回：只在「直接候选为空且原串明确非法」时由调用方触发。
+     *
+     * 只接受**整串完全匹配**的变体（reading == 变体），保证点选纠错候选后
+     * 整段输入一次上屏、不残留半截拼音；不做前缀回退、不做全表扫描。
+     * 引擎未就绪时直接返回空（不走 Kotlin 兜底扫描），避免冷启动放大延迟。
+     */
+    fun correctedCandidates(context: Context, input: String, limit: Int = 6): List<ImeCandidate> {
+        val query = PinyinEngine.normalize(input)
+        if (!NearKeyCorrection.shouldCorrect(query, directCandidatesEmpty = true)) return emptyList()
+        val variants = NearKeyCorrection.variants(query)
+        if (variants.isEmpty()) return emptyList()
+        // 先做纯 Kotlin 的合法性过滤：未打完的合法前缀（zhongg / jintiantianq）
+        // 替换后几乎都仍非法，因此这里通常 0 次 native 查询，不构成逐键负担。
+        val legal = variants.filter { PinyinOrthography.isLegal(it) }
+        if (legal.isEmpty()) return emptyList()
+        val engine = handle
+        if (engine == 0L) return emptyList()
+
+        val found = LinkedHashMap<String, ImeCandidate>()
+        synchronized(this) {
+            refreshUserEntries(context, engine)
+            for (variant in legal) {
+                val rows = runCatching { DurnEngineBridge.nativeQuery(engine, variant, 8) }
+                    .getOrNull()
+                    .orEmpty()
+                for (row in rows) {
+                    val candidate = toCandidate(row) ?: continue
+                    // 只收整串命中，避免把「变体前缀」的短词当成纠错结果上屏。
+                    if (candidate.reading != variant) continue
+                    found.putIfAbsent(candidate.commitText, candidate.copy(corrected = true))
+                }
+            }
+        }
+        return found.values
+            .sortedByDescending { it.score }
+            .take(limit)
+    }
+
     /** 九宫格（T9）：输入为数字序列，仍走本地词库的数字串匹配。 */
     fun candidatesT9(context: Context, digits: String, limit: Int = 24): List<ImeCandidate> {
         ensureLoaded(context)

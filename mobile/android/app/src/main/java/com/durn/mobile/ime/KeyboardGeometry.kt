@@ -6,6 +6,13 @@ package com.durn.mobile.ime
  * 人眼截图发现的回归。DurnImeService 直接用这里的常量构造 LinearLayout 权重。
  *
  * 坐标均以「一格 = 1.0」为单位；同一容器内每行总权重必须相等，主键 weight=1 才等宽。
+ *
+ * 整幅总权重取 11.5：10 个字母键 + 退格 1.5 格。退格/功能键比字母键宽是 Gboard、
+ * iOS、搜狗、微信输入法的共同比例；字母键仍是等宽且保持标准阶梯错位（第二行 +0.5、
+ * 第三行 +1.0），因此 Z 仍落在 A、S 中点。
+ *
+ * 底部功能行同样按 FULL_TOTAL 铺满，空格吃掉剩余权重（主流 40–50% 屏宽），
+ * 避免「空格只有键宽 3 倍、回车挤在角落」这种与主流比例不一致的观感与误触。
  */
 object KeyboardGeometry {
 
@@ -21,7 +28,7 @@ object KeyboardGeometry {
     const val SPLIT_L1_TRAIL = 1f
     const val SPLIT_L2_LEAD = 0.5f  // asdfg（右移半格）
     const val SPLIT_L2_TRAIL = 0.5f
-    const val SPLIT_L3_LEAD = 1f    // zxcvb（品牌/Shift 占左侧一格，Z 落 A、S 中间）
+    const val SPLIT_L3_LEAD = 1f    // zxcvb（Shift 占左侧一格，Z 落 A、S 中间）
     const val SPLIT_L3_TRAIL = 0f
 
     // —— 分栏右半首行（5 字母 + 退格一格）——
@@ -34,12 +41,32 @@ object KeyboardGeometry {
     const val SPLIT_RL3_LEAD = 0.8f // nm，标点
     const val SPLIT_RL3_TRAIL = 0.2f
 
-    // —— 整幅（宽屏）——
-    const val FULL_TOTAL = 11f
+    // —— 整幅（手机 / 平板 / 折叠屏展开但未分栏）——
+    /** 10 字母 + 退格 1.5 = 11.5，与主流输入法的退格比例一致。 */
+    const val FULL_TOTAL = 11.5f
+    const val FULL_BACKSPACE = 1.5f
     const val FULL_R2_LEAD = 0.5f   // asdfghjkl
-    const val FULL_R2_TRAIL = 1.5f
-    const val FULL_R3_LEAD = 1f     // zxcvbnm（品牌/Shift 占左侧一格）
-    const val FULL_R3_TRAIL = 3f
+    const val FULL_R2_TRAIL = 2.0f
+    const val FULL_R3_LEAD = 1f     // zxcvbnm（Shift/空白占左一格，Z 落 A、S 中间）
+    const val FULL_R3_TRAIL = 3.5f
+
+    // —— 底部功能行（与整幅等宽，空格弹性填充）——
+    const val BOTTOM_MODE = 1.3f    // 中 / EN
+    const val BOTTOM_LAYOUT = 1.3f  // 123 / ABC
+    const val BOTTOM_T9 = 1.1f      // 9键 / 26键（仅窄屏中文）
+    const val BOTTOM_MIC = 1.5f     // 语音
+    const val BOTTOM_ENTER = 1.5f   // 回车
+    /** 空格最小权重：低于此值拇指落点会明显变差（主流约 4–5 格）。 */
+    const val SPACE_MIN = 4.2f
+
+    /**
+     * 底部行空格权重 = 总宽 - 其它功能键；保证整行与字母行等宽对齐、
+     * 空格始终是最宽的键（主流比例），且不会因为少了某个切换键而塌缩。
+     */
+    fun bottomSpaceWeight(hasT9Toggle: Boolean, hasEnter: Boolean): Float =
+        (FULL_TOTAL - BOTTOM_MODE - BOTTOM_LAYOUT - BOTTOM_MIC -
+            (if (hasT9Toggle) BOTTOM_T9 else 0f) -
+            (if (hasEnter) BOTTOM_ENTER else 0f)).coerceAtLeast(SPACE_MIN)
 
     /** 一行：前导空白权重 + N 个等宽主键 + 尾部空白权重。 */
     data class KeyRow(val name: String, val leading: Float, val keyCount: Int, val trailing: Float) {
@@ -68,16 +95,16 @@ object KeyboardGeometry {
 
     // 整幅三行（每行总权重应为 FULL_TOTAL）。
     fun fullRows(): List<KeyRow> = listOf(
-        KeyRow("qwertyuiop+⌫", 0f, 10, 1f),
+        KeyRow("qwertyuiop+⌫", 0f, 10, FULL_BACKSPACE),
         KeyRow("asdfghjkl", FULL_R2_LEAD, 9, FULL_R2_TRAIL),
         KeyRow("zxcvbnm", FULL_R3_LEAD, 7, FULL_R3_TRAIL),
     )
 
-    // 整幅数字/符号页：数字行 10 键 + 退格 1 格；两条符号行各 10 键 + 右侧 1 格空白。
+    // 整幅数字/符号页：数字行 10 键 + 退格 1.5 格；两条符号行各 10 键 + 右侧空白。
     fun fullNumericRows(): List<KeyRow> = listOf(
-        KeyRow("1234567890+⌫", 0f, 10, 1f),
-        KeyRow("符号行1", 0f, 10, 1f),
-        KeyRow("符号行2", 0f, 10, 1f),
+        KeyRow("1234567890+⌫", 0f, 10, FULL_BACKSPACE),
+        KeyRow("符号行1", 0f, 10, FULL_BACKSPACE),
+        KeyRow("符号行2", 0f, 10, FULL_BACKSPACE),
     )
 
     // 分栏数字/符号页：左右各 5 键 + 1 格空白；右半首行的空白由退格占据。

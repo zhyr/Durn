@@ -178,6 +178,54 @@ let behaviorLearningSuite = TestSuite(name: "BehaviorLearning", cases: [
                    "ng/n confusion must be generated")
     },
 
+    TestCase(name: "near_key_variants_are_last_first_same_row") {
+        // 末位优先：ceshii 的 index 4 与 index 5 都有合法变体。
+        // 末位 i 的左邻键 u 不能单独成音节（u 不是合法拼音），右邻键 o 可以，
+        // 因此首个变体是 ceshio；若从左往右扫，会先生成靠前的 ceshui。
+        let variants = PinyinHabitCorrector.nearKeyVariants(for: "ceshii", max: 8)
+        try expectEqual(variants.first, "ceshio", "必须从末位往前、每个位置先左后右")
+        try expect(variants.contains("ceshui"), "靠前位置的合法变体也应保留")
+        try expect(variants.count <= 8, "变体数量必须有界")
+        try expect(variants.allSatisfy { PinyinSyllables.isValidSequence($0) },
+                   "只保留合法拼音变体：\(variants)")
+        // 典型误击：p→o、s→a、b→n 都必须是同排左右邻键。
+        try expectEqual(PinyinHabitCorrector.nearKeyVariants(for: "zhonggup").first,
+                        "zhongguo")
+        try expect(PinyinHabitCorrector.nearKeyVariants(for: "nihso").contains("nihao"),
+                   "s 的左邻键 a 必须生成 nihao")
+        try expectEqual(PinyinHabitCorrector.nearKeyVariants(for: "womeb").first, "women")
+    },
+
+    TestCase(name: "near_key_correction_tier_precedes_substring") {
+        let nearKey = Candidate(
+            candidateID: "cand_nearkey_zhongguo",
+            sessionID: "test",
+            type: .word,
+            content: CandidateContent(primary: "中国", secondary: "zhongguo", raw: "zhongguo"),
+            metadata: CandidateMetadata(
+                source: "durn.native",
+                tags: ["pinyin-correction", "near-key-correction"]),
+            match: CandidateMatch(
+                strategy: .engine, trigger: "zhonggup", score: 0.84,
+                confidence: "medium", matchedTerms: ["zhongguo"]),
+            ranking: CandidateRanking(priority: 76)
+        )
+        let substring = Candidate(
+            candidateID: "cand_zhonggu",
+            sessionID: "test",
+            type: .word,
+            content: CandidateContent(primary: "中古", secondary: "zhonggu"),
+            metadata: CandidateMetadata(source: "durn.native"),
+            match: CandidateMatch(strategy: .engine, trigger: "zhonggu", score: 0.9),
+            ranking: CandidateRanking(priority: 80)
+        )
+        try expectEqual(CandidatePolicy.tier(for: nearKey, input: "zhonggup"), .nearKey)
+        try expectEqual(CandidatePolicy.tier(for: substring, input: "zhonggup"), .substring)
+        let ordered = CandidatePolicy.order([substring, nearKey], input: "zhonggup")
+        try expectEqual(ordered.first?.content.primary, "中国",
+                        "非法整串下，经过校验的近键修正必须排在 substring 之前")
+    },
+
     TestCase(name: "habit_counts_raise_correction_confidence") {
         let baseline = PinyinHabitCorrector.corrections(for: "celue", limit: 1).first?.confidence ?? 0
         let learned = PinyinHabitCorrector.corrections(

@@ -11,12 +11,15 @@ import android.view.MotionEvent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
+import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
@@ -24,6 +27,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.widget.HorizontalScrollView
@@ -51,9 +55,8 @@ class DurnImeService : InputMethodService() {
     private lateinit var modeKey: TextView
     private lateinit var layoutKey: TextView
     private lateinit var micKey: TextView
-    // 候选行控件：品牌/设置按钮在 26 键布局下移入 z 行左侧空白，候选行只留拼音与候选。
+    // 候选行控件：品牌图标固定在候选行最左（点击进入键盘设置），候选行其余位置只放拼音与候选。
     private lateinit var brandIcon: ImageView
-    private lateinit var settingsKey: TextView
     private lateinit var candidateScroll: HorizontalScrollView
     private lateinit var moreKey: TextView
 
@@ -69,6 +72,8 @@ class DurnImeService : InputMethodService() {
     // 折叠外屏（窄屏）中文默认九宫格；可一键切换 26 键。大屏始终 26 键分栏。
     private var t9 = true
     private var candidates: List<ImeCandidate> = emptyList()
+    /** 当前候选列表对应的输入串；用于上屏前判断候选是否已过期（防止把旧前缀候选顶掉整串输入）。 */
+    private var candidatesFor: String = ""
     private var lastRefreshMs = 0L
 
     /** 候选查询后台串行执行：native 查询 / 语料注入 / 前缀回退都不在输入线程做。 */
@@ -78,6 +83,10 @@ class DurnImeService : InputMethodService() {
 
     /** 候选请求代号：仅渲染与最新一次请求匹配的结果，快速输入时丢弃过期结果。 */
     private var candidateGen = 0
+    /** 选词频次落盘（SharedPreferences）放后台，避免上屏瞬间在输入线程做 IO。 */
+    private val feedbackExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "durn-ime-feedback").apply { isDaemon = true }
+    }
     private var dark = false
 
     private val prefs by lazy { getSharedPreferences("durn_ime", Context.MODE_PRIVATE) }
@@ -111,6 +120,10 @@ class DurnImeService : InputMethodService() {
     private val fullWidthPunctuation: Boolean
         get() = PunctuationMap.fullWidth(english, prefs.getBoolean("chinese_punctuation", true))
 
+    // 尺寸随屏幕形态自适应：横屏时压缩行高与候选行，避免键盘占掉大半个屏幕。
+    private var keyHeightPx = 0
+    private var candidateHeightPx = 0
+
     override fun onCreate() {
         super.onCreate()
         // 中英模式跨进程保留：重进应用/输入法被回收后不无故退回中文。
@@ -135,12 +148,28 @@ class DurnImeService : InputMethodService() {
         ImeLexicon.warmUp(this)
         dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
+        measureKeyboardLayout()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
             setPadding(dp(4), dp(6), dp(4), dp(8))
             isHapticFeedbackEnabled = true
             isSoundEffectsEnabled = true
+        }
+        // 键盘窗口会铺到手势条/导航栏区域下：底部补 inset，避免空格/回车被手势条压住，
+        // 也避免拇指在系统手势区起手被系统抢走（主流输入法都留这段安全区）。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            root.setOnApplyWindowInsetsListener { v, insets ->
+                val bottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+                v.setPadding(dp(4), dp(6), dp(4), dp(8) + bottom)
+                insets
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            root.setOnApplyWindowInsetsListener { v, insets ->
+                v.setPadding(dp(4), dp(6), dp(4), dp(8) + insets.systemWindowInsetBottom)
+                insets
+            }
         }
 
         candidateBar = LinearLayout(this).apply {
@@ -155,26 +184,14 @@ class DurnImeService : InputMethodService() {
             setImageResource(R.drawable.durn_brand)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(4), dp(5), dp(6), dp(5))
-            contentDescription = "启椟 Durn"
+            contentDescription = "启椟 Durn / 键盘设置"
+            isClickable = true
+            isFocusable = false
+            setOnClickListener { openSettings() }
         }
         candidateRow.addView(
             brandIcon,
             LinearLayout.LayoutParams(dp(34), LinearLayout.LayoutParams.MATCH_PARENT),
-        )
-        // 图标旁的设置按钮：点击跳转启椟 App 的键盘设置页（durn://keyboard）。
-        settingsKey = TextView(this).apply {
-            text = "⚙"
-            textSize = 17f
-            gravity = Gravity.CENTER
-            setTextColor(subText)
-            isClickable = true
-            isFocusable = false
-            contentDescription = "启椟设置"
-            setOnClickListener { openSettings() }
-        }
-        candidateRow.addView(
-            settingsKey,
-            LinearLayout.LayoutParams(dp(32), LinearLayout.LayoutParams.MATCH_PARENT),
         )
         candidateScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -217,7 +234,7 @@ class DurnImeService : InputMethodService() {
         )
         root.addView(
             candidateRow,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, candidateHeightPx),
         )
 
         keyboardHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -287,8 +304,15 @@ class DurnImeService : InputMethodService() {
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
-        composing.setLength(0)
-        candidates = emptyList()
+        // restarting=true 表示同一个输入框被系统重启（如窗口焦点短暂变化），
+        // 此时清空组合串会把用户打到一半的拼音丢掉，表现为「输入突然断了」。
+        if (!restarting) {
+            composing.setLength(0)
+            candidates = emptyList()
+            candidatesFor = ""
+        } else {
+            syncComposing()
+        }
         if (::candidateBar.isInitialized) refreshCandidates()
     }
 
@@ -297,11 +321,17 @@ class DurnImeService : InputMethodService() {
         // onStartInputView 每次弹键盘必调；预热放这里（onCreateInputView 在视图复用时可能不触发）。
         DurnAsrBackend.warmUp(this)
         ImeLexicon.warmUp(this)
-        // 切换目标输入框时清空未上屏的拼音，避免把旧组合带到新输入框。
-        composing.setLength(0)
-        candidates = emptyList()
+        // 仅切换目标输入框（非 restart）时清空未上屏拼音，避免把旧组合带到新输入框。
+        if (!restarting) {
+            composing.setLength(0)
+            candidates = emptyList()
+            candidatesFor = ""
+        }
         if (::candidateBar.isInitialized) showIntroBriefly()
     }
+
+    /** 关闭全屏提取模式：横屏时不把输入框抽到全屏，键盘与内容同屏更接近主流输入法。 */
+    override fun onEvaluateFullscreenMode(): Boolean = false
 
     override fun onFinishInput() {
         super.onFinishInput()
@@ -309,6 +339,7 @@ class DurnImeService : InputMethodService() {
         currentInputConnection?.finishComposingText()
         composing.setLength(0)
         candidates = emptyList()
+        candidatesFor = ""
     }
 
     // MARK: - 键盘布局
@@ -325,25 +356,48 @@ class DurnImeService : InputMethodService() {
         updateCandidateChrome()
     }
 
-    /** 九宫格仅在窄屏（折叠外屏）中文非数字模式生效。 */
-    private fun isT9Mode(): Boolean = !split && !english && !numeric && t9
+    /** 九宫格仅在窄屏（折叠外屏 / 手机竖屏）中文非数字模式生效。 */
+    private fun t9Available(): Boolean =
+        !split && !english && !numeric &&
+            resources.configuration.screenWidthDp < 480
+
+    private fun isT9Mode(): Boolean = t9Available() && t9
 
     /**
-     * Gboard 在平板/展开的折叠屏上使用左右分栏；这里以 600dp 为阈值。
-     * 折叠状态的外屏宽度通常 < 600dp，自动回到整幅键盘。
+     * 只有「最小宽度 ≥ 600dp」的大屏（平板 / 折叠屏展开内屏）才左右分栏。
+     *
+     * 不能用当前宽度判断：普通手机横屏时宽度也会 ≥ 600dp，但用户预期仍是一整块
+     * 26 键（Gboard / iOS / 搜狗在手机横屏都不分栏）。误分栏会让键位整体位移，
+     * 是「键位和其他输入法不一样、经常按错」的主要原因之一。
      */
-    private fun shouldSplit(): Boolean {
-        val dm = resources.displayMetrics
-        return dm.widthPixels / dm.density >= 600f
+    private fun shouldSplit(): Boolean =
+        resources.configuration.smallestScreenWidthDp >= 600
+
+    /**
+     * 尺寸自适应：
+     *  - 竖屏：候选行 46dp、字母行 52dp（与主流一致，键高 ≥ 48dp 触控基线）；
+     *  - 横屏：候选行 38dp、字母行 40dp，整键盘约屏高 50%，不再占掉大半屏。
+     */
+    private fun measureKeyboardLayout() {
+        val cfg = resources.configuration
+        val landscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+            cfg.screenHeightDp < cfg.screenWidthDp
+        val candidateDp = if (landscape) 38 else 46
+        candidateHeightPx = dp(candidateDp)
+        val targetHeightDp = minOf(280, (cfg.screenHeightDp * 0.46f).toInt())
+        val paddingDp = if (landscape) 6 else 14
+        val rowDp = ((targetHeightDp - candidateDp - paddingDp) / 4f)
+            .coerceIn(if (landscape) 40f else 46f, 52f)
+            .toInt()
+        keyHeightPx = dp(rowDp)
     }
 
     private fun buildFullLayout() {
-        // 整幅每行总权重统一为 11：主键 weight=1 等宽，退格/错位空白占剩余格。
         if (!numeric) {
             val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (ch in "qwertyuiop") row1.addView(keyView(letterLabel(ch), 1f) { onLetter(ch) })
-            // 删除键固定在键盘右上角，占一格（与字母键等宽）。
-            row1.addView(backspaceKey(1.0f))
+            // 删除键固定在键盘右上角；比字母键宽（主流 1.3–1.5 格），降低误触转发概率。
+            row1.addView(backspaceKey(KeyboardGeometry.FULL_BACKSPACE))
             keyboardHost.addView(row1)
             // 字母区占满整幅，回车键统一放在底部功能行。
             val letters = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -354,22 +408,23 @@ class DurnImeService : InputMethodService() {
         } else {
             keyboardHost.addView(numericTopRow("1234567890"))
             val symbolRows = PunctuationMap.fullRows(fullWidthPunctuation)
-            keyboardHost.addView(charRow(symbolRows[0], 1f))
-            keyboardHost.addView(charRow(symbolRows[1], 1f))
+            keyboardHost.addView(charRow(symbolRows[0], KeyboardGeometry.FULL_BACKSPACE))
+            keyboardHost.addView(charRow(symbolRows[1], KeyboardGeometry.FULL_BACKSPACE))
         }
     }
 
-    /** 整幅第三行：总权重 11，左移一格起（Z 落 A、S 中间），7 字母等宽。 */
+    /** 整幅第三行：总权重 FULL_TOTAL，左移一格起（Z 落 A、S 中间），7 字母等宽。 */
     private fun thirdLetterRowFull(): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        // 品牌键 / Shift 只占左侧一格错位空白，z 从第二格起（与标准键盘一致）。
+        // Shift / 空白只占左侧一格错位空白，z 从第二格起（与标准键盘一致）。
+        // 中文态这里不再放「品牌/设置」入口：主流该位置是 Shift，误触进入设置会打断输入。
         if (english) {
             row.addView(shiftKey(KeyboardGeometry.FULL_R3_LEAD))
         } else {
-            row.addView(brandCluster(), LinearLayout.LayoutParams(0, dp(52), KeyboardGeometry.FULL_R3_LEAD))
+            row.addView(View(this), LinearLayout.LayoutParams(0, keyHeightPx, KeyboardGeometry.FULL_R3_LEAD))
         }
         for (ch in "zxcvbnm") row.addView(keyView(letterLabel(ch), 1f) { onLetter(ch) })
-        row.addView(View(this), LinearLayout.LayoutParams(0, dp(52), KeyboardGeometry.FULL_R3_TRAIL))
+        row.addView(View(this), LinearLayout.LayoutParams(0, keyHeightPx, KeyboardGeometry.FULL_R3_TRAIL))
         return row
     }
 
@@ -449,7 +504,8 @@ class DurnImeService : InputMethodService() {
                 left.addView(row)
             } else {
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                row.addView(brandCluster(), LinearLayout.LayoutParams(0, dp(52), KeyboardGeometry.SPLIT_L3_LEAD))
+                // 中文态该位置保持空白错位，不再放会跳转设置页的品牌入口。
+                row.addView(View(this), LinearLayout.LayoutParams(0, keyHeightPx, KeyboardGeometry.SPLIT_L3_LEAD))
                 for (ch in "zxcvb") row.addView(keyView(letterLabel(ch), 1f) { onLetter(ch) })
                 left.addView(row)
             }
@@ -465,7 +521,7 @@ class DurnImeService : InputMethodService() {
             val lowerRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             lowerRows.addView(letterRow("hjkl", KeyboardGeometry.SPLIT_RL2_LEAD, KeyboardGeometry.SPLIT_RL2_TRAIL))
             val lastRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            lastRow.addView(View(this), LinearLayout.LayoutParams(0, dp(52), KeyboardGeometry.SPLIT_RL3_LEAD))
+            lastRow.addView(View(this), LinearLayout.LayoutParams(0, keyHeightPx, KeyboardGeometry.SPLIT_RL3_LEAD))
             for (ch in "nm") lastRow.addView(keyView(letterLabel(ch), 1f) { onLetter(ch) })
             val comma = PunctuationMap.comma(fullWidthPunctuation)
             lastRow.addView(keyView(comma, 1f) { onSymbol(comma) })
@@ -477,14 +533,14 @@ class DurnImeService : InputMethodService() {
                     refreshCandidates()
                 },
             )
-            lastRow.addView(View(this), LinearLayout.LayoutParams(0, dp(52), KeyboardGeometry.SPLIT_RL3_TRAIL))
+            lastRow.addView(View(this), LinearLayout.LayoutParams(0, keyHeightPx, KeyboardGeometry.SPLIT_RL3_TRAIL))
             lowerRows.addView(lastRow)
             val lower = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             lower.addView(
                 lowerRows,
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, KeyboardGeometry.SPLIT_LOWER_TOTAL),
             )
-            lower.addView(enterKey(KeyboardGeometry.ENTER_WEIGHT))
+            lower.addView(enterKey(KeyboardGeometry.ENTER_WEIGHT, stretch = true))
             right.addView(lower)
         } else {
             // 数字/符号行也按总权重 6 等宽：5 键 + 一格空白（右半首行由退格占该格）。
@@ -504,32 +560,11 @@ class DurnImeService : InputMethodService() {
     }
 
     /**
-     * z 行左侧空白里的「Durn 图标 + ⚙ 设置」压缩按钮组。
-     * 只占原本的空 spacer 权重，字母键位与大小完全不变；按钮允许压缩变形。
+     * 候选行显隐：品牌图标固定在候选行最左（点击进入键盘设置），语音时只显示语音状态。
+     * 设置入口不再放在字母区 / 底行，避免打字时误触跳出输入 App 造成「输入中断」。
      */
-    /**
-     * z 行左侧空白里的 Durn 品牌图标（压缩按钮）。
-     * 只占原本的空 spacer 权重，字母键位与大小完全不变；⚙ 设置键在底行空格与语音之间。
-     */
-    private fun brandCluster(): View {
-        return ImageView(this).apply {
-            setImageResource(R.drawable.durn_brand)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(2), dp(8), dp(2), dp(8))
-            contentDescription = "启椟 Durn"
-            background = GradientDrawable().apply {
-                setColor(funcKeyBg)
-                cornerRadius = dp(8).toFloat()
-            }
-            setOnClickListener { playKeyFeedback(); openSettings() }
-        }
-    }
-
-    /** 候选行显隐：26 键字母布局时品牌图标下移 z 行；⚙ 固定在底行；语音时只显示语音状态。 */
     private fun updateCandidateChrome() {
-        val letterLayout = !numeric && !isT9Mode()
-        brandIcon.visibility = if (letterLayout) View.GONE else View.VISIBLE
-        settingsKey.visibility = View.GONE
+        brandIcon.visibility = if (micActive) View.GONE else View.VISIBLE
         composeLabel.visibility = if (micActive) View.VISIBLE else View.GONE
         moreKey.visibility = if (micActive) View.GONE else View.VISIBLE
         updateMoreKey()
@@ -547,13 +582,13 @@ class DurnImeService : InputMethodService() {
     /** 无删除键的字母行。 */
     private fun letterRow(letters: String, leftSpacer: Float, rightSpacer: Float): View {        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         if (leftSpacer > 0f) {
-            row.addView(View(this), LinearLayout.LayoutParams(0, dp(52), leftSpacer))
+            row.addView(View(this), LinearLayout.LayoutParams(0, keyHeightPx, leftSpacer))
         }
         for (ch in letters) {
             row.addView(keyView(letterLabel(ch), 1f) { onLetter(ch) })
         }
         if (rightSpacer > 0f) {
-            row.addView(View(this), LinearLayout.LayoutParams(0, dp(52), rightSpacer))
+            row.addView(View(this), LinearLayout.LayoutParams(0, keyHeightPx, rightSpacer))
         }
         return row
     }
@@ -602,7 +637,7 @@ class DurnImeService : InputMethodService() {
         for (ch in digits) {
             row.addView(keyView(ch.toString(), 1f, 20f) { onSymbol(ch.toString()) })
         }
-        if (rightPad > 0f) row.addView(View(this), LinearLayout.LayoutParams(0, dp(52), rightPad))
+        if (rightPad > 0f) row.addView(View(this), LinearLayout.LayoutParams(0, keyHeightPx, rightPad))
         return row
     }
 
@@ -612,13 +647,16 @@ class DurnImeService : InputMethodService() {
         for (ch in symbols) {
             row.addView(keyView(ch.toString(), 1f, 18f) { onSymbol(ch.toString()) })
         }
-        if (rightPad > 0f) row.addView(View(this), LinearLayout.LayoutParams(0, dp(52), rightPad))
+        if (rightPad > 0f) row.addView(View(this), LinearLayout.LayoutParams(0, keyHeightPx, rightPad))
         return row
     }
 
     private fun bottomRow(): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        modeKey = keyView(if (english) "EN" else "中", 1.2f, 15f, isFunction = true) {
+        val t9Mode = isT9Mode()
+        // 九宫格底行与 4 列网格同宽：4 个功能键各占 1/4。
+        val modeWeight = if (t9Mode) KeyboardGeometry.FULL_TOTAL / 4f else KeyboardGeometry.BOTTOM_MODE
+        modeKey = keyView(if (english) "EN" else "中", modeWeight, 15f, isFunction = true) {
             // 切模式前先把未上屏拼音原样落字；否则旧组合会留在输入框里，
             // 首次空格/英文输入会把它顶掉或拼进英文，表现为「切了模式还带着中文状态」。
             if (composing.isNotEmpty()) {
@@ -633,42 +671,71 @@ class DurnImeService : InputMethodService() {
             modeKey.text = if (english) "EN" else "中"
             composing.setLength(0)
             candidates = emptyList()
+            candidatesFor = ""
             buildKeyboard()
             refreshCandidates()
         }
         row.addView(modeKey)
-        // 窄屏中文：底行提供「9键 / 26键」切换。
-        if (!split && !english && !numeric) {
+        // 九宫格底行：与 4 列网格同宽，平均分给 4 个功能键（空格/回车已在网格内）。
+        if (t9Mode) {
+            val unit = KeyboardGeometry.FULL_TOTAL / 4f
             row.addView(
-                keyView(if (t9) "26键" else "9键", 1.0f, 13f, isFunction = true) {
+                keyView(if (t9) "26键" else "9键", unit, 13f, isFunction = true) {
                     t9 = !t9
                     composing.setLength(0)
+                    candidates = emptyList()
+                    candidatesFor = ""
+                    buildKeyboard()
+                    refreshCandidates()
+                },
+            )
+            layoutKey = keyView("123", unit, 15f, isFunction = true) {
+                numeric = true
+                buildKeyboard()
+                refreshCandidates()
+            }
+            row.addView(layoutKey)
+            micKey = keyView("语音", unit, 14f, isFunction = true) { onMic() }
+            row.addView(micKey)
+            return row
+        }
+        // 窄屏中文：底行提供「9键 / 26键」切换（横屏/宽屏不出现，避免无效键）。
+        if (t9Available()) {
+            row.addView(
+                keyView(if (t9) "26键" else "9键", KeyboardGeometry.BOTTOM_T9, 13f, isFunction = true) {
+                    t9 = !t9
+                    composing.setLength(0)
+                    candidates = emptyList()
+                    candidatesFor = ""
                     buildKeyboard()
                     refreshCandidates()
                 },
             )
         }
-        layoutKey = keyView(if (numeric) "ABC" else "123", 1.2f, 15f, isFunction = true) {
+        layoutKey = keyView(if (numeric) "ABC" else "123", KeyboardGeometry.BOTTOM_LAYOUT, 15f, isFunction = true) {
             numeric = !numeric
             buildKeyboard()
             refreshCandidates()
         }
         row.addView(layoutKey)
-        // 分栏字母布局：回车上移到 l / ， 右侧跨行，底行余量加宽空格。
-        // 语音缩短、设置键放在空格与语音之间；总权重不变，中/123 等键宽保持原样。
-        row.addView(
-            keyView("空格", if (split && !numeric) 4.4f else 3.1f, 15f, sound = AudioManager.FX_KEYPRESS_SPACEBAR) { onSpace() },
+        // 空格弹性填充到与字母行等宽：主流输入法里空格是整行最宽的键（约 40–50% 屏宽）。
+        val hasEnter = !(split && !numeric)
+        val spaceWeight = KeyboardGeometry.bottomSpaceWeight(
+            hasT9Toggle = t9Available(),
+            hasEnter = hasEnter,
         )
-        row.addView(keyView("⚙", 0.9f, 15f, isFunction = true) { openSettings() })
-        micKey = keyView("语音", 1.8f, 14f, isFunction = true) { onMic() }
+        row.addView(
+            keyView("空格", spaceWeight, 15f, sound = AudioManager.FX_KEYPRESS_SPACEBAR) { onSpace() },
+        )
+        micKey = keyView("语音", KeyboardGeometry.BOTTOM_MIC, 14f, isFunction = true) { onMic() }
         row.addView(micKey)
         // 回车：分栏字母布局在右侧字母区跨行显示；九宫格已在网格内自带 ↵。
-        if (!isT9Mode() && !(split && !numeric)) row.addView(enterKey(1.3f))
+        if (hasEnter) row.addView(enterKey(KeyboardGeometry.BOTTOM_ENTER))
         return row
     }
 
     /** 回车键（底部功能行），与普通键同色。 */
-    private fun enterKey(weight: Float): TextView {
+    private fun enterKey(weight: Float, stretch: Boolean = false): TextView {
         val tv = KeyTextView(this).apply {
             text = "↵"
             gravity = Gravity.CENTER
@@ -680,19 +747,17 @@ class DurnImeService : InputMethodService() {
             isSoundEffectsEnabled = false
             isHapticFeedbackEnabled = true
             elevation = dp(1).toFloat()
-            background = RippleDrawable(
-                ColorStateList.valueOf(Color.argb(60, 37, 99, 235)),
-                rounded(keyBg),
-                null,
-            )
+            background = keyBackground(keyBg)
             setOnClickListener {
                 playKeyFeedback(AudioManager.FX_KEYPRESS_RETURN)
                 onEnter()
             }
         }
-        tv.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight).apply {
-            setMargins(dp(2), dp(2), dp(2), dp(2))
-        }
+        tv.layoutParams = LinearLayout.LayoutParams(
+            0,
+            if (stretch) LinearLayout.LayoutParams.MATCH_PARENT else keyHeightPx,
+            weight,
+        )
         return tv
     }
 
@@ -876,6 +941,7 @@ class DurnImeService : InputMethodService() {
         prefsListener = null
         stopVoiceWave()
         candidateExecutor.shutdownNow()
+        feedbackExecutor.shutdownNow()
         if (micActive) DurnAsrBackend.cancel(this)
         super.onDestroy()
     }
@@ -913,20 +979,27 @@ class DurnImeService : InputMethodService() {
             isHapticFeedbackEnabled = true
             elevation = dp(1).toFloat()
             // Gboard 最佳实践：字母/数字用主色，功能键用灰色分层。
-            background = RippleDrawable(
-                ColorStateList.valueOf(Color.argb(60, 37, 99, 235)),
-                rounded(if (isFunction) funcKeyBg else keyBg),
-                null,
-            )
+            background = keyBackground(if (isFunction) funcKeyBg else keyBg)
             setOnClickListener {
                 playKeyFeedback(sound)
                 onTap()
             }
         }
-        tv.layoutParams = LinearLayout.LayoutParams(0, dp(52), weight).apply {
-            setMargins(dp(2), dp(2), dp(2), dp(2))
-        }
+        // 不设外边距：命中区域 = 整格（相邻键无死区），2dp 间距由背景 Insets 绘制。
+        tv.layoutParams = LinearLayout.LayoutParams(0, keyHeightPx, weight)
         return tv
+    }
+
+    /**
+     * 键背景：视觉上保留 2dp 间距，但触控命中区是整格。
+     *
+     * 主流输入法的键间「缝隙」只是绘制出来的，触摸时整格连续命中；此前 Durn 用
+     * 真外边距，键与键之间留下 4dp 死区（360dp 屏上约占键宽 12%），点在缝里没有
+     * 任何反应，表现为「按了没上屏 / 又要重按」。
+     */
+    private fun keyBackground(fill: Int): Drawable {
+        val inset = InsetDrawable(rounded(fill), dp(2))
+        return RippleDrawable(ColorStateList.valueOf(Color.argb(60, 37, 99, 235)), inset, null)
     }
 
     /** 删除键：功能键样式，长按连续删除。 */
@@ -1019,7 +1092,9 @@ class DurnImeService : InputMethodService() {
             currentInputConnection?.commitText(" ", 1)
             return
         }
-        val first = candidates.firstOrNull()
+        // 候选可能是更早前缀的结果（快速连打时后台查询还没回来）：上屏前必须取当前串的候选，
+        // 否则会把「你」+剩余「hao」这种半截结果上屏，表现为「上屏断/错字」。
+        val first = freshCandidates().firstOrNull()
         if (first != null) {
             commitCandidate(first)
         } else {
@@ -1029,13 +1104,36 @@ class DurnImeService : InputMethodService() {
 
     private fun onEnter() {
         if (!english && composing.isNotEmpty()) {
-            val first = candidates.firstOrNull()
+            val first = freshCandidates().firstOrNull()
             if (first != null) commitCandidate(first) else commitRawComposing()
             return
         }
         if (!sendDefaultEditorAction(true)) {
             sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
         }
+    }
+
+    /**
+     * 取「与当前组合串一致」的候选：一致则直接用，过期则同步重算一次。
+     * 同步重算只在空格/回车上屏时发生（native 查询通常 3–22ms），避免逐键路径阻塞；
+     * 重算后仍为空则按原文上屏，与主流「无候选时空格落字」一致。
+     */
+    private fun freshCandidates(): List<ImeCandidate> {
+        val snapshot = composing.toString()
+        if (snapshot == candidatesFor) return candidates
+        if (english || snapshot.isEmpty()) return emptyList()
+        // 引擎仍在加载（首次弹出键盘的 ~0.6s 窗口）时不在这里同步重算：
+        // 会与后台建索引抢锁造成输入线程卡顿，退回现有候选，关系校验仍在 commitCandidate 内。
+        if (!ImeLexicon.isReady) return candidates
+        val fresh = runCatching {
+            if (isT9Mode()) ImeLexicon.candidatesT9(this, snapshot)
+            else ImeLexicon.candidates(this, snapshot)
+        }.getOrElse { emptyList() }
+        candidateGen += 1 // 在途的旧结果作废
+        candidates = fresh
+        candidatesFor = snapshot
+        renderCandidates()
+        return fresh
     }
 
     private fun commitRawComposing() {
@@ -1048,9 +1146,20 @@ class DurnImeService : InputMethodService() {
     private fun commitCandidate(candidate: ImeCandidate) {
         val query = composing.toString()
         val reading = candidate.reading
+        // 候选与当前输入无关（渲染后用户又继续打了字）时不要硬上屏：
+        // 放弃这次点击并刷新候选，避免把上一个前缀的词错落到当前位置。
+        // 近键纠错候选的 reading 是「邻键变体」，本来就不与输入串成前缀关系，跳过该校验。
+        if (!candidate.corrected && query.isNotEmpty() && reading.isNotEmpty() &&
+            !query.startsWith(reading) && !reading.startsWith(query)
+        ) {
+            refreshCandidates()
+            return
+        }
         currentInputConnection?.commitText(candidate.commitText, 1)
-        ImeUsageStore.bump(this, candidate.commitText)
-        ImeLexicon.learn(this, candidate.commitText)
+        // 频次统计读写 SharedPreferences，移到后台，避免每次选词都在输入线程做 IO。
+        feedbackExecutor.execute { ImeUsageStore.bump(this, candidate.commitText) }
+        // 纠错候选不写入引擎学习库：否则「误按 → 纠错 → 学习」会自我强化，污染词频。
+        if (!candidate.corrected) ImeLexicon.learn(this, candidate.commitText)
         // 分段选词：候选只覆盖拼音前缀时，剩余拼音保留继续组词（株连 → bang → 帮）。
         val remain = if (
             query.isNotEmpty() && reading.isNotEmpty() &&
@@ -1071,6 +1180,7 @@ class DurnImeService : InputMethodService() {
         if (english || snapshot.isEmpty()) {
             candidateGen += 1
             candidates = emptyList()
+            candidatesFor = ""
             renderCandidates()
             return
         }
@@ -1080,14 +1190,22 @@ class DurnImeService : InputMethodService() {
         // 候选查询（native 引擎 + 语料注入 + 多级前缀回退）较重，移出输入线程避免逐键卡顿；
         // 结果按 generation 丢弃过期，快速连续输入只渲染最后一次（真机曾见首键 600ms 阻塞）。
         candidateExecutor.execute {
-            val result = runCatching {
+            var result = runCatching {
                 if (t9) ImeLexicon.candidatesT9(this@DurnImeService, snapshot)
                 else ImeLexicon.candidates(this@DurnImeService, snapshot)
             }.getOrDefault(emptyList())
+            // 近键纠错：只在「26 键中文 + 直接候选为空 + 原串明确非法」时兜底一次。
+            // 正常输入候选非空，不进入这里，逐键热路径不增加任何查询。
+            if (result.isEmpty() && !t9 &&
+                NearKeyCorrection.shouldCorrect(snapshot, directCandidatesEmpty = true)
+            ) {
+                result = ImeLexicon.correctedCandidates(this@DurnImeService, snapshot)
+            }
             val elapsed = SystemClock.uptimeMillis() - start
             main.post {
                 if (gen != candidateGen) return@post
                 candidates = result
+                candidatesFor = snapshot
                 lastRefreshMs = elapsed
                 renderCandidates()
                 Log.d(
@@ -1127,13 +1245,15 @@ class DurnImeService : InputMethodService() {
                     else "无匹配，空格上屏原文",
                 ),
             )
-            else -> candidates.forEach { candidate ->
+            else -> candidates.forEachIndexed { index, candidate ->
                 val tv = TextView(this).apply {
                     text = candidate.text
                     textSize = 17f
                     setTextColor(if (candidate.isPhrase) accent else keyText)
                     gravity = Gravity.CENTER
                     setPadding(dp(10), dp(8), dp(10), dp(8))
+                    // 首候选 = 空格默认上屏项：加一层浅色底，明确「空格会出哪个词」。
+                    if (index == 0) background = rounded(Color.argb(28, 37, 99, 235))
                     isClickable = true
                     setOnClickListener { commitCandidate(candidate) }
                 }
