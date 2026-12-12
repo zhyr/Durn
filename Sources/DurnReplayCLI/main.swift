@@ -309,6 +309,14 @@ if let benchRaw = argumentValue("--bench") {
             _ = prodEnglish.candidates(for: englishRequest, limit: 9)
         }
     }
+    // 英文态误输入拼音：无英文前缀命中时必须仍保持单键预算（旧实现全词表
+    // 编辑距离 + 发音骨架重算，单键可达数秒）。
+    for query in ["zhon", "zhong", "zhongguo"] {
+        let englishRequest = MatchRequest(sessionID: "bench", input: query, mode: .english)
+        measure("english_engine_query_\(query)", iterations) {
+            _ = prodEnglish.candidates(for: englishRequest, limit: 9)
+        }
+    }
     measure("fts5_search", iterations) {
         _ = try? runtime.searchIndex.search("测试词1", limit: 10)
     }
@@ -405,6 +413,38 @@ if let benchRaw = argumentValue("--bench") {
         let stats = statistics(perKeyDurations)
         scenarios.append(BenchScenario(
             name: "ime_per_key_latency_11_keys", iterations: perKeyDurations.count,
+            p50Ms: stats.p50, p90Ms: stats.p90, p95Ms: stats.p95, p99Ms: stats.p99,
+            maxMs: stats.max, averageMs: stats.avg
+        ))
+    }
+    // 英文模式逐键：英文态必须与中文同样满足「按键→候选」预算。
+    // 两个样本分别覆盖「英文单词前缀」与「拼音串误在英文态输入」，
+    // 后者是用户实际反馈的卡顿场景（无英文前缀命中时不得回落到全词表纠错）。
+    let englishSession = makeSession(
+        runtime: runtime, mode: .english, sessionID: "bench_english", chineseEngine: sessionEngine
+    )
+    for (name, text) in [("ime_per_key_latency_english", "hello"),
+                         ("ime_per_key_latency_english_pinyin", "zhongguo")] {
+        for _ in 0..<min(50, iterations) {
+            englishSession.reset()
+            for character in text {
+                _ = englishSession.handle(KeyInput(key: String(character)))
+            }
+        }
+        var perKeyDurations: [Double] = []
+        perKeyDurations.reserveCapacity(iterations * text.count)
+        for _ in 0..<iterations {
+            englishSession.reset()
+            for character in text {
+                let start = DispatchTime.now().uptimeNanoseconds
+                _ = englishSession.handle(KeyInput(key: String(character)))
+                perKeyDurations.append(
+                    Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            }
+        }
+        let stats = statistics(perKeyDurations)
+        scenarios.append(BenchScenario(
+            name: name, iterations: perKeyDurations.count,
             p50Ms: stats.p50, p90Ms: stats.p90, p95Ms: stats.p95, p99Ms: stats.p99,
             maxMs: stats.max, averageMs: stats.avg
         ))

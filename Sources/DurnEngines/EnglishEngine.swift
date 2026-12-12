@@ -48,12 +48,31 @@ public final class EnglishEngine: InputEngine {
         let frequency: [String: Int]
         /// 首字母 → 按词频排序的前 N 个词，单字母按键直接取用，避免扫描整个前缀区间。
         let singleLetterTops: [Character: [String]]
+        /// 每个词的 a–z 字母位掩码，与 `words` 同下标。
+        /// 编辑距离 ≤2 的必要条件是「两侧字符集合的对称差 ≤4」（一次编辑最多
+        /// 改变两个字母的归属），用它先做 O(1) 预筛，避免对 20 万词条逐个跑 DP。
+        let letterMasks: [UInt32]
+        /// 按词长分组的词下标。编辑距离 ≤2 只可能出现在长度 ±2 的桶里，
+        /// 查询因此不必遍历整份词表。
+        let indexBucketsByLength: [[Int32]]
+        /// 预构建的发音骨架索引（按骨架哈希排序）。模糊音查询只做一次二分定位，
+        /// 不再逐键对 17.5 万词条重算骨架（旧实现单键可达数秒）。
+        /// 只存哈希不存骨架字符串：构建时不需要为每个词分配新字符串。
+        let phoneticEntries: [(hash: UInt64, word: String)]
 
         init(words: [String], frequency: [String: Int]) {
             self.words = words
             self.frequency = frequency
             var buckets: [Character: [String]] = [:]
-            for word in words {
+            var masks: [UInt32] = []
+            var phonetics: [(hash: UInt64, word: String)] = []
+            var byLength: [Int: [Int32]] = [:]
+            masks.reserveCapacity(words.count)
+            phonetics.reserveCapacity(words.count)
+            for (index, word) in words.enumerated() {
+                masks.append(EnglishEngine.letterMask(word))
+                phonetics.append((EnglishEngine.phoneticHash(word), word))
+                byLength[word.count, default: []].append(Int32(index))
                 guard let first = word.first else { continue }
                 buckets[first, default: []].append(word)
             }
@@ -66,7 +85,73 @@ public final class EnglishEngine: InputEngine {
                 }
                 tops[letter] = Array(ordered.prefix(Self.singleLetterCapacity))
             }
+            let maxLength = byLength.keys.max() ?? 0
+            var grouped = Array(repeating: [Int32](), count: maxLength + 1)
+            for (length, indices) in byLength { grouped[length] = indices }
             self.singleLetterTops = tops
+            self.letterMasks = masks
+            self.indexBucketsByLength = grouped
+            self.phoneticEntries = phonetics.sorted { $0.hash < $1.hash }
+        }
+
+        /// 编辑距离 ≤2 的候选词。先按词长桶与字母集合做必要条件的廉价预筛，
+        /// 只有真正可能命中的词条才进入 DP；`cap` 是收集上限，达到后立即停止扫描
+        /// （纠错只用于「前缀零命中」的兜底，不需要枚举整份词表的命中）。
+        func editDistanceWords(for input: String, cap: Int) -> [(word: String, distance: Int)] {
+            let inputMask = EnglishEngine.letterMask(input)
+            let length = input.count
+            guard !indexBucketsByLength.isEmpty else { return [] }
+            // 同长度最可能是正确词，其次 ±1、±2：按这个顺序取桶，命中上限后
+            // 提前结束也不会漏掉「等长的正确拼写」。
+            let candidateLengths = [length, length - 1, length + 1, length - 2, length + 2]
+                .filter { $0 >= 0 && $0 < indexBucketsByLength.count }
+            let collectionCap = max(cap, 16)
+            // 编辑距离 DP 的次数上限：纠错只是「零前缀命中」的兜底，
+            // 不能让它在一份 20 万词表上无界展开（拼音串会大量通过字母集合预筛）。
+            let evaluationBudget = 4096
+            var evaluations = 0
+            var scored: [(word: String, distance: Int)] = []
+            scored.reserveCapacity(collectionCap)
+            words.withUnsafeBufferPointer { wordBuffer in
+                letterMasks.withUnsafeBufferPointer { maskBuffer in
+                    scan: for bucketLength in candidateLengths {
+                        for rawIndex in indexBucketsByLength[bucketLength] {
+                            let index = Int(rawIndex)
+                            if (maskBuffer[index] ^ inputMask).nonzeroBitCount > 4 { continue }
+                            evaluations += 1
+                            if evaluations > evaluationBudget { break scan }
+                            let word = wordBuffer[index]
+                            let distance = EnglishEngine.editDistance(input, word, limit: 2)
+                            guard distance <= 2 else { continue }
+                            scored.append((word, distance))
+                            if scored.count >= collectionCap { break scan }
+                        }
+                    }
+                }
+            }
+            return scored
+        }
+
+        /// 与输入同发音骨架的词。索引按骨架哈希排序，二分定位后逐个校验骨架，
+        /// 哈希冲突不会变成候选。
+        func phoneticWords(for input: String) -> [String] {
+            let target = EnglishEngine.phoneticKey(input)
+            guard target.count >= 3 else { return [] }
+            let targetHash = EnglishEngine.phoneticKeyHash(target)
+            var low = 0
+            var high = phoneticEntries.count
+            while low < high {
+                let mid = (low + high) / 2
+                if phoneticEntries[mid].hash < targetHash { low = mid + 1 } else { high = mid }
+            }
+            var matches: [String] = []
+            var index = low
+            while index < phoneticEntries.count, phoneticEntries[index].hash == targetHash {
+                let word = phoneticEntries[index].word
+                if EnglishEngine.phoneticKey(word) == target { matches.append(word) }
+                index += 1
+            }
+            return matches
         }
 
         /// 单字母快路径；limit 超出预计算容量时返回 nil 走通用路径。
@@ -284,16 +369,30 @@ public final class EnglishEngine: InputEngine {
         //    匹配（kerrage → courage），候选都标记 fuzzy，词频高的在前。
         if input.count >= 4, results.count < 3 {
             var scored: [(String, Int)] = []
-            for key in allKeys {
-                guard !seen.contains(key), abs(key.count - input.count) <= 2 else { continue }
-                let distance = Self.editDistance(input, key, limit: 2)
-                if distance <= 2 { scored.append((key, distance)) }
-            }
-            if scored.count < 3 {
-                let target = Self.phoneticKey(input)
-                if target.count >= 3 {
-                    for key in allKeys where !seen.contains(key) && !scored.contains(where: { $0.0 == key }) {
-                        if Self.phoneticKey(key) == target { scored.append((key, 3)) }
+            if let index = vocabularyIndex {
+                // 生产词表不允许逐键对 20 万词条跑编辑距离 / 重算发音骨架：
+                // 拼音串在英文态（zho / zhon / zhong…）没有英文前缀命中，
+                // 旧实现每个按键都要全词表 DP + 全词表 phoneticKey，单键实测约 4 秒。
+                scored = index.editDistanceWords(for: input, cap: max(limit * 4, 16))
+                    .filter { !seen.contains($0.0) }
+                if scored.count < 3 {
+                    for word in index.phoneticWords(for: input)
+                    where !seen.contains(word) && !scored.contains(where: { $0.0 == word }) {
+                        scored.append((word, 3))
+                    }
+                }
+            } else {
+                for key in allKeys {
+                    guard !seen.contains(key), abs(key.count - input.count) <= 2 else { continue }
+                    let distance = Self.editDistance(input, key, limit: 2)
+                    if distance <= 2 { scored.append((key, distance)) }
+                }
+                if scored.count < 3 {
+                    let target = Self.phoneticKey(input)
+                    if target.count >= 3 {
+                        for key in allKeys where !seen.contains(key) && !scored.contains(where: { $0.0 == key }) {
+                            if Self.phoneticKey(key) == target { scored.append((key, 3)) }
+                        }
                     }
                 }
             }
@@ -315,35 +414,133 @@ public final class EnglishEngine: InputEngine {
         return results
     }
 
+    /// a–z 字母位掩码；非字母字符忽略。用于编辑距离的廉价必要条件预筛。
+    static func letterMask(_ word: String) -> UInt32 {
+        var mask: UInt32 = 0
+        for scalar in word.unicodeScalars {
+            let value = scalar.value
+            let normalized: UInt32
+            if value >= 97, value <= 122 {
+                normalized = value - 97
+            } else if value >= 65, value <= 90 {
+                normalized = value - 65
+            } else {
+                continue
+            }
+            mask |= 1 << normalized
+        }
+        return mask
+    }
+
     /// 简化发音骨架：同音拼写归一（ph→f / kn→n / qu→k 等）、c 按后接元音分 s/k、
     /// 元音折叠、重复辅音折叠、去词尾元音。courage 与 kerrage 因此同骨架。
     static func phoneticKey(_ word: String) -> String {
-        var text = word.lowercased()
-        for (from, to) in [("ph", "f"), ("kn", "n"), ("wr", "r"), ("ck", "k"),
-                           ("qu", "k"), ("tch", "ch"), ("gh", "g")] {
-            text = text.replacingOccurrences(of: from, with: to)
+        String(decoding: phoneticSkeleton(word), as: UTF8.self)
+    }
+
+    /// 发音骨架的 64 位哈希（FNV-1a）。构建 17.5 万词条的索引时不必为每个词分配字符串。
+    static func phoneticHash(_ word: String) -> UInt64 {
+        fnv1a(phoneticSkeleton(word))
+    }
+
+    /// 骨架字符串（已折叠）的哈希，供查询侧使用。
+    static func phoneticKeyHash(_ key: String) -> UInt64 {
+        fnv1a(Array(key.utf8))
+    }
+
+    private static func fnv1a(_ bytes: [UInt8]) -> UInt64 {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in bytes {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
         }
-        let chars = Array(text)
-        var out = ""
-        var previousVowel = false
-        for (index, char) in chars.enumerated() {
-            if char == "c" {
-                let next = index + 1 < chars.count ? chars[index + 1] : " "
-                out += (next == "e" || next == "i" || next == "y") ? "s" : "k"
-                previousVowel = false
+        return hash
+    }
+
+    /// 单趟扫描：先按位置做同音归一，再做元音/辅音折叠，直接产出发音骨架字节。
+    /// 全程只有一次 `Array(word.utf8)` 分配，构建索引时不会反复构造临时字符串。
+    private static func phoneticSkeleton(_ word: String) -> [UInt8] {
+        let bytes = Array(word.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var index = 0
+        var queued: Int = -1
+        var queuedNext: Int = -1
+        var pendingVowel = false
+        var lastEmitted: UInt8 = 0
+        var started = false
+
+        while true {
+            var byte: UInt8
+            if queued >= 0 {
+                byte = UInt8(queued)
+                queued = queuedNext
+                queuedNext = -1
+            } else if index < bytes.count {
+                let first = lowercaseByte(bytes[index])
+                let second = index + 1 < bytes.count ? lowercaseByte(bytes[index + 1]) : 0
+                if first == 112, second == 104 { // ph → f
+                    byte = 102; index += 2
+                } else if first == 107, second == 110 { // kn → n
+                    byte = 110; index += 2
+                } else if first == 119, second == 114 { // wr → r
+                    byte = 114; index += 2
+                } else if first == 99, second == 107 { // ck → k
+                    byte = 107; index += 2
+                } else if first == 113, second == 117 { // qu → k
+                    byte = 107; index += 2
+                } else if first == 116, index + 2 < bytes.count,
+                          lowercaseByte(bytes[index + 1]) == 99,
+                          lowercaseByte(bytes[index + 2]) == 104 { // tch → ch
+                    byte = 99; queued = 104; index += 3
+                } else if first == 103, second == 104 { // gh → g
+                    byte = 103; index += 2
+                } else {
+                    byte = first; index += 1
+                }
+            } else {
+                break
+            }
+
+            if byte == 99 { // c → s / k，取决于后接 e/i/y
+                let next: UInt8
+                if queued >= 0 {
+                    next = UInt8(queued)
+                } else if index < bytes.count {
+                    next = lowercaseByte(bytes[index])
+                } else {
+                    next = 32
+                }
+                let folded: UInt8 = (next == 101 || next == 105 || next == 121) ? 115 : 107
+                if pendingVowel {
+                    out.append(97)
+                    pendingVowel = false
+                }
+                out.append(folded)
+                lastEmitted = folded
+                started = true
                 continue
             }
-            if "aeiou".contains(char) {
-                if !previousVowel { out += "a" }
-                previousVowel = true
+            if byte == 97 || byte == 101 || byte == 105 || byte == 111 || byte == 117 { // a e i o u
+                pendingVowel = true
                 continue
             }
-            previousVowel = false
-            if out.last == char { continue }
-            out += String(char)
+            if pendingVowel {
+                out.append(97)
+                lastEmitted = 97
+                pendingVowel = false
+            }
+            if started, lastEmitted == byte { continue }
+            out.append(byte)
+            lastEmitted = byte
+            started = true
         }
-        while out.last == "a" { out.removeLast() }
+        // 词尾元音（pendingVowel）按惯例不输出。
         return out
+    }
+
+    private static func lowercaseByte(_ byte: UInt8) -> UInt8 {
+        (byte >= 65 && byte <= 90) ? byte + 32 : byte
     }
 
     private func makeCandidate(

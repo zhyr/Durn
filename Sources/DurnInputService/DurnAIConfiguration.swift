@@ -333,6 +333,32 @@ public enum DurnAIConfigStore {
         return base + "/ai-config.json"
     }
 
+    /// 面板渲染是逐键高频路径：文件未变化时复用上次解析结果，
+    /// 避免每个按键都做一次磁盘读取 + JSON 解码。
+    private static let cacheLock = NSLock()
+    private static var cachedToken: String?
+    private static var cachedConfig: DurnAIConfiguration?
+
+    public static func cached(root: String? = nil) -> DurnAIConfiguration {
+        let filePath = path(root: root)
+        let attributes = try? FileManager.default.attributesOfItem(atPath: filePath)
+        let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        let token = "\(filePath)|\(modified)|\(size)"
+        cacheLock.lock()
+        if token == cachedToken, let cachedConfig {
+            cacheLock.unlock()
+            return cachedConfig
+        }
+        cacheLock.unlock()
+        let config = load(root: root)
+        cacheLock.lock()
+        cachedToken = token
+        cachedConfig = config
+        cacheLock.unlock()
+        return config
+    }
+
     /// 旧 K-034 配置文件只用于首次迁移，迁移后统一真源生效。
     public static var legacyPath: String {
         DurnCapturePaths.applicationSupport().llmConfig
@@ -367,6 +393,10 @@ public enum DurnAIConfigStore {
             try data.write(to: url, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600],
                                                   ofItemAtPath: url.path)
+            cacheLock.lock()
+            cachedToken = nil
+            cachedConfig = nil
+            cacheLock.unlock()
             NotificationCenter.default.post(name: DurnAIConfigActions.didChangeNotification,
                                             object: nil)
             return true

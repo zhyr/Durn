@@ -110,6 +110,11 @@ for report in reports:
 budgets = {
     "ime_per_key_latency": (50.0, 16.0, "真逐键：按键→候选"),
     "ime_per_key_latency_11_keys": (50.0, 16.0, "11 键逐键：按键→候选"),
+    # 英文态必须与中文同一预算：英文单词前缀补全正常路径 + 拼音串误输入
+    # （无英文前缀命中）的纠错兜底，后者旧实现每键全词表单键可达数秒。
+    "ime_per_key_latency_english": (50.0, 16.0, "英文单词逐键：按键→候选"),
+    "ime_per_key_latency_english_pinyin": (50.0, None, "英文态拼音串逐键：纠错兜底"),
+    "english_engine_query_zhongguo": (50.0, None, "英文态拼音串引擎查询"),
     "ime_phrase_refresh_8_keys": (50.0, None, "8 键整段刷新"),
     "ime_phrase_refresh_11_keys": (50.0, 80.0, "11 键整段刷新"),
     "ime_phrase_refresh_15_keys": (100.0, None, "15 键整段刷新"),

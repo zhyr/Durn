@@ -1333,7 +1333,7 @@ public final class DurnInputController: IMKInputController {
             : session.configuration.outputScript
         appearance.aiOptimization = aiOptimizationState
         appearance.aiPrompts = output.aiPrompts.map(\.text)
-        appearance.aiModelTitle = DurnAIConfigStore.load().displayTarget
+        appearance.aiModelTitle = DurnAIConfigStore.cached().displayTarget
         appearance.aiPromptSelectedIndex = output.aiPromptSelectedIndex
         appearance.aiPromptFocused = output.focus == .ai
         appearance.aiPromptScrollLine = output.aiPromptScrollLine
@@ -1394,7 +1394,7 @@ public final class DurnInputController: IMKInputController {
             aiOptimizationState = cached
             return
         }
-        let config = DurnAIConfigStore.load()
+        let config = DurnAIConfigStore.cached()
         let template = settings.aiAssistantPrompt
         aiOptimizationState = .loading(model: config.model)
         aiTask = Task { @MainActor [weak self] in
@@ -1443,7 +1443,7 @@ public final class DurnInputController: IMKInputController {
             session.setEnglishTranslations(cached)
             return
         }
-        let config = DurnAIConfigStore.load()
+        let config = DurnAIConfigStore.cached()
         // 必须显式保存过 AI 配置才自动发请求：默认值指向本机 Ollama，
         // 未配置的用户不该每输入一个词就打一次本地端口并收到失败提示。
         guard FileManager.default.fileExists(atPath: DurnAIConfigStore.path()),

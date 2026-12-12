@@ -132,7 +132,7 @@ public final class DurnNativeEngine: InputEngine {
             engine,
             request.outputScript == .traditional
                 ? Int32(DURN_SCRIPT_TRADITIONAL) : Int32(DURN_SCRIPT_SIMPLIFIED))
-        let normalized = request.input.lowercased()
+        let normalized = DurnNativeEngine.queryText(for: request)
         var buffer = [durn_candidate_t](repeating: durn_candidate_t(), count: max(1, limit))
         let count = buffer.withUnsafeMutableBufferPointer { pointer -> Int32 in
             normalized.withCString { input in
@@ -143,6 +143,22 @@ public final class DurnNativeEngine: InputEngine {
         return (0..<Int(count)).map { index in
             makeCandidate(buffer[index], sessionID: request.sessionID, input: request.input)
         }
+    }
+
+    /// 把显式音节边界还原成 C++ 内核认识的隔音符：`xian` + `[2]` → `xi'an`。
+    /// 其他引擎 / Provider 仍只看到扁平输入串，显式边界只影响原生引擎召回。
+    private static func queryText(for request: MatchRequest) -> String {
+        let input = request.input.lowercased()
+        let chars = Array(input)
+        let boundaries = Set(request.syllableBoundaries.filter { $0 > 0 && $0 < chars.count })
+        guard !boundaries.isEmpty else { return input }
+        var text = ""
+        text.reserveCapacity(chars.count + boundaries.count)
+        for (index, character) in chars.enumerated() {
+            if boundaries.contains(index) { text.append("'") }
+            text.append(character)
+        }
+        return text
     }
 
     // MARK: - 个性化

@@ -491,9 +491,10 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
     },
 
     // 相邻符号键核对：合法拼音组合串下都走中文全角；网址 / 文件上下文仍半角。
+    // `'` 例外：它在拼音组合串里是音节隔音符（xi'an），不再提交中文引号。
     TestCase(name: "adjacent_symbol_keys_keep_chinese_and_url_semantics") {
         let pairs: [(String, String)] = [
-            (";", "；"), ("'", "‘"), ("[", "【"), ("]", "】"),
+            (";", "；"), ("[", "【"), ("]", "】"),
             (",", "，"), (".", "。"), ("/", "／")
         ]
         for (key, expected) in pairs {
@@ -502,6 +503,13 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
             try expectEqual(session.handle(KeyInput(key: key)).committedText, "你好" + expected,
                             "拼音组合串后 \(key) 应输出 \(expected)")
         }
+        // 隔音符优先于中文引号：组合串不变，只记录边界并展示。
+        let separation = InputSession()
+        _ = type(separation, "nihao")
+        let boundary = separation.handle(KeyInput(key: "'"))
+        try expectEqual(boundary.committedText, nil, "隔音符不应提交任何文本")
+        try expectEqual(boundary.composition, "nihao'", "隔音符应留作音节边界")
+        try expectEqual(boundary.candidates.first?.content.primary, "你好")
         // 混合 ASCII（网址 / 文件名）上下文：这些键保持半角，不能被顿号修复带偏。
         let url = InputSession()
         _ = type(url, "www")

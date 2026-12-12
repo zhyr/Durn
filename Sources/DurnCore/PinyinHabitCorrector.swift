@@ -64,6 +64,29 @@ public enum PinyinSyllables {
     public static func isValidSequence(_ text: String) -> Bool {
         segmentation(text) != nil
     }
+
+    // MARK: - 显式音节边界（隔音符）
+
+    /// 按用户敲入的隔音符切出音节段。`boundaries` 是相对输入串的字母偏移，
+    /// 例如 `xian` + `[2]`（`xi'an`）→ `["xi", "an"]`；越界 / 空段视为无效。
+    /// 输入串保持扁平形式，其他所有既有逻辑（纠错、回退链、学习键）都不受影响。
+    public static func explicitSegments(_ text: String, boundaries: [Int]) -> [String]? {
+        let value = text.lowercased()
+        guard !value.isEmpty,
+              value.unicodeScalars.allSatisfy({ 97...122 ~= $0.value }) else { return nil }
+        let chars = Array(value)
+        let offsets = Set(boundaries.filter { $0 > 0 && $0 < chars.count }).sorted()
+        guard !offsets.isEmpty else { return nil }
+        var segments: [String] = []
+        var start = 0
+        for offset in offsets {
+            segments.append(String(chars[start..<offset]))
+            start = offset
+        }
+        segments.append(String(chars[start...]))
+        guard segments.count >= 2, segments.allSatisfy({ !$0.isEmpty }) else { return nil }
+        return segments
+    }
 }
 
 // MARK: - 拼音习惯纠错

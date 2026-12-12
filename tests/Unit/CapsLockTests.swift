@@ -191,6 +191,28 @@ let capsLockSuite = TestSuite(name: "CapsLock", cases: [
         try expectEqual(session.composition, "")
     },
 
+    TestCase(name: "chinese_mode_never_inherits_english_output_hard_constraint") {
+        // 设置「输出脚本 = 英文」时切回中文：中文态不能继续沿用 .english，
+        // 否则 ScriptNormalizer 会把全部汉字候选过滤掉（用户看到「中文没候选」）。
+        let engine = CapsLockFixedEngine()
+        let session = InputSession(chineseEngine: engine, englishEngine: engine)
+        _ = session.switchToFreshMode(.english, chineseOutputScript: .english)
+        try expectEqual(session.configuration.outputScript, .english)
+        let back = session.switchToFreshMode(.chinese, chineseOutputScript: .english)
+        try expectEqual(back.mode, .chinese)
+        try expectEqual(session.configuration.outputScript, .simplified,
+                        "中文态必须回落到用户的中文简繁偏好（默认简体）")
+        for character in "nihao" { _ = session.handle(KeyInput(key: String(character))) }
+        let texts = session.candidates.map(\.content.primary)
+        try expect(texts.contains("你好"), "中文态必须真实召回汉字候选，实际 \(texts)")
+
+        // 热重载配置（apply）同样不能把设置里的 .english 灌进中文态。
+        var configuration = SessionConfiguration(sessionID: "s", mode: .chinese)
+        configuration.outputScript = .english
+        session.apply(configuration)
+        try expectEqual(session.configuration.outputScript, .simplified)
+    },
+
     TestCase(name: "english_mode_filters_all_chinese_candidates") {
         let engine = CapsLockFixedEngine()
         let session = InputSession(chineseEngine: engine, englishEngine: engine)

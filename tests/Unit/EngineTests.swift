@@ -106,6 +106,33 @@ let engineSuite = TestSuite(name: "Engines", cases: [
         try expectEqual(fuzzy.first { $0.content.primary == "courage" }?.match.strategy, .fuzzy)
     },
 
+    TestCase(name: "english_index_path_correction_keeps_recall") {
+        // 生产量级词表走预构建索引：拼写纠错与模糊音必须仍然召回正确词，
+        // 不能因为「按词长 / 字母集合预筛 + 提前结束」而漏掉等长的正确拼写。
+        var lexicon = ["connectivity": "连通性", "courage": "勇气"]
+        for index in 0..<1200 {
+            lexicon["zword\(index)"] = "占位"
+            lexicon["hword\(index)"] = "占位"
+        }
+        let engine = EnglishEngine(lexicon: lexicon)
+        let typo = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "conectivity", mode: .english), limit: 5)
+        try expect(typo.contains { $0.content.primary == "connectivity" },
+                   "索引路径必须召回 connectivity，实际 \(typo.map { $0.content.primary })")
+        try expectEqual(typo.first { $0.content.primary == "connectivity" }?.match.strategy, .fuzzy)
+
+        let phonetic = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "kerrage", mode: .english), limit: 5)
+        try expect(phonetic.contains { $0.content.primary == "courage" },
+                   "索引路径必须按发音骨架召回 courage，实际 \(phonetic.map { $0.content.primary })")
+
+        // 英文态误输入拼音（无任何英文前缀命中）：只允许返回有界的纠错候选，
+        // 不得因为全词表扫描而把单键拖到数百毫秒（耗时由 perf 门禁覆盖）。
+        let pinyin = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "zhongguo", mode: .english), limit: 9)
+        try expect(pinyin.count <= 9, "纠错候选必须受 limit 约束")
+    },
+
     TestCase(name: "english_single_letter_fast_path_keeps_frequency_order") {
         // 生产量级词表会走索引快路径；单字母直接取预计算 top 列表。
         var lexicon = ["hello": "你好", "help": "帮助", "have": "有"]

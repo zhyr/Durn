@@ -514,6 +514,67 @@ let nativeEngineSuite = TestSuite(name: "NativeEngine", cases: [
         }
     },
 
+    TestCase(name: "explicit_apostrophe_forces_syllable_boundary") {
+        let engine = DurnNativeEngine()
+        func list(_ input: String, _ breaks: [Int]) -> [String] {
+            primary(engine.candidates(
+                for: MatchRequest(sessionID: "native-test", input: input,
+                                  mode: .chinese, syllableBoundaries: breaks),
+                limit: 9))
+        }
+
+        // 不带隔音符：xian 仍是整音节，先/现/线 在前，西安排在第 4。
+        let xian = list("xian", [])
+        try expectEqual(xian.first, "先", "xian 的整音节语义必须保持不变：\(xian)")
+        try expect(xian.firstIndex(of: "西安") ?? 99 > 0, "xian 里西安不得跑到首位：\(xian)")
+
+        // 带隔音符：xi'an 只在 xi|an 的音节边界上召回，西安必须首位，
+        // 读音同为 xian 的整音节单字全部退出。
+        let xianSeparated = list("xian", [2])
+        try expectEqual(xianSeparated.first, "西安", "xi'an 首候选应为西安：\(xianSeparated)")
+        for single in ["先", "现", "线", "见", "显", "仙"] {
+            try expect(!xianSeparated.contains(single),
+                       "xi'an 不得召回整音节单字「\(single)」：\(xianSeparated)")
+        }
+
+        // fang'an：扁平串是 fangan，边界在第 4 个字母；方案在 fang 的同音池里
+        // 排第 8，带边界后必须首位。
+        let fang = list("fang", [])
+        try expectEqual(fang.first, "方", "fang 首候选保持「方」：\(fang)")
+        let fangSeparated = list("fangan", [4])
+        try expectEqual(fangSeparated.first, "方案", "fang'an 首候选应为方案：\(fangSeparated)")
+        for single in ["方", "放", "房", "防", "仿", "芳", "访"] {
+            try expect(!fangSeparated.contains(single),
+                       "fang'an 不得召回整音节单字「\(single)」：\(fangSeparated)")
+        }
+
+        // zhang'an：扁平串是 zhangan，边界在第 5 个字母。词库没有两字「张安」，
+        // 但 zhang 的整音节单字必须全部消失，只剩能按 zhang|an 对齐的多字词。
+        let zhangSeparated = list("zhangan", [5])
+        try expect(!zhangSeparated.isEmpty, "zhang'an 应召回按 zhang|an 对齐的多字词")
+        try expect(zhangSeparated.allSatisfy { $0.count >= 2 },
+                   "zhang'an 不应召回单字：\(zhangSeparated)")
+        for single in ["张", "章", "长", "掌", "丈", "帐", "仗"] {
+            try expect(!zhangSeparated.contains(single),
+                       "zhang'an 不得召回整音节单字「\(single)」：\(zhangSeparated)")
+        }
+    },
+
+    TestCase(name: "explicit_apostrophe_keeps_plain_input_unchanged") {
+        let engine = DurnNativeEngine()
+        // 没有显式边界的请求与旧版完全一致：西安仍可被 xian 召回，但不在首位。
+        let plain = primary(engine.candidates(for: request("xian"), limit: 9))
+        try expect(plain.contains("先"), "xian 必须继续召回先：\(plain)")
+        try expect(plain.contains("西安"), "xian 必须继续召回西安：\(plain)")
+        let separated = primary(engine.candidates(
+            for: MatchRequest(sessionID: "native-test", input: "xian",
+                              mode: .chinese, syllableBoundaries: [2]), limit: 9))
+        try expectEqual(separated.first, "西安", "xi'an 首候选应为西安：\(separated)")
+        // 中文原样上屏位不应在显式边界下把扁平拼音 xian 塞回候选列表。
+        try expect(!separated.contains("xian"),
+                   "xi'an 不应提供扁平拼音原样上屏位：\(separated)")
+    },
+
     TestCase(name: "personal_frequency_does_not_affect_unused_words") {
         let (engine, temp) = isolatedEngine()
         defer { try? FileManager.default.removeItem(at: temp) }

@@ -264,6 +264,153 @@ std::vector<std::vector<std::string>> splitAll(const std::string &input) {
     return splitWithTable(syllables(), input);
 }
 
+// ---------------------------------------------------------------- 显式音节边界
+// 用户敲 `xi'an` 时用隔音符明确划出音节边界。输入串在引擎内部仍按扁平串
+// `xian` 召回（前缀索引、缩写、模糊音都不需要感知 '），但候选必须满足
+// 「读音能切分成与用户划出的音节段逐段对齐」才能保留：
+// 这样 xi+an 只召回「西安 / 西岸」这类双音节词，整音节的「先 / 县 / 现」
+// 不会因为读音同样是 xian 而混进首屏；`xian`（不带 '）的行为完全不变。
+
+/// 显式音节段超过候选汉字数时不可能成立（单字「先」不能冒充 xi+an），
+/// 这里只约束段数与读音长度，不做额外的语音学猜测。
+constexpr size_t kExplicitExactScanBudget = 4096;
+
+struct ExplicitSyllables {
+    std::string flat;
+    std::vector<std::string> segments;
+    bool active = false;
+};
+
+ExplicitSyllables parseExplicitSyllables(const std::string &input) {
+    ExplicitSyllables result;
+    result.flat = input;
+    if (input.find('\'') == std::string::npos) return result;
+    result.flat.clear();
+    result.flat.reserve(input.size());
+    std::string current;
+    for (char ch : input) {
+        if (ch == '\'') {
+            if (!current.empty()) result.segments.push_back(current);
+            current.clear();
+            continue;
+        }
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))) continue;
+        result.flat.push_back(ch);
+        current.push_back(ch);
+    }
+    if (!current.empty()) result.segments.push_back(current);
+    // 退化情形（首尾 ' / 连续 '' / 段内出现数字缩写）退回普通扁平召回。
+    if (result.segments.size() < 2 || result.flat.empty()) {
+        result.segments.clear();
+        return result;
+    }
+    for (const auto &segment : result.segments) {
+        for (char ch : segment) {
+            if (!(ch >= 'a' && ch <= 'z')) {
+                result.segments.clear();
+                return result;
+            }
+        }
+    }
+    result.active = true;
+    return result;
+}
+
+size_t hanziCount(std::string_view word) {
+    size_t count = 0;
+    for (size_t i = 0; i < word.size();) {
+        const unsigned char lead = static_cast<unsigned char>(word[i]);
+        uint32_t code = 0;
+        size_t length = 0;
+        if (lead < 0x80) {
+            code = lead;
+            length = 1;
+        } else if ((lead & 0xE0) == 0xC0) {
+            code = lead & 0x1F;
+            length = 2;
+        } else if ((lead & 0xF0) == 0xE0) {
+            code = lead & 0x0F;
+            length = 3;
+        } else if ((lead & 0xF8) == 0xF0) {
+            code = lead & 0x07;
+            length = 4;
+        } else {
+            ++i;
+            continue;
+        }
+        if (i + length > word.size()) break;
+        for (size_t k = 1; k < length; ++k) {
+            code = (code << 6) | (static_cast<unsigned char>(word[i + k]) & 0x3F);
+        }
+        i += length;
+        if ((code >= 0x4E00 && code <= 0x9FFF) || (code >= 0x3400 && code <= 0x4DBF)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/// 读音能否按 `segments` 逐段对齐（只看一种音节切法）。
+/// 最后一段允许是正在输入的半个音节（xi'anz 的 anz 还横跨 an+zhi），
+/// 其余段必须是完整音节。
+bool syllableSegmentsAligned(const std::vector<std::string> &syllables,
+                             const std::vector<std::string> &segments) {
+    if (syllables.size() < segments.size()) return false;
+    size_t index = 0;
+    for (size_t position = 0; position < segments.size(); ++position) {
+        const std::string &segment = segments[position];
+        const bool last = position + 1 == segments.size();
+        if (!last) {
+            std::string accumulated;
+            size_t consumed = 0;
+            while (index + consumed < syllables.size() && accumulated.size() < segment.size()) {
+                accumulated += syllables[index + consumed];
+                ++consumed;
+            }
+            if (accumulated != segment) return false;
+            index += consumed;
+            continue;
+        }
+        if (index >= syllables.size()) return false;
+        // 最后一段：剩余音节按顺序拼接后，段本身必须是它的前缀（用户还在输入）。
+        std::string remainder;
+        for (size_t i = index; i < syllables.size(); ++i) remainder += syllables[i];
+        if (remainder.size() < segment.size() ||
+            remainder.compare(0, segment.size(), segment) != 0) {
+            return false;
+        }
+        // 段本身是完整音节时，边界必须恰好落在音节边界上：
+        // xi'an 的 an 不能匹配 xiang 里的 ang（香 / 西昂）。
+        if (syllableViews().count(segment) != 0) {
+            std::string boundary;
+            for (size_t i = index; i < syllables.size() && boundary.size() < segment.size(); ++i) {
+                boundary += syllables[i];
+            }
+            return boundary == segment;
+        }
+        return true;
+    }
+    return true;
+}
+
+bool explicitSegmentsMatch(std::string_view reading,
+                           const std::vector<std::string> &segments,
+                           size_t wordHanziCount) {
+    if (segments.size() < 2 || segments.size() > wordHanziCount) return false;
+    size_t required = 0;
+    for (const auto &segment : segments) required += segment.size();
+    if (reading.size() < required) return false;
+    if (reading.compare(0, segments.front().size(), segments.front()) != 0) return false;
+    const auto splits = splitWithTable(syllables(), std::string(reading));
+    for (const auto &syllables : splits) {
+        // 音节数与汉字数一一对应：县委（xian+wei，2 个音节）不能满足
+        // xi'an 划出的「xi | an」边界，即使扁平串整体是 xianwei。
+        if (syllables.size() != wordHanziCount) continue;
+        if (syllableSegmentsAligned(syllables, segments)) return true;
+    }
+    return false;
+}
+
 // 正字法切分表：标准音节 + 每个音节的正字法变体（jue→jve、liu→liou、
 // gui→guei、lun→luen、yue→ve……）。用户可能直接敲变体拼法（celue/lue/jve/
 // liou），只靠标准音节表会把 celue 切成 ce/lu/e，与词条读音 celve 的音节数
@@ -331,6 +478,21 @@ std::string normalizeLower(const char *raw) {
         unsigned char ch = static_cast<unsigned char>(*p);
         if (ch >= 'A' && ch <= 'Z') result.push_back(static_cast<char>(ch + 32));
         else if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) result.push_back(static_cast<char>(ch));
+    }
+    return result;
+}
+
+/// 查询串归一化：与 normalizeLower 的唯一区别是保留隔音符 `'`。
+/// 只用于查询入口——用户词条 / 学习接口的读音不能被带上分隔符。
+std::string normalizeQueryInput(const char *raw) {
+    std::string result;
+    if (raw == nullptr) return result;
+    for (const char *p = raw; *p != '\0'; ++p) {
+        unsigned char ch = static_cast<unsigned char>(*p);
+        if (ch >= 'A' && ch <= 'Z') result.push_back(static_cast<char>(ch + 32));
+        else if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '\'') {
+            result.push_back(static_cast<char>(ch));
+        }
     }
     return result;
 }
@@ -1363,10 +1525,15 @@ static size_t appendLeadingExact(durn_engine *engine, const std::string &prefix,
 }
 
 int queryCandidates(durn_engine *engine,
-                    const std::string &input,
+                    const std::string &rawInput,
                     durn_candidate_t *out,
                     int limit) {
-    if (engine == nullptr || out == nullptr || limit <= 0 || input.empty()) return 0;
+    if (engine == nullptr || out == nullptr || limit <= 0 || rawInput.empty()) return 0;
+    // 显式隔音符：查询内部仍用扁平串（前缀索引 / 缩写 / 模糊音不需要感知 '），
+    // 但候选必须按用户划出的音节边界对齐，见 explicitSegmentsMatch。
+    const ExplicitSyllables explicitInput = parseExplicitSyllables(rawInput);
+    const std::string &input = explicitInput.active ? explicitInput.flat : rawInput;
+    if (input.empty()) return 0;
     if (!engine->sorted) rebuildIndexes(engine);
     // 个人词频衰减的时间基准：整次查询只取一次时钟，候选打分共享。
     engine->userFrequencyClock = nowSeconds();
@@ -1375,6 +1542,28 @@ int queryCandidates(durn_engine *engine,
     collected.reserve(8192);
 
     queryPlain(engine, input, collected, limit);
+
+    if (explicitInput.active) {
+        // 精确读音补扫：西安在 xian 的同音池里按词频排序可能掉出通用召回
+        // 上限（kExactRecallLimit），但它才是 xi'an 明确指定的那条。
+        // 扫描量由 kExplicitExactScanBudget 约束，只在带 ' 的查询上发生。
+        size_t scanned = 0;
+        auto exact = std::lower_bound(
+            engine->entries.begin(), engine->entries.end(), input,
+            [](const EntryView &entry, const std::string &value) {
+                return entry.reading < value;
+            });
+        for (; exact != engine->entries.end() && exact->reading == input; ++exact) {
+            if (++scanned > kExplicitExactScanBudget) break;
+            if (!explicitSegmentsMatch(exact->reading, explicitInput.segments,
+                                       hanziCount(exact->word))) {
+                continue;
+            }
+            appendCandidate(collected, engine, *exact, input,
+                            DURN_STRATEGY_EXACT,
+                            userCountFor(engine, std::string(exact->word)), 1);
+        }
+    }
 
     // 3b) 前导音节段候选：整串没有「真实词典命中」（精确/前缀/缩写/模糊）时，
     //     取最长可召回的前导音节段前缀并入，让用户能逐词（第一候选）连续上屏。
@@ -1421,11 +1610,26 @@ int queryCandidates(durn_engine *engine,
         }
     }
 
+    // 显式音节边界：只保留能在用户划出的音节边界上对齐的候选。
+    // 单字「先」（读音 xian、1 个汉字）与双音节词「西安」（2 个汉字）读音相同，
+    // 只有「段数 ≤ 汉字数 + 逐段对齐」才能区分，具体判定见 explicitSegmentsMatch。
+    if (explicitInput.active) {
+        collected.erase(
+            std::remove_if(collected.begin(), collected.end(),
+                           [&](const Scored &item) {
+                               return !explicitSegmentsMatch(
+                                   item.reading, explicitInput.segments, hanziCount(item.word));
+                           }),
+            collected.end());
+    }
+
     // 5) 拼音原样上屏位（参考 hallelujahIM 的 raw pinyin candidate）：
     //    自建精简词库下同音词较少，若候选不足且整串是合法拼音，追加一个低分候选，
     //    让用户能把 nihao 这类串原样上屏，而不是被迫选择中文词。
     //    非拼音串（如 code / aif 这类快捷码）不追加，避免污染意图入口。
-    if (collected.size() < 3 && !splitAll(input).empty()) {
+    //    显式隔音符的输入不追加：用户明确要的是多音节词，扁平拼音原样上屏
+    //    会把 xi'an 变回 xian，等于否定他刚刚做出的边界声明。
+    if (!explicitInput.active && collected.size() < 3 && !splitAll(input).empty()) {
         Scored raw;
         raw.word = input;
         raw.reading = input;
@@ -1773,7 +1977,7 @@ void durn_engine_clear_user_entries(durn_engine_t *engine) {
 }
 
 int durn_engine_query(durn_engine_t *engine, const char *input, durn_candidate_t *out, int limit) {
-    return queryCandidates(engine, normalizeLower(input), out, limit);
+    return queryCandidates(engine, normalizeQueryInput(input), out, limit);
 }
 
 void durn_engine_learn(durn_engine_t *engine, const char *word) {

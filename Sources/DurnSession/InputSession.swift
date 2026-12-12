@@ -271,6 +271,11 @@ public final class InputSession {
     /// 用户真实敲出的组合串（保留 Shift 产生的大写字母）。
     /// marked text / 原样上屏 / 标点分段都展示这一份，避免 `U盘` 被写成 `u盘`。
     public private(set) var rawComposition: String = ""
+    /// 显式音节边界（隔音符）：相对 `composition` 的字母偏移。
+    /// 用户敲 `xi'an` 时组合串仍是扁平 `xian`，这里记录 `[2]`；
+    /// 候选召回时只在音节边界上对齐，避免被当成整音节 `xian`（先/县/现）。
+    /// 为空表示用户没有敲隔音符，所有既有行为保持不变。
+    public private(set) var syllableBreaks: [Int] = []
     /// 当前页候选（UI 直接渲染这一份）。
     public private(set) var candidates: [Candidate] = []
     /// 本轮全部候选（分页前的有序池）。
@@ -452,7 +457,13 @@ public final class InputSession {
         // 用户显式修改「默认输入模式」时由控制器调用 switchToFreshMode 覆盖这里。
         next.mode = self.configuration.mode
         // 英文模式必须继续绑死只输出 ASCII 的硬约束，不能被设置里的简/繁脚本覆盖。
-        if next.mode == .english { next.outputScript = .english }
+        if next.mode == .english {
+            next.outputScript = .english
+        } else if next.outputScript == .english {
+            // 设置里的「输出英文」只约束英文模式。切回中文时若继续沿用，
+            // 归一化会把全部汉字候选过滤掉，表现为「中文模式没有候选」。
+            next.outputScript = preferredChineseOutputScript
+        }
         // 切换输出脚本时，当前已渲染的候选也必须立即归一，不能等下一轮输入才生效。
         if next.outputScript != self.configuration.outputScript {
             allCandidates = ScriptNormalizer.normalize(allCandidates, script: next.outputScript)
@@ -498,9 +509,13 @@ public final class InputSession {
         if chineseOutputScript != .english {
             preferredChineseOutputScript = chineseOutputScript
         }
+        // 中文态绝不能继承「只输出 ASCII」的英文硬约束：否则切回中文后
+        // ScriptNormalizer 会把全部汉字候选过滤掉，用户看到的是「切了没候选」。
+        let chineseScript = chineseOutputScript == .english
+            ? preferredChineseOutputScript : chineseOutputScript
         reset()
         configuration.mode = target
-        configuration.outputScript = target == .english ? .english : chineseOutputScript
+        configuration.outputScript = target == .english ? .english : chineseScript
         // reset() 时 currentEngine 还是旧引擎；改完 mode 再 reset 新引擎，
         // 保证两边都不残留上一次的查询状态。
         currentEngine.reset()
@@ -956,6 +971,11 @@ public final class InputSession {
                !composition.isEmpty || configuration.mode == .chinese {
                 return appendCharacter(key.key)
             }
+            // 隔音符优先于中文引号：xi'an 是音节分隔，不是左引号。
+            if key.key == "'" || key.key == "’",
+               let separated = handleSyllableSeparator() {
+                return separated
+            }
             if key.isPunctuation {
                 return handlePunctuation(key.key)
             }
@@ -1249,6 +1269,51 @@ public final class InputSession {
         return appendCharacter(letter, typed: uppercased)
     }
 
+    // MARK: - 显式音节边界（隔音符）
+
+    /// 当前组合串按用户敲的隔音符切出的音节段；没有隔音符 / 无效时返回 nil。
+    /// `xi'an` → ["xi", "an"]，用于候选召回与首音节池。
+    private var explicitSyllableSegments: [String]? {
+        // 绝大多数输入没有隔音符：先短路，避免每键多做一次全串扫描。
+        guard !syllableBreaks.isEmpty else { return nil }
+        return PinyinSyllables.explicitSegments(composition, boundaries: syllableBreaks)
+    }
+
+    /// marked text / 面板展示的组合串：在分隔位置插入 `'`。
+    /// 查询与学习始终用扁平 `composition`，展示才体现用户敲的边界。
+    private var displayComposition: String {
+        guard !syllableBreaks.isEmpty else {
+            return rawComposition.isEmpty ? composition : rawComposition
+        }
+        let base = rawComposition.count == composition.count ? rawComposition : composition
+        let characters = Array(base)
+        var text = ""
+        text.reserveCapacity(characters.count + syllableBreaks.count)
+        for (index, character) in characters.enumerated() {
+            if syllableBreaks.contains(index) { text.append("'") }
+            text.append(character)
+        }
+        // 隔音符敲在串尾时（xi' 还在等下一个音节）也要展示出来。
+        if syllableBreaks.contains(characters.count) { text.append("'") }
+        return text
+    }
+
+    /// `'` / `’` 在纯拼音组合中作为隔音符（xi'an = xi + an），而不是中文引号。
+    /// 只有「组合串本身是合法完整拼音」时才拦截：`im` / `prompt` 这类非拼音串
+    /// 上的 `'` 仍按标点处理，避免吞掉用户真正想输入的引号。
+    private func handleSyllableSeparator() -> SessionOutput? {
+        guard configuration.mode == .chinese,
+              !composition.isEmpty,
+              composition.unicodeScalars.allSatisfy({ 97...122 ~= $0.value }),
+              PinyinSyllables.isValidSequence(composition) else { return nil }
+        // 同一位置重复按隔音符没有新语义，吞掉即可，避免拼出 xi''an。
+        guard syllableBreaks.last != composition.count else { return output(handled: true) }
+        syllableBreaks.append(composition.count)
+        // 组合串不变，但候选必须按新的音节边界重新召回。
+        if let auto = requestCandidates() { return auto }
+        return output(handled: true)
+    }
+
     /// - typed: 用户真实敲出的字符（可带大小写）；nil 时按输入模式推导。
     /// 可开启「字面符号串」的符号：邮箱、路径、代码里的高频字符。
     /// 故意不含 , . ? ! : ; 等中文句读，也不含 - / =（选词态是 ↑ / ↓）；
@@ -1301,6 +1366,7 @@ public final class InputSession {
             currentCorrectionHint = nil
             currentBondedWord = nil
             keyTimestamps.removeAll()
+            syllableBreaks.removeAll()
         }
         // 连续输入 offset：记录本轮组合串内每次按键的时间戳。
         keyTimestamps.append(Date().timeIntervalSinceReferenceDate)
@@ -1310,6 +1376,10 @@ public final class InputSession {
         let typedCharacter = typed ?? (configuration.mode == .chinese ? character.lowercased() : character)
         composition += queryCharacter
         rawComposition += typedCharacter
+        // 显式音节边界只对纯字母拼音有效；混入数字 / 符号后语义不再成立。
+        if !queryCharacter.unicodeScalars.allSatisfy({ 97...122 ~= $0.value }) {
+            syllableBreaks.removeAll()
+        }
         // 候选列表会随组合串变化重建，旧的位次映射不再有效。
         visitedCandidateRanks.removeAll()
         if let auto = requestCandidates() { return auto }
@@ -1426,14 +1496,14 @@ public final class InputSession {
         switch configuration.spacePolicy {
         case .rawComposition:
             guard !composition.isEmpty else { return .ignored }
-            return commitRaw(rawComposition)
+            return commitRaw(displayComposition)
         case .firstCandidate:
             if let first = candidates.first { return englishSpaced(commit(first)) }
-            if !composition.isEmpty { return commitRaw(rawComposition) }
+            if !composition.isEmpty { return commitRaw(displayComposition) }
             return .ignored
         case .selectedCandidate:
             if let candidate = selectedCandidate { return englishSpaced(commit(candidate)) }
-            if !composition.isEmpty { return commitRaw(rawComposition) }
+            if !composition.isEmpty { return commitRaw(displayComposition) }
             return .ignored
         }
     }
@@ -1454,7 +1524,7 @@ public final class InputSession {
         // composer 里已经是字面符号串时，回车必须整串原样上屏，
         // 不跟随 returnPolicy 变成「选第一个候选」。
         if InputSession.containsLiteralSymbol(composition) {
-            return commitRaw(rawComposition)
+            return commitRaw(displayComposition)
         }
         switch configuration.returnPolicy {
         case .rawComposition:
@@ -1463,10 +1533,10 @@ public final class InputSession {
             if configuration.mode == .english, let candidate = selectedCandidate {
                 return commit(candidate)
             }
-            return commitRaw(rawComposition)
+            return commitRaw(displayComposition)
         case .firstCandidate:
             if let first = candidates.first { return commit(first) }
-            return commitRaw(rawComposition)
+            return commitRaw(displayComposition)
         case .cancel:
             resetComposition()
             state = .cancelled
@@ -1501,6 +1571,11 @@ public final class InputSession {
 
     private func handleBackspace() -> SessionOutput {
         guard !composition.isEmpty else { return .ignored }
+        // 串尾的隔音符在展示上占一个字符，退格应先删它，而不是删掉前一个字母。
+        if syllableBreaks.last == composition.count {
+            syllableBreaks.removeLast()
+            return output(handled: true)
+        }
         flushPendingPreviewSelect()
         if !compositionEdited && !predictionModificationRecorded {
             let visible = Set(candidates.filter { CandidatePolicy.isContextPrediction($0) }
@@ -1512,6 +1587,8 @@ public final class InputSession {
         }
         composition.removeLast()
         if !rawComposition.isEmpty { rawComposition.removeLast() }
+        // 删掉最后一个字母后，位于串尾的分隔位置随之失效；更前面的边界保留。
+        syllableBreaks.removeAll { $0 >= composition.count }
         // 删除后重输入是一次更强的确认信号：同一词被改写后再上屏应加权更多。
         compositionEdited = true
         lastEditAt = Date().timeIntervalSinceReferenceDate
@@ -1925,6 +2002,8 @@ public final class InputSession {
         let dropCount = consumedReading.count
         composition = String(composition.dropFirst(dropCount))
         rawComposition = String(rawComposition.dropFirst(dropCount))
+        // 已消费前缀上的隔音符一并失效，残余部分的边界整体左移。
+        syllableBreaks = syllableBreaks.compactMap { $0 > dropCount ? $0 - dropCount : nil }
         partialCommitHanzi += Self.hanziCount(of: word)
         compositionEdited = true
         // 部分上屏已经产生学习反馈；残余组合必须重新召回，不能复用上屏前缓存。
@@ -2239,13 +2318,16 @@ public final class InputSession {
     private func requestCandidates() -> SessionOutput? {
         // 用户继续输入（而不是上屏刚单击的候选）：这次单击是真实选择，落账。
         flushPendingPreviewSelect()
+        // 显式隔音符只在切分有效时下发给引擎（数组随组合串变化可能暂时失效）。
+        let explicitSegments = explicitSyllableSegments
         let request = MatchRequest(
             sessionID: configuration.sessionID,
             input: composition,
             mode: configuration.mode,
             outputScript: configuration.outputScript,
             contextWords: configuration.predictiveKnowledgeContextScoringEnabled
-                ? Array(continuousInput.segments.suffix(2).map(\.word)) : []
+                ? Array(continuousInput.segments.suffix(2).map(\.word)) : [],
+            syllableBoundaries: explicitSegments == nil ? [] : syllableBreaks
         )
         currentRequestID = request.requestID
         latestQuery = (request.requestID, composition)
@@ -2269,7 +2351,14 @@ public final class InputSession {
         results.append(contentsOf: cachedProviderCandidates(
             request, limit: configuration.maxCandidates))
         // 拼音习惯纠错与原串的离线习惯词：两者都只在中文模式下参与召回。
-        let correction = correctionCandidates(for: composition, existing: results)
+        // 显式隔音符下跳过纠错：纠错规则针对扁平串重新猜测音节切分，
+        // 与用户已经声明的边界冲突（xian → xiang 之类会重新引入整音节候选）。
+        let correction: (candidates: [Candidate], hint: String?)
+        if explicitSegments == nil {
+            correction = correctionCandidates(for: composition, existing: results)
+        } else {
+            correction = ([], nil)
+        }
         results.append(contentsOf: correction.candidates)
         currentCorrectionHint = correction.hint
         results.append(contentsOf: habitCandidates(for: composition))
@@ -2309,7 +2398,9 @@ public final class InputSession {
         // yueliduba / yuelidub / yuelid … / 阅粒(yueli) / 阅(yue)。
         // 选中任意一层只上屏对应前缀，残余字母留在组合串里继续组词，
         // 用户不删一个字母就能翻页重新组配出目标词（阅粒 + 读伴）。
+        // 显式隔音符下禁用：逐字符缩短会切进用户划定的音节内部（xi'an → xia）。
         if configuration.mode == .chinese, configuration.outputScript != .english,
+           explicitSegments == nil,
            composition.count >= 4 {
             var length = composition.count - 1
             let stop = max(1, composition.count - Self.maxBackoffDepth)
@@ -2350,8 +2441,10 @@ public final class InputSession {
         // 排第 4 及以后的同音字会被永久隐藏（zhehang 翻两页也找不到「折」）。
         // 这里按真实音节切分取首音节，请求足量候选后补齐全部单字，作为通用兜底；
         // 有界（最多 12 个）且放在候选池末尾，不影响第一页的正常组词排序。
+        // 显式隔音符下首音节是用户划定的第一段（xi'an → xi），不是扁平串的首音节。
         if configuration.mode == .chinese, configuration.outputScript != .english,
-           let firstSyllable = PinyinSyllables.segmentation(composition)?.first,
+           let firstSyllable = explicitSegments?.first
+               ?? PinyinSyllables.segmentation(composition)?.first,
            firstSyllable.count < composition.count {
             let syllableRequest = MatchRequest(
                 sessionID: configuration.sessionID, input: firstSyllable,
@@ -2560,7 +2653,9 @@ public final class InputSession {
     private var engineQueryCache: [String: [Candidate]] = [:]
 
     private func cachedEngineCandidates(for request: MatchRequest, limit: Int) -> [Candidate] {
-        let key = "\(currentEngine.identifier)|\(request.mode.rawValue)|\(request.input)|\(limit)"
+        // 显式音节边界必须进缓存键：xi'an 与 xian 是同一个扁平串、不同召回语义。
+        let key = "\(currentEngine.identifier)|\(request.mode.rawValue)|\(request.input)"
+            + "|\(request.syllableBoundaries.map(String.init).joined(separator: ","))|\(limit)"
         if let cached = engineQueryCache[key] { return cached }
         let hits = currentEngine.candidates(for: request, limit: limit)
         if engineQueryCache.count >= 128 {
@@ -2654,6 +2749,7 @@ public final class InputSession {
     private func resetComposition() {
         composition = ""
         rawComposition = ""
+        syllableBreaks.removeAll()
         engineQueryCache.removeAll(keepingCapacity: true)
         // 跨组合保留 Provider 缓存（键含输入，不会串词），只清理过期项。
         providerCache.prune()
@@ -2691,7 +2787,8 @@ public final class InputSession {
             state: state,
             mode: configuration.mode,
             // 面板 / marked text 展示真实大小写；查询与学习仍用 composition。
-            composition: rawComposition.isEmpty ? composition : rawComposition,
+            // 显式隔音符按用户敲的位置还原成 `xi'an`，其余情况沿用原始串。
+            composition: displayComposition,
             candidates: candidates,
             selectedIndex: selectedIndex,
             detail: state == .expanded ? selectedCandidate.map(detail(for:)) : nil,

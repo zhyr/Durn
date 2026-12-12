@@ -24,6 +24,10 @@ public struct MatchRequest: Codable, Equatable {
     /// 实验性知识上下文打分使用的最近上屏词，最近的词在末尾。
     /// 默认空数组，旧客户端与既有 Provider 的请求语义不变。
     public var contextWords: [String]
+    /// 显式音节边界（相对 `input` 的字母偏移）。用户敲 `xi'an` 时 `input` 仍是
+    /// 扁平串 `xian`，这里记录 `[2]`，引擎据此只在音节边界上召回，避免把
+    /// `xian` 当成整音节（先/县/现）。空数组表示没有显式分隔，语义与旧版一致。
+    public var syllableBoundaries: [Int]
 
     public init(
         requestID: String = "req_" + UUID().uuidString,
@@ -32,7 +36,8 @@ public struct MatchRequest: Codable, Equatable {
         language: String? = nil,
         mode: InputMode = .chinese,
         outputScript: DurnOutputScript = .simplified,
-        contextWords: [String] = []
+        contextWords: [String] = [],
+        syllableBoundaries: [Int] = []
     ) {
         self.requestID = requestID
         self.sessionID = sessionID
@@ -41,6 +46,7 @@ public struct MatchRequest: Codable, Equatable {
         self.mode = mode
         self.outputScript = outputScript
         self.contextWords = contextWords
+        self.syllableBoundaries = syllableBoundaries
     }
 
     enum CodingKeys: String, CodingKey {
@@ -49,6 +55,7 @@ public struct MatchRequest: Codable, Equatable {
         case input, language, mode
         case outputScript = "output_script"
         case contextWords = "context_words"
+        case syllableBoundaries = "syllable_boundaries"
     }
 
     public init(from decoder: Decoder) throws {
@@ -61,7 +68,9 @@ public struct MatchRequest: Codable, Equatable {
             language: try container.decode(String.self, forKey: .language),
             mode: mode,
             outputScript: try container.decode(DurnOutputScript.self, forKey: .outputScript),
-            contextWords: try container.decodeIfPresent([String].self, forKey: .contextWords) ?? []
+            contextWords: try container.decodeIfPresent([String].self, forKey: .contextWords) ?? [],
+            syllableBoundaries: try container.decodeIfPresent(
+                [Int].self, forKey: .syllableBoundaries) ?? []
         )
     }
 }

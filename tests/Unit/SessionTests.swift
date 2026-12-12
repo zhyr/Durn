@@ -308,6 +308,70 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         try expectEqual(habit?.metadata.source, "durn.habit", "同词去重不得吞掉习惯来源")
     },
 
+    TestCase(name: "apostrophe_separates_xi_an_and_keeps_display") {
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-session-apostrophe-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let engine = DurnNativeEngine(userFrequencyURL: temp)
+        try expect(engine.isAvailable, "真实 DDB 必须可用于隔音符回归")
+
+        let session = InputSession(chineseEngine: engine)
+        _ = typeText(session, "xi")
+        let separated = session.handle(KeyInput(key: "'"))
+        // 隔音符只记录边界，不改变扁平的查询串；展示串还原成 xi'。
+        try expectEqual(session.composition, "xi")
+        try expectEqual(separated.composition, "xi'")
+        let typed = typeText(session, "an")
+        try expectEqual(session.composition, "xian")
+        try expectEqual(typed.composition, "xi'an")
+        try expectEqual(typed.candidates.first?.content.primary, "西安")
+        let committed = session.handle(KeyInput(key: "space"))
+        try expectEqual(committed.committedText, "西安")
+
+        // 不带隔音符：xian 保持整音节语义，首候选仍是先，西安仍可召回。
+        let plain = InputSession(chineseEngine: engine)
+        _ = typeText(plain, "xian")
+        try expectEqual(plain.candidates.first?.content.primary, "先")
+        try expect(plain.candidates.map(\.content.primary).contains("西安"),
+                   "xian 仍应召回西安：\(plain.candidates.map(\.content.primary))")
+
+        // 标点键沿用「选中候选 + 中文标点」语义，不把扁平拼音原串带出去。
+        let punctuation = InputSession(chineseEngine: engine)
+        _ = typeText(punctuation, "xi")
+        _ = punctuation.handle(KeyInput(key: "'"))
+        _ = typeText(punctuation, "an")
+        let comma = punctuation.handle(KeyInput(key: ","))
+        try expectEqual(comma.committedText, "西安，")
+    },
+
+    TestCase(name: "apostrophe_backspace_and_non_pinyin_guard") {
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("durn-session-apostrophe-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let engine = DurnNativeEngine(userFrequencyURL: temp)
+        let session = InputSession(chineseEngine: engine)
+        _ = typeText(session, "xi")
+        // 串尾隔音符要展示出来，退格先删它，再删字母。
+        try expectEqual(session.handle(KeyInput(key: "'")).composition, "xi'")
+        let removedSeparator = session.handle(KeyInput(key: "backspace"))
+        try expectEqual(removedSeparator.composition, "xi")
+        _ = session.handle(KeyInput(key: "'"))
+        let typedA = session.handle(KeyInput(key: "a"))
+        try expectEqual(session.composition, "xia")
+        try expectEqual(typedA.composition, "xi'a")
+        // 退格删掉 a 之后，xi 后面的隔音符也随之失效，展示回到 xi。
+        let erased = session.handle(KeyInput(key: "backspace"))
+        try expectEqual(erased.composition, "xi")
+        try expectEqual(session.composition, "xi")
+
+        // 空组合上的 ' 仍是中文左引号，不是隔音符。
+        let punctuation = InputSession(chineseEngine: engine)
+        try expectEqual(punctuation.handle(KeyInput(key: "'")).committedText, "‘")
+        // 非拼音串（im）上的 ' 也保持标点语义：提交原串 + 半角引号。
+        _ = typeText(punctuation, "im")
+        try expectEqual(punctuation.handle(KeyInput(key: "'")).committedText, "im'")
+    },
+
     TestCase(name: "short_reading_click_boosts_never_outrank_full_match") {
         let input = "nengguanxitong"
         let engine = RankingFixtureEngine(input: input, entries: [
