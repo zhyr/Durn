@@ -1,82 +1,82 @@
 == perf precondition ==
 waiting up to 60s for 1-min load <= 10
-load1=2.05 <= 10
-== bench run 1/3 load={ 2.05 1.90 2.26 } ==
-IME_BENCH_ENGINE durn.native
-== durn-replay bench ==
-pinyin_engine_query_cold_path n=60 p50=0.011ms p90=0.011ms p95=0.011ms p99=0.019ms max=0.019ms
-durn_native_engine_query_nihao n=60 p50=0.027ms p90=0.027ms p95=0.027ms p99=0.028ms max=0.028ms
-candidate_manager_sqlite_lookup n=60 p50=0.599ms p90=0.605ms p95=0.609ms p99=0.621ms max=0.621ms
-english_engine_query_h n=60 p50=0.014ms p90=0.014ms p95=0.014ms p99=0.015ms max=0.015ms
-english_engine_query_he n=60 p50=0.326ms p90=0.334ms p95=0.338ms p99=0.354ms max=0.354ms
-english_engine_query_hel n=60 p50=0.054ms p90=0.054ms p95=0.056ms p99=0.093ms max=0.093ms
-english_engine_query_hello n=60 p50=0.025ms p90=0.025ms p95=0.025ms p99=0.026ms max=0.026ms
-english_engine_query_zhon n=60 p50=0.083ms p90=0.083ms p95=0.086ms p99=0.091ms max=0.091ms
-english_engine_query_zhong n=60 p50=0.084ms p90=0.084ms p95=0.085ms p99=0.090ms max=0.090ms
-english_engine_query_zhongguo n=60 p50=7.000ms p90=7.253ms p95=7.266ms p99=7.326ms max=7.326ms
-fts5_search n=60 p50=0.037ms p90=0.042ms p95=0.043ms p99=0.043ms max=0.043ms
-session_full_pinyin_11_chars_commit n=60 p50=36.101ms p90=37.587ms p95=37.626ms p99=38.366ms max=38.366ms
-ime_phrase_refresh_8_keys n=60 p50=8.560ms p90=8.707ms p95=8.921ms p99=9.084ms max=9.084ms
-ime_phrase_refresh_11_keys n=60 p50=14.620ms p90=14.688ms p95=14.883ms p99=15.268ms max=15.268ms
-ime_phrase_refresh_15_keys n=60 p50=29.645ms p90=29.992ms p95=30.060ms p99=30.859ms max=30.859ms
-ime_phrase_refresh_20_keys n=60 p50=54.648ms p90=55.097ms p95=55.380ms p99=55.941ms max=55.941ms
-ime_per_key_latency n=480 p50=1.375ms p90=1.547ms p95=1.561ms p99=1.598ms max=2.016ms
-ime_per_key_latency_11_keys n=660 p50=1.447ms p90=1.873ms p95=2.423ms p99=2.445ms max=2.516ms
-ime_per_key_latency_english n=300 p50=0.333ms p90=0.589ms p95=0.594ms p99=0.601ms max=0.603ms
-ime_per_key_latency_english_pinyin n=480 p50=0.615ms p90=13.299ms p95=13.323ms p99=13.770ms max=14.165ms
-ime_text_commit n=20 p50=0.051ms p90=0.064ms p95=0.068ms p99=0.068ms max=0.068ms
-durn_native_engine_query_typo_dna n=60 p50=0.027ms p90=0.027ms p95=0.027ms p99=0.027ms max=0.027ms
-[durn-replay] report written to /var/folders/n6/bkxd00jn3vg1b7hz5z_kcdfc0000gn/T/durn-perf-gate.XXXXXX.JCHm1b33q1/run1.json
-== bench run 2/3 load={ 2.01 1.89 2.24 } ==
+WARN: 60s 内 load1=21.12 未降到 10，标记 noisy=true 并继续
+== bench run 1/3 load={ 20.87 17.58 15.04 } ==
 IME_BENCH_ENGINE durn.native
 == durn-replay bench ==
 pinyin_engine_query_cold_path n=60 p50=0.011ms p90=0.011ms p95=0.011ms p99=0.018ms max=0.018ms
-durn_native_engine_query_nihao n=60 p50=0.027ms p90=0.027ms p95=0.028ms p99=0.030ms max=0.030ms
-candidate_manager_sqlite_lookup n=60 p50=0.599ms p90=0.615ms p95=0.652ms p99=0.679ms max=0.679ms
-english_engine_query_h n=60 p50=0.014ms p90=0.014ms p95=0.014ms p99=0.015ms max=0.015ms
-english_engine_query_he n=60 p50=0.316ms p90=0.326ms p95=0.332ms p99=0.365ms max=0.365ms
-english_engine_query_hel n=60 p50=0.054ms p90=0.055ms p95=0.057ms p99=0.062ms max=0.062ms
-english_engine_query_hello n=60 p50=0.025ms p90=0.025ms p95=0.025ms p99=0.026ms max=0.026ms
-english_engine_query_zhon n=60 p50=0.083ms p90=0.086ms p95=0.088ms p99=0.092ms max=0.092ms
-english_engine_query_zhong n=60 p50=0.084ms p90=0.086ms p95=0.089ms p99=0.114ms max=0.114ms
-english_engine_query_zhongguo n=60 p50=6.992ms p90=7.067ms p95=7.099ms p99=7.204ms max=7.204ms
-fts5_search n=60 p50=0.036ms p90=0.037ms p95=0.038ms p99=0.040ms max=0.040ms
-session_full_pinyin_11_chars_commit n=60 p50=36.001ms p90=36.450ms p95=36.703ms p99=37.241ms max=37.241ms
-ime_phrase_refresh_8_keys n=60 p50=8.579ms p90=8.712ms p95=8.770ms p99=8.925ms max=8.925ms
-ime_phrase_refresh_11_keys n=60 p50=14.656ms p90=14.835ms p95=14.890ms p99=15.081ms max=15.081ms
-ime_phrase_refresh_15_keys n=60 p50=29.671ms p90=31.437ms p95=31.794ms p99=32.423ms max=32.423ms
-ime_phrase_refresh_20_keys n=60 p50=54.974ms p90=56.006ms p95=56.609ms p99=58.447ms max=58.447ms
-ime_per_key_latency n=480 p50=1.377ms p90=1.545ms p95=1.552ms p99=1.629ms max=2.631ms
-ime_per_key_latency_11_keys n=660 p50=1.453ms p90=1.870ms p95=2.430ms p99=2.454ms max=2.494ms
-ime_per_key_latency_english n=300 p50=0.335ms p90=0.590ms p95=0.596ms p99=0.606ms max=0.615ms
-ime_per_key_latency_english_pinyin n=480 p50=0.614ms p90=13.288ms p95=13.310ms p99=13.351ms max=13.696ms
-ime_text_commit n=20 p50=0.050ms p90=0.053ms p95=0.065ms p99=0.065ms max=0.065ms
+durn_native_engine_query_nihao n=60 p50=0.028ms p90=0.029ms p95=0.029ms p99=0.029ms max=0.029ms
+candidate_manager_sqlite_lookup n=60 p50=0.600ms p90=0.857ms p95=1.141ms p99=1.261ms max=1.261ms
+english_engine_query_h n=60 p50=0.014ms p90=0.015ms p95=0.015ms p99=0.019ms max=0.019ms
+english_engine_query_he n=60 p50=0.318ms p90=0.322ms p95=0.329ms p99=0.358ms max=0.358ms
+english_engine_query_hel n=60 p50=0.054ms p90=0.054ms p95=0.055ms p99=0.056ms max=0.056ms
+english_engine_query_hello n=60 p50=0.025ms p90=0.026ms p95=0.026ms p99=0.027ms max=0.027ms
+english_engine_query_zhon n=60 p50=0.083ms p90=0.083ms p95=0.087ms p99=0.089ms max=0.089ms
+english_engine_query_zhong n=60 p50=0.084ms p90=0.085ms p95=0.088ms p99=0.091ms max=0.091ms
+english_engine_query_zhongguo n=60 p50=7.019ms p90=7.353ms p95=7.518ms p99=7.615ms max=7.615ms
+fts5_search n=60 p50=0.034ms p90=0.035ms p95=0.036ms p99=0.038ms max=0.038ms
+session_full_pinyin_11_chars_commit n=60 p50=28.246ms p90=28.575ms p95=29.440ms p99=29.852ms max=29.852ms
+ime_phrase_refresh_8_keys n=60 p50=8.920ms p90=8.961ms p95=9.010ms p99=9.217ms max=9.217ms
+ime_phrase_refresh_11_keys n=60 p50=15.277ms p90=15.771ms p95=15.947ms p99=16.520ms max=16.520ms
+ime_phrase_refresh_15_keys n=60 p50=28.901ms p90=30.991ms p95=31.146ms p99=32.736ms max=32.736ms
+ime_phrase_refresh_20_keys n=60 p50=45.278ms p90=45.693ms p95=46.061ms p99=46.295ms max=46.295ms
+ime_per_key_latency n=480 p50=1.435ms p90=1.593ms p95=1.612ms p99=1.655ms max=1.871ms
+ime_per_key_latency_11_keys n=660 p50=1.575ms p90=1.975ms p95=2.661ms p99=2.722ms max=2.841ms
+ime_per_key_latency_english n=300 p50=0.352ms p90=0.612ms p95=0.619ms p99=0.638ms max=0.649ms
+ime_per_key_latency_english_pinyin n=480 p50=0.622ms p90=13.357ms p95=13.655ms p99=14.005ms max=14.278ms
+ime_text_commit n=20 p50=0.051ms p90=0.052ms p95=0.064ms p99=0.064ms max=0.064ms
 durn_native_engine_query_typo_dna n=60 p50=0.027ms p90=0.027ms p95=0.027ms p99=0.027ms max=0.027ms
-[durn-replay] report written to /var/folders/n6/bkxd00jn3vg1b7hz5z_kcdfc0000gn/T/durn-perf-gate.XXXXXX.JCHm1b33q1/run2.json
-== bench run 3/3 load={ 1.67 1.82 2.21 } ==
+[durn-replay] report written to /var/folders/n6/bkxd00jn3vg1b7hz5z_kcdfc0000gn/T/durn-perf-gate.XXXXXX.Fvjb3PVxwu/run1.json
+== bench run 2/3 load={ 19.74 17.56 15.11 } ==
 IME_BENCH_ENGINE durn.native
 == durn-replay bench ==
-pinyin_engine_query_cold_path n=60 p50=0.011ms p90=0.011ms p95=0.011ms p99=0.021ms max=0.021ms
-durn_native_engine_query_nihao n=60 p50=0.027ms p90=0.027ms p95=0.028ms p99=0.039ms max=0.039ms
-candidate_manager_sqlite_lookup n=60 p50=0.601ms p90=0.614ms p95=0.625ms p99=0.696ms max=0.696ms
-english_engine_query_h n=60 p50=0.014ms p90=0.014ms p95=0.014ms p99=0.015ms max=0.015ms
-english_engine_query_he n=60 p50=0.315ms p90=0.326ms p95=0.329ms p99=0.334ms max=0.334ms
-english_engine_query_hel n=60 p50=0.054ms p90=0.058ms p95=0.072ms p99=0.074ms max=0.074ms
-english_engine_query_hello n=60 p50=0.025ms p90=0.025ms p95=0.026ms p99=0.027ms max=0.027ms
-english_engine_query_zhon n=60 p50=0.082ms p90=0.082ms p95=0.082ms p99=0.084ms max=0.084ms
-english_engine_query_zhong n=60 p50=0.084ms p90=0.086ms p95=0.087ms p99=0.088ms max=0.088ms
-english_engine_query_zhongguo n=60 p50=6.990ms p90=7.026ms p95=7.168ms p99=7.434ms max=7.434ms
-fts5_search n=60 p50=0.037ms p90=0.038ms p95=0.040ms p99=0.043ms max=0.043ms
-session_full_pinyin_11_chars_commit n=60 p50=36.005ms p90=36.289ms p95=36.354ms p99=36.470ms max=36.470ms
-ime_phrase_refresh_8_keys n=60 p50=8.569ms p90=8.630ms p95=8.650ms p99=9.023ms max=9.023ms
-ime_phrase_refresh_11_keys n=60 p50=14.683ms p90=14.887ms p95=15.089ms p99=15.342ms max=15.342ms
-ime_phrase_refresh_15_keys n=60 p50=29.779ms p90=30.010ms p95=30.402ms p99=30.737ms max=30.737ms
-ime_phrase_refresh_20_keys n=60 p50=54.865ms p90=55.269ms p95=55.650ms p99=56.167ms max=56.167ms
-ime_per_key_latency n=480 p50=1.381ms p90=1.549ms p95=1.555ms p99=1.596ms max=2.211ms
-ime_per_key_latency_11_keys n=660 p50=1.457ms p90=1.885ms p95=2.431ms p99=2.454ms max=2.557ms
-ime_per_key_latency_english n=300 p50=0.336ms p90=0.589ms p95=0.592ms p99=0.600ms max=0.610ms
-ime_per_key_latency_english_pinyin n=480 p50=0.617ms p90=13.291ms p95=13.313ms p99=13.572ms max=14.207ms
-ime_text_commit n=20 p50=0.050ms p90=0.065ms p95=0.068ms p99=0.068ms max=0.068ms
-durn_native_engine_query_typo_dna n=60 p50=0.027ms p90=0.027ms p95=0.027ms p99=0.029ms max=0.029ms
-[durn-replay] report written to /var/folders/n6/bkxd00jn3vg1b7hz5z_kcdfc0000gn/T/durn-perf-gate.XXXXXX.JCHm1b33q1/run3.json
-noisy=0
+pinyin_engine_query_cold_path n=60 p50=0.011ms p90=0.011ms p95=0.011ms p99=0.019ms max=0.019ms
+durn_native_engine_query_nihao n=60 p50=0.028ms p90=0.029ms p95=0.029ms p99=0.031ms max=0.031ms
+candidate_manager_sqlite_lookup n=60 p50=0.600ms p90=0.622ms p95=0.637ms p99=0.758ms max=0.758ms
+english_engine_query_h n=60 p50=0.014ms p90=0.014ms p95=0.014ms p99=0.017ms max=0.017ms
+english_engine_query_he n=60 p50=0.318ms p90=0.322ms p95=0.322ms p99=0.331ms max=0.331ms
+english_engine_query_hel n=60 p50=0.055ms p90=0.055ms p95=0.055ms p99=0.058ms max=0.058ms
+english_engine_query_hello n=60 p50=0.025ms p90=0.026ms p95=0.027ms p99=0.030ms max=0.030ms
+english_engine_query_zhon n=60 p50=0.083ms p90=0.084ms p95=0.084ms p99=0.084ms max=0.084ms
+english_engine_query_zhong n=60 p50=0.085ms p90=0.085ms p95=0.086ms p99=0.089ms max=0.089ms
+english_engine_query_zhongguo n=60 p50=7.013ms p90=7.234ms p95=7.361ms p99=7.447ms max=7.447ms
+fts5_search n=60 p50=0.034ms p90=0.036ms p95=0.037ms p99=0.037ms max=0.037ms
+session_full_pinyin_11_chars_commit n=60 p50=28.387ms p90=29.306ms p95=29.433ms p99=29.539ms max=29.539ms
+ime_phrase_refresh_8_keys n=60 p50=8.930ms p90=9.031ms p95=9.118ms p99=9.225ms max=9.225ms
+ime_phrase_refresh_11_keys n=60 p50=15.315ms p90=15.959ms p95=16.334ms p99=16.386ms max=16.386ms
+ime_phrase_refresh_15_keys n=60 p50=28.843ms p90=29.201ms p95=29.511ms p99=29.768ms max=29.768ms
+ime_phrase_refresh_20_keys n=60 p50=45.416ms p90=46.329ms p95=46.643ms p99=47.102ms max=47.102ms
+ime_per_key_latency n=480 p50=1.440ms p90=1.582ms p95=1.586ms p99=1.647ms max=1.862ms
+ime_per_key_latency_11_keys n=660 p50=1.552ms p90=1.964ms p95=2.624ms p99=2.714ms max=2.762ms
+ime_per_key_latency_english n=300 p50=0.338ms p90=0.593ms p95=0.597ms p99=0.628ms max=0.653ms
+ime_per_key_latency_english_pinyin n=480 p50=0.622ms p90=13.344ms p95=13.377ms p99=13.577ms max=13.633ms
+ime_text_commit n=20 p50=0.050ms p90=0.053ms p95=0.063ms p99=0.063ms max=0.063ms
+durn_native_engine_query_typo_dna n=60 p50=0.027ms p90=0.028ms p95=0.029ms p99=0.030ms max=0.030ms
+[durn-replay] report written to /var/folders/n6/bkxd00jn3vg1b7hz5z_kcdfc0000gn/T/durn-perf-gate.XXXXXX.Fvjb3PVxwu/run2.json
+== bench run 3/3 load={ 18.91 17.55 15.17 } ==
+IME_BENCH_ENGINE durn.native
+== durn-replay bench ==
+pinyin_engine_query_cold_path n=60 p50=0.011ms p90=0.011ms p95=0.011ms p99=0.019ms max=0.019ms
+durn_native_engine_query_nihao n=60 p50=0.027ms p90=0.029ms p95=0.029ms p99=0.029ms max=0.029ms
+candidate_manager_sqlite_lookup n=60 p50=0.600ms p90=0.605ms p95=0.608ms p99=0.610ms max=0.610ms
+english_engine_query_h n=60 p50=0.014ms p90=0.015ms p95=0.015ms p99=0.015ms max=0.015ms
+english_engine_query_he n=60 p50=0.317ms p90=0.321ms p95=0.323ms p99=0.326ms max=0.326ms
+english_engine_query_hel n=60 p50=0.054ms p90=0.054ms p95=0.055ms p99=0.058ms max=0.058ms
+english_engine_query_hello n=60 p50=0.025ms p90=0.025ms p95=0.025ms p99=0.025ms max=0.025ms
+english_engine_query_zhon n=60 p50=0.084ms p90=0.084ms p95=0.085ms p99=0.088ms max=0.088ms
+english_engine_query_zhong n=60 p50=0.085ms p90=0.085ms p95=0.085ms p99=0.088ms max=0.088ms
+english_engine_query_zhongguo n=60 p50=7.022ms p90=7.125ms p95=7.167ms p99=7.218ms max=7.218ms
+fts5_search n=60 p50=0.035ms p90=0.036ms p95=0.036ms p99=0.038ms max=0.038ms
+session_full_pinyin_11_chars_commit n=60 p50=30.270ms p90=31.190ms p95=31.476ms p99=31.897ms max=31.897ms
+ime_phrase_refresh_8_keys n=60 p50=9.249ms p90=9.776ms p95=9.959ms p99=10.060ms max=10.060ms
+ime_phrase_refresh_11_keys n=60 p50=15.711ms p90=16.226ms p95=16.447ms p99=16.837ms max=16.837ms
+ime_phrase_refresh_15_keys n=60 p50=31.014ms p90=33.009ms p95=33.306ms p99=80.128ms max=80.128ms
+ime_phrase_refresh_20_keys n=60 p50=47.946ms p90=48.633ms p95=48.871ms p99=71.343ms max=71.343ms
+ime_per_key_latency n=480 p50=1.463ms p90=1.845ms p95=1.994ms p99=2.364ms max=2.891ms
+ime_per_key_latency_11_keys n=660 p50=1.607ms p90=2.336ms p95=2.809ms p99=3.059ms max=3.294ms
+ime_per_key_latency_english n=300 p50=0.354ms p90=0.613ms p95=0.644ms p99=0.970ms max=1.948ms
+ime_per_key_latency_english_pinyin n=480 p50=0.688ms p90=14.160ms p95=14.594ms p99=15.795ms max=26.318ms
+ime_text_commit n=20 p50=0.074ms p90=0.103ms p95=0.114ms p99=0.114ms max=0.114ms
+durn_native_engine_query_typo_dna n=60 p50=0.027ms p90=0.028ms p95=0.028ms p99=0.028ms max=0.028ms
+[durn-replay] report written to /var/folders/n6/bkxd00jn3vg1b7hz5z_kcdfc0000gn/T/durn-perf-gate.XXXXXX.Fvjb3PVxwu/run3.json
+noisy=1 (quiet-wait-timeout)
