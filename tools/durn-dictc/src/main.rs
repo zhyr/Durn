@@ -110,6 +110,21 @@ struct SourceStat {
     max_raw_freq: u64,
 }
 
+/// 编译期去重 / 体积审计。写进 `durn-base.sources.json`，便于复核「重复量」
+/// 与「字符串池去重收益」，而不是只凭感觉裁剪词库。
+struct AuditStats {
+    raw_accepted: usize,
+    duplicates_removed: usize,
+    distinct_words: usize,
+    multi_reading_words: usize,
+    /// 不去重时字符串池需要写入的字节数（word + reading + abbrev 求和）。
+    string_bytes: u64,
+    /// 三个字段各自唯一字符串的字节和，即去重后的理论最小值。
+    unique_bytes: u64,
+    /// 实际写入池的字节数（等于 unique_bytes，留作回归校验）。
+    written_bytes: u64,
+}
+
 struct Options {
     input: String,
     output: String,
@@ -830,6 +845,46 @@ fn append_pool(pool: &mut Vec<u8>, value: &str) -> (u32, u16) {
     (offset, length)
 }
 
+/// 字符串池去重：同一个单词 / 读音 / 简拼只存一份。
+/// DDB 记录里是 (offset, length)，共享同一段字节对读取侧完全透明；
+/// 因此这是纯体积优化，不改变任何词条、权重或排序。
+struct PoolInterner {
+    /// FNV-1a 哈希 → 已写入的 (offset, length)。哈希冲突时逐字节复核。
+    table: HashMap<u64, Vec<(u32, u16)>>,
+}
+
+impl PoolInterner {
+    fn new() -> PoolInterner {
+        PoolInterner { table: HashMap::new() }
+    }
+
+    fn intern(&mut self, pool: &mut Vec<u8>, value: &str) -> (u32, u16) {
+        let bytes = value.as_bytes();
+        let hash = fnv1a(bytes);
+        if let Some(candidates) = self.table.get(&hash) {
+            for &(offset, length) in candidates {
+                let start = offset as usize;
+                let end = start + length as usize;
+                if pool[start..end] == *bytes {
+                    return (offset, length);
+                }
+            }
+        }
+        let slot = append_pool(pool, value);
+        self.table.entry(hash).or_default().push(slot);
+        slot
+    }
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 14_695_981_039_346_656_037;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    hash
+}
+
 fn json_escape(value: &str) -> String {
     value
         .replace('\\', "\\\\")
@@ -844,6 +899,8 @@ fn write_stats(
     total: usize,
     tier_counts: &[usize; 4],
     script_counts: &[usize; 4],
+    audit: &AuditStats,
+    file_bytes: u64,
 ) -> io::Result<()> {
     let mut json = String::from("{\n  \"schema\": \"durn-lexicon-sources/v1\",\n  \"sources\": [\n");
     for (index, stat) in stats.iter().enumerate() {
@@ -862,10 +919,35 @@ fn write_stats(
             if index + 1 == stats.len() { "" } else { "," }
         ));
     }
+    let duplicate_ratio = if audit.raw_accepted > 0 {
+        audit.duplicates_removed as f64 / audit.raw_accepted as f64
+    } else {
+        0.0
+    };
+    let saved = audit.string_bytes.saturating_sub(audit.written_bytes);
+    let saved_ratio = if audit.string_bytes > 0 {
+        saved as f64 / audit.string_bytes as f64
+    } else {
+        0.0
+    };
     json.push_str(&format!(
-        "  ],\n  \"totalEntries\": {},\n  \"tierEntries\": [{}, {}, {}, {}],\n  \"scriptEntries\": {{\"neutral\":{},\"simplified\":{},\"traditional\":{},\"mixed\":{}}},\n  \"licenseNotice\": \"GPL-3.0 / CC-BY-SA-4.0 / MIT / Apache-2.0 义务见 reports/LEXICON_SOURCES.md\"\n}}\n",
+        "  ],\n  \"totalEntries\": {},\n  \"tierEntries\": [{}, {}, {}, {}],\n  \"scriptEntries\": {{\"neutral\":{},\"simplified\":{},\"traditional\":{},\"mixed\":{}}},\n  \"dedup\": {{\"entriesParsed\":{},\"entriesKept\":{},\"duplicatesRemoved\":{},\"duplicateRatio\":{:.6},\"distinctWords\":{},\"multiReadingWords\":{},\"extraReadingEntries\":{}}},\n  \"pool\": {{\"stringBytes\":{},\"uniqueBytes\":{},\"writtenBytes\":{},\"savedBytes\":{},\"savedRatio\":{:.6},\"entryRecordBytes\":{},\"fileBytes\":{}}},\n  \"licenseNotice\": \"GPL-3.0 / CC-BY-SA-4.0 / MIT / Apache-2.0 义务见 reports/LEXICON_SOURCES.md\"\n}}\n",
         total, tier_counts[0], tier_counts[1], tier_counts[2], tier_counts[3],
-        script_counts[0], script_counts[1], script_counts[2], script_counts[3]
+        script_counts[0], script_counts[1], script_counts[2], script_counts[3],
+        audit.raw_accepted,
+        total,
+        audit.duplicates_removed,
+        duplicate_ratio,
+        audit.distinct_words,
+        audit.multi_reading_words,
+        total.saturating_sub(audit.distinct_words),
+        audit.string_bytes,
+        audit.unique_bytes,
+        audit.written_bytes,
+        saved,
+        saved_ratio,
+        total.saturating_mul(ENTRY_SIZE),
+        file_bytes
     ));
     if let Some(parent) = Path::new(path).parent() {
         fs::create_dir_all(parent)?;
@@ -980,6 +1062,7 @@ fn compile(options: &Options) -> Result<(Vec<Entry>, Vec<SourceStat>), String> {
     }
 
     // 阶段 4：高 tier 优先、同 tier 高频优先去重；再按 reading 排序供 C++ 二分。
+    let raw_accepted: usize = stats.iter().map(|stat| stat.accepted).sum();
     all.sort_by(|a, b| {
         a.tier
             .cmp(&b.tier)
@@ -1010,13 +1093,45 @@ fn compile(options: &Options) -> Result<(Vec<Entry>, Vec<SourceStat>), String> {
         stat.contributed = *contribution.get(&stat.source.id).unwrap_or(&0);
     }
 
+    // 去重审计：重复词条、同词多读音、字符串池体积。数字写进 stats JSON，
+    // 让「要不要裁剪」有可复核依据，而不是靠体感。
+    let mut word_readings: HashMap<&str, u32> = HashMap::with_capacity(all.len());
+    let mut distinct_words: HashSet<&str> = HashSet::with_capacity(all.len());
+    let mut distinct_readings: HashSet<&str> = HashSet::with_capacity(all.len());
+    let mut distinct_abbrevs: HashSet<&str> = HashSet::new();
+    let mut string_bytes: u64 = 0;
+    for entry in &all {
+        *word_readings.entry(entry.word.as_str()).or_insert(0) += 1;
+        distinct_words.insert(entry.word.as_str());
+        distinct_readings.insert(entry.reading.as_str());
+        if !entry.abbrev.is_empty() {
+            distinct_abbrevs.insert(entry.abbrev.as_str());
+        }
+        string_bytes += (entry.word.len() + entry.reading.len() + entry.abbrev.len()) as u64;
+    }
+    let multi_reading_words = word_readings.values().filter(|count| **count > 1).count();
+    let distinct_word_count = distinct_words.len();
+    let unique_bytes: u64 = distinct_words
+        .iter()
+        .map(|word| word.len() as u64)
+        .chain(distinct_readings.iter().map(|reading| reading.len() as u64))
+        .chain(distinct_abbrevs.iter().map(|abbrev| abbrev.len() as u64))
+        .sum();
+    drop(word_readings);
+    drop(distinct_words);
+    drop(distinct_readings);
+    drop(distinct_abbrevs);
+
     // 阶段 5：写 DDB v1。record[29] = flags = tier，C++ 侧据此控制索引密度。
-    let mut pool: Vec<u8> = Vec::with_capacity(all.len() * 24);
+    // 字符串池做 interning：同一单词 / 读音 / 简拼共享一段字节。读取侧只认
+    // (offset, length)，所以体积下降但词条、权重与排序完全不变。
+    let mut pool: Vec<u8> = Vec::with_capacity(all.len() * 12);
+    let mut interner = PoolInterner::new();
     let mut records: Vec<[u8; ENTRY_SIZE]> = Vec::with_capacity(all.len());
     for entry in &all {
-        let (word_off, word_len) = append_pool(&mut pool, &entry.word);
-        let (reading_off, reading_len) = append_pool(&mut pool, &entry.reading);
-        let (abbrev_off, abbrev_len) = append_pool(&mut pool, &entry.abbrev);
+        let (word_off, word_len) = interner.intern(&mut pool, &entry.word);
+        let (reading_off, reading_len) = interner.intern(&mut pool, &entry.reading);
+        let (abbrev_off, abbrev_len) = interner.intern(&mut pool, &entry.abbrev);
         let mut record = [0u8; ENTRY_SIZE];
         record[0..4].copy_from_slice(&word_off.to_le_bytes());
         record[4..6].copy_from_slice(&word_len.to_le_bytes());
@@ -1065,7 +1180,17 @@ fn compile(options: &Options) -> Result<(Vec<Entry>, Vec<SourceStat>), String> {
             tier_counts[entry.tier.min(3) as usize] += 1;
             script_counts[entry.script.min(3) as usize] += 1;
         }
-        write_stats(stats_path, &stats, all.len(), &tier_counts, &script_counts)
+        let audit = AuditStats {
+            raw_accepted,
+            duplicates_removed: raw_accepted.saturating_sub(all.len()),
+            distinct_words: distinct_word_count,
+            multi_reading_words,
+            string_bytes,
+            unique_bytes,
+            written_bytes: pool.len() as u64,
+        };
+        let file_bytes = fs::metadata(&options.output).map(|meta| meta.len()).unwrap_or(0);
+        write_stats(stats_path, &stats, all.len(), &tier_counts, &script_counts, &audit, file_bytes)
             .map_err(|error| format!("写来源统计失败: {}", error))?;
     }
     Ok((all, stats))

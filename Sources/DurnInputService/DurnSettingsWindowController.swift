@@ -1870,7 +1870,13 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         syncAuditRows = coordinator.syncStore.audit(limit: 20).map { entry in
             "\(formatter.string(from: Date(timeIntervalSince1970: entry.timestamp))) · \(entry.channel == .lan ? "局域网" : "蓝牙") · \(entry.peerName) · \(entry.result)"
         }
-        syncStatusLabel?.stringValue = "\(coordinator.lastMessage) · 发现 \(status.discoveredCount) 台 · 配对 \(status.pairedCount) 台 · 本地 \(status.localRecordCount) 条 · 上次 \(status.lastSyncDescription)"
+        // 剪贴板队列状态只在有积压/失败时追加：让「没送达」在设置页一眼可见，
+        // 而不是只留一句看似成功的「已静默同步」。
+        let clipboardStatus = coordinator.clipboardSyncStatus()
+        let clipboardSuffix = clipboardStatus.queued + clipboardStatus.awaitingAck + clipboardStatus.failed > 0
+            ? " · 剪贴板 \(clipboardStatus.summary)"
+            : ""
+        syncStatusLabel?.stringValue = "\(coordinator.lastMessage)\(clipboardSuffix) · 发现 \(status.discoveredCount) 台 · 配对 \(status.pairedCount) 台 · 本地 \(status.localRecordCount) 条 · 上次 \(status.lastSyncDescription)"
         syncPeersTable?.reloadData()
         syncAuditTable?.reloadData()
         notifySyncEdges(coordinator, status: status)

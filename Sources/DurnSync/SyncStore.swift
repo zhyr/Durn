@@ -7,11 +7,13 @@ public final class SyncStore {
     private let stateURL: URL
     private let recordsURL: URL
     private let auditURL: URL
+    private let outboxURL: URL
 
     public init(root: URL = SyncPaths.root) {
         self.stateURL = root.appendingPathComponent("state.json")
         self.recordsURL = root.appendingPathComponent("records.json")
         self.auditURL = root.appendingPathComponent("audit.jsonl")
+        self.outboxURL = root.appendingPathComponent("outbox.json")
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
@@ -96,6 +98,28 @@ public final class SyncStore {
         lock.lock()
         defer { lock.unlock() }
         writeJSON([SyncRecord](), to: recordsURL)
+    }
+
+    // MARK: - 待投递队列
+
+    /// 未送达的剪贴板内容：进程重启后仍能补发，不会因为一次掉线永久丢失。
+    public func outbox() -> [SyncOutboxEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: outboxURL),
+              let decoded = try? JSONDecoder().decode([SyncOutboxEntry].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    public func saveOutbox(_ entries: [SyncOutboxEntry]) {
+        lock.lock()
+        defer { lock.unlock() }
+        writeJSON(entries, to: outboxURL)
+        // 队列里是剪贴板明文，只允许本用户读取。
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                               ofItemAtPath: outboxURL.path)
     }
 
     // MARK: - 审计

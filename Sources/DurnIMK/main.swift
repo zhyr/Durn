@@ -120,6 +120,25 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         }
         application.run()
         exit(1)
+    case "--diagnose-clipboard-sync":
+        // 剪贴板同步多轮真实链路自检：连续多次复制（含大文本 / 图片 / 断网重连 /
+        // 接收端关闭自动同步），逐轮统计真正到达数，用来锁定间歇性失败。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = await DurnClipboardSyncDiagnostics.probe()
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
     case "--sync-serve":
         // 无界面同步节点：用真实身份 / 真实状态文件 / 真实 Bonjour + TCP 起一个桌面端，
         // 供手机端联调。与设置页里点开「同步」标签走的是同一套 LocalSyncCoordinator，

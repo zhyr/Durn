@@ -191,7 +191,40 @@ let capsLockSuite = TestSuite(name: "CapsLock", cases: [
         try expectEqual(session.composition, "")
     },
 
-    TestCase(name: "chinese_mode_never_inherits_english_output_hard_constraint") {
+    TestCase(name: "fresh_mode_clears_previous_punctuation_memory") {
+        // 英文态刚上屏过以「.」结尾的串（网址 / 版本号语境），切到中文后
+        // 不能继续沿用「上一段是 ASCII 分隔符 → 标点保持半角」的记忆：
+        // 用户刚按 Caps Lock 回中文，标点必须立刻恢复中文全角。
+        let session = InputSession(chineseEngine: CapsLockFixedEngine())
+        _ = session.switchToFreshMode(.english, chineseOutputScript: .simplified)
+        for character in "abc" { _ = session.handle(KeyInput(key: String(character))) }
+        try expectEqual(session.handle(KeyInput(key: ".")).committedText, "abc.")
+        _ = session.switchToFreshMode(.chinese, chineseOutputScript: .simplified)
+        try expectEqual(session.handle(KeyInput(key: ",")).committedText, "，",
+                        "切换后第一次标点必须是中文全角，而不是被上一状态的半角保护吞掉")
+    },
+
+    TestCase(name: "fresh_mode_restarts_quote_pairing") {
+        // 引号成对交替属于上一输入状态的记忆：切换中英后第一下引号必须重新是左引号，
+        // 否则用户会得到一个孤立的右引号。
+        let session = InputSession()
+        try expectEqual(session.handle(KeyInput(key: "\"")).committedText, "“")
+        _ = session.switchToFreshMode(.english, chineseOutputScript: .simplified)
+        _ = session.switchToFreshMode(.chinese, chineseOutputScript: .simplified)
+        try expectEqual(session.handle(KeyInput(key: "\"")).committedText, "“",
+                        "切换后必须重新从左引号开始")
+        try expectEqual(session.handle(KeyInput(key: "\"")).committedText, "”",
+                        "同一模式内仍按成对交替")
+    },
+
+    TestCase(name: "fresh_mode_keeps_punctuation_width_override") {
+        // 全/半角是用户显式选择，跨模式切换必须保留（与引号 / 半角保护不同）。
+        let session = InputSession()
+        let fullWidth = session.togglePunctuationWidth()
+        _ = session.switchToFreshMode(.english, chineseOutputScript: .simplified)
+        try expectEqual(session.punctuationWidthOverride, fullWidth,
+                        "切中英不能把用户选的全/半角状态清掉")
+    },    TestCase(name: "chinese_mode_never_inherits_english_output_hard_constraint") {
         // 设置「输出脚本 = 英文」时切回中文：中文态不能继续沿用 .english，
         // 否则 ScriptNormalizer 会把全部汉字候选过滤掉（用户看到「中文没候选」）。
         let engine = CapsLockFixedEngine()

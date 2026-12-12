@@ -61,14 +61,19 @@ let featureParitySuite = TestSuite(name: "FeatureParity", cases: [
         try expectEqual(session.composition, "", "直接上屏不得留下组合串")
     },
 
-    TestCase(name: "shift_d_focuses_related_candidates_while_composing") {
+    TestCase(name: "shift_letter_is_temp_english_even_while_composing") {
+        // Shift+字母 在主流输入法里只有一个语义：临时英文大写。
+        // 组合中也不能被右侧扩展列的「Shift+D」别名抢走。
         let session = InputSession()
         for character in "ni" { _ = session.handle(KeyInput(key: String(character))) }
         try expect(!session.relatedCandidates.isEmpty, "ni 应产生右侧相关候选")
         let output = session.handle(KeyInput(key: "d", modifiers: [.shift]))
-        try expectEqual(output.focus, .detail, "组合非空时 Shift+D 进入右侧焦点")
-        try expectEqual(output.relatedSelectedIndex, 0)
-        try expectEqual(session.composition, "ni", "切换焦点不得吞掉组合串")
+        try expectEqual(output.focus, .list, "Shift+D 不能把焦点移进第二列")
+        try expectEqual(session.composition, "nid", "大写字母按小写归一后进入查询串")
+        try expectEqual(session.rawComposition, "niD", "展示串必须保留用户敲出的大写")
+        // 组合为空时仍是直接上屏大写字母。
+        let idle = InputSession()
+        try expectEqual(idle.handle(KeyInput(key: "d", modifiers: [.shift])).committedText, "D")
     },
 
     TestCase(name: "personal_frequency_table_contains_requested_phrases") {

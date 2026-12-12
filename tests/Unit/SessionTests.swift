@@ -1181,5 +1181,33 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         keyword.match.strategy = .fuzzy
         try expectEqual(CandidatePolicy.tier(for: keyword, input: "bao"), .extended,
                         "Prompt fuzzy 弱匹配必须降到扩展层")
+    },
+
+    TestCase(name: "english_apostrophe_stays_inside_composition") {
+        // 英文态撇号是单词的一部分：不能像中文标点那样先提交当前段。
+        let engine = EnglishEngine(
+            lexicon: ["don't": "do not 的缩写"],
+            frequency: ["don't": 850_000_000])
+        let session = InputSession(
+            configuration: SessionConfiguration(mode: .english), englishEngine: engine)
+        _ = typeText(session, "don't")
+        try expectEqual(session.composition, "don't", "撇号必须留在组合串里")
+        try expectEqual(session.candidates.first?.content.primary, "don't")
+        try expectEqual(session.handle(KeyInput(key: "space")).committedText, "don't ",
+                        "空格上屏必须是完整缩写，而不是 don + '")
+
+        // 弯引号同样并入组合串，并按 ASCII 撇号匹配。
+        let curly = InputSession(
+            configuration: SessionConfiguration(mode: .english), englishEngine: engine)
+        _ = typeText(curly, "don\u{2019}t")
+        try expectEqual(curly.composition, "don't", "弯引号必须归一为 ASCII 撇号")
+        try expectEqual(curly.candidates.first?.content.primary, "don't")
+
+        // 中文态的隔音符语义不受影响：xi'an 仍是音节分隔，不进入英文撇号分支。
+        let chinese = InputSession(chineseEngine: ExactMappingEngine(["xian": ["西安"]]))
+        _ = typeText(chinese, "xi")
+        _ = chinese.handle(KeyInput(key: "'"))
+        try expectEqual(chinese.composition, "xi", "中文隔音符不改变组合串")
+        try expectEqual(chinese.syllableBreaks, [2], "中文隔音符必须记录音节边界")
     }
 ])

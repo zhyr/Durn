@@ -14,14 +14,22 @@ public final class EnglishEngine: InputEngine {
     private let lexicon: [String: String]
     /// Google 词频表（word → count）。非空时前缀候选按词频降序。
     private let frequency: [String: Int]
+    /// 小写检索键 → 展示 / 上屏的规范拼写（OpenAI / NASA / I've）。
+    /// 匹配与排序仍用全小写键，只有候选展示和上屏使用规范拼写。
+    private let canonical: [String: String]
+    /// 输入词在 Google 词频里达到该量级时，视为「用户确实想输入这个词」，
+    /// 不再让撇号还原候选顶到它前面（its / were / ill 不该被 it's / we're / I'll 挤掉）。
+    private static let establishedInputFrequency = 10_000_000
     private var sequence = 0
 
     public init(words: [String] = EnglishEngine.defaultWords,
                 lexicon: [String: String] = [:],
-                frequency: [String: Int] = [:]) {
+                frequency: [String: Int] = [:],
+                canonical: [String: String] = [:]) {
         self.words = words
         self.lexicon = lexicon
         self.frequency = frequency
+        self.canonical = canonical
     }
 
     /// 纠错 / 模糊音的候选源：随包释义词表 ∪ Google 词频表，实例内只合并一次。
@@ -33,6 +41,59 @@ public final class EnglishEngine: InputEngine {
 
     private func isDictionaryWord(_ input: String) -> Bool {
         dictionaryWords.contains(input) || lexicon[input] != nil
+    }
+
+    /// 撇号规范化：弯引号 / 全角重音统一成 ASCII 撇号。
+    /// macOS 的智能引号会把 don't 变成 don’t，用户也可能是从网页粘贴的弯引号；
+    /// 词表里只存 ASCII 撇号，所以查询前必须归一。
+    static func normalizedInput(_ text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        for character in text.lowercased() {
+            switch character {
+            case "\u{2019}", "\u{2018}", "\u{02BC}", "\u{00B4}", "`":
+                result.append("'")
+            default:
+                result.append(character)
+            }
+        }
+        return result
+    }
+
+    /// 英文补全只接受字母与撇号。数字 / 空格 / @ . : / 等符号仍直接返回空，
+    /// 由会话原样上屏（email、URL、版本号、密码）。
+    static func isQueryableEnglish(_ text: String) -> Bool {
+        !text.isEmpty && text.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 97 && scalar.value <= 122) || scalar.value == 39
+        }
+    }
+
+    /// 展示 / 上屏用的规范拼写；匹配与排序仍使用全小写键。
+    private func displayWord(_ key: String) -> String {
+        canonical[key] ?? key
+    }
+
+    /// 撇号还原：dont → don't / its → it's / im → i'm / were → we're。
+    /// 只对「无撇号输入」尝试在每个字母边界插入一个撇号，并只保留词表里
+    /// 真实存在的词。位置数 = 词长 - 1，单键最多做 20 多次哈希查找，
+    /// 不触发全词表扫描。
+    private func contractionRestorations(for input: String) -> [String] {
+        guard input.count >= 2, !input.contains("'") else { return [] }
+        let characters = Array(input)
+        var restored: [String] = []
+        for position in 1..<characters.count {
+            var candidate = String(characters[..<position])
+            candidate.append("'")
+            candidate.append(contentsOf: characters[position...])
+            guard candidate != input, containsWord(candidate) else { continue }
+            if !restored.contains(candidate) { restored.append(candidate) }
+        }
+        return restored
+    }
+
+    /// 词表包含判定：真实词条（内置词 / 释义）或词频表条目。
+    private func containsWord(_ word: String) -> Bool {
+        isDictionaryWord(word) || frequency[word] != nil
     }
 
     /// 生产词表索引：构建一次后，按键只做二分定位 + top-K，不再全量扫描。
@@ -268,12 +329,25 @@ public final class EnglishEngine: InputEngine {
     }
 
     public func candidates(for request: MatchRequest, limit: Int = 10) -> [Candidate] {
-        let input = request.input.lowercased()
+        let input = Self.normalizedInput(request.input)
         guard !input.isEmpty else { return [] }
         // 含符号 / 数字的串不做英文补全：词表里没有可前缀匹配的条目，
         // 继续跑纠错会遍历 10 万+ 词条做编辑距离，表现就是「英文+符号后空格上屏很卡」。
         // 这类串由会话原样上屏（email / URL / 版本号），不需要词表候选。
-        guard input.allSatisfy({ $0.isASCII && $0.isLetter }) else { return [] }
+        // 撇号是英文单词的一部分（don't / it's / we're / I've），必须放行。
+        guard Self.isQueryableEnglish(input) else { return [] }
+
+        // 少打撇号时的还原候选：dont → don't / its → it's / im → i'm。
+        // 位置数只与词长有关（≤ maxCompositionLength），不做全词表扫描。
+        let restored = contractionRestorations(for: input)
+        let restoredSet = Set(restored)
+        let inputIsWord = isDictionaryWord(input)
+        // 输入本身是「有分量的词」时，用户敲出的原词保留第一位：
+        // its / were / id / hell 不能被 it's / we're / I'd / he'll 顶掉。
+        // 词频表里 dont（2000 万）这类高频错拼 token 不算完整词，仍让还原候选靠前。
+        let establishedInput = inputIsWord
+            || (frequency[input] ?? 0) >= Self.establishedInputFrequency
+        let restorationIndex = establishedInput ? 1 : 0
 
         var seen = Set<String>()
         var results: [Candidate] = []
@@ -291,21 +365,25 @@ public final class EnglishEngine: InputEngine {
             }
             // 输入本身是完整单词时，完整单词必须排第一；拓展词（hel→help/hello）
             // 不能因为词频更高就把整词挤到后面。
-            let ordered: [String]
-            if isDictionaryWord(input), let position = matches.firstIndex(of: input) {
-                var adjusted = matches
-                adjusted.remove(at: position)
-                adjusted.insert(input, at: 0)
-                ordered = adjusted
-            } else {
-                ordered = matches
+            var ordered = matches
+            if inputIsWord, let position = ordered.firstIndex(of: input) {
+                ordered.remove(at: position)
+                ordered.insert(input, at: 0)
+            }
+            if !restored.isEmpty {
+                ordered.removeAll { restoredSet.contains($0) }
+                // 完整单词 / 高频原词（its / were）仍然第一位，缩写紧随其后；
+                // 拼写缺撇号且不是真实词（dont / cant / theyre）时，还原候选置顶。
+                ordered.insert(contentsOf: restored, at: min(restorationIndex, ordered.count))
             }
             for word in ordered {
                 guard results.count < limit else { break }
                 guard seen.insert(word).inserted else { continue }
                 results.append(makeCandidate(
-                    word, request: request, meaning: lexicon[word],
-                    exact: word == input && isDictionaryWord(word), strategy: nil))
+                    displayWord(word), request: request, meaning: lexicon[word],
+                    exact: word == input && isDictionaryWord(word),
+                    strategy: restoredSet.contains(word) ? .fuzzy : nil,
+                    tags: restoredSet.contains(word) ? ["apostrophe-restored"] : []))
             }
         } else {
             // 小型 / 自定义词表保持原有确定性排序（单元测试、用户注入词表）。
@@ -354,20 +432,29 @@ public final class EnglishEngine: InputEngine {
                 prefixed.remove(at: position)
                 prefixed.insert(exact, at: 0)
             }
+            if !restored.isEmpty {
+                prefixed.removeAll { restoredSet.contains($0) }
+                prefixed.insert(contentsOf: restored, at: min(restorationIndex, prefixed.count))
+            }
 
             for word in prefixed {
                 guard results.count < limit else { break }
                 guard seen.insert(word).inserted else { continue }
                 results.append(makeCandidate(
-                    word, request: request, meaning: lexicon[word],
-                    exact: word == exactWord && isDictionaryWord(word), strategy: nil))
+                    displayWord(word), request: request, meaning: lexicon[word],
+                    exact: word == exactWord && isDictionaryWord(word),
+                    strategy: restoredSet.contains(word) ? .fuzzy : nil,
+                    tags: restoredSet.contains(word) ? ["apostrophe-restored"] : []))
             }
         }
 
         // ② 主动纠错 + 模糊音：输入 ≥4 个字母且前缀候选不足时启用。
         //    先编辑距离 ≤2（conectivity → connectivity），不足再按发音骨架
         //    匹配（kerrage → courage），候选都标记 fuzzy，词频高的在前。
-        if input.count >= 4, results.count < 3 {
+        //    撇号输入已经命中缩写时跳过这一轮：they're / we're 的前缀命中通常
+        //    只有 1 条，会白跑一次有界编辑距离扫描（实测单键 14～34ms）。
+        let apostropheHit = input.contains("'") && !results.isEmpty
+        if input.count >= 4, results.count < 3, !apostropheHit {
             var scored: [(String, Int)] = []
             if let index = vocabularyIndex {
                 // 生产词表不允许逐键对 20 万词条跑编辑距离 / 重算发音骨架：
@@ -407,7 +494,7 @@ public final class EnglishEngine: InputEngine {
                 guard results.count < limit else { break }
                 guard seen.insert(key).inserted else { continue }
                 results.append(makeCandidate(
-                    key, request: request, meaning: lexicon[key],
+                    displayWord(key), request: request, meaning: lexicon[key],
                     exact: false, strategy: .fuzzy))
             }
         }
@@ -502,6 +589,9 @@ public final class EnglishEngine: InputEngine {
                 break
             }
 
+            // 撇号不参与发音骨架：dont 与 don't 必须命中同一个骨架。
+            if byte == 39 { continue }
+
             if byte == 99 { // c → s / k，取决于后接 e/i/y
                 let next: UInt8
                 if queued >= 0 {
@@ -545,7 +635,7 @@ public final class EnglishEngine: InputEngine {
 
     private func makeCandidate(
         _ word: String, request: MatchRequest, meaning: String?,
-        exact: Bool, strategy: MatchStrategy?
+        exact: Bool, strategy: MatchStrategy?, tags: [String] = []
     ) -> Candidate {
         sequence += 1
         let resolvedStrategy = strategy ?? (exact ? .exact : .prefix)
@@ -563,6 +653,7 @@ public final class EnglishEngine: InputEngine {
                 title: word,
                 description: description,
                 source: "english.offline",
+                tags: tags,
                 languages: ["en-US"]
             ),
             match: CandidateMatch(

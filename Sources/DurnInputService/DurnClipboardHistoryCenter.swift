@@ -169,6 +169,12 @@ public final class DurnClipboardHistoryCenter: NSObject {
             onChange?()
             return
         }
+        if let png = info["imagePNG"] as? Data, !png.isEmpty {
+            let from = info["from"] as? String ?? "设备"
+            applyReceivedClipboardImage(png, width: info["width"] as? Int ?? 0,
+                                        height: info["height"] as? Int ?? 0, from: from)
+            return
+        }
         guard let text = info["text"] as? String, !text.isEmpty else { return }
         let from = info["from"] as? String ?? "设备"
         applyReceivedClipboard(text: text, from: from)
@@ -184,16 +190,53 @@ public final class DurnClipboardHistoryCenter: NSObject {
         isReceivingRemote = false
     }
 
-    private var hasOnlinePairedPeer: Bool {
+    /// 接收到的剪贴板图片：入库 + 写系统剪贴板，并带上自我复制标记抑制回环。
+    public func applyReceivedClipboardImage(_ png: Data, width: Int, height: Int, from deviceName: String) {
+        guard store.isAvailable else { return }
+        do {
+            let relative = try store.savePNG(png)
+            let caption = DurnClipboardMonitor.imageChunkText(
+                width: width, height: height, bytes: png.count)
+            let chunkID = try store.insertExternal(content: caption, attachment: relative,
+                                                   source: "来自 \(deviceName)")
+            // 写剪贴板时同时写入自我复制标记：monitor 会把它当成「自己复制」，
+            // 只更新时间戳，不会再把图片当成新复制内容发回对端（回环）。
+            let item = NSPasteboardItem()
+            item.setData(png, forType: .png)
+            item.setString(chunkID, forType: NSPasteboard.PasteboardType(
+                DurnClipboardConfig.selfCopyMarkerType))
+            NSPasteboard.general.clearContents()
+            _ = NSPasteboard.general.writeObjects([item])
+            DurnClipboardSession.shared.beginCopy(content: caption, chunkID: chunkID)
+            refresh()
+            onChange?()
+        } catch {
+            lastActionMessage = "接收图片失败：\(error)"
+            onChange?()
+        }
+    }
+
+    /// 只要有已信任的配对设备就交给同步队列；对端暂时不在线时由队列等待重连补发，
+    /// 不能因为「这一刻没发现设备」就把刚复制的内容丢掉。
+    private var hasPairedDevice: Bool {
         guard let coordinator = syncCoordinator else { return false }
-        return coordinator.discoveredPeers.contains { coordinator.isPaired($0.deviceID) }
+        return coordinator.syncStore.state().pairedDevices.contains {
+            $0.trusted && !($0.securityKey ?? "").isEmpty
+        }
     }
 
     private func maybeAutoSync(_ text: String) {
-        guard !isReceivingRemote, autoSyncEnabled, hasOnlinePairedPeer,
+        guard !isReceivingRemote, autoSyncEnabled, hasPairedDevice,
               let coordinator = syncCoordinator else { return }
         coordinator.sendText(text, scope: .clipboard,
                              note: LocalSyncCoordinator.clipboardAutoSyncNote)
+    }
+
+    /// 图片复制同样参与自动同步：旧实现只同步文本，复制图片永远「没有反应」。
+    private func maybeAutoSyncImage(_ png: Data, width: Int, height: Int) {
+        guard !isReceivingRemote, autoSyncEnabled, hasPairedDevice,
+              let coordinator = syncCoordinator else { return }
+        coordinator.sendClipboardImage(png, width: width, height: height)
     }
 
     /// Perch handleExternalCopy：先入库，再按「非空白字符 < 5」清理过短复制。
@@ -233,6 +276,7 @@ public final class DurnClipboardHistoryCenter: NSObject {
                 content: text, attachment: relative, source: source, atMs: atMs)
             refresh()
             onChange?()
+            maybeAutoSyncImage(png, width: width, height: height)
             return chunkID
         } catch {
             lastActionMessage = "图片保存失败：\(error)"

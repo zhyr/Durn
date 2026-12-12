@@ -116,12 +116,15 @@ public enum SyncHealth {
 /// 文件传送的 note 可解析为该结构，以此区分，无需新增 message kind，
 /// 继续复用既有信任校验 + 接收确认链路。checksum 覆盖 note，分块完整性受保护。
 private struct FileTransferMeta: Codable {
-    let type: String       // 固定 "file"
+    let type: String       // "file" | "clipText" | "clipImage"
     let name: String
-    let size: Int          // 完整文件字节数
+    let size: Int          // 完整文件 / 文本 / 图片字节数
     let transferID: String
     let index: Int         // 当前分块序号（0-based）
     let count: Int         // 总块数
+    /// 仅图片分块携带：接收端据此生成占位文本（不解码图片）。
+    var width: Int? = nil
+    var height: Int? = nil
 }
 
 private enum FileWriteResult {
@@ -156,6 +159,25 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     /// 已触发过自动同步的连接（deviceID|endpoint），重连/换端点后才再次触发。
     private var autoSyncedConnections: Set<String> = []
 
+    // MARK: - 剪贴板待投递队列
+    //
+    // 「复制」与「送达」必须解耦：复制那一刻设备可能刚好不在线（Bonjour 尚未解析、
+    // Wi-Fi 切换、对端重启被临时移除），旧实现直接丢弃并显示成功，用户看到的就是
+    // 「有时候有、有时候没有」。这里用持久化队列 + 回执确认 + 退避重试兜住，
+    // 失败必须带明确原因暴露出来，绝不静默丢。
+
+    /// 内存中的权威队列；每次变更都原子写回 outbox.json，进程重启后仍可补发。
+    private var outbox: [SyncOutboxEntry] = []
+    private let outboxLock = NSLock()
+    private var outboxTimer: Timer?
+    /// 已连接设备的周期性增量补偿：发送失败 / 新产生的变更都会在下一轮自动补上。
+    /// 旧实现只在「新连接出现」时同步一次，失败后同一条连接永不重试。
+    private var autoSyncTimer: Timer?
+    private var clipboardDeliveredCount = 0
+    private var clipboardFailedCount = 0
+    private var lastClipboardDeliveredAt: Double?
+    private var lastClipboardError = ""
+
     /// 单帧（信封 JSON）上限 8MB，base64 膨胀 4/3，再叠加 JSON 开销；
     /// 取 512KB 原始数据一块，base64 ≈ 683KB，远低于帧上限且对蓝牙 MCSession 稳定。
     private static let fileChunkBytes = 512 * 1024
@@ -172,6 +194,19 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         var firstSeen: Double
     }
     private var inboundFiles: [String: InboundFile] = [:]
+    /// 分块剪贴板（大文本 / 图片）重组缓冲：按 transferID 聚合，收齐后一次性落地。
+    private struct InboundClipboard {
+        var type: String          // clipText | clipImage
+        var count: Int
+        var chunks: [Int: Data]
+        var deviceID: String
+        var deviceName: String
+        var channel: SyncChannel
+        var firstSeen: Double
+        var width: Int
+        var height: Int
+    }
+    private var inboundClipboards: [String: InboundClipboard] = [:]
     private let inboundLock = NSLock()
 
     /// UI 回调：发现设备、状态变化、收到需要人工确认的请求。
@@ -229,6 +264,8 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         super.init()
         lan.delegate = self
         bluetooth.delegate = self
+        // 上次进程退出前没送达的剪贴板内容：继续尝试补发，而不是当成没发生过。
+        outbox = store.outbox()
     }
 
     public var deviceCode: String { identity.pairCode }
@@ -273,6 +310,9 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             publishOutcome("\(failed.joined(separator: " / "))通道未能启动，请检查网络后重试",
                            kind: .failure)
         }
+        startClipboardOutbox()
+        startAutoSyncLoop()
+        flushClipboardOutbox()
         onChange?()
     }
 
@@ -285,6 +325,9 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     public func stop() {
         stoppedByUser = true
         clearPairAttempt()
+        stopClipboardOutbox()
+        autoSyncTimer?.invalidate()
+        autoSyncTimer = nil
         lan.stop()
         bluetooth.stop()
         publishOutcome("同步已停止")
@@ -541,7 +584,9 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     /// 按记录级增量向所有已配对且在线的设备发送变更（首次发送全量）。
     /// 已配对即互相信任，接收端静默合并，不再逐次确认。
     /// - Parameter notify: 自动同步传 false，只更新状态文本，不弹一次性通知。
-    public func syncNow(notify: Bool = true) {
+    /// - Parameter quiet: 周期性补偿轮传 true，没有可发送内容时不改写状态文本，
+    ///   避免每 15 秒把「没有变更」刷成新事件。
+    public func syncNow(notify: Bool = true, quiet: Bool = false) {
         let state = store.state()
         // 按设备去重：同一台设备可能同时有局域网 + 蓝牙两条记录，
         // 每条记录各发一份会造成重复快照和「发了但没送达」的假象。
@@ -589,9 +634,13 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
         store.updateState { $0.lastSyncAt = Date().timeIntervalSince1970 }
         if targets.isEmpty {
-            publishOutcome("没有在线的已配对设备，本地数据未受影响", kind: .failure)
+            if !quiet {
+                publishOutcome("没有在线的已配对设备，本地数据未受影响", kind: .failure)
+            }
         } else if sentDevices == 0 {
-            publishOutcome("没有变更，未发送（增量 0 条）", kind: .info)
+            if !quiet {
+                publishOutcome("没有变更，未发送（增量 0 条）", kind: .info)
+            }
         } else {
             let mode = allIncremental ? "增量" : "全量"
             publishOutcome("已向 \(sentDevices) 台设备发送 \(sentRecords) 条\(mode)记录",
@@ -614,14 +663,19 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     /// 剪贴板历史自动同步走静默路径，不弹一次性通知、不打断当前输入。
     public func sendText(_ text: String, scope: SyncScope = .clipboard, note: String = "剪贴板同步") {
         guard !text.isEmpty else { return }
-        let isAutoClipboard = note == Self.clipboardAutoSyncNote
+        // 剪贴板历史自动同步走「持久化队列 + 回执确认」路径：复制那一刻对端可能不在线，
+        // 不能直接丢弃，也不能在没送达时假装成功。
+        if note == Self.clipboardAutoSyncNote {
+            enqueueClipboard(text: text, image: nil)
+            return
+        }
         let record = SyncRecord(id: "transfer_\(UUID().uuidString)", scope: scope,
                                 content: text, deviceID: identity.deviceID)
         let peers = Set(discoveredPeers.map(\.deviceID))
             .compactMap { primaryPeer(for: $0) }
             .filter { isPaired($0.deviceID) }
         guard !peers.isEmpty else {
-            publishOutcome("没有在线的已配对设备", kind: isAutoClipboard ? .info : .failure)
+            publishOutcome("没有在线的已配对设备", kind: .failure)
             onChange?()
             return
         }
@@ -639,11 +693,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             )
             send(envelope, to: peer)
         }
-        if isAutoClipboard {
-            publishOutcome("已静默同步剪贴板历史", kind: .info)
-        } else {
-            publishOutcome("已发送 \(note)，等待接收端确认", kind: .success)
-        }
+        publishOutcome("已发送 \(note)，等待接收端确认", kind: .success)
         store.appendAudit(SyncAuditEntry(
             timestamp: Date().timeIntervalSince1970, kind: .transferRequest, channel: .lan,
             peerName: peers.map(\.name).joined(separator: ","), scopeNames: [scope.displayName],
@@ -680,6 +730,399 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
 
     /// 剪贴板自动同步的固定 note：接收端据此与手工传送区分，双方都开启时免确认。
     public static let clipboardAutoSyncNote = "剪贴板自动同步"
+
+    // MARK: - 剪贴板待投递队列
+
+    /// 图片剪贴板同步：与文本共用持久化队列，按 256KB 分块发送，
+    /// 接收端收齐后写系统剪贴板 + 历史，并回执确认。
+    public func sendClipboardImage(_ png: Data, width: Int, height: Int) {
+        guard !png.isEmpty else { return }
+        enqueueClipboard(text: nil, image: (png, width, height))
+    }
+
+    /// 当前剪贴板同步状态：待发 / 等回执 / 已送达 / 失败 + 最近失败原因。
+    public func clipboardSyncStatus() -> ClipboardSyncStatus {
+        let entries = outboxSnapshot()
+        let queued = entries.filter { $0.state == .pending }.count
+        let awaiting = entries.filter { $0.state == .awaitingAck }.count
+        let failedEntries = entries.filter { $0.state == .failed }
+        let recentError = failedEntries.max(by: { $0.lastSentAt < $1.lastSentAt })?.lastError
+            ?? lastClipboardError
+        return ClipboardSyncStatus(
+            queued: queued,
+            awaitingAck: awaiting,
+            delivered: clipboardDeliveredCount,
+            failed: max(clipboardFailedCount, failedEntries.count),
+            lastError: recentError,
+            lastDeliveredAt: lastClipboardDeliveredAt)
+    }
+
+    /// 诊断用：未完成条目快照（不含明文内容以外的任何信息）。
+    public func pendingClipboardEntriesForDiagnostics() -> [SyncOutboxEntry] {
+        outboxSnapshot()
+    }
+
+    /// 立即推进一次队列（重连后、自检、单测都靠它拿到确定性时序）。
+    public func flushClipboardOutboxNow() {
+        flushClipboardOutbox()
+    }
+
+    private func outboxSnapshot() -> [SyncOutboxEntry] {
+        outboxLock.lock(); defer { outboxLock.unlock() }
+        return outbox
+    }
+
+    private func mutateOutbox(_ mutate: (inout [SyncOutboxEntry]) -> Void) {
+        outboxLock.lock()
+        var entries = outbox
+        mutate(&entries)
+        outbox = entries
+        outboxLock.unlock()
+        store.saveOutbox(entries)
+    }
+
+    private func persistOutbox(_ entries: [SyncOutboxEntry]) {
+        outboxLock.lock()
+        outbox = entries
+        outboxLock.unlock()
+        store.saveOutbox(entries)
+    }
+
+    private func startClipboardOutbox() {
+        guard outboxTimer == nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.outboxTimer == nil else { return }
+            let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+                self?.flushClipboardOutbox()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            self.outboxTimer = timer
+        }
+    }
+
+    private func stopClipboardOutbox() {
+        outboxTimer?.invalidate()
+        outboxTimer = nil
+    }
+
+    /// 入队：对每一台已信任的配对设备各存一条。
+    /// - 在线设备立即尝试发送；离线设备保留到重连（15 分钟内），重连后自动补发。
+    private func enqueueClipboard(text: String?, image: (Data, Int, Int)?) {
+        let devices = store.state().pairedDevices
+            .filter { $0.trusted && !($0.securityKey ?? "").isEmpty }
+        guard !devices.isEmpty else {
+            publishOutcome("没有已配对设备，剪贴板内容未发送", kind: .info)
+            onChange?()
+            return
+        }
+        let now = Date().timeIntervalSince1970
+        let snapshot = outboxSnapshot()
+        var added: [SyncOutboxEntry] = []
+        for device in devices {
+            let entry: SyncOutboxEntry
+            if let image {
+                entry = SyncOutboxEntry(
+                    deviceID: device.deviceID, deviceName: device.name, kind: .image,
+                    imageBase64: image.0.base64EncodedString(),
+                    imageWidth: image.1, imageHeight: image.2,
+                    createdAt: now, expiresAt: now + SyncOutboxPolicy.ttl,
+                    nextAttemptAt: now)
+            } else {
+                entry = SyncOutboxEntry(
+                    deviceID: device.deviceID, deviceName: device.name, kind: .text,
+                    text: text, createdAt: now, expiresAt: now + SyncOutboxPolicy.ttl,
+                    nextAttemptAt: now)
+            }
+            // 同一设备 + 同一内容仍在队列里时不重复入队（连续两次复制同一段文本）。
+            let duplicate = snapshot.contains {
+                $0.deviceID == device.deviceID && $0.kind == entry.kind
+                    && ($0.state == .pending || $0.state == .awaitingAck)
+                    && $0.text == entry.text && $0.imageBase64 == entry.imageBase64
+            }
+            if !duplicate { added.append(entry) }
+        }
+        if !added.isEmpty {
+            mutateOutbox { entries in
+                entries.append(contentsOf: added)
+                entries = SyncOutboxPolicy.prune(entries, now: now)
+            }
+        }
+        flushClipboardOutbox()
+        let status = clipboardSyncStatus()
+        if status.failed > 0 && status.queued + status.awaitingAck == 0 {
+            publishOutcome("剪贴板发送失败：\(status.lastError)", kind: .failure)
+        } else if status.queued + status.awaitingAck > 0 {
+            publishOutcome("剪贴板已加入发送队列（\(status.summary)）", kind: .info)
+        }
+        onChange?()
+    }
+
+    /// 推进队列：过期判失败、到点重发、等回执超时重发。只在有未完成条目时写盘。
+    private func flushClipboardOutbox() {
+        let snapshot = outboxSnapshot()
+        guard snapshot.contains(where: { $0.state == .pending || $0.state == .awaitingAck }) else {
+            return
+        }
+        let now = Date().timeIntervalSince1970
+        var entries = snapshot
+        var toSend: [SyncOutboxEntry] = []
+        var finished: [SyncOutboxEntry] = []
+        for index in entries.indices {
+            switch entries[index].state {
+            case .delivered, .failed:
+                continue
+            case .pending:
+                if now >= entries[index].expiresAt {
+                    entries[index].state = .failed
+                    entries[index].lastSentAt = now
+                    let reason = entries[index].lastError.isEmpty ? "设备始终不在线" : entries[index].lastError
+                    entries[index].lastError =
+                        "超过 \(Int(SyncOutboxPolicy.ttl / 60)) 分钟未送达：\(reason)"
+                    finished.append(entries[index])
+                    continue
+                }
+                guard now >= entries[index].nextAttemptAt else { continue }
+                if primaryPeer(for: entries[index].deviceID) == nil {
+                    if entries[index].lastError != "设备不在线，等待重连后补发" {
+                        entries[index].lastError = "设备不在线，等待重连后补发"
+                        entries[index].nextAttemptAt = now + 2
+                    }
+                    continue
+                }
+                toSend.append(entries[index])
+            case .awaitingAck:
+                guard now - entries[index].lastSentAt >= SyncOutboxPolicy.ackTimeout else { continue }
+                entries[index].attempts += 1
+                entries[index].lastError = "对端未回执（第 \(entries[index].attempts) 次）"
+                if entries[index].attempts >= SyncOutboxPolicy.maxAttempts {
+                    entries[index].state = .failed
+                    entries[index].lastSentAt = now
+                    finished.append(entries[index])
+                } else {
+                    entries[index].state = .pending
+                    entries[index].nextAttemptAt =
+                        now + SyncOutboxPolicy.backoff(attempt: entries[index].attempts)
+                }
+            }
+        }
+        // 只有真的变了才落盘：否则等待回执期间每秒都会把整条队列（可能含大文本）重写一遍。
+        let pruned = SyncOutboxPolicy.prune(entries, now: now)
+        if pruned != snapshot { persistOutbox(pruned) }
+        for entry in finished { reportOutboxFailure(entry) }
+        for entry in toSend { transmitOutboxEntry(entry) }
+    }
+
+    private func transmitOutboxEntry(_ entry: SyncOutboxEntry) {
+        guard let peer = primaryPeer(for: entry.deviceID) else { return }
+        let frames = buildOutboxFrames(entry, channel: peer.channel)
+        guard !frames.isEmpty else {
+            failOutboxEntry(id: entry.id, reason: "内容无法编码")
+            return
+        }
+        // 先认领再发送：本轮已经把帧写出去了，不能让 1 秒后的队列 tick 再发一遍，
+        // 否则断网时会被同一秒的重复发送迅速耗尽重试次数。
+        claimOutboxForSend(id: entry.id)
+        var remaining = frames.count
+        var failed = false
+        for frame in frames {
+            send(frame, to: peer) { [weak self] delivered in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if !delivered { failed = true }
+                    remaining -= 1
+                    guard remaining == 0 else { return }
+                    if failed {
+                        self.recordSendFailure(id: entry.id, reason: "网络发送失败")
+                    } else {
+                        self.markAwaitingAck(id: entry.id)
+                    }
+                }
+            }
+        }
+    }
+
+    private func buildOutboxFrames(_ entry: SyncOutboxEntry, channel: SyncChannel) -> [SyncEnvelope] {
+        switch entry.kind {
+        case .text:
+            let text = entry.text ?? ""
+            guard !text.isEmpty else { return [] }
+            // 小文本保持旧协议（单帧 + 固定 note），旧版本对端仍能直接识别。
+            if text.utf8.count <= SyncOutboxPolicy.inlineMaxBytes {
+                let record = SyncRecord(id: "transfer_\(entry.id)", scope: .clipboard,
+                                        content: text, deviceID: identity.deviceID)
+                var envelope = SyncEnvelope(kind: .transferRequest, deviceID: identity.deviceID,
+                                            deviceName: identity.deviceName,
+                                            deviceModel: identity.hardwareModel,
+                                            pairDigest: identity.digest, channel: channel,
+                                            scopes: [.clipboard], records: [record],
+                                            note: Self.clipboardAutoSyncNote)
+                // 帧 ID 必须等于投递 ID：接收端的 `ack:<id>` 靠它精确对应回队列条目。
+                envelope.messageID = entry.id
+                return [envelope]
+            }
+            let chunks = SyncOutboxPolicy.textChunks(text)
+            return chunks.enumerated().map { index, chunk in
+                let meta = FileTransferMeta(type: "clipText", name: "", size: text.utf8.count,
+                                            transferID: entry.id, index: index,
+                                            count: chunks.count)
+                return clipEnvelope(entry, content: chunk, meta: meta,
+                                    index: index, channel: channel)
+            }
+        case .image:
+            guard let data = Data(base64Encoded: entry.imageBase64 ?? ""), !data.isEmpty else {
+                return []
+            }
+            var pieces: [Data] = []
+            var offset = 0
+            while offset < data.count {
+                let end = min(offset + SyncOutboxPolicy.chunkBytes, data.count)
+                pieces.append(data.subdata(in: offset..<end))
+                offset = end
+            }
+            return pieces.enumerated().map { index, piece in
+                let meta = FileTransferMeta(type: "clipImage", name: "", size: data.count,
+                                            transferID: entry.id, index: index,
+                                            count: pieces.count,
+                                            width: entry.imageWidth, height: entry.imageHeight)
+                return clipEnvelope(entry, content: piece.base64EncodedString(), meta: meta,
+                                    index: index, channel: channel)
+            }
+        }
+    }
+
+    private func clipEnvelope(_ entry: SyncOutboxEntry, content: String, meta: FileTransferMeta,
+                              index: Int, channel: SyncChannel) -> SyncEnvelope {
+        let note = (try? JSONEncoder().encode(meta))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let record = SyncRecord(id: "transfer_\(entry.id)_\(index)", scope: .clipboard,
+                                content: content, deviceID: identity.deviceID)
+        return SyncEnvelope(kind: .transferRequest, deviceID: identity.deviceID,
+                            deviceName: identity.deviceName, deviceModel: identity.hardwareModel,
+                            pairDigest: identity.digest, channel: channel,
+                            scopes: [.clipboard], records: [record], note: note)
+    }
+
+    /// 发送前认领：同一轮只能有一个在途发送，失败由 completion 回填。
+    private func claimOutboxForSend(id: String) {
+        let now = Date().timeIntervalSince1970
+        mutateOutbox { entries in
+            guard let index = entries.firstIndex(where: { $0.id == id }),
+                  entries[index].state == .pending else { return }
+            entries[index].state = .awaitingAck
+            entries[index].lastSentAt = now
+            entries[index].lastError = ""
+        }
+    }
+
+    private func markAwaitingAck(id: String) {        let now = Date().timeIntervalSince1970
+        mutateOutbox { entries in
+            guard let index = entries.firstIndex(where: { $0.id == id }),
+                  entries[index].state == .pending else { return }
+            entries[index].state = .awaitingAck
+            entries[index].lastSentAt = now
+            entries[index].lastError = ""
+        }
+    }
+
+    private func recordSendFailure(id: String, reason: String) {
+        let now = Date().timeIntervalSince1970
+        var exhausted: SyncOutboxEntry?
+        mutateOutbox { entries in
+            guard let index = entries.firstIndex(where: { $0.id == id }),
+                  entries[index].state == .pending || entries[index].state == .awaitingAck else { return }
+            entries[index].attempts += 1
+            entries[index].lastSentAt = now
+            entries[index].lastError = "\(reason)（第 \(entries[index].attempts) 次尝试）"
+            if entries[index].attempts >= SyncOutboxPolicy.maxAttempts {
+                entries[index].state = .failed
+                exhausted = entries[index]
+            } else {
+                entries[index].state = .pending
+                entries[index].nextAttemptAt =
+                    now + SyncOutboxPolicy.backoff(attempt: entries[index].attempts)
+            }
+        }
+        if let exhausted { reportOutboxFailure(exhausted) }
+    }
+
+    private func failOutboxEntry(id: String, reason: String) {
+        var failedEntry: SyncOutboxEntry?
+        mutateOutbox { entries in
+            guard let index = entries.firstIndex(where: { $0.id == id }),
+                  entries[index].state != .delivered, entries[index].state != .failed else { return }
+            entries[index].state = .failed
+            entries[index].lastError = reason
+            entries[index].lastSentAt = Date().timeIntervalSince1970
+            failedEntry = entries[index]
+        }
+        if let failedEntry { reportOutboxFailure(failedEntry) }
+    }
+
+    private func acknowledgeOutbox(id: String, deviceName: String) {
+        var deliveredEntry: SyncOutboxEntry?
+        mutateOutbox { entries in
+            guard let index = entries.firstIndex(where: { $0.id == id }),
+                  entries[index].state == .pending || entries[index].state == .awaitingAck else { return }
+            entries[index].state = .delivered
+            entries[index].lastSentAt = Date().timeIntervalSince1970
+            entries[index].lastError = ""
+            deliveredEntry = entries[index]
+        }
+        guard let deliveredEntry else { return }
+        clipboardDeliveredCount += 1
+        lastClipboardDeliveredAt = Date().timeIntervalSince1970
+        lastClipboardError = ""
+        publishOutcome("剪贴板已送达 \(deliveredEntry.deviceName)", kind: .info)
+        store.appendAudit(SyncAuditEntry(
+            timestamp: Date().timeIntervalSince1970, kind: .transferAccept, channel: .lan,
+            peerName: deviceName, scopeNames: [SyncScope.clipboard.displayName],
+            recordCount: 1, confirmed: true,
+            result: "接收端已回执，\(deliveredEntry.kind == .image ? "图片" : "文本")送达"))
+        onChange?()
+    }
+
+    private func rejectOutbox(id: String, deviceName: String, reason: String) {
+        var rejected: SyncOutboxEntry?
+        mutateOutbox { entries in
+            guard let index = entries.firstIndex(where: { $0.id == id }),
+                  entries[index].state != .delivered, entries[index].state != .failed else { return }
+            entries[index].state = .failed
+            entries[index].lastError = reason
+            entries[index].lastSentAt = Date().timeIntervalSince1970
+            rejected = entries[index]
+        }
+        if let rejected { reportOutboxFailure(rejected) }
+    }
+
+    /// 失败必须可见：状态文本 + 审计都要有明确原因，不能静默丢。
+    private func reportOutboxFailure(_ entry: SyncOutboxEntry) {
+        clipboardFailedCount += 1
+        lastClipboardError = entry.lastError
+        let message = "\(entry.deviceName) 的剪贴板内容未送达：\(entry.lastError)"
+        publishOutcome(message, kind: .failure)
+        store.appendAudit(SyncAuditEntry(
+            timestamp: Date().timeIntervalSince1970, kind: .transferRequest, channel: .lan,
+            peerName: entry.deviceName, scopeNames: [SyncScope.clipboard.displayName],
+            recordCount: 1, confirmed: false, result: message))
+        NotificationCenter.default.post(
+            name: LocalSyncCoordinator.didClipboardSyncFailNotification, object: nil,
+            userInfo: ["deviceName": entry.deviceName, "reason": entry.lastError])
+        onChange?()
+    }
+
+    /// 回执 note 约定：`ack:<投递ID>` / `reject:<投递ID>:<原因>`。
+    private static func receiptID(from note: String?, prefix: String) -> String? {
+        guard let note, note.hasPrefix(prefix) else { return nil }
+        let rest = note.dropFirst(prefix.count)
+        let id = rest.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+        return id.isEmpty ? nil : id
+    }
+
+    private static func receiptReason(from note: String?) -> String {
+        guard let note else { return "对端拒绝接收" }
+        let parts = note.split(separator: ":", maxSplits: 2).map(String.init)
+        return parts.count >= 3 && !parts[2].isEmpty ? parts[2] : "对端拒绝接收"
+    }
 
     /// 文件隔空传送：按 512KB 分块 base64 后逐块发 transferRequest，
     /// 元数据（文件名 / 总大小 / 分块序号 / transferID）放信封 note。
@@ -760,7 +1203,12 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
                 onChange?()
                 return
             }
-            publishOutcome("\(envelope.deviceName) 已接收内容", kind: .success)
+            // 回执带投递 ID：据此把队列条目标记为真正送达，而不是「写出帧就算成功」。
+            if let id = Self.receiptID(from: envelope.note, prefix: "ack:") {
+                acknowledgeOutbox(id: id, deviceName: envelope.deviceName)
+            } else {
+                publishOutcome("\(envelope.deviceName) 已接收内容", kind: .success)
+            }
             appendAudit(envelope, result: lastMessage, confirmed: true)
         case .transferReject:
             guard isTrusted(envelope) else {
@@ -769,7 +1217,12 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
                 onChange?()
                 return
             }
-            publishOutcome("\(envelope.deviceName) 拒绝了接收", kind: .warning)
+            if let id = Self.receiptID(from: envelope.note, prefix: "reject:") {
+                rejectOutbox(id: id, deviceName: envelope.deviceName,
+                             reason: Self.receiptReason(from: envelope.note))
+            } else {
+                publishOutcome("\(envelope.deviceName) 拒绝了接收", kind: .warning)
+            }
             appendAudit(envelope, result: lastMessage, confirmed: false)
         case .hello, .ping, .ack:
             publishOutcome("收到 \(envelope.deviceName) 的 \(envelope.kind.rawValue)")
@@ -906,21 +1359,34 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             appendAudit(envelope, result: lastMessage, confirmed: false)
             return
         }
-        // 文件传送：note 是可解析的分块元数据 JSON，走重组缓冲，收齐后才生成一个 pending。
-        if let meta = parseFileMeta(envelope.note) {
-            handleFileChunk(envelope, meta: meta)
+        // 分块元数据 JSON：文件走落盘流程，大文本 / 图片走剪贴板静默流程。
+        if let meta = parseTransferMeta(envelope.note) {
+            if meta.type == "file" {
+                handleFileChunk(envelope, meta: meta)
+            } else {
+                handleClipboardChunk(envelope, meta: meta)
+            }
             return
         }
-        // 剪贴板历史自动同步：静默写入，不弹确认、不弹提示；全局关闭时直接忽略。
+        // 剪贴板历史自动同步：静默写入，不弹确认、不弹提示；
+        // 接收端关闭时必须明确回执拒绝，让发送端能看到原因，而不是石沉大海。
         if envelope.note == Self.clipboardAutoSyncNote {
             guard store.state().clipboardHistoryAutoSync else {
-                publishOutcome("已关闭剪贴板历史同步，忽略 \(envelope.deviceName) 的内容",
+                emitReceipt(.transferReject, deviceID: envelope.deviceID, channel: channel,
+                            note: "reject:\(envelope.messageID):对端未开启剪贴板历史同步")
+                publishOutcome("已关闭剪贴板历史同步，拒绝 \(envelope.deviceName) 的内容",
                                kind: .info)
+                appendAudit(envelope, result: lastMessage, confirmed: false)
+                onChange?()
                 return
             }
             if let text = envelope.records.first?.content, !text.isEmpty {
                 applyAutoReceivedClipboard(text: text, from: envelope.deviceName,
-                                           deviceID: envelope.deviceID, channel: channel)
+                                           deviceID: envelope.deviceID, channel: channel,
+                                           ackID: envelope.messageID)
+            } else {
+                emitReceipt(.transferReject, deviceID: envelope.deviceID, channel: channel,
+                            note: "reject:\(envelope.messageID):内容为空")
             }
             return
         }
@@ -934,15 +1400,15 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     }
 
     /// 自动同步的剪贴板文本：接收端已显式开启，视为已授权，直接接收并回执。
+    /// 记录按**来源设备**归属，避免回流到对端时被判成本机新数据。
     private func applyAutoReceivedClipboard(text: String, from deviceName: String,
-                                            deviceID: String, channel: SyncChannel) {
+                                            deviceID: String, channel: SyncChannel,
+                                            ackID: String?) {
         store.ingest([SyncRecord(id: "transfer_\(UUID().uuidString)", scope: .clipboard,
-                                 content: text, deviceID: identity.deviceID)])
-        let accept = SyncEnvelope(kind: .transferAccept, deviceID: identity.deviceID,
-                                  deviceName: identity.deviceName, deviceModel: identity.hardwareModel,
-                                  pairDigest: identity.digest, channel: channel)
+                                 content: text, deviceID: deviceID)])
         // 对端可能在 Bonjour 发现列表里，也可能刚连入还没被发现：sendToDevice 两种都覆盖。
-        sendToDevice(accept, deviceID: deviceID)
+        emitReceipt(.transferAccept, deviceID: deviceID, channel: channel,
+                    note: ackID.map { "ack:\($0)" })
         // 实际写剪贴板 + 历史由 AppKit 侧观察者执行（DurnSync 不依赖 AppKit）。
         NotificationCenter.default.post(
             name: LocalSyncCoordinator.didAcceptTransferNotification, object: nil,
@@ -957,10 +1423,112 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         onChange?()
     }
 
-    private func parseFileMeta(_ note: String?) -> FileTransferMeta? {
+    /// 统一回执：note 里带投递 ID，发送端据此把「写出帧」升级为「真正送达」。
+    private func emitReceipt(_ kind: SyncMessageKind, deviceID: String,
+                             channel: SyncChannel, note: String?) {
+        let receipt = SyncEnvelope(kind: kind, deviceID: identity.deviceID,
+                                   deviceName: identity.deviceName,
+                                   deviceModel: identity.hardwareModel,
+                                   pairDigest: identity.digest, channel: channel, note: note)
+        sendToDevice(receipt, deviceID: deviceID)
+    }
+
+    /// 分块剪贴板（大文本 / 图片）：按 transferID 聚合，收齐后一次性落地并回执。
+    private func handleClipboardChunk(_ envelope: SyncEnvelope, meta: FileTransferMeta) {
+        guard meta.type == "clipText" || meta.type == "clipImage" else {
+            emitReceipt(.transferReject, deviceID: envelope.deviceID, channel: envelope.channel,
+                        note: "reject:\(meta.transferID):不支持的传送类型")
+            return
+        }
+        guard store.state().clipboardHistoryAutoSync else {
+            emitReceipt(.transferReject, deviceID: envelope.deviceID, channel: envelope.channel,
+                        note: "reject:\(meta.transferID):对端未开启剪贴板历史同步")
+            publishOutcome("已关闭剪贴板历史同步，拒绝 \(envelope.deviceName) 的内容", kind: .info)
+            onChange?()
+            return
+        }
+        guard let content = envelope.records.first?.content, !content.isEmpty else {
+            emitReceipt(.transferReject, deviceID: envelope.deviceID, channel: envelope.channel,
+                        note: "reject:\(meta.transferID):内容为空")
+            return
+        }
+        let chunk: Data?
+        if meta.type == "clipImage" {
+            chunk = Data(base64Encoded: content)
+        } else {
+            chunk = content.data(using: .utf8)
+        }
+        guard let chunk else {
+            emitReceipt(.transferReject, deviceID: envelope.deviceID, channel: envelope.channel,
+                        note: "reject:\(meta.transferID):分块解码失败")
+            publishOutcome("收到 \(envelope.deviceName) 的剪贴板分块但解码失败", kind: .failure)
+            onChange?()
+            return
+        }
+        let now = Date().timeIntervalSince1970
+        inboundLock.lock()
+        inboundClipboards = inboundClipboards.filter { now - $0.value.firstSeen < Self.inboundStaleSeconds }
+        var assembly = inboundClipboards[meta.transferID] ?? InboundClipboard(
+            type: meta.type, count: meta.count, chunks: [:], deviceID: envelope.deviceID,
+            deviceName: envelope.deviceName, channel: envelope.channel, firstSeen: now,
+            width: meta.width ?? 0, height: meta.height ?? 0)
+        assembly.count = max(assembly.count, meta.count)
+        assembly.chunks[meta.index] = chunk
+        let complete = assembly.chunks.count >= assembly.count
+        let receivedCount = assembly.chunks.count
+        if complete { inboundClipboards.removeValue(forKey: meta.transferID) }
+        else { inboundClipboards[meta.transferID] = assembly }
+        inboundLock.unlock()
+
+        guard complete else {
+            publishOutcome("正在接收 \(envelope.deviceName) 的剪贴板内容（\(receivedCount)/\(assembly.count)）")
+            onChange?()
+            return
+        }
+        var data = Data()
+        data.reserveCapacity(meta.size)
+        for index in 0..<assembly.count {
+            guard let piece = assembly.chunks[index] else {
+                emitReceipt(.transferReject, deviceID: envelope.deviceID, channel: envelope.channel,
+                            note: "reject:\(meta.transferID):分块缺失")
+                publishOutcome("剪贴板分块缺失，接收失败", kind: .failure)
+                onChange?()
+                return
+            }
+            data.append(piece)
+        }
+        if assembly.type == "clipImage" {
+            NotificationCenter.default.post(
+                name: LocalSyncCoordinator.didAcceptTransferNotification, object: nil,
+                userInfo: ["imagePNG": data, "width": assembly.width, "height": assembly.height,
+                           "from": envelope.deviceName, "auto": true])
+            emitReceipt(.transferAccept, deviceID: envelope.deviceID, channel: envelope.channel,
+                        note: "ack:\(meta.transferID)")
+            publishOutcome("已静默接收 \(envelope.deviceName) 的剪贴板图片", kind: .info)
+            store.appendAudit(SyncAuditEntry(
+                timestamp: Date().timeIntervalSince1970, kind: .transferAccept,
+                channel: envelope.channel, peerName: envelope.deviceName,
+                scopeNames: [SyncScope.clipboard.displayName],
+                recordCount: 1, confirmed: true, result: "自动接收剪贴板图片 \(data.count) 字节"))
+            onChange?()
+            return
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
+            emitReceipt(.transferReject, deviceID: envelope.deviceID, channel: envelope.channel,
+                        note: "reject:\(meta.transferID):文本编码无效")
+            publishOutcome("剪贴板文本编码无效，接收失败", kind: .failure)
+            onChange?()
+            return
+        }
+        applyAutoReceivedClipboard(text: text, from: envelope.deviceName,
+                                   deviceID: envelope.deviceID, channel: envelope.channel,
+                                   ackID: meta.transferID)
+    }
+
+    private func parseTransferMeta(_ note: String?) -> FileTransferMeta? {
         guard let note, let data = note.data(using: .utf8) else { return nil }
         guard let meta = try? JSONDecoder().decode(FileTransferMeta.self, from: data) else { return nil }
-        return meta.type == "file" ? meta : nil
+        return ["file", "clipText", "clipImage"].contains(meta.type) ? meta : nil
     }
 
     private func handleFileChunk(_ envelope: SyncEnvelope, meta: FileTransferMeta) {
@@ -1335,8 +1903,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     }
 
     /// 已配对设备出现新连接时静默同步一次；同一连接不重复触发。
-    private func autoSyncNewConnectionsIfNeeded() {
-        let state = store.state()
+    private func autoSyncNewConnectionsIfNeeded() {        let state = store.state()
         guard state.enabled, state.autoSync else { return }
         let online = discoveredPeers.filter { isPaired($0.deviceID) }
         let keys = Set(online.map { "\($0.deviceID)|\($0.endpoint)" })
@@ -1348,10 +1915,34 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         syncNow(notify: false)
     }
 
+    /// 周期性增量补偿：游标只在真正交付后推进，所以失败页会在下一轮自动重发。
+    /// 旧实现只在「发现新连接」时触发一次同步，失败后同一条连接再无重试入口。
+    private func startAutoSyncLoop() {
+        guard autoSyncTimer == nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.autoSyncTimer == nil else { return }
+            let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
+                self?.autoSyncTick()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            self.autoSyncTimer = timer
+        }
+    }
+
+    private func autoSyncTick() {
+        let state = store.state()
+        guard state.enabled, state.autoSync else { return }
+        guard discoveredPeers.contains(where: { isPaired($0.deviceID) }) else { return }
+        syncNow(notify: false, quiet: true)
+        flushClipboardOutbox()
+    }
+
     public func lanTransport(_ transport: LANTransport, didUpdatePeers peers: [SyncPeer]) {
         lock.lock(); lanPeers = peers; lock.unlock()
         onChange?()
         autoSyncNewConnectionsIfNeeded()
+        // 对端重新上线：立即补发断网期间积压的剪贴板内容，不等下一轮定时器。
+        flushClipboardOutbox()
     }
 
     public func bluetoothTransport(_ transport: BluetoothTransport, didReceive envelope: SyncEnvelope, fromDeviceID deviceID: String) {
@@ -1362,9 +1953,12 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         lock.lock(); bluetoothPeers = peers; lock.unlock()
         onChange?()
         autoSyncNewConnectionsIfNeeded()
+        flushClipboardOutbox()
     }
 
     public static let didAcceptTransferNotification = Notification.Name("com.durn.sync.transferAccepted")
+    /// 剪贴板内容最终未送达（重试耗尽 / 对端拒绝 / 超时）：UI 可据此给出明确说明。
+    public static let didClipboardSyncFailNotification = Notification.Name("com.durn.sync.clipboardFailed")
     /// 任一方向完成配对时广播；发起方与接收方都会收到，用于双侧提示。
     public static let didPairNotification = Notification.Name("com.durn.sync.didPair")
 }

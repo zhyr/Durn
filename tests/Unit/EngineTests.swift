@@ -1,4 +1,5 @@
 import Foundation
+import DurnCore
 import DurnEngines
 import DurnProtocol
 
@@ -105,6 +106,106 @@ let engineSuite = TestSuite(name: "Engines", cases: [
                    "模糊音必须给出 courage，实际 \(fuzzy.map { $0.content.primary })")
         try expectEqual(fuzzy.first { $0.content.primary == "courage" }?.match.strategy, .fuzzy)
     },
+
+    TestCase(name: "english_apostrophe_input_normalizes_and_restores_contractions") {
+        // 词表只存 ASCII 撇号；输入可能是智能标点产生的弯引号，也可能是漏打。
+        let engine = EnglishEngine(
+            lexicon: [
+                "don't": "do not 的缩写",
+                "it's": "it is 的缩写",
+                "we're": "we are 的缩写",
+                "i've": "I have 的缩写",
+                "its": "它的",
+                "were": "是（过去式）"
+            ],
+            frequency: [
+                "don't": 850_000_000, "it's": 1_200_000_000, "we're": 420_000_000,
+                "i've": 520_000_000, "can't": 780_000_000, "its": 900_000_000,
+                "were": 300_000_000, "dont": 20_000_000, "cant": 8_000_000
+            ])
+        func query(_ text: String, limit: Int = 6) -> [Candidate] {
+            engine.candidates(for: MatchRequest(sessionID: "s", input: text, mode: .english), limit: limit)
+        }
+
+        // 直引号完整输入 = 精确命中。
+        let straight = query("don't")
+        try expectEqual(straight.first?.content.primary, "don't")
+        try expectEqual(straight.first?.match.strategy, .exact)
+
+        // 弯引号（U+2019）与直引号等价，不再整串返回空。
+        let curly = query("don\u{2019}t")
+        try expectEqual(curly.first?.content.primary, "don't",
+                        "弯引号输入必须归一到 ASCII 撇号：\(curly.map { $0.content.primary })")
+
+        // 漏打撇号：dont（词频表常见错拼 token）→ don't 必须进入前两位并带标签。
+        let restored = query("dont")
+        try expectEqual(Array(restored.prefix(2)).map { $0.content.primary }, ["dont", "don't"],
+                        "dont 必须给出 don't：\(restored.map { $0.content.primary })")
+        try expectEqual(restored.first { $0.content.primary == "don't" }?.match.strategy, .fuzzy)
+        try expect(restored.first { $0.content.primary == "don't" }?
+            .metadata.tags.contains("apostrophe-restored") == true,
+                   "还原候选必须带 apostrophe-restored 标签")
+
+        // 低频错拼（cant 800 万 < 阈值）直接把 can't 顶到第一位。
+        let cant = query("cant")
+        try expectEqual(cant.first?.content.primary, "can't",
+                        "cant 应还原为 can't 并置顶：\(cant.map { $0.content.primary })")
+
+        // 本身是完整单词时不能被缩写挤掉：its 第一，it's 紧随。
+        let its = query("its")
+        try expectEqual(its.first?.content.primary, "its")
+        try expectEqual(Array(its.prefix(2)).map { $0.content.primary }, ["its", "it's"])
+
+        // 're / 've 前缀输入：we'r → we're；ive → I've（大小写由 canonical 决定）。
+        try expect(query("we'r").contains { $0.content.primary == "we're" },
+                   "we'r 必须补全 we're")
+        let ive = query("ive")
+        try expectEqual(ive.first?.content.primary, "i've",
+                        "ive 应还原为 i've：\(ive.map { $0.content.primary })")
+    },
+
+    TestCase(name: "english_canonical_case_for_proper_nouns_and_acronyms") {
+        let engine = EnglishEngine(
+            lexicon: ["openai": "OpenAI 人工智能公司", "nasa": "美国国家航空航天局"],
+            frequency: ["openai": 300_000_000, "nasa": 60_000_000],
+            canonical: ["openai": "OpenAI", "nasa": "NASA"])
+        let openai = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "openai", mode: .english), limit: 3)
+        try expectEqual(openai.first?.content.primary, "OpenAI")
+        try expectEqual(openai.first?.metadata.title, "OpenAI")
+        let nasa = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "nas", mode: .english), limit: 3)
+        try expectEqual(nasa.first?.content.primary, "NASA",
+                        "缩写必须按规范大写展示与上屏")
+    },
+
+    TestCase(name: "english_extra_lexicon_covers_contractions_abbreviations_and_tech") {
+        // 随包补充词库必须真实存在且覆盖三类缺口；解析由 EnglishGlossary 负责，
+        // 这里直接校验资产本身，避免「资源没随包」时静默退回旧词表。
+        let root = ProcessInfo.processInfo.environment["DURN_PROJECT_ROOT"]
+            .map { URL(fileURLWithPath: $0) }
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let url = root.appendingPathComponent("assets/english-extra.tsv")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        var rows: [(word: String, category: String)] = []
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let parts = trimmed.split(separator: "\t", omittingEmptySubsequences: false)
+            guard parts.count >= 3, Int(parts[1]) != nil else { continue }
+            rows.append((String(parts[0]), String(parts[2])))
+        }
+        try expect(rows.count >= 300, "补充词库至少 300 条，实际 \(rows.count)")
+        let words = Set(rows.map { $0.word.lowercased() })
+        let categories = Set(rows.map { $0.category })
+        for required in ["don't", "it's", "we're", "i've", "can't", "openai", "kubernetes", "nasa"] {
+            try expect(words.contains(required), "补充词库缺少 \(required)")
+        }
+        for category in ["contraction", "abbrev", "tech", "company"] {
+            try expect(categories.contains(category), "补充词库缺少分类 \(category)")
+        }
+    },
+
 
     TestCase(name: "english_index_path_correction_keeps_recall") {
         // 生产量级词表走预构建索引：拼写纠错与模糊音必须仍然召回正确词，

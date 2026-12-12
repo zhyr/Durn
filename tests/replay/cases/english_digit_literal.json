@@ -6,6 +6,6 @@
     {"event_id": "e1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "english", "composition_after": "a"},
     {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "b", "modifiers": [], "input_mode": "english", "composition_after": "ab"},
     {"event_id": "e3", "sequence": 3, "timestamp_ms": 70, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "english", "composition_after": "ab1", "expected_handled": true, "note": "数字不得触发候选选择"},
-    {"event_id": "e4", "sequence": 4, "timestamp_ms": 100, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "english", "composition_after": "", "expected_commit": "ab1", "expected_handled": true}
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 100, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "english", "composition_after": "", "expected_commit": "ab1 ", "expected_handled": true, "note": "无候选时原样上屏也必须留下空格"}
   ]
 }

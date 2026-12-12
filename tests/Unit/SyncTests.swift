@@ -356,5 +356,110 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
         let data = try JSONEncoder().encode(state)
         let decoded = try JSONDecoder().decode(SyncState.self, from: data)
         try expectEqual(decoded.syncCursors["phone-1"]?["r1"] ?? "", "fingerprint")
+    },
+
+    // MARK: - 剪贴板待投递队列
+
+    TestCase(name: "outbox_chunks_large_text_without_breaking_characters") {
+        let text = String(repeating: "启椟ab图片", count: 2_000)
+        let chunks = SyncOutboxPolicy.textChunks(text, maxBytes: 64)
+        try expect(chunks.count > 1, "超过上限必须分块")
+        try expectEqual(chunks.joined(), text, "分块拼接必须与原文完全一致")
+        try expect(chunks.allSatisfy { $0.utf8.count <= 64 }, "每块都必须控制在字节上限内")
+    },
+
+    TestCase(name: "outbox_prune_drops_only_finished_entries") {
+        var delivered = SyncOutboxEntry(deviceID: "d", deviceName: "D", kind: .text, text: "x")
+        delivered.state = .delivered
+        delivered.lastSentAt = 0
+        var pending = SyncOutboxEntry(deviceID: "d", deviceName: "D", kind: .text, text: "y")
+        pending.state = .pending
+        let pruned = SyncOutboxPolicy.prune([delivered, pending],
+                                            now: SyncOutboxPolicy.keepFinishedFor + 10)
+        try expectEqual(pruned.count, 1, "只清理已完成条目")
+        try expectEqual(pruned.first?.state, .pending, "未完成条目必须保留，待重连补发")
+    },
+
+    TestCase(name: "clipboard_queues_when_peer_offline_and_persists") {
+        let root = tempRoot()
+        let store = SyncStore(root: root)
+        let coordinator = LocalSyncCoordinator(
+            identityStore: identity(root), store: store,
+            airTransferCodes: DurnAirTransferCodeStore(url: root.appendingPathComponent("air.json")))
+        store.updateState { state in
+            state.enabled = true
+            state.clipboardHistoryAutoSync = true
+            state.pairedDevices = [PairedDevice(
+                deviceID: "peer-1", name: "手机", pairDigest: "digest",
+                lastSeen: 0, trusted: true, model: "Phone", securityKey: Data("shared-key".utf8).base64EncodedString())]
+        }
+        coordinator.sendText("断网时复制的内容", note: LocalSyncCoordinator.clipboardAutoSyncNote)
+
+        let status = coordinator.clipboardSyncStatus()
+        try expectEqual(status.queued, 1, "对端不在线也必须入队，不能静默丢弃")
+        try expectEqual(status.delivered, 0, "没有回执就不能算送达")
+        let persisted = store.outbox()
+        try expectEqual(persisted.count, 1, "待发内容必须落盘，进程重启后仍能补发")
+        try expect(persisted.first?.lastError.contains("不在线") == true,
+                   "待发条目必须带明确原因：\(persisted.first?.lastError ?? "nil")")
+    },
+
+    TestCase(name: "clipboard_counts_delivery_only_after_receipt") {
+        let root = tempRoot()
+        let store = SyncStore(root: root)
+        let coordinator = LocalSyncCoordinator(
+            identityStore: identity(root), store: store,
+            airTransferCodes: DurnAirTransferCodeStore(url: root.appendingPathComponent("air.json")))
+        store.updateState { state in
+            state.enabled = true
+            state.clipboardHistoryAutoSync = true
+            state.pairedDevices = [PairedDevice(
+                deviceID: "peer-1", name: "手机", pairDigest: "digest",
+                lastSeen: 0, trusted: true, model: "Phone", securityKey: Data("shared-key".utf8).base64EncodedString())]
+        }
+        coordinator.sendText("需要回执确认的内容", note: LocalSyncCoordinator.clipboardAutoSyncNote)
+        guard let entry = store.outbox().first else {
+            throw AssertionFailure(message: "入队失败", file: #file, line: #line)
+        }
+
+        // 只写出帧不算送达：此时仍未产生「已送达」计数。
+        try expectEqual(coordinator.clipboardSyncStatus().delivered, 0)
+
+        let accept = PairSecurity.authenticate(SyncEnvelope(
+            kind: .transferAccept, deviceID: "peer-1", deviceName: "手机",
+            pairDigest: "digest", channel: .lan, note: "ack:\(entry.id)"),
+            securityKey: Data("shared-key".utf8).base64EncodedString())
+        coordinator.lanTransport(LANTransport(identity: identity(root).load()),
+                                 didReceive: accept, fromDeviceID: "peer-1", endpoint: nil)
+        try expectEqual(coordinator.clipboardSyncStatus().delivered, 1, "收到回执才算真正送达")
+        try expectEqual(store.outbox().first?.state, .delivered)
+    },
+
+    TestCase(name: "received_auto_clipboard_is_attributed_to_sender") {
+        let root = tempRoot()
+        let store = SyncStore(root: root)
+        let coordinator = LocalSyncCoordinator(
+            identityStore: identity(root), store: store,
+            airTransferCodes: DurnAirTransferCodeStore(url: root.appendingPathComponent("air.json")))
+        store.updateState { state in
+            state.clipboardHistoryAutoSync = true
+            state.pairedDevices = [PairedDevice(
+                deviceID: "peer-1", name: "手机", pairDigest: "digest",
+                lastSeen: 0, trusted: true, model: "Phone", securityKey: Data("shared-key".utf8).base64EncodedString())]
+        }
+        let request = PairSecurity.authenticate(SyncEnvelope(
+            kind: .transferRequest, deviceID: "peer-1", deviceName: "手机",
+            pairDigest: "digest", channel: .lan, scopes: [.clipboard],
+            records: [SyncRecord(id: "r1", scope: .clipboard, content: "来自手机",
+                                 deviceID: "peer-1")],
+            note: LocalSyncCoordinator.clipboardAutoSyncNote),
+            securityKey: Data("shared-key".utf8).base64EncodedString())
+        coordinator.lanTransport(LANTransport(identity: identity(root).load()),
+                                 didReceive: request, fromDeviceID: "peer-1", endpoint: nil)
+        try expect(coordinator.lastMessage.contains("已静默接收"), "自动同步不能弹逐次确认：\(coordinator.lastMessage)")
+        let record = store.records().first { $0.content == "来自手机" }
+        try expect(record != nil, "内容必须入库")
+        try expectEqual(record?.deviceID, "peer-1",
+                        "记录必须归属来源设备，否则会被当成新数据回传对端")
     }
 ])

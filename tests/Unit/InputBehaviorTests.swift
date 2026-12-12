@@ -148,6 +148,28 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(session.composition, "", "数字逐段上屏，不留下组合串")
     },
 
+    TestCase(name: "out_of_range_digit_is_swallowed_while_composing") {
+        // 中文组合中按 0 或超出本页候选数的数字：主流输入法什么都不发生。
+        // 必须由输入法消费，不能漏给宿主——宿主会把 ASCII 数字插进 marked text，
+        // 表现为「拼音后面莫名多出一个 3」，组合串与插入点一起错位。
+        let session = InputSession(chineseEngine: FixedEngine(["甲词", "乙词"]))
+        _ = type(session, "abc")
+        let count = session.candidates.count
+        try expect(count >= 1 && count < 9, "本用例需要一页装得下的候选，实际 \(count)")
+        let zero = session.handle(KeyInput(key: "0"))
+        try expect(zero.handled, "0 不是选词序号，必须被输入法消费")
+        try expect(zero.committedText == nil, "吞掉数字时不能上屏任何文本")
+        let beyond = session.handle(KeyInput(key: String(count + 1)))
+        try expect(beyond.handled, "超出候选数的数字同样不能漏给宿主")
+        try expect(beyond.committedText == nil, "越界数字不能上屏")
+        try expectEqual(session.composition, "abc", "吞键不能改动正在输入的组合串")
+        try expectEqual(session.candidates.count, count, "吞键不能改动候选列表")
+        // 有效序号仍然是选词。
+        let valid = session.handle(KeyInput(key: "1"))
+        try expect(valid.committedText != nil, "合法序号必须继续选词上屏")
+    },
+
+
     TestCase(name: "chinese_digit_selects_candidate_before_literal_conversion") {
         let session = InputSession()
         _ = type(session, "nihao")
@@ -208,16 +230,21 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(traditional.handle(KeyInput(key: ",")).committedText, "，")
     },
 
-    TestCase(name: "punctuation_toggle_clears_live_composition") {
+    TestCase(name: "punctuation_toggle_keeps_live_composition") {
+        // 全/半角只改「后续标点」的宽度，主流输入法切换宽度不会丢掉已敲的拼音。
         let session = InputSession()
         _ = type(session, "nihao")
         try expect(!session.composition.isEmpty, "先造出真实组合串")
+        let before = session.candidates.map(\.content.primary)
         _ = session.togglePunctuationWidth()
-        try expectEqual(session.composition, "", "全半角切换后组合串必须清空")
-        try expectEqual(session.rawComposition, "", "原始组合串也必须清空")
-        try expect(session.candidates.isEmpty, "候选不能残留到新一轮")
+        try expectEqual(session.composition, "nihao", "全半角切换后组合串必须保留")
+        try expectEqual(session.rawComposition, "nihao", "原始组合串也必须保留")
+        try expectEqual(session.candidates.map(\.content.primary), before,
+                       "候选列表不能因为切宽度而重建或清空")
         try expectEqual(session.punctuationWidthOverride, false,
-                        "清空组合不能把本次全/半角选择一起清掉")
+                        "全/半角选择必须记下来")
+        // 组合串继续按新宽度收尾：半角下上屏候选 + 半角逗号。
+        try expectEqual(session.handle(KeyInput(key: ",")).committedText, "你好,")
     },
 
     TestCase(name: "punctuation_width_survives_mode_switch_and_settings_apply") {
@@ -246,6 +273,26 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
     },
 
     // MARK: 简体 / 繁体 / 英文输出模式
+
+    TestCase(name: "script_switch_mid_composition_keeps_input_and_rewrites_candidates") {
+        // 简繁切换是「输出字形」状态，不是一次新的输入：切换后必须保留已敲的
+        // 组合串，并把当前候选立刻换成新字形，而不是等下一轮输入才生效。
+        var configuration = SessionConfiguration(outputScript: .simplified)
+        let session = InputSession(configuration: configuration,
+                                   chineseEngine: FixedEngine(["简体中文"]))
+        _ = type(session, "ceshi")
+        try expectEqual(session.composition, "ceshi")
+        try expect(session.candidates.contains { $0.content.primary == "简体中文" },
+                   "前置条件：简体态候选必须是简体字形")
+
+        configuration.outputScript = .traditional
+        session.apply(configuration)
+        try expectEqual(session.composition, "ceshi", "简繁切换不能丢掉正在输入的组合串")
+        try expect(session.candidates.contains { $0.content.primary == "簡體中文" },
+                   "当前候选必须立即按繁体重写，实际 \(session.candidates.map(\.content.primary))")
+        try expect(!session.candidates.contains { $0.content.primary == "简体中文" },
+                   "简体候选不能在繁体态继续留在列表里")
+    },
 
     TestCase(name: "script_normalizer_converts_both_directions") {
         try expectEqual(ScriptNormalizer.normalizedText("简体中文", script: .traditional), "簡體中文")
@@ -424,8 +471,8 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
             configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
         _ = type(session, "hello@")
         try expect(session.candidates.isEmpty, "含符号的英文串不应有候选")
-        try expectEqual(session.handle(KeyInput(key: "space")).committedText, "hello@",
-                        "无候选时空格必须原样上屏，且不能卡在纠错上")
+        try expectEqual(session.handle(KeyInput(key: "space")).committedText, "hello@ ",
+                        "无候选时空格原样上屏，且必须真的留下一个空格（不能吞空格）")
     },
 
     // 全角标点对表：键盘每个符号键的 Shift / 非 Shift 形态都必须出对应中文标点。
@@ -726,7 +773,7 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
                    "同音词不足时仍保留共享前缀的高频短语")
     },
 
-    TestCase(name: "right_key_and_shift_d_focus_first_related_candidate") {
+    TestCase(name: "right_key_focuses_first_related_candidate") {
         let session = InputSession()
         _ = type(session, "ni")
         try expect(!session.relatedCandidates.isEmpty, "need related candidates for this case")
@@ -735,11 +782,13 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(right.relatedSelectedIndex, 0)
         try expectEqual(right.relatedCandidates.count, session.relatedCandidates.count)
 
+        // Shift+D 不再是「进入右侧」的别名义：Shift+字母 必须始终是临时英文大写，
+        // 否则用户在组合中想敲大写 D 会被静默换成焦点移动（主流输入法没有这种分流）。
         let shifted = InputSession()
         _ = type(shifted, "ni")
         let shiftD = shifted.handle(KeyInput(key: "d", modifiers: [.shift]))
-        try expectEqual(shiftD.focus, .detail)
-        try expectEqual(shiftD.relatedSelectedIndex, 0)
+        try expectEqual(shiftD.focus, .list, "Shift+D 不能抢走右侧焦点")
+        try expectEqual(shifted.rawComposition, "niD", "Shift+D 应作为大写字母进入组合串")
     },
 
     TestCase(name: "related_focus_moves_returns_and_commits") {

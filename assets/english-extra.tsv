@@ -1,0 +1,361 @@
+# 启椟 Durn 英文补充词库（人工整理，只补缺口，不重复随包 Google 词频与 CC-CEDICT）
+#
+# 列（Tab 分隔）：
+#   word        规范拼写（小写键用于匹配；含大写即候选展示 / 上屏的规范形式）
+#   frequency   近似使用频次，仅在该小写键不在 google 100k 词频表时生效；
+#               用于给「词频表天然缺失」的缩写与专有名词一个可比先验
+#   category    contraction / abbrev / tech / company，便于维护与统计
+#   gloss       可选中文释义（进入候选详情区，支撑英文学习）
+#
+# 为什么需要这份表：
+#   随包 english-frequency.json 是 Google 前 10 万「纯小写字母」词频，天然
+#   不含撇号缩写、大小写专有名词与技术品牌；english-glossary.json 的英文
+#   反向词条也没有为这些词提供频率。结果是 dont/its/ive 能被纠错，但
+#   don't/it's/I've 不在候选里，openai/kubernetes 等常用专名完全召不回。
+#
+# 维护约定：只新增「现有词表没有、且真实常用」的词；同一单词只出现一次。
+#
+#word	frequency	category	gloss
+don't	850000000	contraction	do not 的缩写
+it's	1200000000	contraction	it is / it has 的缩写
+we're	420000000	contraction	we are 的缩写
+I've	520000000	contraction	I have 的缩写
+I'm	1100000000	contraction	I am 的缩写
+I'll	500000000	contraction	I will 的缩写
+I'd	260000000	contraction	I would / I had 的缩写
+can't	780000000	contraction	cannot 的缩写
+won't	430000000	contraction	will not 的缩写
+isn't	260000000	contraction	is not 的缩写
+aren't	180000000	contraction	are not 的缩写
+wasn't	170000000	contraction	was not 的缩写
+weren't	120000000	contraction	were not 的缩写
+doesn't	330000000	contraction	does not 的缩写
+didn't	420000000	contraction	did not 的缩写
+couldn't	220000000	contraction	could not 的缩写
+wouldn't	190000000	contraction	would not 的缩写
+shouldn't	150000000	contraction	should not 的缩写
+haven't	130000000	contraction	have not 的缩写
+hasn't	120000000	contraction	has not 的缩写
+hadn't	80000000	contraction	had not 的缩写
+you're	560000000	contraction	you are 的缩写
+you've	240000000	contraction	you have 的缩写
+you'll	260000000	contraction	you will 的缩写
+you'd	150000000	contraction	you would 的缩写
+he's	480000000	contraction	he is / he has 的缩写
+she's	400000000	contraction	she is / she has 的缩写
+they're	380000000	contraction	they are 的缩写
+they've	200000000	contraction	they have 的缩写
+they'll	150000000	contraction	they will 的缩写
+they'd	90000000	contraction	they would 的缩写
+that's	1100000000	contraction	that is 的缩写
+there's	760000000	contraction	there is 的缩写
+what's	520000000	contraction	what is 的缩写
+who's	200000000	contraction	who is 的缩写
+where's	120000000	contraction	where is 的缩写
+how's	90000000	contraction	how is 的缩写
+let's	480000000	contraction	let us 的缩写
+he'd	70000000	contraction	he would / he had 的缩写
+she'd	70000000	contraction	she would / she had 的缩写
+we've	180000000	contraction	we have 的缩写
+we'd	80000000	contraction	we would 的缩写
+ain't	40000000	contraction	am / is / are not 的口语缩写
+o'clock	40000000	contraction	……点钟
+y'all	20000000	contraction	you all 的口语缩写
+ma'am	15000000	contraction	madam 的缩写
+could've	40000000	contraction	could have 的缩写
+would've	50000000	contraction	would have 的缩写
+should've	35000000	contraction	should have 的缩写
+might've	20000000	contraction	might have 的缩写
+must've	15000000	contraction	must have 的缩写
+needn't	10000000	contraction	need not 的缩写
+daren't	5000000	contraction	dare not 的缩写
+oughtn't	3000000	contraction	ought not 的缩写
+shan't	8000000	contraction	shall not 的缩写
+rock'n'roll	5000000	contraction	摇滚乐
+NASA	60000000	abbrev	美国国家航空航天局
+NATO	20000000	abbrev	北大西洋公约组织
+UNESCO	6000000	abbrev	联合国教科文组织
+UNICEF	8000000	abbrev	联合国儿童基金会
+IMF	25000000	abbrev	国际货币基金组织
+WTO	10000000	abbrev	世界贸易组织
+GDP	80000000	abbrev	国内生产总值
+CPI	20000000	abbrev	消费者物价指数
+ROI	40000000	abbrev	投资回报率
+KPI	25000000	abbrev	关键绩效指标
+OKR	10000000	abbrev	目标与关键结果
+CEO	200000000	abbrev	首席执行官
+CTO	25000000	abbrev	首席技术官
+CFO	30000000	abbrev	首席财务官
+COO	15000000	abbrev	首席运营官
+VP	60000000	abbrev	副总裁
+QA	30000000	abbrev	质量保证
+QC	8000000	abbrev	质量控制
+PR	40000000	abbrev	公共关系 / 拉取请求
+UX	30000000	abbrev	用户体验
+UI	35000000	abbrev	用户界面
+API	300000000	abbrev	应用程序接口
+SDK	40000000	abbrev	软件开发工具包
+CLI	40000000	abbrev	命令行界面
+GUI	20000000	abbrev	图形用户界面
+CPU	90000000	abbrev	中央处理器
+GPU	120000000	abbrev	图形处理器
+TPU	10000000	abbrev	张量处理器
+NPU	3000000	abbrev	神经网络处理器
+RAM	80000000	abbrev	内存
+ROM	20000000	abbrev	只读存储器
+SSD	30000000	abbrev	固态硬盘
+HDD	10000000	abbrev	机械硬盘
+USB	60000000	abbrev	通用串行总线
+HDMI	30000000	abbrev	高清多媒体接口
+HTTP	80000000	abbrev	超文本传输协议
+HTTPS	120000000	abbrev	安全超文本传输协议
+HTML	70000000	abbrev	超文本标记语言
+CSS	70000000	abbrev	层叠样式表
+JSON	60000000	abbrev	一种轻量数据交换格式
+YAML	15000000	abbrev	一种人类可读的配置格式
+XML	40000000	abbrev	可扩展标记语言
+SQL	50000000	abbrev	结构化查询语言
+SSH	25000000	abbrev	安全外壳协议
+FTP	15000000	abbrev	文件传输协议
+DNS	30000000	abbrev	域名系统
+VPN	60000000	abbrev	虚拟专用网络
+URL	90000000	abbrev	统一资源定位符
+URI	10000000	abbrev	统一资源标识符
+UUID	15000000	abbrev	通用唯一识别码
+PDF	120000000	abbrev	便携式文档格式
+CSV	30000000	abbrev	逗号分隔值
+PNG	40000000	abbrev	便携式网络图形
+JPG	30000000	abbrev	一种常见图片格式
+GIF	50000000	abbrev	图形交换格式
+SVG	15000000	abbrev	可缩放矢量图形
+APK	20000000	abbrev	安卓应用安装包
+ISO	60000000	abbrev	国际标准化组织 / 光盘镜像
+DMG	10000000	abbrev	macOS 磁盘映像
+EXE	20000000	abbrev	Windows 可执行文件
+RAR	20000000	abbrev	一种压缩文件格式
+CDN	20000000	abbrev	内容分发网络
+DDoS	10000000	abbrev	分布式拒绝服务攻击
+WAF	5000000	abbrev	Web 应用防火墙
+JWT	8000000	abbrev	JSON Web 令牌
+OAuth	15000000	abbrev	开放授权协议
+SSO	15000000	abbrev	单点登录
+MFA	10000000	abbrev	多因素认证
+OTP	10000000	abbrev	一次性密码
+CAPTCHA	15000000	abbrev	人机验证
+GDPR	20000000	abbrev	欧盟通用数据保护条例
+SLA	15000000	abbrev	服务等级协议
+ETA	40000000	abbrev	预计到达时间
+TBD	15000000	abbrev	待定
+FYI	40000000	abbrev	供参考
+ASAP	120000000	abbrev	尽快
+FAQ	80000000	abbrev	常见问题
+LOL	200000000	abbrev	大笑
+BRB	20000000	abbrev	马上回来
+BTW	90000000	abbrev	顺便说一句
+IMO	60000000	abbrev	依我看
+IMHO	25000000	abbrev	依我愚见
+TBH	60000000	abbrev	说实话
+IDK	50000000	abbrev	我不知道
+IIRC	10000000	abbrev	如果我没记错
+OMG	200000000	abbrev	我的天
+WTF	120000000	abbrev	搞什么鬼
+TTYL	8000000	abbrev	回头再聊
+AFK	10000000	abbrev	暂离键盘
+FOMO	30000000	abbrev	错失恐惧
+YOLO	40000000	abbrev	人生只有一次
+SMH	25000000	abbrev	摇头叹息
+EOD	10000000	abbrev	今日下班前
+EOW	3000000	abbrev	本周结束前
+DIY	60000000	abbrev	自己动手
+DND	15000000	abbrev	请勿打扰
+RSVP	20000000	abbrev	请回复
+PTO	10000000	abbrev	带薪休假
+PFA	3000000	abbrev	请查看附件
+ACK	20000000	abbrev	确认收到
+PS	20000000	abbrev	附言
+ETC	80000000	abbrev	等等
+AKA	40000000	abbrev	又名
+TOEFL	15000000	abbrev	托福考试
+IELTS	20000000	abbrev	雅思考试
+GMAT	8000000	abbrev	经企管理研究生入学考试
+GRE	20000000	abbrev	美国研究生入学考试
+SaaS	20000000	abbrev	软件即服务
+PaaS	5000000	abbrev	平台即服务
+IaaS	5000000	abbrev	基础设施即服务
+OpenAI	300000000	tech	OpenAI 人工智能公司
+Anthropic	40000000	tech	Anthropic 人工智能公司
+ChatGPT	500000000	tech	OpenAI 的对话式人工智能
+Claude	80000000	tech	Anthropic 的人工智能助手
+Gemini	60000000	tech	Google 的人工智能模型
+DeepSeek	120000000	tech	深度求索人工智能
+Mistral	10000000	tech	Mistral AI 模型
+Llama	15000000	tech	Meta 的开源大模型
+Qwen	8000000	tech	通义千问模型
+HuggingFace	15000000	tech	开源机器学习社区
+LangChain	8000000	tech	大模型应用开发框架
+Ollama	10000000	tech	本地大模型运行工具
+PyTorch	30000000	tech	深度学习框架
+TensorFlow	25000000	tech	深度学习框架
+Keras	8000000	tech	高层神经网络接口
+NumPy	15000000	tech	Python 数值计算库
+SciPy	8000000	tech	Python 科学计算库
+Matplotlib	5000000	tech	Python 绘图库
+Jupyter	12000000	tech	交互式笔记本环境
+Anaconda	10000000	tech	Python 发行版
+Conda	5000000	tech	包与环境管理器
+PyPI	5000000	tech	Python 包索引
+nodejs	80000000	tech	JavaScript 运行时
+npm	80000000	tech	Node.js 包管理器
+pnpm	10000000	tech	高效的 Node.js 包管理器
+Deno	5000000	tech	JavaScript / TypeScript 运行时
+Webpack	10000000	tech	前端打包工具
+Vite	8000000	tech	前端构建工具
+ESLint	10000000	tech	JavaScript 代码检查工具
+Prettier	5000000	tech	代码格式化工具
+Jest	10000000	tech	JavaScript 测试框架
+Playwright	8000000	tech	浏览器自动化测试工具
+Selenium	8000000	tech	浏览器自动化框架
+Kubernetes	30000000	tech	容器编排平台
+Docker	120000000	tech	容器化平台
+Podman	3000000	tech	无守护进程容器工具
+Istio	3000000	tech	服务网格
+Terraform	8000000	tech	基础设施即代码工具
+Ansible	5000000	tech	自动化配置管理
+Vagrant	3000000	tech	虚拟开发环境管理
+Nginx	20000000	tech	高性能 Web 服务器
+Apache	30000000	tech	开源 Web 服务器
+Redis	40000000	tech	内存键值数据库
+Memcached	5000000	tech	分布式内存缓存
+MongoDB	30000000	tech	文档型数据库
+PostgreSQL	20000000	tech	关系型数据库
+Postgres	15000000	tech	PostgreSQL 的常用简称
+MySQL	40000000	tech	关系型数据库
+MariaDB	5000000	tech	MySQL 分支
+SQLite	20000000	tech	嵌入式数据库
+Oracle	60000000	tech	Oracle 数据库 / 公司
+DynamoDB	5000000	tech	AWS 键值数据库
+Cassandra	8000000	tech	分布式 NoSQL 数据库
+Elasticsearch	10000000	tech	分布式搜索与分析引擎
+OpenSearch	5000000	tech	开源搜索与分析引擎
+Kibana	3000000	tech	Elasticsearch 可视化工具
+Logstash	3000000	tech	日志采集管道
+Grafana	8000000	tech	监控可视化平台
+Prometheus	8000000	tech	监控与告警系统
+Datadog	5000000	tech	云监控平台
+GitHub	500000000	tech	代码托管平台
+GitLab	40000000	tech	DevOps 平台
+Bitbucket	8000000	tech	代码托管平台
+Gitea	2000000	tech	自托管 Git 服务
+Jenkins	10000000	tech	持续集成工具
+CircleCI	3000000	tech	持续集成服务
+ArgoCD	2000000	tech	GitOps 持续交付工具
+VSCode	30000000	tech	Visual Studio Code 编辑器
+Xcode	15000000	tech	macOS / iOS 开发工具
+IntelliJ	8000000	tech	JetBrains 集成开发环境
+PyCharm	5000000	tech	Python 集成开发环境
+WebStorm	3000000	tech	前端集成开发环境
+SwiftUI	15000000	tech	苹果声明式 UI 框架
+UIKit	8000000	tech	苹果 iOS 界面框架
+AppKit	5000000	tech	苹果 macOS 界面框架
+Kotlin	20000000	tech	JVM 编程语言
+Golang	8000000	tech	Go 编程语言
+TypeScript	30000000	tech	JavaScript 的类型超集
+JavaScript	80000000	tech	Web 脚本语言
+WebAssembly	8000000	tech	浏览器字节码格式
+Blockchain	30000000	tech	区块链
+Bitcoin	80000000	tech	比特币
+Ethereum	30000000	tech	以太坊
+Solana	10000000	tech	Solana 区块链
+NVIDIA	200000000	company	英伟达
+AMD	60000000	company	超威半导体
+Intel	120000000	company	英特尔
+Qualcomm	20000000	company	高通
+Broadcom	10000000	company	博通
+TSMC	15000000	company	台积电
+Samsung	150000000	company	三星
+Huawei	80000000	company	华为
+Xiaomi	40000000	company	小米
+OPPO	20000000	company	OPPO
+vivo	15000000	company	vivo
+OnePlus	8000000	company	一加
+Lenovo	20000000	company	联想
+ASUS	15000000	company	华硕
+Acer	8000000	company	宏碁
+Dell	40000000	company	戴尔
+Toshiba	10000000	company	东芝
+Fujitsu	5000000	company	富士通
+Panasonic	15000000	company	松下
+Sony	80000000	company	索尼
+Canon	20000000	company	佳能
+Nikon	10000000	company	尼康
+GoPro	8000000	company	运动相机品牌
+Fitbit	8000000	company	智能手环品牌
+Garmin	10000000	company	佳明
+AirPods	15000000	company	苹果无线耳机
+MacBook	40000000	company	苹果笔记本电脑
+ThinkPad	10000000	company	联想商务笔记本
+Chromebook	10000000	company	谷歌 Chromebook
+iPad	60000000	company	苹果平板电脑
+iPhone	150000000	company	苹果手机
+Kindle	15000000	company	亚马逊电子书阅读器
+Firefox	30000000	company	火狐浏览器
+Slack	60000000	company	团队协作工具
+Notion	40000000	company	笔记与协作工具
+Figma	30000000	company	界面设计工具
+Canva	20000000	company	在线设计工具
+Miro	5000000	company	在线白板
+Asana	8000000	company	项目管理工具
+Trello	8000000	company	看板项目管理工具
+Jira	15000000	company	问题与项目管理工具
+Confluence	8000000	company	团队知识库
+Bitwarden	5000000	company	开源密码管理器
+LastPass	8000000	company	密码管理器
+Dropbox	40000000	company	云存储服务
+iCloud	30000000	company	苹果云服务
+OneDrive	20000000	company	微软云存储
+GDrive	5000000	company	谷歌云盘
+Salesforce	40000000	company	客户关系管理平台
+HubSpot	10000000	company	营销与销售平台
+Zendesk	8000000	company	客服工单系统
+Shopify	30000000	company	电商建站平台
+PayPal	60000000	company	在线支付平台
+Alipay	30000000	company	支付宝
+WeChat	80000000	company	微信
+DingTalk	10000000	company	钉钉
+Feishu	8000000	company	飞书
+Taobao	40000000	company	淘宝
+Tmall	15000000	company	天猫
+Weibo	20000000	company	微博
+Zhihu	15000000	company	知乎
+Bilibili	30000000	company	哔哩哔哩
+Douyin	20000000	company	抖音
+Kuaishou	15000000	company	快手
+Tencent	60000000	company	腾讯
+Baidu	60000000	company	百度
+Alibaba	50000000	company	阿里巴巴
+ByteDance	20000000	company	字节跳动
+Meituan	25000000	company	美团
+Pinduoduo	15000000	company	拼多多
+Xiaohongshu	15000000	company	小红书
+SpaceX	50000000	company	太空探索技术公司
+Starlink	20000000	company	星链
+Tesla	250000000	company	特斯拉
+Netflix	150000000	company	奈飞
+Spotify	120000000	company	声田
+YouTube	500000000	company	油管视频平台
+Instagram	400000000	company	照片分享平台
+WhatsApp	400000000	company	即时通讯应用
+Telegram	80000000	company	即时通讯应用
+Snapchat	60000000	company	社交应用
+Pinterest	80000000	company	图片分享平台
+LinkedIn	200000000	company	职场社交平台
+TikTok	300000000	company	短视频平台
+Twitter	300000000	company	社交平台
+Facebook	400000000	company	社交平台
+Uber	80000000	company	网约车平台
+Lyft	15000000	company	网约车平台
+Airbnb	60000000	company	民宿平台
+Bezos	20000000	company	贝索斯
+Zuckerberg	30000000	company	扎克伯格
+Pichai	10000000	company	皮查伊
+Nadella	10000000	company	纳德拉

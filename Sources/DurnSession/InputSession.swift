@@ -478,9 +478,10 @@ public final class InputSession {
         _ = switchToFreshMode(mode, chineseOutputScript: preferredChineseOutputScript)
     }
 
-    /// 单击 Shift 在三种输入状态下切换全角 / 半角标点，返回切换后的状态。
-    /// 切换会清空当前组合串与候选：标点语义已经变了，旧拼音/候选继续沿用时
-    /// 宿主里会残留按旧宽度解析的 marked text，下一次按键就拼到错误位置。
+    /// 切换全角 / 半角标点，返回切换后的状态。
+    /// 全/半角只改变**后续标点**的宽度，不丢弃正在输入的组合串与候选：
+    /// 主流输入法（Sogou / 系统拼音）切换宽度时都保留已敲的拼音，用户不会因为
+    /// 一次状态切换丢掉整串输入。已键入的字母、数字本来就是半角，无需重新解释。
     /// 不改变用户的中英模式与简繁偏好，也不清除本次全/半角覆盖值。
     @discardableResult
     public func togglePunctuationWidth() -> Bool {
@@ -488,15 +489,13 @@ public final class InputSession {
             || (configuration.punctuationPolicy == .followInputState && configuration.mode == .chinese)
         let next = !(punctuationWidthOverride ?? followsFullWidth)
         punctuationWidthOverride = next
-        reset()
         return next
     }
 
-    /// 返回「本轮输入已作废」的会话快照，供控制器 apply 到宿主：
-    /// 把 marked text 清成空串并收起候选窗，避免只在会话里清了、输入框里还留着拼音。
-    public func clearedCompositionOutput() -> SessionOutput {
-        reset()
-        return output(handled: true)
+    /// 返回当前会话状态的快照，供控制器把「只改后续行为」的状态切换
+    /// （全/半角）重新同步到宿主与候选窗，而不作废本轮组合。
+    public func refreshedOutput() -> SessionOutput {
+        output(handled: true)
     }
 
     /// K-037：Caps Lock 中英互切专用的「全新会话」入口。
@@ -514,6 +513,14 @@ public final class InputSession {
         let chineseScript = chineseOutputScript == .english
             ? preferredChineseOutputScript : chineseOutputScript
         reset()
+        // 切换后状态必须干净：引号成对交替、以及「上一段以 ASCII 数字 / 分隔符收尾
+        // 继续半角」都是**上一输入状态**的记忆，不能带进新模式。否则会出现
+        // 「切到中文后第一下引号是右引号」「切到中文后逗号仍是半角」这类
+        // 与切换直觉相反、且用户无法解释的结果。
+        singleQuoteClosed = false
+        doubleQuoteClosed = false
+        lastCommitNeedsHalfWidthPunctuation = false
+        lastCommitWasFullWidthDigit = false
         configuration.mode = target
         configuration.outputScript = target == .english ? .english : chineseScript
         // reset() 时 currentEngine 还是旧引擎；改完 mode 再 reset 新引擎，
@@ -839,24 +846,11 @@ public final class InputSession {
             return .ignored
         }
 
-        // Shift+D 与「Shift+字母直接上屏大写」的冲突消解（K-025）：
-        // 两个产品诉求字面上撞在同一个按键上，按输入阶段分流——
-        //   · 组合为空            → 用户正要敲大写 D，直接上屏；
-        //   · 组合非空且右侧有候选 → 处于选词阶段，Shift+D 进入右侧焦点；
-        //   · 其余情况            → 按中英混输把大写字母加入本轮组合。
-        // `→` 始终是不依赖分流的稳定焦点入口。
-        if configuration.shiftInsertsUppercase,
-           key.modifiers.contains(.shift),
-           key.key.lowercased() == "d",
-           !composition.isEmpty,
-           !relatedCandidates.isEmpty || !englishTranslations.isEmpty {
-            return focusDetail()
-        }
-
         // Shift+字母：中文输入状态下直接插入对应大写 ASCII 字母。
         // 组合串非空时按「中英混输」处理（大写字母继续参与本轮组合），
         // 组合串为空时立即把大写字母上屏，不产生候选、不占用一轮输入。
-        // 关闭本开关即恢复 Shift+D 的纯焦点快捷键行为。
+        // 这里不按字母分流：主流输入法里 Shift+字母 永远是「临时英文大写」，
+        // 选词阶段的右侧扩展列只由 → / Tab 进入，避免同一个键出现两套语义。
         if configuration.shiftInsertsUppercase,
            key.modifiers.contains(.shift),
            key.isCharacter,
@@ -888,11 +882,8 @@ public final class InputSession {
             }
         }
 
-        // → 始终是右侧焦点入口；Shift+D 仅在关闭「Shift 大写」开关时走这里，
-        // 开启时由上面的分流分支处理，避免同一个键出现两套互相打架的语义。
-        if key.key == "right"
-            || (!configuration.shiftInsertsUppercase
-                && key.key.lowercased() == "d" && key.modifiers.contains(.shift)) {
+        // → 是右侧扩展列的稳定入口，并且不依赖任何字母键。
+        if key.key == "right" {
             return focusDetail()
         }
 
@@ -976,12 +967,28 @@ public final class InputSession {
                let separated = handleSyllableSeparator() {
                 return separated
             }
+            // 英文态的撇号属于单词本身（don't / it's / we're / I've）。
+            // 中文分支会在标点处提交当前段；英文若照做，don't 会被拆成
+            // 「don + '」两次上屏，词表候选完全失效。这里把撇号并入组合串，
+            // 统一用 ASCII 撇号匹配（弯引号由智能标点产生）。
+            if configuration.mode == .english,
+               key.key == "'" || key.key == "’",
+               !composition.isEmpty,
+               !composition.hasSuffix("'"),
+               composition.unicodeScalars.allSatisfy({
+                   (97...122 ~= $0.value) || $0.value == 39
+               }) {
+                return appendCharacter("'")
+            }
             if key.isPunctuation {
                 return handlePunctuation(key.key)
             }
             // 数字选词只属于中文候选。英文态的数字必须按字面输入：
             // 密码、端口、版本号里数字被当成选词是「密码反复报错」的直接原因之一。
-            if key.isDigit, !candidates.isEmpty, configuration.mode == .chinese {
+            // 中文组合中「对不上候选」的数字（0、超出本页候选数）由会话内部消费，
+            // 不能漏给宿主：宿主会在 marked text 里插入 ASCII 数字，表现为
+            // 「拼音后面莫名多出一个 9」，本轮组合与插入点一起错位。
+            if key.isDigit, configuration.mode == .chinese, !composition.isEmpty {
                 return selectCandidate(number: Int(key.key) ?? 0)
             }
             // 英文态已有组合串时，数字直接补进串里，保证字符顺序，
@@ -1496,20 +1503,22 @@ public final class InputSession {
         switch configuration.spacePolicy {
         case .rawComposition:
             guard !composition.isEmpty else { return .ignored }
-            return commitRaw(displayComposition)
+            return englishSpaced(commitRaw(displayComposition))
         case .firstCandidate:
             if let first = candidates.first { return englishSpaced(commit(first)) }
-            if !composition.isEmpty { return commitRaw(displayComposition) }
+            if !composition.isEmpty { return englishSpaced(commitRaw(displayComposition)) }
             return .ignored
         case .selectedCandidate:
             if let candidate = selectedCandidate { return englishSpaced(commit(candidate)) }
-            if !composition.isEmpty { return commitRaw(displayComposition) }
+            if !composition.isEmpty { return englishSpaced(commitRaw(displayComposition)) }
             return .ignored
         }
     }
 
     /// 英文模式空格选词后自动补一个空格（hallelujah 行为，可在偏好设置关闭）。
-    /// 只补「候选上屏」；原始串原样上屏不补，回车选词也不走这里。
+    /// 空格键在任何上屏路径上都要留下一个空格：候选上屏、原串兜底上屏都一样，
+    /// 否则英文组合串没有候选时按空格会「吞掉空格」，与 Gboard / 系统输入法不一致。
+    /// 回车选词不走这里，保持「回车 = 只上屏、不补空格」。
     private func englishSpaced(_ result: SessionOutput) -> SessionOutput {
         guard configuration.mode == .english, configuration.englishAutoSpace,
               let text = result.committedText, !text.isEmpty, !text.hasSuffix(" ")
@@ -1675,7 +1684,9 @@ public final class InputSession {
     }
 
     private func selectCandidate(number: Int) -> SessionOutput {
-        guard number >= 1, number <= candidates.count else { return .ignored }
+        // 组合中按下没有对应候选的数字：主流输入法一律「吞掉、什么都不发生」。
+        // 这里必须返回 handled，不能 .ignored —— 交还宿主会把数字插进 marked text。
+        guard number >= 1, number <= candidates.count else { return output(handled: true) }
         if configuration.digitPolicy == .selectOnly {
             selectedIndex = number - 1
             userExplicitlySelected = true

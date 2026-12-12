@@ -84,6 +84,28 @@ DDB flags bit4-5 记录词条简繁属性：`0=中性`、`1=简体`、`2=繁体`
 C++ 引擎只接受 `reading == input` 的整串全拼精确命中，不参与短前缀、简拼、模糊音或组词。
 生成脚本固定使用最低原始权重 1，且只保留 8～22 个汉字的完整条目。
 
+## 3.1 去重审计与字符串池去重（可复核）
+
+`durn-dictc` 在编译期把重复量与体积写进 `dist/durn-base.sources.json` 的
+`dedup` / `pool` 两段，换机器重建后可直接对比，不依赖人工抽查：
+
+| 指标 | 含义 |
+|---|---|
+| `dedup.entriesParsed` | 各源解析出的词条总数（去重前） |
+| `dedup.duplicatesRemoved` | 按 `(reading, word)` 合并掉的跨源 / 源内重复 |
+| `dedup.distinctWords` | 去重后不同词形数；与 `totalEntries` 的差额即「同词多读音」 |
+| `pool.stringBytes` | 不做字符串池去重时需要写入的 word + reading + abbrev 字节数 |
+| `pool.writtenBytes` | 实际写入池的字节数（同一字符串只存一份） |
+| `pool.savedBytes` | 池去重节省的字节数（DDB 文件同步缩小） |
+
+字符串池去重只共享 `(offset, length)` 指向的同一段字节，**不改变任何词条、
+权重、tier 或排序**，因此不需要重跑排序质量门禁就能确认行为不变（门禁仍会跑，
+用于防回归）。当前默认 tier≤2 语料的实测结果见 `dist/durn-base.sources.json`。
+
+英文补充词库 `assets/english-extra.tsv`（人工整理，343 条）只补 Google
+前 10 万纯小写词表与 CC-CEDICT 反向词条天然缺失的撇号缩写、缩写词与大小写
+专有名词；加载时只填缺失键，不覆盖真实语料词频，也不写进 DDB。
+
 ## 4. 许可证与分发义务（重要）
 
 | 源 | 许可证 | 证据 |

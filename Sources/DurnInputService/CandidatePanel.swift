@@ -286,7 +286,7 @@ final class CandidateRowView: DSView {
 
 // MARK: - 右侧相关性候选行
 
-/// 右侧扩展列表的一行：→ / Shift+D 把焦点移到这里，↑↓ 在三项内移动，
+/// 右侧扩展列表的一行：→ / Tab 把焦点移到这里，↑↓ 在三项内移动，
 /// 单击选中、双击上屏；左侧列表不会被挤动。
 final class RelatedCandidateRowView: DSView {
     var onSelect: (() -> Void)?
@@ -471,7 +471,7 @@ final class EnglishCandidateRowView: DSView {
 // MARK: - 右侧详情区
 
 /// PRD 4.2：选中候选后向右展开详情；「学单词模式」在此显示英文释义、例句与扩展词句。
-/// 详情顶部下方追加「相关性排序前三」的候选列表，焦点可由 → / Shift+D 移入。
+/// 详情顶部下方追加「相关性排序前三」的候选列表，焦点可由 → / Tab 移入。
 final class CandidateDetailView: DSView {
     var onAction: ((CandidateAction) -> Void)?
 
@@ -660,7 +660,7 @@ final class CandidateDetailView: DSView {
             y -= boxHeight + DS.Space.sm
         }
 
-        // 相关性前三：→ / Shift+D 把焦点移入，↑↓ 三项内移动，← 返回左侧。
+        // 相关性前三：→ / Tab 把焦点移入，↑↓ 三项内移动，← 返回左侧。
         let relatedRows = Array(relatedCandidates.prefix(3))
         if !relatedRows.isEmpty {
             let header = NSTextField(labelWithString: "相关候选 · 前三")

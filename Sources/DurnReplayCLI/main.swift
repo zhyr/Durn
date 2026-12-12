@@ -221,7 +221,8 @@ func makeSession(
         chineseEngine: chineseEngine,
         englishEngine: EnglishEngine(
             lexicon: EnglishGlossary.sharedEnglishLexicon,
-            frequency: EnglishGlossary.sharedEnglishFrequency
+            frequency: EnglishGlossary.sharedEnglishFrequency,
+            canonical: EnglishGlossary.sharedEnglishCanonical
         ),
         candidateManager: runtime.candidateManager
     )
@@ -301,7 +302,8 @@ if let benchRaw = argumentValue("--bench") {
     // 生产英文引擎：衡量真实词表 / 词频下的单键查询成本（短前缀是最坏情况）。
     let prodEnglish = EnglishEngine(
         lexicon: EnglishGlossary.sharedEnglishLexicon,
-        frequency: EnglishGlossary.sharedEnglishFrequency
+        frequency: EnglishGlossary.sharedEnglishFrequency,
+        canonical: EnglishGlossary.sharedEnglishCanonical
     )
     for query in ["h", "he", "hel", "hello"] {
         let englishRequest = MatchRequest(sessionID: "bench", input: query, mode: .english)
@@ -562,7 +564,8 @@ if let resourcesRaw = argumentValue("--resources") {
     )
     let english = EnglishEngine(
         lexicon: EnglishGlossary.sharedEnglishLexicon,
-        frequency: EnglishGlossary.sharedEnglishFrequency
+        frequency: EnglishGlossary.sharedEnglishFrequency,
+        canonical: EnglishGlossary.sharedEnglishCanonical
     )
     _ = english.candidates(for: MatchRequest(sessionID: "resources", input: "hello", mode: .english), limit: 9)
     sample("english_vocabulary_loaded")

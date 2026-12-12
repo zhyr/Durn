@@ -149,6 +149,14 @@ class DurnSyncCoordinator(private val context: Context) {
     /** 远端写入剪贴板时记录文本，监听器据此跳过回环。 */
     private var lastAppliedClipboard: String? = null
 
+    // 剪贴板待投递队列：复制与送达解耦，离线也先入队，重连后补发。
+    // 以下状态仅在主线程访问。
+    private var pendingClips: MutableList<PendingClip> = mutableListOf()
+    private var clipRetryRunnable: Runnable? = null
+    @Volatile private var clipboardDeliveredCount = 0
+    @Volatile private var clipboardFailedCount = 0
+    @Volatile private var lastClipboardError: String = ""
+
     // 隔空传送：发送进度 + 分块重组缓冲 + 待确认文件
     @Volatile private var airSendingName: String = ""
     @Volatile private var airSentChunks: Int = 0
@@ -219,6 +227,8 @@ class DurnSyncCoordinator(private val context: Context) {
                                 // 新在线/重连设备各自动同步一次；同一连接后续轮询直接跳过，
                                 // 避免接收端（如 Mac 的「接收前确认」）每分钟重复弹窗。
                                 autoSyncNewConnections()
+                                // 对端重新上线：立即补发断网期间积压的剪贴板内容。
+                                flushPendingClips()
                             }
                         }
                     },
@@ -226,6 +236,10 @@ class DurnSyncCoordinator(private val context: Context) {
             }
             scheduleAutoSync()
             startClipboardMonitor()
+            // 上次进程退出前没送达的剪贴板内容：继续尝试补发。
+            pendingClips = ClipboardOutboxStore.load(context)
+            scheduleClipboardRetry()
+            flushPendingClips()
             emitSyncStatus()
         }
     }
@@ -234,6 +248,9 @@ class DurnSyncCoordinator(private val context: Context) {
         main.post {
             cancelPendingRetry()
             cancelAutoSync()
+            stopClipboardRetryLoop()
+            pendingClips.clear()
+            coalescedSyncRunnable?.let { main.removeCallbacks(it) }
             coalescedSyncRunnable?.let { main.removeCallbacks(it) }
             coalescedSyncRunnable = null
             stopClipboardMonitor()
@@ -433,9 +450,11 @@ class DurnSyncCoordinator(private val context: Context) {
         if (pendingIDs.isEmpty()) return
         for (deviceID in pendingIDs) {
             val peer = online[deviceID] ?: continue
-            // 无变更也算这条连接已处理，避免发现回调反复触发。
-            val outcome = sendIncrementalTo(deviceID, peer, auto = true)
-            autoSyncGate.finish(deviceID, peer.endpoint, outcome != null)
+            // 只有真正交付才把这条连接标记为「已自动同步」；失败保留，60 秒轮询会重试。
+            // 旧实现只要派发成功就标记，同一条连接上的失败再也不会重发。
+            sendIncrementalTo(deviceID, peer, auto = true) { delivered ->
+                autoSyncGate.finish(deviceID, peer.endpoint, delivered)
+            }
         }
         emitSyncStatus()
     }
@@ -479,10 +498,13 @@ class DurnSyncCoordinator(private val context: Context) {
         deviceID: String,
         peer: SyncPeer,
         auto: Boolean,
+        onComplete: ((Boolean) -> Unit)? = null,
     ): SendOutcome? {
         val paired = PairedDeviceStore.all(context).firstOrNull { it.deviceID == deviceID }
-            ?: return null
-        if (paired.securityKey.isEmpty()) return null
+        if (paired == null || paired.securityKey.isEmpty()) {
+            onComplete?.invoke(false)
+            return null
+        }
         val id = identity
         val localRecords = (
             CorpusStore.exportAll(context, CorpusStore.defaultScopes) +
@@ -504,6 +526,7 @@ class DurnSyncCoordinator(private val context: Context) {
                     incremental = true,
                 )
             }
+            onComplete?.invoke(true)
             return SendOutcome(recordCount = 0, incremental = true, dispatched = false)
         }
         val scopes = (CorpusStore.defaultScopes + SyncScopes.RECORDER).sorted()
@@ -565,6 +588,7 @@ class DurnSyncCoordinator(private val context: Context) {
                                 if (failed) "同步发送失败，稍后会自动重试" else "同步完成",
                             )
                         }
+                        onComplete?.invoke(!failed)
                         emitSyncStatus()
                     }
                 }
@@ -759,14 +783,8 @@ class DurnSyncCoordinator(private val context: Context) {
             SyncKinds.PAIR_REJECT -> handlePairReject(env)
             SyncKinds.SNAPSHOT, SyncKinds.DELTA -> handleSnapshot(env)
             SyncKinds.TRANSFER_REQUEST -> handleTransfer(env)
-            SyncKinds.TRANSFER_ACCEPT -> android.util.Log.i(
-                "DurnSync",
-                "收到 ${env.deviceName} 的接收回执",
-            )
-            SyncKinds.TRANSFER_REJECT -> android.util.Log.i(
-                "DurnSync",
-                "收到 ${env.deviceName} 的拒收回执",
-            )
+            SyncKinds.TRANSFER_ACCEPT -> handleTransferReceipt(env, accepted = true)
+            SyncKinds.TRANSFER_REJECT -> handleTransferReceipt(env, accepted = false)
             SyncKinds.ACK -> android.util.Log.i(
                 "DurnSync",
                 "收到 ${env.deviceName} 的同步回执：${env.note ?: ""}",
@@ -995,12 +1013,8 @@ class DurnSyncCoordinator(private val context: Context) {
             ClipboardStore.add(context, text, "本机")
             main.post { listener?.onClipboardChanged() }
             if (ClipboardStore.autoSync(context)) {
-                val targets = onlinePairedPeers()
-                for ((deviceID, peer) in targets) {
-                    val paired = PairedDeviceStore.all(context)
-                        .firstOrNull { it.deviceID == deviceID } ?: continue
-                    sendTransferRequest(peer, paired, text, AUTO_CLIPBOARD_NOTE)
-                }
+                // 入队而不是直接发：对端不在线时保留，重连后补发，失败带原因可见。
+                enqueueClipboard(text)
             }
         }
         cm.addPrimaryClipChangedListener(l)
@@ -1065,6 +1079,217 @@ class DurnSyncCoordinator(private val context: Context) {
             checksum = 0uL,
         ).withComputedChecksum().let { PairSecurity.authenticate(it, paired.securityKey) }
         TcpSyncClient.send(env, peer.endpoint)
+    }
+
+    // MARK: - 剪贴板待投递队列（可靠性）
+
+    /** 入队：每台已信任的配对设备各一条；离线保留 15 分钟，重连后补发。 */
+    private fun enqueueClipboard(text: String) {
+        val devices = PairedDeviceStore.all(context)
+            .filter { it.trusted && it.securityKey.isNotEmpty() }
+        if (devices.isEmpty()) {
+            android.util.Log.i("DurnSync", "clipboard skipped: no paired device")
+            return
+        }
+        val now = nowSeconds()
+        val added = mutableListOf<PendingClip>()
+        for (device in devices) {
+            if (pendingClips.any { it.deviceID == device.deviceID && it.text == text }) continue
+            added.add(
+                PendingClip(
+                    id = UUID.randomUUID().toString(),
+                    deviceID = device.deviceID,
+                    deviceName = device.name,
+                    text = text,
+                    createdAt = now,
+                    expiresAt = now + ClipboardOutboxStore.TTL_SECONDS,
+                    attempts = 0,
+                    nextAttemptAt = now,
+                    lastSentAt = 0.0,
+                    lastError = "",
+                ),
+            )
+        }
+        if (added.isEmpty()) return
+        pendingClips.addAll(added)
+        if (pendingClips.size > ClipboardOutboxStore.MAX_ENTRIES) {
+            pendingClips = pendingClips.takeLast(ClipboardOutboxStore.MAX_ENTRIES).toMutableList()
+        }
+        ClipboardOutboxStore.save(context, pendingClips)
+        flushPendingClips()
+    }
+
+    /** 推进队列：过期判失败、到点重发、等回执超时重发。 */
+    private fun flushPendingClips() {
+        if (server == null || pendingClips.isEmpty()) return
+        val now = nowSeconds()
+        val keep = mutableListOf<PendingClip>()
+        val toSend = mutableListOf<PendingClip>()
+        val online = onlinePairedPeers()
+        for (entry in pendingClips) {
+            if (now >= entry.expiresAt) {
+                val reason = if (entry.lastError.isEmpty()) "超过 15 分钟未送达" else "超过 15 分钟未送达：${entry.lastError}"
+                reportClipFailure(entry, reason)
+                continue
+            }
+            if (now < entry.nextAttemptAt) {
+                keep.add(entry)
+                continue
+            }
+            val peer = online[entry.deviceID]
+            val paired = PairedDeviceStore.all(context).firstOrNull { it.deviceID == entry.deviceID }
+            if (peer == null || paired == null || paired.securityKey.isEmpty()) {
+                keep.add(entry.copy(nextAttemptAt = now + 2,
+                    lastError = "设备不在线，等待重连后补发"))
+                continue
+            }
+            var sendable = entry
+            if (entry.lastSentAt > 0) {
+                // 上一轮已写出帧却没有回执：按未送达重发，超过上限明确失败。
+                val attempts = entry.attempts + 1
+                if (attempts >= ClipboardOutboxStore.MAX_ATTEMPTS) {
+                    reportClipFailure(entry.copy(attempts = attempts), "对端始终未回执")
+                    continue
+                }
+                sendable = entry.copy(attempts = attempts, lastError = "对端未回执（第 $attempts 次）")
+            }
+            keep.add(sendable)
+            toSend.add(sendable)
+        }
+        pendingClips = keep
+        ClipboardOutboxStore.save(context, pendingClips)
+        for (entry in toSend) {
+            val peer = online[entry.deviceID] ?: continue
+            val paired = PairedDeviceStore.all(context).firstOrNull { it.deviceID == entry.deviceID }
+                ?: continue
+            transmitClip(entry, peer, paired)
+        }
+    }
+
+    private fun transmitClip(entry: PendingClip, peer: SyncPeer, paired: PairedDevice) {
+        // 先认领再发送：2 秒节拍的队列 tick 不能把同一轮发送重发成多次。
+        val claimIndex = pendingClips.indexOfFirst { it.id == entry.id }
+        if (claimIndex >= 0) {
+            pendingClips[claimIndex] = pendingClips[claimIndex].copy(
+                nextAttemptAt = nowSeconds() + ClipboardOutboxStore.ACK_TIMEOUT_SECONDS,
+                lastError = "发送中",
+            )
+            ClipboardOutboxStore.save(context, pendingClips)
+        }
+        val id = identity
+        val record = SyncRecord(
+            id = "transfer_${entry.id}",
+            scope = SyncScopes.CLIPBOARD,
+            content = entry.text,
+            updatedAt = nowSeconds(),
+            deviceID = id.deviceID,
+        )
+        val env = SyncEnvelope(
+            messageID = entry.id,
+            kind = SyncKinds.TRANSFER_REQUEST,
+            deviceID = id.deviceID,
+            deviceName = id.deviceName,
+            deviceModel = id.hardwareModel.ifEmpty { null },
+            pairDigest = id.pairDigest,
+            channel = peer.channel,
+            scopes = listOf(SyncScopes.CLIPBOARD),
+            records = listOf(record),
+            note = AUTO_CLIPBOARD_NOTE,
+            timestamp = nowSeconds(),
+            checksum = 0uL,
+        ).withComputedChecksum().let { PairSecurity.authenticate(it, paired.securityKey) }
+        android.util.Log.i("DurnSync", "send clipboard -> ${peer.endpoint} id=${entry.id.take(8)}")
+        TcpSyncClient.send(env, peer.endpoint) { delivered ->
+            main.post {
+                val index = pendingClips.indexOfFirst { it.id == entry.id }
+                if (index < 0) return@post
+                val current = pendingClips[index]
+                if (delivered) {
+                    pendingClips[index] = current.copy(
+                        lastSentAt = nowSeconds(),
+                        nextAttemptAt = nowSeconds() + ClipboardOutboxStore.ACK_TIMEOUT_SECONDS,
+                        lastError = "等待对端回执",
+                    )
+                } else {
+                    val attempts = current.attempts + 1
+                    if (attempts >= ClipboardOutboxStore.MAX_ATTEMPTS) {
+                        pendingClips.removeAt(index)
+                        reportClipFailure(current.copy(attempts = attempts), "网络发送失败（第 $attempts 次）")
+                    } else {
+                        pendingClips[index] = current.copy(
+                            attempts = attempts,
+                            lastSentAt = nowSeconds(),
+                            nextAttemptAt = nowSeconds() + backoffSeconds(attempts),
+                            lastError = "网络发送失败（第 $attempts 次）",
+                        )
+                    }
+                }
+                ClipboardOutboxStore.save(context, pendingClips)
+                emitSyncStatus()
+            }
+        }
+    }
+
+    /** 回执：`ack:<投递ID>` / `reject:<投递ID>:<原因>`，与桌面端约定一致。 */
+    private fun handleTransferReceipt(env: SyncEnvelope, accepted: Boolean) {
+        val note = env.note ?: ""
+        val prefix = if (accepted) "ack:" else "reject:"
+        if (!note.startsWith(prefix)) {
+            android.util.Log.i("DurnSync", "收到 ${env.deviceName} 的接收回执")
+            return
+        }
+        val rest = note.removePrefix(prefix)
+        val id = rest.substringBefore(":")
+        val reason = rest.substringAfter(":", "").ifEmpty { "对端拒绝接收" }
+        val index = pendingClips.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val entry = pendingClips.removeAt(index)
+        ClipboardOutboxStore.save(context, pendingClips)
+        if (accepted) {
+            clipboardDeliveredCount += 1
+            lastClipboardError = ""
+            logEvent(
+                SyncLogKind.SYNC, entry.deviceID, entry.deviceName, SyncLogResult.SUCCESS,
+                "剪贴板已送达", recordCount = 1,
+            )
+        } else {
+            reportClipFailure(entry, reason)
+        }
+        emitSyncStatus()
+    }
+
+    /** 失败必须可见：日志 + 状态回调解说原因，绝不静默丢。 */
+    private fun reportClipFailure(entry: PendingClip, reason: String) {
+        clipboardFailedCount += 1
+        lastClipboardError = reason
+        val message = "${entry.deviceName} 的剪贴板内容未送达：$reason"
+        android.util.Log.w("DurnSync", message)
+        logEvent(
+            SyncLogKind.SYNC, entry.deviceID, entry.deviceName, SyncLogResult.FAILURE,
+            message, recordCount = 1,
+        )
+        listener?.onSyncResult(false, message)
+    }
+
+    private fun backoffSeconds(attempt: Int): Double =
+        minOf(30.0, Math.pow(2.0, (attempt - 1).coerceAtLeast(0).toDouble()))
+
+    private fun scheduleClipboardRetry() {
+        stopClipboardRetryLoop()
+        val runnable = object : Runnable {
+            override fun run() {
+                clipRetryRunnable = null
+                flushPendingClips()
+                scheduleClipboardRetry()
+            }
+        }
+        clipRetryRunnable = runnable
+        main.postDelayed(runnable, CLIP_RETRY_INTERVAL_MS)
+    }
+
+    private fun stopClipboardRetryLoop() {
+        clipRetryRunnable?.let { main.removeCallbacks(it) }
+        clipRetryRunnable = null
     }
 
     // MARK: - 隔空传送（Task 10）
@@ -1243,7 +1468,7 @@ class DurnSyncCoordinator(private val context: Context) {
                 try {
                     val (shown, sha) = AirTransfer.saveToDownloads(context, temp, updated.name)
                     runCatching { temp.delete() }
-                    sendTransferReceipt(device, env.channel, accept = true)
+                    sendTransferReceipt(device, env.channel, accept = true, ackID = meta.transferID)
                     val msg = "已接收 ${env.deviceName} 的文件 $shown（SHA-256 ${sha.take(16)}…）"
                     android.util.Log.i("DurnSync", "$msg sha256=$sha")
                     listener?.onSyncResult(true, msg)
@@ -1267,9 +1492,20 @@ class DurnSyncCoordinator(private val context: Context) {
         }
     }
 
-    private fun sendTransferReceipt(device: PairedDevice, channel: String, accept: Boolean) {
+    private fun sendTransferReceipt(
+        device: PairedDevice,
+        channel: String,
+        accept: Boolean,
+        ackID: String? = null,
+        reason: String? = null,
+    ) {
         val peer = peersSnapshot.firstOrNull { it.deviceID == device.deviceID } ?: return
         val id = identity
+        val note = when {
+            ackID == null -> null
+            accept -> "ack:$ackID"
+            else -> "reject:$ackID:${reason ?: "对端拒绝接收"}"
+        }
         val env = SyncEnvelope(
             messageID = UUID.randomUUID().toString(),
             kind = if (accept) SyncKinds.TRANSFER_ACCEPT else SyncKinds.TRANSFER_REJECT,
@@ -1279,6 +1515,7 @@ class DurnSyncCoordinator(private val context: Context) {
             pairDigest = id.pairDigest,
             channel = channel,
             scopes = listOf(SyncScopes.CLIPBOARD),
+            note = note,
             timestamp = nowSeconds(),
             checksum = 0uL,
         ).withComputedChecksum().let { PairSecurity.authenticate(it, device.securityKey) }
@@ -1317,7 +1554,9 @@ class DurnSyncCoordinator(private val context: Context) {
         // 剪贴板历史自动同步：静默写入，不弹确认、不弹提示，不打断当前输入。
         if (env.note == AUTO_CLIPBOARD_NOTE) {
             if (!ClipboardStore.autoSync(context)) {
-                // 用户已整体关闭剪贴板同步：直接忽略，而不是转成逐次确认。
+                // 用户已整体关闭剪贴板同步：明确回执拒绝，发送端能看到原因而不是一直等。
+                sendTransferReceipt(device, env.channel, accept = false, ackID = env.messageID,
+                    reason = "对端未开启剪贴板历史同步")
                 logEvent(
                     SyncLogKind.SYNC,
                     env.deviceID,
@@ -1332,7 +1571,7 @@ class DurnSyncCoordinator(private val context: Context) {
             }
             val startedAt = System.currentTimeMillis()
             applyReceivedClipboard(text, env.deviceName)
-            sendTransferReceipt(device, env.channel, accept = true)
+            sendTransferReceipt(device, env.channel, accept = true, ackID = env.messageID)
             val elapsed = System.currentTimeMillis() - startedAt
             android.util.Log.i("DurnSync", "已静默接收 ${env.deviceName} 的剪贴板历史")
             logEvent(
@@ -1626,6 +1865,8 @@ class DurnSyncCoordinator(private val context: Context) {
         private const val COALESCE_WINDOW_MS = 1_500L
         /** 与桌面 `LocalSyncCoordinator.clipboardAutoSyncNote` 完全一致。 */
         private const val AUTO_CLIPBOARD_NOTE = "剪贴板自动同步"
+        /** 剪贴板待发队列的重试节拍：设备重连 / 回执超时都靠它推进。 */
+        private const val CLIP_RETRY_INTERVAL_MS = 2_000L
         private const val MANUAL_CLIPBOARD_NOTE = "剪贴板"
         /** 与桌面手动传送文本的 note 一致。 */
         private const val AIR_TRANSFER_NOTE = "隔空传送"

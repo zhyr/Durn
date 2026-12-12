@@ -153,6 +153,56 @@ public final class EnglishGlossary {
 
     // MARK: - 英文输入模式候选源
 
+    /// `assets/english-extra.tsv` 的一行：人工补充的缩写 / 专有名词 / 技术词。
+    public struct EnglishExtraEntry: Equatable {
+        /// 小写匹配键。
+        public let key: String
+        /// 展示与上屏用的规范拼写（OpenAI / NASA / I've）。
+        public let canonical: String
+        public let frequency: Int
+        public let gloss: String?
+        public let category: String
+    }
+
+    /// 随包补充词库。Google 词频表只有前 10 万「纯小写字母」词，天然不含
+    /// 撇号缩写与大小写专名；这份人工表补的就是那块缺口。
+    /// 同一单词只取第一行；缺少资源时返回空表，行为退化为旧版。
+    public static let englishExtraEntries: [EnglishExtraEntry] = {
+        guard let url = resourceURL(name: "english-extra", ext: "tsv"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        var seen = Set<String>()
+        var entries: [EnglishExtraEntry] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let parts = trimmed.split(separator: "\t", omittingEmptySubsequences: false)
+            guard parts.count >= 2 else { continue }
+            let word = parts[0].trimmingCharacters(in: .whitespaces)
+            guard !word.isEmpty, let frequency = Int(parts[1]), frequency > 0 else { continue }
+            let key = word.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            let category = parts.count >= 3 ? String(parts[2]) : ""
+            let gloss = parts.count >= 4
+                ? parts[3].trimmingCharacters(in: .whitespaces) : ""
+            entries.append(EnglishExtraEntry(
+                key: key,
+                canonical: word,
+                frequency: frequency,
+                gloss: gloss.isEmpty ? nil : gloss,
+                category: category))
+        }
+        return entries
+    }()
+
+    /// 规范拼写映射（小写键 → 展示形式）；用于 OpenAI / NASA / I've 这类大小写。
+    public static let sharedEnglishCanonical: [String: String] = {
+        var table: [String: String] = [:]
+        for entry in englishExtraEntries where entry.canonical != entry.key {
+            table[entry.key] = entry.canonical
+        }
+        return table
+    }()
+
     /// 英文输入模式共享词表（英文词 → 中文释义），随包 11 万词 + 内置词条。
     /// 进程内只解析一次；字典按引用共享（COW），引擎每次组装都是 O(1)。
     /// 引擎位于 DurnEngines，不能反向依赖 DurnCore，所以只导出纯数据。
@@ -161,16 +211,26 @@ public final class EnglishGlossary {
         for (key, gloss) in bundled.reverse {
             table[key] = gloss.meaning ?? ""
         }
+        for entry in englishExtraEntries {
+            guard let gloss = entry.gloss, table[entry.key] == nil else { continue }
+            table[entry.key] = gloss
+        }
         return table
     }()
 
     /// Google 词频表（前 10 万高频词，word → count），随包 1.7MB JSON。
     /// 英文候选按词频降序；缺失资源时为空表，引擎退化为词长 / 字母序。
+    /// 补充词库只填 Google 表没有的键，绝不覆盖真实语料词频。
     public static let sharedEnglishFrequency: [String: Int] = {
-        guard let url = resourceURL(name: "english-frequency", ext: "json"),
-              let data = try? Data(contentsOf: url),
-              let table = try? JSONDecoder().decode([String: Int].self, from: data)
-        else { return [:] }
+        var table: [String: Int] = [:]
+        if let url = resourceURL(name: "english-frequency", ext: "json"),
+           let data = try? Data(contentsOf: url),
+           let loaded = try? JSONDecoder().decode([String: Int].self, from: data) {
+            table = loaded
+        }
+        for entry in englishExtraEntries where table[entry.key] == nil {
+            table[entry.key] = entry.frequency
+        }
         return table
     }()
 

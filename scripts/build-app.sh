@@ -52,6 +52,9 @@ cp "$ROOT_DIR/assets/english-glossary.json" "$APP/Contents/Resources/english-glo
 # Google 词频表（前 10 万高频词）：英文候选排序与拼写纠错的优先级依据。
 # 由 scripts/data/build-english-frequency.py 生成。
 cp "$ROOT_DIR/assets/english-frequency.json" "$APP/Contents/Resources/english-frequency.json"
+# 人工补充的英文缩写 / 专有名词 / 技术词表：Google 词频只含纯小写字母词，
+# 撇号缩写（don't / I've）与大小写专名（OpenAI / NASA）由这份 TSV 补齐。
+cp -X "$ROOT_DIR/assets/english-extra.tsv" "$APP/Contents/Resources/english-extra.tsv"
 cp -X "$ROOT_DIR/assets/third-party/cc-cedict-ATTRIBUTION.txt" "$APP/Contents/Resources/CC-CEDICT-ATTRIBUTION.txt"
 cp -X "$ROOT_DIR/assets/third-party/chinese-literary-ATTRIBUTION.txt" "$APP/Contents/Resources/CHINESE-LITERARY-ATTRIBUTION.txt"
 # 五笔单键简码：从 Rime wubi86 码表提取单字母编码（Apache-2.0，见随包说明）。

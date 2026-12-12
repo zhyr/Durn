@@ -199,7 +199,8 @@ public final class DurnInputController: IMKInputController {
         }
         let english: InputEngine = settings.isProviderEnabled("english.offline")
             ? EnglishEngine(lexicon: EnglishGlossary.sharedEnglishLexicon,
-                            frequency: EnglishGlossary.sharedEnglishFrequency) : DisabledEngine()
+                            frequency: EnglishGlossary.sharedEnglishFrequency,
+                            canonical: EnglishGlossary.sharedEnglishCanonical) : DisabledEngine()
         var configuration = SessionConfiguration.applying(settings)
         // 只有真实 IMK 会话允许投递时序；是否实际落盘仍由采集脚本的本机 enabled 文件决定。
         configuration.contextTimelineCollectionEnabled = true
@@ -854,6 +855,14 @@ public final class DurnInputController: IMKInputController {
             return false
         }
 
+        // 中英切换（Option+Space）与 Caps Lock 必须走同一条「全新会话」收尾：
+        // 清组合 / 候选、取消 AI 回填、退出语音 composer、收起候选窗并给出状态提示。
+        // 旧实现只在会话层切模式，语音与 AI 状态会残留到下一种输入状态。
+        if input.key == "space", input.modifiers == [.option] {
+            switchToFreshMode(client: sender, source: "option space")
+            return true
+        }
+
         // 隐式负反馈：组合串为空时的退格才会落到宿主，才是「删除刚上屏的词」。
         // 只观察，不改变按键路由：事件仍原样交给宿主处理。
         if input.key == "backspace", input.modifiers.isEmpty, session.composition.isEmpty {
@@ -1089,9 +1098,9 @@ public final class DurnInputController: IMKInputController {
         switch chord {
         case .togglePunctuationWidth:
             let fullWidth = session.togglePunctuationWidth()
-            // 全半角切换已经 reset 会话；这里必须同步宿主，把 marked text 真正清空，
-            // 否则输入框里会残留旧组合串，下一键按新宽度拼到错误位置。
-            apply(session.clearedCompositionOutput(), to: client)
+            // 全/半角只改变后续标点的宽度，本轮组合串与候选必须原样保留；
+            // 这里只把当前会话状态同步给宿主与候选窗，不作废任何输入。
+            apply(session.refreshedOutput(), to: client)
             DurnNoticeCenter.shared.show(
                 DurnNotice(kind: .info,
                            title: fullWidth ? "全角符号" : "半角符号",
