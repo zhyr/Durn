@@ -621,28 +621,45 @@ public final class InputSession {
     private func applyCandidatePolicy(_ candidates: [Candidate]) -> [Candidate] {
         // 没有学习记录（首次安装 / 回放）时跳过全量映射，避免给每键查询增加固定开销。
         let hasFeedback = !selectionPolicy.records.isEmpty
+        // 整串完整命中存在时，读音只覆盖前缀的候选只是辅助回退位（回退链 /
+        // 首音节单字池 / 引擎前导段）。它们没有资格以「最大子串匹配」层压过
+        // 整串纠错 / 等价候选，否则 shikeerzi→适可而止、lvlinhaohan→绿林好汉
+        // 会被十几个前缀单字埋到第二页。这是 C++ hasGenuineFullMatch 规则在
+        // 会话合并层（纠错、回退链加入之后）的同一口径推广。
+        let hasFullInputMatch = configuration.mode == .chinese
+            && candidates.contains { Self.coversFullInput($0, input: self.composition) }
+        let auxiliaryIDs: Set<String> = hasFullInputMatch
+            ? Set(candidates.lazy.filter { Self.isPrefixOnly($0, input: self.composition) }
+                .map(\.candidateID))
+            : []
         // 个人层出口：仅对自动学习的 durn.habit 习惯词生效。被明确否定后
         // 打上 personal-demoted，让 CandidatePolicy 将其降回普通词层；
         // 用户自定义词典、短语库与前缀快捷码仍保持个人置顶。
-        let candidates = !hasFeedback ? candidates : candidates.map { candidate -> Candidate in
-            guard candidate.metadata.source == "durn.habit",
-                  !candidate.metadata.tags.contains("personal-demoted")
-            else { return candidate }
-            let word = candidate.content.primary
-            let ownBoost = selectionPolicy.boost(input: composition, word: word)
-            let shouldDemote = selectionPolicy.isDemoted(input: composition, word: word)
-                || (ownBoost <= 0
-                    && selectionPolicy.hasStrongAlternative(
-                        input: composition, word: word))
-            guard shouldDemote else { return candidate }
-            var demoted = candidate
-            demoted.metadata.tags.append("personal-demoted")
-            // 同时收回习惯词自带的 priority/personalWeight，否则即使离开
-            // personal 层，0.9 priority 仍会把被否定的词顶在普通词库词前面。
-            demoted.ranking.priority = 50
-            demoted.ranking.personalWeight = 0
-            return demoted
-        }
+        let candidates = (hasFeedback || !auxiliaryIDs.isEmpty)
+            ? candidates.map { candidate -> Candidate in
+                var candidate = candidate
+                if auxiliaryIDs.contains(candidate.candidateID) {
+                    candidate.metadata.tags = Array(Set(
+                        candidate.metadata.tags + ["auxiliary-prefix"])).sorted()
+                }
+                guard hasFeedback, candidate.metadata.source == "durn.habit",
+                      !candidate.metadata.tags.contains("personal-demoted")
+                else { return candidate }
+                let word = candidate.content.primary
+                let ownBoost = selectionPolicy.boost(input: composition, word: word)
+                let shouldDemote = selectionPolicy.isDemoted(input: composition, word: word)
+                    || (ownBoost <= 0
+                        && selectionPolicy.hasStrongAlternative(
+                            input: composition, word: word))
+                guard shouldDemote else { return candidate }
+                // 同时收回习惯词自带的 priority/personalWeight，否则即使离开
+                // personal 层，0.9 priority 仍会把被否定的词顶在普通词库词前面。
+                candidate.metadata.tags.append("personal-demoted")
+                candidate.ranking.priority = 50
+                candidate.ranking.personalWeight = 0
+                return candidate
+            }
+            : candidates
         let boosts = Dictionary(uniqueKeysWithValues: candidates.map {
             ($0.candidateID, selectionPolicy.selectionBoost(for: $0, input: composition))
         })
@@ -2362,6 +2379,32 @@ public final class InputSession {
             ),
             ranking: CandidateRanking(priority: 18, personalWeight: 0, usageWeight: 0)
         )
+    }
+
+    /// 当前候选是否覆盖整串输入（整词完全匹配 / 整串近键 / 拼音等价或习惯纠错 /
+    /// 整串模糊纠错）。组合句与拼音原样兜底不算「真实完整命中」。
+    private static func coversFullInput(_ candidate: Candidate, input: String) -> Bool {
+        let text = input.lowercased()
+        if CandidatePolicy.isComposition(candidate) { return false }
+        if CandidatePolicy.isRawFallback(candidate, input: text) { return false }
+        let tags = candidate.metadata.tags
+        if tags.contains("pinyin-correction") || tags.contains("pinyin-equivalent")
+            || tags.contains("near-key-correction") { return true }
+        // 引擎的模糊音 / 正字法等价召回永远针对整串生成，读音可能因纠错多一个 h。
+        if candidate.match.strategy == .fuzzy { return true }
+        guard let reading = candidate.content.secondary?.lowercased(), !reading.isEmpty else {
+            return false
+        }
+        return reading == text
+    }
+
+    /// 读音只覆盖输入前缀（短于整串）的候选：回退链 / 首音节池 / 引擎前导段。
+    private static func isPrefixOnly(_ candidate: Candidate, input: String) -> Bool {
+        let text = input.lowercased()
+        guard let reading = candidate.content.secondary?.lowercased(), !reading.isEmpty else {
+            return false
+        }
+        return reading.count < text.count && text.hasPrefix(reading)
     }
 
     /// 候选读音与输入串从第 0 位开始连续相同的字符数。

@@ -560,6 +560,10 @@ struct Scored {
     std::string reading;
     std::string abbrev;
     double score = 0.0;
+    /// 不含个人学习加成的静态分（词频 + tier + 简繁）。静态词频主导校验
+    /// 只允许撤销学习加成，不能让候选跌到静态基线之下——先加再减会因
+    /// scoreFor 的 [0,1] 截断而多扣一截（事实/实施 被学习记录压到 24 位的根因）。
+    double staticScore = 0.0;
     /// 本次打分中加入的个人学习加成。静态词频主导校验需要把它单独扣除，
     /// 否则无法区分「分数差来自词频」还是「来自学习」。
     double personalBonus = 0.0;
@@ -1128,9 +1132,17 @@ void appendCandidate(std::vector<Scored> &out,
     scored.lowConfidence = entry.lowConfidence;
     scored.script = entry.script;
     scored.personalBonus = std::min(0.10, userCount * 0.025);
-    scored.score = scoreFor(strategy, input.size(), entry.reading.size(),
-                            entry.frequency, entry.tier, userCount, segments, scored.word,
-                            engine->scriptMode, entry.script, entry.userSupplied);
+    // 先算不含学习加成的静态分：静态词频主导校验只能撤销学习加成，
+    // 不能把候选压到静态基线以下。scoreFor 会把 [0,1] 截断，先加后减
+    // 会让「加 0.10 后被截到 1.0」的高分词多扣一截（事实 0.962→0.900）。
+    scored.staticScore = scoreFor(strategy, input.size(), entry.reading.size(),
+                                  entry.frequency, entry.tier, 0.0, segments, scored.word,
+                                  engine->scriptMode, entry.script, entry.userSupplied);
+    scored.score = userCount > 0.0
+        ? scoreFor(strategy, input.size(), entry.reading.size(),
+                   entry.frequency, entry.tier, userCount, segments, scored.word,
+                   engine->scriptMode, entry.script, entry.userSupplied)
+        : scored.staticScore;
     (void)engine;
     out.push_back(std::move(scored));
 }
@@ -1240,6 +1252,11 @@ void compose(durn_engine *engine,
         scored.frequency = static_cast<uint32_t>(std::max(1.0, accumulated));
         const double compositionUserCount = userCountFor(engine, scored.word);
         scored.personalBonus = std::min(0.10, compositionUserCount * 0.025);
+        scored.staticScore = std::min(0.86, scoreFor(DURN_STRATEGY_COMPOSITION, input.size(),
+                                                     input.size(), scored.frequency, 2, 0.0,
+                                                     static_cast<int>(words.size()), scored.word,
+                                                     DURN_SCRIPT_NEUTRAL, DURN_SCRIPT_NEUTRAL,
+                                                     false));
         scored.score = std::min(0.86, scoreFor(DURN_STRATEGY_COMPOSITION, input.size(),
                                                input.size(), scored.frequency, 2,
                                                compositionUserCount,
@@ -1661,7 +1678,8 @@ int queryCandidates(durn_engine *engine,
                 item.word.size() <= 3) continue;
             if (static_cast<uint64_t>(item.frequency) * kStaticFrequencyDominancePercent >=
                 static_cast<uint64_t>(bestExactFrequency) * 100u) continue;
-            item.score = std::max(0.0, item.score - item.personalBonus);
+            // 撤销学习加成 = 回到静态基线，而不是从截断后的分数里再扣一次。
+            item.score = item.staticScore;
         }
     }
     std::stable_sort(collected.begin(), collected.end(),

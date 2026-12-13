@@ -212,6 +212,10 @@ public enum CandidatePolicy {
         if isNearKeyCorrection(candidate) { return .nearKey }
         if isWubi(candidate) { return .wubi }
         if isFuzzy(candidate) { return .fuzzy }
+        // 整串已有完整命中时，只覆盖前缀的辅助回退位（会话层打上
+        // auxiliary-prefix）不再占用「最大子串匹配」层：否则回退链 / 首音节
+        // 单字池会排在整串纠错（适可而止、绿林好汉）之前，把正确长词埋掉。
+        if candidate.metadata.tags.contains("auxiliary-prefix") { return .extended }
 
         let reading = normalizedReading(candidate)
 

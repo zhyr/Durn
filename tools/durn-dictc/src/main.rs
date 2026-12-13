@@ -804,7 +804,12 @@ fn normalize_source(entries: &mut [Entry]) -> u64 {
             ratio = ratio.min(0.75);
         }
         let (base, span): (u32, u32) = match entry.tier {
-            0 => (1_000_000, 9_000_000),
+            // tier0 只比 tier1 上限（900k）高约 6%，整段落在 1.03M~1.05M：
+            // 既保证 Durn 自有词稳定压过基础语料，又让「tier0 常用词 ↔ tier1
+            // 常用词」保持在同一词频量级（<1.4×）。旧值 1M~10M 把 tier0 顶到
+            // 千万级，静态词频主导门禁会据此永久禁止同义常用词被点击提升
+            // （shishi 实时 9.8M 压住事实/实施 848k 的根因）。
+            0 => (950_000, 100_000),
             1 => (100_000, 800_000),
             2 => (10_000, 80_000),
             _ => (1_000, 8_000),
@@ -1045,7 +1050,7 @@ fn compile(options: &Options) -> Result<(Vec<Entry>, Vec<SourceStat>), String> {
             if let Some(weight) = boost_map.get(&entry.word) {
                 let ratio = ((*weight as f64 + 1.0).ln() / (max_boost + 1.0).ln()).min(1.0);
                 let ceiling = match entry.tier {
-                    0 => 9_000_000,
+                    0 => 100_000,
                     1 => 800_000,
                     2 => 80_000,
                     _ => 8_000,
