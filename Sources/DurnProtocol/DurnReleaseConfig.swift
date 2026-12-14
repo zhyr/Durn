@@ -7,7 +7,7 @@ import Foundation
 /// 发布期常量。build number 与 git commit 是每次构建的瞬时值，
 /// 由 build-app.sh 注入 app 的 Info.plist，运行时经 DurnBuildInfo 读取。
 public enum DurnReleaseConfig {
-    public static let version: String = "0.1.28"
+    public static let version: String = "0.1.29"
     public static let channel: String = "stable"
     public static let communityURL: String = "https://haxitag.com/community/durn"
     public static let supportURL: String = "https://haxitag.com/community/durn"

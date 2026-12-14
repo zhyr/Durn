@@ -11,6 +11,9 @@ package com.durn.mobile.ime
  * iOS、搜狗、微信输入法的共同比例；字母键仍是等宽且保持标准阶梯错位（第二行 +0.5、
  * 第三行 +1.0），因此 Z 仍落在 A、S 中点。
  *
+ * 右侧固定一条功能列：首行退格、二/三行跨行回车（分栏为 1 格宽、整幅为 1.5 格宽）。
+ * 字母页 / 符号页 / 中文 / 英文 / 横竖屏都用同一结构，回车位置不随页面与状态变化。
+ *
  * 底部功能行同样按 FULL_TOTAL 铺满，空格吃掉剩余权重（主流 40–50% 屏宽），
  * 避免「空格只有键宽 3 倍、回车挤在角落」这种与主流比例不一致的观感与误触。
  */
@@ -45,28 +48,49 @@ object KeyboardGeometry {
     /** 10 字母 + 退格 1.5 = 11.5，与主流输入法的退格比例一致。 */
     const val FULL_TOTAL = 11.5f
     const val FULL_BACKSPACE = 1.5f
+
+    /**
+     * 右侧回车列：与退格同宽、同列，跨二、三行显示。
+     *
+     * 之前回车在底行、「二、三行右侧 1.5 格」留空白，符号页上那两格空白看起来
+     * 像多出来的空键，也让回车位置随页面变化。改成固定的右侧列后：
+     *  - 首行退格、二/三行回车围成一个右缘贴齐键盘的功能列（与分栏、九宫格同构）；
+     *  - 底行不再重复放回车，权重交给空格，空格宽度与分栏字母页一致。
+     */
+    const val FULL_ENTER = 1.5f
+    /** 二、三行所在竖列宽度（回车列之外）：11.5 - 1.5 = 10 格。 */
+    const val FULL_MAIN = 10f
     const val FULL_R2_LEAD = 0.5f   // asdfghjkl
-    const val FULL_R2_TRAIL = 2.0f
+    const val FULL_R2_TRAIL = FULL_MAIN - FULL_R2_LEAD - 9f  // 0.5
     const val FULL_R3_LEAD = 1f     // zxcvbnm（Shift/空白占左一格，Z 落 A、S 中间）
-    const val FULL_R3_TRAIL = 3.5f
+    const val FULL_R3_TRAIL = FULL_MAIN - FULL_R3_LEAD - 7f  // 2.0
+    /** 符号行 10 键正好铺满 10 格：末键紧邻回车列，与首行「0 紧邻退格」一致。 */
+    const val FULL_SYMBOL_TRAIL = 0f
 
     // —— 底部功能行（与整幅等宽，空格弹性填充）——
     const val BOTTOM_MODE = 1.3f    // 中 / EN
     const val BOTTOM_LAYOUT = 1.3f  // 123 / ABC
     const val BOTTOM_T9 = 1.1f      // 9键 / 26键（仅窄屏中文）
     const val BOTTOM_MIC = 1.5f     // 语音
-    const val BOTTOM_ENTER = 1.5f   // 回车
     /** 空格最小权重：低于此值拇指落点会明显变差（主流约 4–5 格）。 */
     const val SPACE_MIN = 4.2f
 
     /**
      * 底部行空格权重 = 总宽 - 其它功能键；保证整行与字母行等宽对齐、
      * 空格始终是最宽的键（主流比例），且不会因为少了某个切换键而塌缩。
+     * 回车在右侧二、三行，底行不再为它留位。
      */
-    fun bottomSpaceWeight(hasT9Toggle: Boolean, hasEnter: Boolean): Float =
+    fun bottomSpaceWeight(hasT9Toggle: Boolean): Float =
         (FULL_TOTAL - BOTTOM_MODE - BOTTOM_LAYOUT - BOTTOM_MIC -
-            (if (hasT9Toggle) BOTTOM_T9 else 0f) -
-            (if (hasEnter) BOTTOM_ENTER else 0f)).coerceAtLeast(SPACE_MIN)
+            (if (hasT9Toggle) BOTTOM_T9 else 0f)).coerceAtLeast(SPACE_MIN)
+
+    // —— 九宫格（折叠外屏 / 窄屏中文）——
+    /** 每行 4 等列：3 列九宫格 + 右侧功能列，回车就在这一列的最后一行。 */
+    const val T9_COLUMNS = 4
+    /** 九宫格格宽；底行 4 个功能键也用同一格宽，整块对齐。 */
+    const val T9_UNIT = FULL_TOTAL / 4f
+    /** 右侧功能列索引（退格 / 空格 / 回车同列）。 */
+    const val T9_FUNCTION_COLUMN = 3
 
     /** 一行：前导空白权重 + N 个等宽主键 + 尾部空白权重。 */
     data class KeyRow(val name: String, val leading: Float, val keyCount: Int, val trailing: Float) {
@@ -93,27 +117,28 @@ object KeyboardGeometry {
         KeyRow("nm，标点", SPLIT_RL3_LEAD, 4, SPLIT_RL3_TRAIL),
     )
 
-    // 整幅三行（每行总权重应为 FULL_TOTAL）。
+    // 整幅三行：首行 10 字母 + 退格 = FULL_TOTAL；二、三行 + 右侧回车列 = FULL_TOTAL。
     fun fullRows(): List<KeyRow> = listOf(
         KeyRow("qwertyuiop+⌫", 0f, 10, FULL_BACKSPACE),
         KeyRow("asdfghjkl", FULL_R2_LEAD, 9, FULL_R2_TRAIL),
         KeyRow("zxcvbnm", FULL_R3_LEAD, 7, FULL_R3_TRAIL),
     )
 
-    // 整幅数字/符号页：数字行 10 键 + 退格 1.5 格；两条符号行各 10 键 + 右侧空白。
+    // 整幅数字/符号页：数字行 10 键 + 退格 1.5 格；两条符号行 10 键 + 右侧回车列。
     fun fullNumericRows(): List<KeyRow> = listOf(
         KeyRow("1234567890+⌫", 0f, 10, FULL_BACKSPACE),
-        KeyRow("符号行1", 0f, 10, FULL_BACKSPACE),
-        KeyRow("符号行2", 0f, 10, FULL_BACKSPACE),
+        KeyRow("符号行1", 0f, 10, FULL_SYMBOL_TRAIL),
+        KeyRow("符号行2", 0f, 10, FULL_SYMBOL_TRAIL),
     )
 
-    // 分栏数字/符号页：左右各 5 键 + 1 格空白；右半首行的空白由退格占据。
+    // 分栏数字/符号页：左半 5 键 + 1 格空白；右半首行退格占第 6 格，
+    // 二、三行 5 键 + 右侧回车列（跨两行、1 格宽），与分栏字母页完全同构。
     fun splitNumericRows(): List<KeyRow> = listOf(
         KeyRow("12345", 0f, 5, 1f),
         KeyRow("符号L1", 0f, 5, 1f),
         KeyRow("符号L2", 0f, 5, 1f),
         KeyRow("67890+⌫", 0f, 5, 1f),
-        KeyRow("符号R1", 0f, 5, 1f),
-        KeyRow("符号R2", 0f, 5, 1f),
+        KeyRow("符号R1", 0f, 5, 0f),
+        KeyRow("符号R2", 0f, 5, 0f),
     )
 }

@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -33,6 +34,7 @@ import android.view.inputmethod.InputConnection
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.TextView
 import com.durn.mobile.R
 import com.durn.mobile.asr.DurnAsrBackend
@@ -75,6 +77,9 @@ class DurnImeService : InputMethodService() {
     /** 当前候选列表对应的输入串；用于上屏前判断候选是否已过期（防止把旧前缀候选顶掉整串输入）。 */
     private var candidatesFor: String = ""
     private var lastRefreshMs = 0L
+
+    /** 符号键长按弹出的副符号条（同一时刻只允许一个）。 */
+    private var altPopup: PopupWindow? = null
 
     /** 候选查询后台串行执行：native 查询 / 语料注入 / 前缀回退都不在输入线程做。 */
     private val candidateExecutor = Executors.newSingleThreadExecutor { r ->
@@ -335,6 +340,7 @@ class DurnImeService : InputMethodService() {
 
     override fun onFinishInput() {
         super.onFinishInput()
+        altPopup?.dismiss()
         // 切换输入框/收起键盘时结束组合态，避免旧拼音残留在上一個输入框里。
         currentInputConnection?.finishComposingText()
         composing.setLength(0)
@@ -345,6 +351,7 @@ class DurnImeService : InputMethodService() {
     // MARK: - 键盘布局
 
     private fun buildKeyboard() {
+        altPopup?.dismiss()
         keyboardHost.removeAllViews()
         split = shouldSplit()
         when {
@@ -399,17 +406,32 @@ class DurnImeService : InputMethodService() {
             // 删除键固定在键盘右上角；比字母键宽（主流 1.3–1.5 格），降低误触转发概率。
             row1.addView(backspaceKey(KeyboardGeometry.FULL_BACKSPACE))
             keyboardHost.addView(row1)
-            // 字母区占满整幅，回车键统一放在底部功能行。
-            val letters = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             // 物理键盘错位：asdfghjkl 右移半格，zxcvbnm 再右移半格（Z 落 A、S 中间）。
-            letters.addView(letterRow("asdfghjkl", KeyboardGeometry.FULL_R2_LEAD, KeyboardGeometry.FULL_R2_TRAIL))
-            letters.addView(thirdLetterRowFull())
-            keyboardHost.addView(letters)
+            // 二、三行右侧是与退格同列的回车列（回车跨两行），不再留空白。
+            keyboardHost.addView(
+                rowsWithEnterColumn(
+                    listOf(
+                        letterRow("asdfghjkl", KeyboardGeometry.FULL_R2_LEAD, KeyboardGeometry.FULL_R2_TRAIL),
+                        thirdLetterRowFull(),
+                    ),
+                    KeyboardGeometry.FULL_MAIN,
+                    KeyboardGeometry.FULL_ENTER,
+                ),
+            )
         } else {
             keyboardHost.addView(numericTopRow("1234567890"))
             val symbolRows = PunctuationMap.fullRows(fullWidthPunctuation)
-            keyboardHost.addView(charRow(symbolRows[0], KeyboardGeometry.FULL_BACKSPACE))
-            keyboardHost.addView(charRow(symbolRows[1], KeyboardGeometry.FULL_BACKSPACE))
+            // 符号页与字母页同一结构：二、三行 + 右侧回车列，符号行不留空键位。
+            keyboardHost.addView(
+                rowsWithEnterColumn(
+                    listOf(
+                        charRow(symbolRows[0], KeyboardGeometry.FULL_SYMBOL_TRAIL),
+                        charRow(symbolRows[1], KeyboardGeometry.FULL_SYMBOL_TRAIL),
+                    ),
+                    KeyboardGeometry.FULL_MAIN,
+                    KeyboardGeometry.FULL_ENTER,
+                ),
+            )
         }
     }
 
@@ -549,8 +571,14 @@ class DurnImeService : InputMethodService() {
             left.addView(charRow(leftSymbols[0], 1f))
             left.addView(charRow(leftSymbols[1], 1f))
             right.addView(numericTopRow("67890"))
-            right.addView(charRow(rightSymbols[0], 1f))
-            right.addView(charRow(rightSymbols[1], 1f))
+            // 右半二、三行与字母页同构：5 键竖列 + 跨两行的回车列（1 格宽），不留空键位。
+            right.addView(
+                rowsWithEnterColumn(
+                    listOf(charRow(rightSymbols[0], 0f), charRow(rightSymbols[1], 0f)),
+                    KeyboardGeometry.SPLIT_LOWER_TOTAL,
+                    KeyboardGeometry.ENTER_WEIGHT,
+                ),
+            )
         }
         container.addView(left, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         // 中缝仅留空白间隔（去掉「分栏」竖条与色块）。
@@ -645,17 +673,76 @@ class DurnImeService : InputMethodService() {
     private fun charRow(symbols: String, rightPad: Float = 0f): LinearLayout {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for (ch in symbols) {
-            row.addView(keyView(ch.toString(), 1f, 18f) { onSymbol(ch.toString()) })
+            val key = keyView(ch.toString(), 1f, 18f) { onSymbol(ch.toString()) }
+            attachAlternates(key, ch.toString())
+            row.addView(key)
         }
         if (rightPad > 0f) row.addView(View(this), LinearLayout.LayoutParams(0, keyHeightPx, rightPad))
         return row
+    }
+
+    /**
+     * 符号键长按：在键上方弹出同键的次高频符号（`_ ~ \ ^ [ ] { } < >` 等）。
+     *
+     * 常驻符号页只有 20 个格位，装不下全部常用符号；主流输入法用「同键长按」
+     * 承载这一档，既不新增页面层级，也不改变键宽与命中区。
+     */
+    private fun attachAlternates(key: TextView, symbol: String) {
+        val options = PunctuationMap.longPressOptions(symbol)
+        if (options.isEmpty()) return
+        key.setOnLongClickListener {
+            playKeyFeedback(sound = AudioManager.FX_KEYPRESS_STANDARD)
+            showAlternates(key, options)
+            true
+        }
+    }
+
+    private fun showAlternates(anchor: View, options: List<String>) {
+        altPopup?.dismiss()
+        val cell = dp(46)
+        val pad = dp(5)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(pad, pad, pad, pad)
+            // 整条弹层用不透明底色（与键同色）：避免半透明缝隙里透出被遮住的按键，
+            // 看起来像「弹层里多了个奇怪符号」。
+            background = rounded(keyBg)
+        }
+        for (symbol in options) {
+            val tv = TextView(this).apply {
+                text = symbol
+                textSize = 22f
+                gravity = Gravity.CENTER
+                setTextColor(keyText)
+                isClickable = true
+                isFocusable = false
+                background = keyBackground(keyBg)
+                contentDescription = symbol
+                setOnClickListener {
+                    playKeyFeedback()
+                    altPopup?.dismiss()
+                    onSymbol(symbol)
+                }
+            }
+            row.addView(tv, LinearLayout.LayoutParams(cell, cell))
+        }
+        val width = cell * options.size + pad * 2
+        val height = cell + pad * 2
+        val popup = PopupWindow(row, width, height, false).apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            isOutsideTouchable = true
+            elevation = dp(6).toFloat()
+        }
+        altPopup = popup
+        // 只向上弹：键盘在下半屏，上方永远有空间，也不会盖住输入框光标所在行。
+        popup.showAsDropDown(anchor, anchor.width / 2 - width / 2, -(height + anchor.height + dp(4)))
     }
 
     private fun bottomRow(): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val t9Mode = isT9Mode()
         // 九宫格底行与 4 列网格同宽：4 个功能键各占 1/4。
-        val modeWeight = if (t9Mode) KeyboardGeometry.FULL_TOTAL / 4f else KeyboardGeometry.BOTTOM_MODE
+        val modeWeight = if (t9Mode) KeyboardGeometry.T9_UNIT else KeyboardGeometry.BOTTOM_MODE
         modeKey = keyView(if (english) "EN" else "中", modeWeight, 15f, isFunction = true) {
             // 切模式前先把未上屏拼音原样落字；否则旧组合会留在输入框里，
             // 首次空格/英文输入会把它顶掉或拼进英文，表现为「切了模式还带着中文状态」。
@@ -678,7 +765,7 @@ class DurnImeService : InputMethodService() {
         row.addView(modeKey)
         // 九宫格底行：与 4 列网格同宽，平均分给 4 个功能键（空格/回车已在网格内）。
         if (t9Mode) {
-            val unit = KeyboardGeometry.FULL_TOTAL / 4f
+            val unit = KeyboardGeometry.T9_UNIT
             row.addView(
                 keyView(if (t9) "26键" else "9键", unit, 13f, isFunction = true) {
                     t9 = !t9
@@ -719,19 +806,32 @@ class DurnImeService : InputMethodService() {
         }
         row.addView(layoutKey)
         // 空格弹性填充到与字母行等宽：主流输入法里空格是整行最宽的键（约 40–50% 屏宽）。
-        val hasEnter = !(split && !numeric)
-        val spaceWeight = KeyboardGeometry.bottomSpaceWeight(
-            hasT9Toggle = t9Available(),
-            hasEnter = hasEnter,
-        )
+        // 回车统一在右侧二、三行（与字母页/符号页同列），底行不再重复放，权重给空格。
+        val spaceWeight = KeyboardGeometry.bottomSpaceWeight(hasT9Toggle = t9Available())
         row.addView(
             keyView("空格", spaceWeight, 15f, sound = AudioManager.FX_KEYPRESS_SPACEBAR) { onSpace() },
         )
         micKey = keyView("语音", KeyboardGeometry.BOTTOM_MIC, 14f, isFunction = true) { onMic() }
         row.addView(micKey)
-        // 回车：分栏字母布局在右侧字母区跨行显示；九宫格已在网格内自带 ↵。
-        if (hasEnter) row.addView(enterKey(KeyboardGeometry.BOTTOM_ENTER))
         return row
+    }
+
+    /**
+     * 第二、三行 + 右侧回车列（回车跨两行）。
+     *
+     * 整幅与分栏、字母页与符号页都用这一个结构，所以回车永远在「首行退格的正下方」
+     * 那一列，不会随页面/模式换位，也不会在右侧留下看起来像空键的空白格。
+     */
+    private fun rowsWithEnterColumn(rows: List<View>, containerWeight: Float, enterWeight: Float): View {
+        val container = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val stack = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        rows.forEach { stack.addView(it) }
+        container.addView(
+            stack,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, containerWeight),
+        )
+        container.addView(enterKey(enterWeight, stretch = true))
+        return container
     }
 
     /** 回车键（底部功能行），与普通键同色。 */

@@ -61,9 +61,12 @@ class KeyboardGeometryTest {
     @Test
     fun full_layout_rows_equal_width_and_z_between_a_s() {
         val rows = KeyboardGeometry.fullRows()
-        for (r in rows) {
-            assertEquals("${r.name} 行总权重应等于 FULL_TOTAL，保证主键等宽",
-                KeyboardGeometry.FULL_TOTAL, r.total, eps)
+        // 首行 = 10 字母 + 退格；二、三行与右侧回车列合起来才是整幅宽度。
+        assertEquals("${rows[0].name} 行总权重应等于 FULL_TOTAL",
+            KeyboardGeometry.FULL_TOTAL, rows[0].total, eps)
+        for (r in rows.drop(1)) {
+            assertEquals("${r.name} + 回车列应等于 FULL_TOTAL，保证主键等宽",
+                KeyboardGeometry.FULL_TOTAL, r.total + KeyboardGeometry.FULL_ENTER, eps)
         }
         val a = rows[1].center(0)
         val s = rows[1].center(1)
@@ -88,41 +91,85 @@ class KeyboardGeometryTest {
 
     @Test
     fun numeric_and_symbol_rows_have_same_key_width_as_letters() {
-        // 整幅：数字 10 键 + 退格、两条符号行 10 键 + 右侧空白，必须与字母行同宽。
-        for (r in KeyboardGeometry.fullNumericRows()) {
-            assertEquals("${r.name} 行总权重应等于 FULL_TOTAL（长按/滑动命中宽度一致）",
-                KeyboardGeometry.FULL_TOTAL, r.total, eps)
+        // 整幅：数字行 10 键 + 退格；两条符号行 10 键 + 右侧回车列，主键宽度与字母行一致。
+        val full = KeyboardGeometry.fullNumericRows()
+        assertEquals(KeyboardGeometry.FULL_TOTAL, full[0].total, eps)
+        for (r in full.drop(1)) {
+            assertEquals("${r.name} + 回车列应等于 FULL_TOTAL（长按/滑动命中宽度一致）",
+                KeyboardGeometry.FULL_TOTAL, r.total + KeyboardGeometry.FULL_ENTER, eps)
         }
-        // 分栏：每半 5 键 + 1 格空白，必须与字母行同为 6 格。
-        for (r in KeyboardGeometry.splitNumericRows()) {
+        // 分栏：左半 5 键 + 1 格空白 = 6；右半符号行 5 键 + 回车列 = 6。
+        val split = KeyboardGeometry.splitNumericRows()
+        for (r in split.take(4)) {
             assertEquals("${r.name} 行总权重应等于 SPLIT_TOTAL（长按/滑动命中宽度一致）",
                 KeyboardGeometry.SPLIT_TOTAL, r.total, eps)
+        }
+        for (r in split.drop(4)) {
+            assertEquals("${r.name} + 回车列应等于 SPLIT_TOTAL",
+                KeyboardGeometry.SPLIT_TOTAL, r.total + KeyboardGeometry.ENTER_WEIGHT, eps)
+        }
+    }
+
+    /**
+     * 回车位置一致性：任何页面/模式/尺寸下，回车都在「首行退格的正下方」那一列，
+     * 与退格同列贴齐键盘右缘，且不出现多余的空白键位。
+     */
+    @Test
+    fun enter_key_sits_in_the_right_column_in_every_state() {
+        // 整幅：回车与退格同宽同列，右缘都贴齐键盘右缘。
+        assertEquals("整幅回车宽度应与退格一致（同一列）",
+            KeyboardGeometry.FULL_BACKSPACE, KeyboardGeometry.FULL_ENTER, eps)
+        assertEquals("回车列右侧不应再有空白",
+            KeyboardGeometry.FULL_TOTAL, KeyboardGeometry.FULL_MAIN + KeyboardGeometry.FULL_ENTER, eps)
+        // 字母页与符号页同样式：二、三行 + 回车 = 整幅宽度（符号行末键紧邻回车列，无空键位）。
+        for (r in KeyboardGeometry.fullRows().drop(1) + KeyboardGeometry.fullNumericRows().drop(1)) {
+            assertEquals("${r.name} 右侧不应留空键位（回车列应贴住末键）",
+                0f, KeyboardGeometry.FULL_TOTAL - (r.total + KeyboardGeometry.FULL_ENTER), eps)
+            assertEquals("${r.name} 回车列左缘应与整幅主键区右缘对齐",
+                KeyboardGeometry.FULL_MAIN, r.total, eps)
+        }
+        // 分栏：回车 1 格，与字母页 lowerRows(5) + 回车(1) = 6 完全一致。
+        assertEquals("分栏回车应与字母键同宽", 1f, KeyboardGeometry.ENTER_WEIGHT, eps)
+        assertEquals("分栏回车列右侧不应再有空白",
+            KeyboardGeometry.SPLIT_TOTAL,
+            KeyboardGeometry.SPLIT_LOWER_TOTAL + KeyboardGeometry.ENTER_WEIGHT, eps)
+        for (r in KeyboardGeometry.splitNumericRows().drop(4)) {
+            assertEquals("${r.name} 应与分栏字母页 lowerRows 同宽（回车列占第 6 格）",
+                KeyboardGeometry.SPLIT_LOWER_TOTAL, r.total, eps)
         }
     }
 
     @Test
+    fun t9_grid_keeps_function_column_on_the_right() {
+        // 九宫格：3 列数字 + 右侧功能列（退格 / 空格 / 回车），回车在该列最后一行。
+        assertEquals("底行 4 个功能键应与九宫格列同宽",
+            KeyboardGeometry.FULL_TOTAL,
+            KeyboardGeometry.T9_UNIT * KeyboardGeometry.T9_COLUMNS,
+            eps)
+        assertEquals("右侧功能列必须是最后一列（退格/空格/回车同列）",
+            KeyboardGeometry.T9_COLUMNS - 1, KeyboardGeometry.T9_FUNCTION_COLUMN)
+    }
+
+    @Test
     fun bottom_row_fills_width_and_space_is_the_widest_key() {
-        // 四种组合：中文窄屏（9键切换开/关）× 是否带回车（分栏时回车在字母区）。
+        // 两种底行（窄屏中文带 9键 切换 / 其它不带）：回车在右侧列，不占底行权重。
         for (hasT9 in listOf(true, false)) {
-            for (hasEnter in listOf(true, false)) {
-                val space = KeyboardGeometry.bottomSpaceWeight(hasT9, hasEnter)
-                val total = space + KeyboardGeometry.BOTTOM_MODE + KeyboardGeometry.BOTTOM_LAYOUT +
-                    KeyboardGeometry.BOTTOM_MIC +
-                    (if (hasT9) KeyboardGeometry.BOTTOM_T9 else 0f) +
-                    (if (hasEnter) KeyboardGeometry.BOTTOM_ENTER else 0f)
-                assertEquals(
-                    "底部行（hasT9=$hasT9, hasEnter=$hasEnter）应与字母行等宽",
-                    KeyboardGeometry.FULL_TOTAL,
-                    total,
-                    eps,
-                )
-                assertTrue("空格不能小于最小权重", space >= KeyboardGeometry.SPACE_MIN)
-                val ratio = space / KeyboardGeometry.FULL_TOTAL
-                assertTrue(
-                    "空格占比 $ratio 应落在主流区间 0.36–0.68",
-                    ratio in 0.36f..0.68f,
-                )
-            }
+            val space = KeyboardGeometry.bottomSpaceWeight(hasT9)
+            val total = space + KeyboardGeometry.BOTTOM_MODE + KeyboardGeometry.BOTTOM_LAYOUT +
+                KeyboardGeometry.BOTTOM_MIC +
+                (if (hasT9) KeyboardGeometry.BOTTOM_T9 else 0f)
+            assertEquals(
+                "底部行（hasT9=$hasT9）应与字母行等宽",
+                KeyboardGeometry.FULL_TOTAL,
+                total,
+                eps,
+            )
+            assertTrue("空格不能小于最小权重", space >= KeyboardGeometry.SPACE_MIN)
+            val ratio = space / KeyboardGeometry.FULL_TOTAL
+            assertTrue(
+                "空格占比 $ratio 应落在主流区间 0.36–0.68",
+                ratio in 0.36f..0.68f,
+            )
         }
     }
 }
