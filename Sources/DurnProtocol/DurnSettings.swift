@@ -170,29 +170,45 @@ public enum DurnOutputScript: String, Codable, CaseIterable, Equatable {
     }
 }
 
-/// 组合串尚未上屏时按下标点的处理策略。
-/// 网址 / 文件名 + 后缀要求「www」+「.」→「www.」，因此默认是 rawPreferred。
+/// 组合串尚未上屏时按下标点，**上屏哪段文本**的策略。
+/// 只决定「候选 / 原始组合串」，不再携带标点宽度 ——
+/// 宽度由 `DurnPunctuationWidth` 单独、全局、持久地控制。
 public enum DurnPunctuationPolicy: String, Codable, CaseIterable, Equatable {
     case followInputState
     case rawPreferred
     case selectedCandidate
-    case fullWidth
 
     public var displayName: String {
         switch self {
-        case .followInputState: return "跟随输入状态（中文全角 / 英文半角）"
-        case .rawPreferred: return "网址友好（原样 + 半角）"
-        case .selectedCandidate: return "候选 + 半角"
-        case .fullWidth: return "候选 + 全角"
+        case .followInputState: return "跟随输入状态"
+        case .rawPreferred: return "网址友好（原样上屏）"
+        case .selectedCandidate: return "总是上屏选中候选"
         }
     }
 
     public var explanatoryText: String {
         switch self {
-        case .followInputState: return "中文模式插入全角标点；数字与字母始终保持半角，英文、网址、端口和命令保持半角"
-        case .rawPreferred: return "组合串原样上屏并插入半角标点，适合网址和文件名"
-        case .selectedCandidate: return "先上屏当前候选，再插入半角标点"
-        case .fullWidth: return "先上屏当前候选，再插入中文全角标点"
+        case .followInputState: return "合法拼音上屏候选，网址 / 文件名 / 端口保持原样组合串"
+        case .rawPreferred: return "组合串原样上屏，适合网址和文件名"
+        case .selectedCandidate: return "先上屏当前候选，再插入标点"
+        }
+    }
+}
+
+/// 标点宽度：中英共用的**单一全局状态**，写入 settings.json。
+/// `.followInputState` 是出厂默认（中文全角、英文半角），不在设置页暴露；
+/// 用户按 `Shift+Ctrl+.` 显式选过全 / 半角后固定为所选宽度，中英切换不再改变它。
+public enum DurnPunctuationWidth: String, Codable, Equatable {
+    case followInputState
+    case fullWidth
+    case halfWidth
+
+    /// 显式选择时的宽度；`.followInputState` 返回 nil。
+    public var explicitFullWidth: Bool? {
+        switch self {
+        case .followInputState: return nil
+        case .fullWidth: return true
+        case .halfWidth: return false
         }
     }
 }
@@ -293,6 +309,8 @@ public struct DurnSettings: Codable, Equatable {
     // 输出脚本与标点
     public var outputScript: DurnOutputScript
     public var punctuationPolicy: DurnPunctuationPolicy
+    /// 标点宽度（中英共用、持久化）。默认 `.followInputState`：中文全角、英文半角。
+    public var punctuationWidth: DurnPunctuationWidth
 
     // 候选内容与扩展
     public var showTypeBadge: Bool
@@ -384,6 +402,7 @@ public struct DurnSettings: Codable, Equatable {
         defaultMode: DurnDefaultMode = .chinese,
         outputScript: DurnOutputScript = .simplified,
         punctuationPolicy: DurnPunctuationPolicy = .followInputState,
+        punctuationWidth: DurnPunctuationWidth = .followInputState,
         showTypeBadge: Bool = true,
         showEnglishGloss: Bool = true,
         glossStyle: DurnGlossStyle = .parentheses,
@@ -437,6 +456,7 @@ public struct DurnSettings: Codable, Equatable {
         self.defaultMode = defaultMode
         self.outputScript = outputScript
         self.punctuationPolicy = punctuationPolicy
+        self.punctuationWidth = punctuationWidth
         self.showTypeBadge = showTypeBadge
         self.showEnglishGloss = showEnglishGloss
         self.glossStyle = glossStyle
@@ -502,7 +522,7 @@ public struct DurnSettings: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, appearanceMode, panelTransparency, chineseEngine, pageSize, maxCandidates, pagingEnabled
         case candidateFontSize, panelWidth, panelAnchor, panelBottomInset, modeSwitchShortcut, defaultMode
-        case outputScript, punctuationPolicy
+        case outputScript, punctuationPolicy, punctuationWidth
         case showTypeBadge, showEnglishGloss, glossStyle, showEnglishInDetail
         case englishAutoSpaceAfterSelection
         case learningMode, horizontalDetail, autoExpandOnExact, showExplanationColumn
@@ -527,6 +547,19 @@ public struct DurnSettings: Codable, Equatable {
             return E(rawValue: raw) ?? fallback
         }
         let baseline = DurnSettings.default
+        // 旧版本把「宽度」塞在 punctuationPolicy 里（fullWidth / rawPreferred / selectedCandidate
+        // 各自隐含一种宽度）。新模型把宽度拆成独立持久字段，这里按用户升级前实际观察到的
+        // 行为迁移，避免中文标点突然从半角变全角。
+        let legacyPolicyRaw = try container.decodeIfPresent(String.self, forKey: .punctuationPolicy)
+        let migrated: (policy: DurnPunctuationPolicy, width: DurnPunctuationWidth)
+        switch legacyPolicyRaw {
+        case "fullWidth": migrated = (.selectedCandidate, .fullWidth)
+        case "rawPreferred": migrated = (.rawPreferred, .halfWidth)
+        case "selectedCandidate": migrated = (.selectedCandidate, .halfWidth)
+        default: migrated = (baseline.punctuationPolicy, baseline.punctuationWidth)
+        }
+        let punctuationPolicy = try enumField(.punctuationPolicy, migrated.policy)
+        let punctuationWidth = try enumField(.punctuationWidth, migrated.width)
         self.init(
             schemaVersion: try field(.schemaVersion, baseline.schemaVersion),
             appearanceMode: try enumField(.appearanceMode, baseline.appearanceMode),
@@ -542,7 +575,8 @@ public struct DurnSettings: Codable, Equatable {
             modeSwitchShortcut: try enumField(.modeSwitchShortcut, baseline.modeSwitchShortcut),
             defaultMode: try enumField(.defaultMode, baseline.defaultMode),
             outputScript: try enumField(.outputScript, baseline.outputScript),
-            punctuationPolicy: try enumField(.punctuationPolicy, baseline.punctuationPolicy),
+            punctuationPolicy: punctuationPolicy,
+            punctuationWidth: punctuationWidth,
             showTypeBadge: try field(.showTypeBadge, baseline.showTypeBadge),
             showEnglishGloss: try field(.showEnglishGloss, baseline.showEnglishGloss),
             glossStyle: try enumField(.glossStyle, baseline.glossStyle),

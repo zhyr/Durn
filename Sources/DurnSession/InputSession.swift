@@ -129,6 +129,9 @@ public struct SessionConfiguration {
     public var outputScript: DurnOutputScript
     /// 组合串中间输入标点时的分段提交策略。
     public var punctuationPolicy: DurnPunctuationPolicy
+    /// 标点宽度：中英共用的单一全局状态（来自 settings，持久化）。
+    /// `.followInputState` = 中文全角 / 英文半角；显式全 / 半角对中英同时生效。
+    public var punctuationWidth: DurnPunctuationWidth
     /// 按汉语拼音错误习惯修正拼写（celue → celve）。
     public var pinyinCorrectionEnabled: Bool
     /// 连续单字上屏自动粘接成新词并按习惯模型展示。
@@ -179,6 +182,7 @@ public struct SessionConfiguration {
         fuzzyMatchEnabled: Bool = true,
         outputScript: DurnOutputScript = .simplified,
         punctuationPolicy: DurnPunctuationPolicy = .followInputState,
+        punctuationWidth: DurnPunctuationWidth = .followInputState,
         pinyinCorrectionEnabled: Bool = true,
         continuousBondingEnabled: Bool = true,
         shiftInsertsUppercase: Bool = true,
@@ -208,6 +212,7 @@ public struct SessionConfiguration {
         self.fuzzyMatchEnabled = fuzzyMatchEnabled
         self.outputScript = outputScript
         self.punctuationPolicy = punctuationPolicy
+        self.punctuationWidth = punctuationWidth
         self.pinyinCorrectionEnabled = pinyinCorrectionEnabled
         self.continuousBondingEnabled = continuousBondingEnabled
         self.shiftInsertsUppercase = shiftInsertsUppercase
@@ -245,6 +250,7 @@ public struct SessionConfiguration {
             fuzzyMatchEnabled: settings.fuzzyMatchEnabled,
             outputScript: settings.outputScript,
             punctuationPolicy: settings.punctuationPolicy,
+            punctuationWidth: settings.punctuationWidth,
             pinyinCorrectionEnabled: settings.pinyinCorrectionEnabled,
             continuousBondingEnabled: settings.continuousBondingEnabled,
             shiftInsertsUppercase: settings.shiftInsertsUppercase,
@@ -304,9 +310,13 @@ public final class InputSession {
     public private(set) var contextPrediction: ContextPredictionModel
     /// 交给控制器写回本机文件的拼音修正确认事件（会话层不直接写盘）。
     public private(set) var pendingCorrectionLearnings: [CorrectionLearning] = []
-    /// Shift 单击设置的标点宽度覆盖：true=全角，false=半角，nil=跟随既有偏好。
-    /// 这是运行时状态，跨中英 / 简繁切换保留，但不写入 settings.json。
-    public private(set) var punctuationWidthOverride: Bool?
+    /// 当前生效的标点宽度：显式全 / 半角对**中英同时**生效；
+    /// 只有 `.followInputState`（出厂默认、设置页不暴露）才按模式区分中文全角、英文半角。
+    /// 宽度是 settings 里的单一全局状态，中英 / 简繁切换、设置热重载、
+    /// 会话重建都不会改写它；唯一写入口是 `Shift+Ctrl+.` 触发的 `togglePunctuationWidth()`。
+    public var usesFullWidthPunctuation: Bool {
+        configuration.punctuationWidth.explicitFullWidth ?? (configuration.mode == .chinese)
+    }
     /// 中文引号成对交替：同一个键先出左引号，下一次出右引号。
     private var singleQuoteClosed = false
     private var doubleQuoteClosed = false
@@ -478,17 +488,14 @@ public final class InputSession {
         _ = switchToFreshMode(mode, chineseOutputScript: preferredChineseOutputScript)
     }
 
-    /// 切换全角 / 半角标点，返回切换后的状态。
-    /// 全/半角只改变**后续标点**的宽度，不丢弃正在输入的组合串与候选：
-    /// 主流输入法（Sogou / 系统拼音）切换宽度时都保留已敲的拼音，用户不会因为
-    /// 一次状态切换丢掉整串输入。已键入的字母、数字本来就是半角，无需重新解释。
-    /// 不改变用户的中英模式与简繁偏好，也不清除本次全/半角覆盖值。
+    /// 切换全角 / 半角标点（Shift+Ctrl+.），返回切换后的宽度。
+    /// 宽度是中英共用的单一全局状态：只改变**后续标点**的宽度，不丢弃正在输入的
+    /// 组合串与候选，也不改变中英模式与简繁偏好。返回值由控制器写回 settings 持久化，
+    /// 因此重启、换引擎、重建会话后仍保持用户的选择。
     @discardableResult
-    public func togglePunctuationWidth() -> Bool {
-        let followsFullWidth = configuration.punctuationPolicy == .fullWidth
-            || (configuration.punctuationPolicy == .followInputState && configuration.mode == .chinese)
-        let next = !(punctuationWidthOverride ?? followsFullWidth)
-        punctuationWidthOverride = next
+    public func togglePunctuationWidth() -> DurnPunctuationWidth {
+        let next: DurnPunctuationWidth = usesFullWidthPunctuation ? .halfWidth : .fullWidth
+        configuration.punctuationWidth = next
         return next
     }
 
@@ -958,10 +965,9 @@ public final class InputSession {
             // 中文标点（\ → 、），不能被组合串吞成原样半角字符。
             let chineseOnlySymbol = key.key.count == 1
                 && Self.chineseOnlyPunctuationKeys.contains(Character(key.key))
-            let fullWidthSymbols = configuration.punctuationPolicy == .fullWidth
-                || (configuration.punctuationPolicy == .followInputState
+            let fullWidthSymbols = configuration.punctuationWidth == .fullWidth
+                || (configuration.punctuationWidth == .followInputState
                     && configuration.mode == .chinese
-                    && punctuationWidthOverride != false
                     && (chineseOnlySymbol || !lastCommitNeedsHalfWidthPunctuation))
             // 已经进入字面符号串（user@163.com:8080、a/b_c-d）后，后续符号与数字
             // 都属于这串本身；这是 K041 的既有契约，全角状态下也不能打断。
@@ -1368,15 +1374,6 @@ public final class InputSession {
     /// 在混合 ASCII 组合串里保持半角，避免常见的代码 / 路径输入被全角化。
     private static let chineseOnlyPunctuationKeys: Set<Character> = ["\\"]
 
-    /// 中文态、跟随输入状态且未显式切半角时，该标点是否必须全角。
-    /// `lastCommitNeedsHalfWidthPunctuation` 只保护网址 / 版本号相关字符，
-    /// 对顿号无效：`1` 之后按 `\` 也仍然是中文顿号。
-    private var forcesChinesePunctuationWidth: Bool {
-        punctuationWidthOverride != false
-            && configuration.punctuationPolicy == .followInputState
-            && configuration.mode == .chinese
-    }
-
     private func appendCharacter(_ character: String, typed: String? = nil) -> SessionOutput {
         if composition.count >= max(16, configuration.maxCompositionLength) {
             return .ignored
@@ -1414,39 +1411,35 @@ public final class InputSession {
     /// 然后本轮组合结束，用户可以继续输入下一段（www → . → baidu → . → com）。
     /// 组合为空时不拦截标点，保持宿主应用原本的标点输入行为。
     private func handlePunctuation(_ symbol: String) -> SessionOutput {
-        // Shift 的显式覆盖优先于偏好与网址保护；半角交还宿主，全角由会话直接上屏。
         if composition.isEmpty {
-            if let fullWidth = punctuationWidthOverride {
-                guard fullWidth else { return .ignored }
+            // 显式全 / 半角：中英同一判断，不再有「中文锁」「英文例外」。
+            // 全角由会话直接上屏，半角交还宿主（保持宿主自身的标点行为）。
+            if configuration.punctuationWidth != .followInputState {
+                guard usesFullWidthPunctuation else { return .ignored }
                 let mapped = fullWidthPunctuation(symbol)
                 guard mapped != symbol else { return .ignored }
                 state = .idle
                 return output(handled: true, committedText: mapped)
             }
-            // 默认仍是中文全角、英文半角；网址 / 文件名后继续半角。
+            // 跟随输入状态（默认初值）：中文全角、英文半角；网址 / 文件名后继续半角。
             // 顿号不受「上一段以 ASCII 数字 / 分隔符结尾」的半角保护影响。
             let chineseOnlySymbol = Self.chineseOnlyPunctuationKeys.contains(Character(symbol))
             guard configuration.mode == .chinese,
                   chineseOnlySymbol || !lastCommitNeedsHalfWidthPunctuation else {
                 return .ignored
             }
-            switch configuration.punctuationPolicy {
-            case .followInputState, .fullWidth:
-                // 全角数字后用全角小数点，保持「３．１４」这类数字可读。
-                let mapped = Self.fullWidthLiteralPunctuation(
-                    symbol, afterDigit: lastCommitWasFullWidthDigit)
-                    ?? fullWidthPunctuation(symbol)
-                guard mapped != symbol else { return .ignored }
-                state = .idle
-                return output(handled: true, committedText: mapped)
-            case .rawPreferred, .selectedCandidate:
-                return .ignored
-            }
+            // 全角数字后用全角小数点，保持「３．１４」这类数字可读。
+            let mapped = Self.fullWidthLiteralPunctuation(
+                symbol, afterDigit: lastCommitWasFullWidthDigit)
+                ?? fullWidthPunctuation(symbol)
+            guard mapped != symbol else { return .ignored }
+            state = .idle
+            return output(handled: true, committedText: mapped)
         }
         let validChinese = configuration.mode == .chinese
             && PinyinSyllables.segmentation(composition) != nil
-        // 只有未显式覆盖时，网址 / 文件名才沿用半角与原文上屏策略。
-        let followsChinese = punctuationWidthOverride == nil
+        // 只有跟随输入状态时，网址 / 文件名才沿用半角与原文上屏策略。
+        let followsChinese = configuration.punctuationWidth == .followInputState
             && configuration.punctuationPolicy == .followInputState
             && validChinese
             && !lastCommitNeedsHalfWidthPunctuation
@@ -1457,28 +1450,36 @@ public final class InputSession {
         case .rawPreferred:
             prefix = rawPrefix
         case .followInputState:
-            if punctuationWidthOverride != nil {
+            if configuration.punctuationWidth != .followInputState {
                 // 显式宽度只改变符号，不把中文候选退化成原始拼音。
                 prefix = validChinese ? (selectedCandidate?.content.primary ?? original) : rawPrefix
             } else {
                 prefix = followsChinese ? (selectedCandidate?.content.primary ?? original) : rawPrefix
             }
-        case .selectedCandidate, .fullWidth:
+        case .selectedCandidate:
             prefix = selectedCandidate?.content.primary ?? original
         }
         // 英文模式是硬约束：任何情况下都不能借标点键把汉字带出去。
         let safePrefix = configuration.outputScript == .english && !ScriptNormalizer.isASCII(prefix)
             ? rawComposition : prefix
-        let useFullWidth = punctuationWidthOverride
-            ?? (configuration.punctuationPolicy == .fullWidth
-                || followsChinese
-                || (Self.chineseOnlyPunctuationKeys.contains(Character(symbol))
-                    && forcesChinesePunctuationWidth))
+        // 宽度与「组合为空」分支同源：显式全 / 半角用同一个字段直接决定，
+        // 跟随输入状态时才按中文有效拼音 / 顿号走全角，其余保持半角。
+        let useFullWidth: Bool
+        switch configuration.punctuationWidth {
+        case .fullWidth:
+            useFullWidth = true
+        case .halfWidth:
+            useFullWidth = false
+        case .followInputState:
+            useFullWidth = configuration.mode == .chinese
+                && (followsChinese
+                    || Self.chineseOnlyPunctuationKeys.contains(Character(symbol)))
+        }
         let mapped = useFullWidth ? fullWidthPunctuation(symbol) : symbol
         return finishCommit(safePrefix + mapped, recordWord: safePrefix, boundary: true)
     }
 
-    /// 中文全角标点映射；Shift 显式覆盖优先，未覆盖时网址 / 文件名仍保持半角。
+    /// 中文全角标点映射；显式全角优先，未显式选择时网址 / 文件名仍保持半角。
     /// 引号按键成对交替，避免连续输入时永远只有左引号。
     /// 边写边译使用的本机词表：只有插件启用、真正需要翻译时才初始化，
     /// 不影响常规输入路径的首帧耗时。

@@ -92,8 +92,9 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         case "script":
             return value == settings.outputScript.rawValue ? .on : .off
         case "punct":
-            let isFullWidth = settings.punctuationPolicy == .fullWidth
-            return (value == "full") == isFullWidth ? .on : .off
+            // 宽度是持久化的全局单一状态；`.followInputState`（默认）两个菜单项都不勾选。
+            let width: DurnPunctuationWidth = value == "full" ? .fullWidth : .halfWidth
+            return settings.punctuationWidth == width ? .on : .off
         case "toggle":
             let enabled: Bool
             switch value {
@@ -461,20 +462,15 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
                                                 detail: detail, source: "output-script"))
     }
 
-    /// 「使用英文标点符号」= 半角；「使用全角输入」= 中文全角。两者互斥，
-    /// 直接改写会话正在读取的 punctuationPolicy，不另建一套状态。
+    /// 「使用英文标点符号」= 半角；「使用全角输入」= 全角。两者互斥，
+    /// 直接改写 settings 里那份中英共用的 `punctuationWidth`，与 Shift+Ctrl+. 同源。
+    /// 当前菜单未挂载标点项；宽度对用户只暴露为 Shift+Ctrl+. 运行期切换。
     @objc func setPunctuationStyle(_ sender: NSMenuItem) {
         guard let raw = payload(sender, kind: "punct") else { return }
         if shouldSuppressDuplicate("punct:\(raw)", sender: sender) { return }
         var settings = store.load()
-        switch raw {
-        case "full": settings.punctuationPolicy = .fullWidth
-        default:
-            // .rawPreferred 保持网址 / 文件名分段的默认行为；若用户此前在设置里
-            // 选了「总是上屏选中候选」且为半角，也保持不动。
-            if settings.punctuationPolicy == .fullWidth { settings.punctuationPolicy = .rawPreferred }
-        }
-        commit(settings, event: "punctuation style = \(raw)", sender: sender)
+        settings.punctuationWidth = raw == "full" ? .fullWidth : .halfWidth
+        commit(settings, event: "punctuation width = \(settings.punctuationWidth.rawValue)", sender: sender)
     }
 
     @objc func toggleAIColumn(_ sender: NSMenuItem) {

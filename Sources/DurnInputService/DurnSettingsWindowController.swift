@@ -858,8 +858,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.section("组合串中的标点")
         popup(page, "中间标点策略", options: DurnPunctuationPolicy.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.punctuationPolicy.rawValue },
-              set: { $0.punctuationPolicy = DurnPunctuationPolicy(rawValue: $1) ?? .rawPreferred },
-              note: "中文输入用全角，英文与数字用半角。")
+              set: { $0.punctuationPolicy = DurnPunctuationPolicy(rawValue: $1) ?? .followInputState },
+              note: "只决定标点前上屏的是候选还是原始组合串，不影响标点宽度。")
 
         page.section("软件更新")
         checkbox(page, "打开偏好设置时检查更新", get: { $0.checkUpdatesOnLaunch },
@@ -2172,7 +2172,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         page.paragraph("隐私保护：不内置遥测与崩溃上报，不上传输入内容；durn.log 只记录菜单与配置动作，不含上屏文字、候选或剪贴板内容。剪贴板历史与设备同步都需要你手动开启，可随时暂停。")
         page.paragraph("你的权利与义务：可随时在「数据管理」查看、删除或回滚本机数据，在数据目录自行备份，并关闭 AI、同步、剪贴板或语音功能。请妥善保管 API Key 与设备串码，同步前确认接收设备，使用云端 AI 时自行评估对方的处理条款。")
         page.section("快捷键")
-        page.paragraph("Caps Lock 中英切换 · Shift+Ctrl+. 全/半角（会先清空当前组合） · Shift+Ctrl+- 删除选中候选 · ↑↓ 选择 · - / = 或 PageUp/PageDown 整屏翻页 · 数字键上屏 · → / Shift+Tab 展开右侧详情（终端内 Tab 交给 shell 补全） · Esc 取消")
+        page.paragraph("Caps Lock 中英切换 · Shift+Ctrl+. 全/半角 · Shift+Ctrl+- 删除选中候选 · ↑↓ 选择 · - / = 或 PageUp/PageDown 整屏翻页 · 数字键上屏 · → / Shift+Tab 展开右侧详情（终端内 Tab 交给 shell 补全） · Esc 取消")
         let open = NSButton(title: "打开数据目录…", target: DurnMenuActions.shared, action: #selector(DurnMenuActions.openDataFolder(_:)))
         open.bezelStyle = .rounded
         page.row("", open)

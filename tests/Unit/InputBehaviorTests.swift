@@ -88,19 +88,21 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(dot.committedText, expected + ".")
     },
 
-    TestCase(name: "punctuation_selected_candidate_and_fullwidth_policies") {
-        let half = InputSession(configuration: SessionConfiguration(punctuationPolicy: .selectedCandidate))
+    TestCase(name: "punctuation_selected_candidate_policy_and_explicit_width") {
+        // 策略只决定标点前上屏哪段文本；宽度完全由独立的全局字段决定。
+        let half = InputSession(configuration: SessionConfiguration(
+            punctuationPolicy: .selectedCandidate, punctuationWidth: .halfWidth))
         _ = type(half, "nihao")
         try expectEqual(half.handle(KeyInput(key: ",")).committedText, "你好,")
 
-        let full = InputSession(configuration: SessionConfiguration(punctuationPolicy: .fullWidth))
+        let full = InputSession(configuration: SessionConfiguration(
+            punctuationPolicy: .selectedCandidate, punctuationWidth: .fullWidth))
         _ = type(full, "nihao")
         try expectEqual(full.handle(KeyInput(key: ",")).committedText, "你好，")
     },
 
-    TestCase(name: "punctuation_passes_through_when_composition_is_empty") {
-        let session = InputSession(
-            configuration: SessionConfiguration(punctuationPolicy: .rawPreferred))
+    TestCase(name: "punctuation_passes_through_when_width_is_half") {
+        let session = InputSession(configuration: SessionConfiguration(punctuationWidth: .halfWidth))
         let dot = session.handle(KeyInput(key: "."))
         try expectEqual(dot.handled, false)
         try expect(dot.committedText == nil, "idle punctuation must not insert text")
@@ -202,17 +204,52 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
                         "网址友好 / 半角策略下数字仍保持半角")
     },
 
-    TestCase(name: "shift_punctuation_override_covers_chinese_english_and_traditional") {
-        let chinese = InputSession()
-        try expectEqual(chinese.togglePunctuationWidth(), false, "中文默认全角，第一次 Shift 切半角")
-        _ = type(chinese, "nihao")
-        try expectEqual(chinese.handle(KeyInput(key: ",")).committedText, "你好,",
+    TestCase(name: "punctuation_width_matrix_covers_four_combinations") {
+        // 中文/英文 × 全角/半角 四种组合都由同一个宽度字段决定，
+        // 且英文「空组合」与「组合中」走后同一条判断。
+        func make(_ mode: InputMode, _ width: DurnPunctuationWidth) -> InputSession {
+            InputSession(configuration: SessionConfiguration(mode: mode, punctuationWidth: width),
+                         chineseEngine: FixedEngine(["汉字"]),
+                         englishEngine: EnglishEngine())
+        }
+
+        // 中文 · 全角
+        let zhFull = make(.chinese, .fullWidth)
+        try expectEqual(zhFull.handle(KeyInput(key: ",")).committedText, "，", "中文全角：空组合也全角")
+        _ = type(zhFull, "ni")
+        try expectEqual(zhFull.handle(KeyInput(key: ",")).committedText, "汉字，")
+
+        // 中文 · 半角
+        let zhHalf = make(.chinese, .halfWidth)
+        try expectEqual(zhHalf.handle(KeyInput(key: ",")).handled, false, "中文半角：空组合交还宿主")
+        _ = type(zhHalf, "ni")
+        try expectEqual(zhHalf.handle(KeyInput(key: ",")).committedText, "汉字,")
+
+        // 英文 · 全角（空组合与组合中同源）
+        let enFull = make(.english, .fullWidth)
+        try expectEqual(enFull.handle(KeyInput(key: ",")).committedText, "，",
+                        "英文全角：空组合也必须是全角")
+        _ = type(enFull, "hello")
+        try expectEqual(enFull.handle(KeyInput(key: ",")).committedText, "hello，")
+
+        // 英文 · 半角（空组合与组合中同源）
+        let enHalf = make(.english, .halfWidth)
+        try expectEqual(enHalf.handle(KeyInput(key: ",")).handled, false, "英文半角：空组合交还宿主")
+        _ = type(enHalf, "hello")
+        try expectEqual(enHalf.handle(KeyInput(key: ",")).committedText, "hello,")
+    },
+
+    TestCase(name: "punctuation_width_toggles_from_follow_default") {
+        let session = InputSession()
+        try expectEqual(session.togglePunctuationWidth(), .halfWidth, "中文默认全角，第一次切半角")
+        _ = type(session, "nihao")
+        try expectEqual(session.handle(KeyInput(key: ",")).committedText, "你好,",
                         "中文半角仍上屏候选，不退回拼音")
-        try expectEqual(chinese.togglePunctuationWidth(), true)
-        try expectEqual(chinese.handle(KeyInput(key: ",")).committedText, "，")
+        try expectEqual(session.togglePunctuationWidth(), .fullWidth)
+        try expectEqual(session.handle(KeyInput(key: ",")).committedText, "，")
 
         let english = InputSession(configuration: SessionConfiguration(mode: .english))
-        try expectEqual(english.togglePunctuationWidth(), true, "英文默认半角，第一次 Shift 切全角")
+        try expectEqual(english.togglePunctuationWidth(), .fullWidth, "英文默认半角，第一次切全角")
         try expectEqual(english.handle(KeyInput(key: ".")).committedText, "。")
         try expectEqual(english.handle(KeyInput(key: "@")).committedText, "＠")
         try expectEqual(english.handle(KeyInput(key: "/")).committedText, "／")
@@ -222,11 +259,11 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         let traditional = InputSession(
             configuration: SessionConfiguration(outputScript: .traditional),
             chineseEngine: FixedEngine(["简体中文"]))
-        try expectEqual(traditional.togglePunctuationWidth(), false)
+        try expectEqual(traditional.togglePunctuationWidth(), .halfWidth)
         _ = type(traditional, "ceshi")
         try expectEqual(traditional.handle(KeyInput(key: ",")).committedText, "簡體中文,",
                         "繁体模式同样支持半角")
-        try expectEqual(traditional.togglePunctuationWidth(), true)
+        try expectEqual(traditional.togglePunctuationWidth(), .fullWidth)
         try expectEqual(traditional.handle(KeyInput(key: ",")).committedText, "，")
     },
 
@@ -241,23 +278,73 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(session.rawComposition, "nihao", "原始组合串也必须保留")
         try expectEqual(session.candidates.map(\.content.primary), before,
                        "候选列表不能因为切宽度而重建或清空")
-        try expectEqual(session.punctuationWidthOverride, false,
-                        "全/半角选择必须记下来")
+        try expectEqual(session.configuration.punctuationWidth, .halfWidth,
+                        "全/半角选择必须写进配置（随后由控制器落盘）")
         // 组合串继续按新宽度收尾：半角下上屏候选 + 半角逗号。
         try expectEqual(session.handle(KeyInput(key: ",")).committedText, "你好,")
     },
 
-    TestCase(name: "punctuation_width_survives_mode_switch_and_settings_apply") {
-        let session = InputSession()
-        _ = session.togglePunctuationWidth()
+    TestCase(name: "punctuation_width_comes_from_settings_and_survives_mode_switch") {
+        var settings = DurnSettings.default
+        settings.punctuationWidth = .halfWidth
+        let session = InputSession(configuration: SessionConfiguration.applying(settings))
+        try expectEqual(session.configuration.punctuationWidth, .halfWidth)
+
+        // 中英切换、简繁切换都不能改宽度。
         _ = session.switchToFreshMode(.english, chineseOutputScript: .simplified)
-        try expectEqual(session.punctuationWidthOverride, false)
-        try expectEqual(session.handle(KeyInput(key: ",")).handled, false)
-        _ = session.togglePunctuationWidth()
+        try expectEqual(session.configuration.punctuationWidth, .halfWidth, "切英文不改宽度")
+        try expectEqual(session.handle(KeyInput(key: ",")).handled, false, "英文半角交还宿主")
         _ = session.switchToFreshMode(.chinese, chineseOutputScript: .traditional)
-        session.apply(SessionConfiguration.applying(DurnSettings.default))
-        try expectEqual(session.punctuationWidthOverride, true)
+        try expectEqual(session.configuration.punctuationWidth, .halfWidth, "切回中文仍是用户选的半角")
+        try expectEqual(session.handle(KeyInput(key: ",")).handled, false, "中文半角同样交还宿主")
+
+        // 设置热重载立刻生效（宽度只有一个真源）。
+        settings.punctuationWidth = .fullWidth
+        session.apply(SessionConfiguration.applying(settings))
         try expectEqual(session.handle(KeyInput(key: ",")).committedText, "，")
+    },
+
+    TestCase(name: "punctuation_width_persists_across_restart") {
+        // 快捷键只负责把新宽度交给控制器落盘；这里验证 settings 往返 + 新会话
+        // 直接按上次选择启动（等价于重启输入法）。
+        var settings = DurnSettings.default
+        settings.punctuationWidth = .fullWidth
+        let data = try JSONEncoder().encode(settings)
+        let reloaded = try JSONDecoder().decode(DurnSettings.self, from: data)
+        try expectEqual(reloaded.punctuationWidth, .fullWidth, "重启后必须保持用户选择")
+
+        let session = InputSession(configuration: SessionConfiguration.applying(reloaded))
+        try expectEqual(session.handle(KeyInput(key: ",")).committedText, "，",
+                        "新会话第一下标点就按上次选择")
+    },
+
+    TestCase(name: "punctuation_toggle_continues_after_settings_change") {
+        // 设置页 / 菜单（写 settings）之后，Shift+Ctrl+. 仍然从这个值继续切换。
+        var settings = DurnSettings.default
+        settings.punctuationWidth = .fullWidth
+        let session = InputSession(configuration: SessionConfiguration.applying(settings))
+        try expectEqual(session.togglePunctuationWidth(), .halfWidth)
+        try expectEqual(session.togglePunctuationWidth(), .fullWidth)
+        try expectEqual(session.configuration.punctuationWidth, .fullWidth)
+    },
+
+    TestCase(name: "legacy_punctuation_policy_migrates_to_width") {
+        func decode(_ json: String) throws -> DurnSettings {
+            try JSONDecoder().decode(DurnSettings.self, from: Data(json.utf8))
+        }
+        let legacyFull = try decode(#"{"schemaVersion":1,"punctuationPolicy":"fullWidth"}"#)
+        try expectEqual(legacyFull.punctuationPolicy, .selectedCandidate)
+        try expectEqual(legacyFull.punctuationWidth, .fullWidth)
+
+        let legacyRaw = try decode(#"{"schemaVersion":1,"punctuationPolicy":"rawPreferred"}"#)
+        try expectEqual(legacyRaw.punctuationPolicy, .rawPreferred)
+        try expectEqual(legacyRaw.punctuationWidth, .halfWidth, "旧版网址友好隐含半角")
+
+        let legacySelected = try decode(#"{"schemaVersion":1,"punctuationPolicy":"selectedCandidate"}"#)
+        try expectEqual(legacySelected.punctuationWidth, .halfWidth, "旧版候选策略隐含半角")
+
+        let current = try decode(#"{"schemaVersion":1,"punctuationPolicy":"followInputState","punctuationWidth":"fullWidth"}"#)
+        try expectEqual(current.punctuationWidth, .fullWidth, "新字段优先，不被迁移覆盖")
     },
 
     TestCase(name: "punctuation_maps_symbols_and_hyphen_in_url") {
@@ -608,6 +695,7 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         let decoded = try JSONDecoder().decode(DurnSettings.self, from: legacy)
         try expectEqual(decoded.outputScript, .simplified)
         try expectEqual(decoded.punctuationPolicy, .followInputState)
+        try expectEqual(decoded.punctuationWidth, .followInputState)
         try expectEqual(decoded.pageSize, 6, "existing preferences must survive the upgrade")
     },
 

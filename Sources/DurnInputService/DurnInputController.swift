@@ -525,6 +525,18 @@ public final class DurnInputController: IMKInputController {
         applySettings(settingsStore.load(), hidePanel: session.composition.isEmpty)
     }
 
+    /// Shift+Ctrl+. 的宽度选择写回 settings（与设置页 / 菜单同一个字段）。
+    /// 不落盘时，换中文引擎重建会话或重启输入法会静默回到 `.followInputState`。
+    private func persistPunctuationWidth(_ width: DurnPunctuationWidth) {
+        var updated = settingsStore.load()
+        guard updated.punctuationWidth != width else { return }
+        updated.punctuationWidth = width
+        guard settingsStore.save(updated) else { return }
+        settingsToken = settingsStore.changeToken()
+        applySettings(updated, hidePanel: false)
+        DurnEventLog.record("punctuation width persisted -> \(width.rawValue)")
+    }
+
     private func rebuildSession() {
         // 重建只是刷新引擎与词库，用户当前的中英状态属于运行时状态，必须延续。
         let runtimeMode = session.configuration.mode
@@ -1026,7 +1038,7 @@ public final class DurnInputController: IMKInputController {
     ///  ② Caps Lock 是电平开关，开→关、关→开两个边沿都算一次切换（旧实现只认上升沿，
     ///     用户按两下只切一次）；同一状态被系统重复投递 flagsChanged 时不会误切；
     ///  ③ 切换走 switchToFreshMode → apply，宿主输入框里的 marked text 真的被清空。
-    /// 旧的「单击 Shift 切中英」与新的「Shift 松开切全/半角」互斥；Caps Lock 边沿始终优先。
+    /// 旧的「单击 Shift 切中英」与 Shift+Ctrl+. 全/半角互不干扰；Caps Lock 边沿始终优先。
     private func handleFlagsChanged(_ event: NSEvent, client sender: Any?) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let capsNow = flags.contains(.capsLock)
@@ -1097,19 +1109,23 @@ public final class DurnInputController: IMKInputController {
     private func handleChord(_ chord: DurnInputChord, client: IMKTextInput) -> Bool {
         switch chord {
         case .togglePunctuationWidth:
-            let fullWidth = session.togglePunctuationWidth()
+            let width = session.togglePunctuationWidth()
+            // 宽度是中英共用的单一全局状态，必须落盘：重启、换引擎、重建会话后都要保持。
+            persistPunctuationWidth(width)
             // 全/半角只改变后续标点的宽度，本轮组合串与候选必须原样保留；
             // 这里只把当前会话状态同步给宿主与候选窗，不作废任何输入。
             apply(session.refreshedOutput(), to: client)
+            let fullWidth = width == .fullWidth
             DurnNoticeCenter.shared.show(
                 DurnNotice(kind: .info,
                            title: fullWidth ? "全角符号" : "半角符号",
-                           detail: fullWidth ? "中文标点使用全角 · 数字保持半角" : "标点与数字使用半角",
+                           detail: fullWidth ? "中文与英文标点使用全角 · 数字保持半角"
+                                             : "中文与英文标点使用半角",
                            source: "punctuation",
                            duration: DurnInputHintPanel.visibleDuration),
                 anchor: settings.panelAnchor,
                 bottomInset: CGFloat(settings.panelBottomInset))
-            DurnEventLog.record("chord punctuation width -> \(fullWidth ? "full" : "half")")
+            DurnEventLog.record("chord punctuation width -> \(width.rawValue)")
             return true
         case .deleteSelectedCandidate:
             let output = session.deleteSelectedCandidate()

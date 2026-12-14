@@ -217,14 +217,19 @@ let capsLockSuite = TestSuite(name: "CapsLock", cases: [
                         "同一模式内仍按成对交替")
     },
 
-    TestCase(name: "fresh_mode_keeps_punctuation_width_override") {
-        // 全/半角是用户显式选择，跨模式切换必须保留（与引号 / 半角保护不同）。
+    TestCase(name: "fresh_mode_keeps_punctuation_width") {
+        // 宽度是持久化的中英共用状态，跨模式切换必须原样保留。
         let session = InputSession()
-        let fullWidth = session.togglePunctuationWidth()
+        try expectEqual(session.togglePunctuationWidth(), .halfWidth)
         _ = session.switchToFreshMode(.english, chineseOutputScript: .simplified)
-        try expectEqual(session.punctuationWidthOverride, fullWidth,
+        try expectEqual(session.configuration.punctuationWidth, .halfWidth,
                         "切中英不能把用户选的全/半角状态清掉")
-    },    TestCase(name: "chinese_mode_never_inherits_english_output_hard_constraint") {
+        _ = session.switchToFreshMode(.chinese, chineseOutputScript: .simplified)
+        try expectEqual(session.configuration.punctuationWidth, .halfWidth,
+                        "切回中文也不能把显式宽度改回跟随输入状态")
+    },
+
+    TestCase(name: "chinese_mode_never_inherits_english_output_hard_constraint") {
         // 设置「输出脚本 = 英文」时切回中文：中文态不能继续沿用 .english，
         // 否则 ScriptNormalizer 会把全部汉字候选过滤掉（用户看到「中文没候选」）。
         let engine = CapsLockFixedEngine()

@@ -54,7 +54,8 @@ public enum DurnCapsLockPolicy {
     /// Shift 是上升沿且不能夹带功能修饰键；Caps Lock 灯亮时 Shift 快捷键仍然可用。
     ///
     /// 注意：全/半角**不再**由「松开 Shift」触发（太容易误触），
-    /// 改为 Shift+Ctrl+. 复合键，由控制器的事件路由单独处理。
+    /// 唯一入口是 Shift+Ctrl+. 复合键，由控制器的事件路由单独处理；
+    /// 宽度是持久化的中英共用状态，这里不参与判定。
     public static func decide(previous: DurnCapsLockFlagState,
                               current: DurnCapsLockFlagState,
                               shiftShortcutEnabled: Bool) -> DurnCapsLockSwitchReason {
