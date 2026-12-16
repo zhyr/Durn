@@ -72,6 +72,76 @@ let keyEventSuite = TestSuite(name: "KeyEvents", cases: [
                    "Ctrl+Tab 不能被输入法改写")
     },
 
+    TestCase(name: "terminal_space_commit_keeps_chinese_candidate") {
+        // 终端类宿主的中文空格上屏：中文候选必须原样上屏，不能因为补分隔符
+        // 变成「你好 」或在选中候选前就被当成命令片段原样提交。
+        let session = InputSession()
+        for character in "nihao" {
+            _ = session.handle(KeyInput(key: String(character)))
+        }
+        let hadComposition = !session.composition.isEmpty
+        let output = session.handle(KeyInput(key: "space"))
+        try expectEqual(output.committedText, "你好")
+        try expect(!DurnInputController.shouldAppendSpaceAfterCLICommit(
+            key: "space", modifiers: [], mode: .chinese,
+            hadComposition: hadComposition,
+            committedText: output.committedText,
+            remainingComposition: output.composition,
+            isCLIHost: true),
+                   "中文候选上屏后不能再补分隔空格")
+    },
+
+    TestCase(name: "terminal_space_commit_adds_separator_after_ascii_command") {
+        // 用户实测：中文态在终端敲 `git commit`，空格只上屏原串不补空格，
+        // 结果粘成 `gitcommit`。终端上屏纯 ASCII 命令片段后必须补回这个词间空格。
+        let session = InputSession()
+        for character in "git" {
+            _ = session.handle(KeyInput(key: String(character)))
+        }
+        let hadComposition = !session.composition.isEmpty
+        let output = session.handle(KeyInput(key: "space"))
+        try expectEqual(output.committedText, "git")
+        try expect(DurnInputController.shouldAppendSpaceAfterCLICommit(
+            key: "space", modifiers: [], mode: .chinese,
+            hadComposition: hadComposition,
+            committedText: output.committedText,
+            remainingComposition: output.composition,
+            isCLIHost: true),
+                   "终端命令片段空格上屏后必须补分隔空格")
+        // 普通输入框空格仍是纯选词键，不能偷偷改字。
+        try expect(!DurnInputController.shouldAppendSpaceAfterCLICommit(
+            key: "space", modifiers: [], mode: .chinese,
+            hadComposition: hadComposition,
+            committedText: output.committedText,
+            remainingComposition: output.composition,
+            isCLIHost: false),
+                   "非 CLI 宿主不补空格")
+    },
+
+    TestCase(name: "terminal_space_commit_separator_edge_cases") {
+        func should(_ key: String = "space",
+                    _ modifiers: Set<KeyModifier> = [],
+                    _ mode: InputMode = .chinese,
+                    hadComposition: Bool = true,
+                    committed: String? = "git",
+                    remaining: String = "",
+                    cli: Bool = true) -> Bool {
+            DurnInputController.shouldAppendSpaceAfterCLICommit(
+                key: key, modifiers: modifiers, mode: mode,
+                hadComposition: hadComposition, committedText: committed,
+                remainingComposition: remaining, isCLIHost: cli)
+        }
+        try expect(!should(hadComposition: false), "空组合按空格是宿主空格，不补")
+        try expect(!should(remaining: "it"), "部分上屏不能提前补空格")
+        try expect(!should(committed: "你好"), "中文候选不补空格")
+        try expect(!should(committed: "git "), "已有空格不重复补")
+        try expect(!should(committed: nil), "没有上屏文本不补")
+        try expect(!should("space", [.option]), "Option+Space 是模式切换")
+        try expect(should("space", [.capsLock]), "Caps Lock 电平不阻断终端分隔空格")
+        try expect(!should("space", [], .english), "英文模式由 englishSpaced 负责")
+        try expect(!should(cli: false), "非 CLI 宿主不补")
+    },
+
     TestCase(name: "propagates_modifier_flags") {
         let combined: KeyEventModifiers = [.shift, .control, .option, .command, .capsLock]
         let input = KeyEventMapper.keyInput(keyCode: 0, charactersIgnoringModifiers: "a", modifiers: combined)

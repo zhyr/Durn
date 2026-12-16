@@ -1108,10 +1108,33 @@ public final class DurnInputController: IMKInputController {
             return false
         }
 
+        // CLI（终端 / 集成终端 / 网页终端）里空格不只是选词键，也是命令词分隔符。
+        // 中文态下命令片段（git / ls / 英文词）整段上屏后会话不会补空格，
+        // 旧行为是 `git` + 空格 + `commit` 粘成 `gitcommit`，CLI「先上屏、再回车执行」
+        // 直接失效。这里只对确认的 CLI 宿主、纯 ASCII 整段上屏补一个分隔空格；
+        // 中文候选（含汉字）和部分上屏都保持原样。
+        let compositionBeforeSpace = session.composition
+        let wantsCLISpace = input.key == "space"
+            && input.modifiers.isDisjoint(with: [.shift, .control, .option, .command])
+            && session.configuration.mode == .chinese && !compositionBeforeSpace.isEmpty
+        let cliSpaceHost = wantsCLISpace
+            && isCLIHost(client: textClient, now: Date().timeIntervalSinceReferenceDate)
         let output = session.handle(input)
         DurnInputLatencyTrace.mark("session")
         guard output.handled else { return false }
-        apply(output, to: textClient)
+        var rendered = output
+        if DurnInputController.shouldAppendSpaceAfterCLICommit(
+            key: input.key,
+            modifiers: input.modifiers,
+            mode: session.configuration.mode,
+            hadComposition: !compositionBeforeSpace.isEmpty,
+            committedText: output.committedText,
+            remainingComposition: output.composition,
+            isCLIHost: cliSpaceHost),
+           let committed = output.committedText {
+            rendered.committedText = committed + " "
+        }
+        apply(rendered, to: textClient)
         DurnInputLatencyTrace.mark("apply")
         return true
     }
@@ -1365,6 +1388,32 @@ public final class DurnInputController: IMKInputController {
         guard key == "tab", isCLIHost, !composition.isEmpty else { return false }
         return !modifiers.contains(.shift) && !modifiers.contains(.control)
             && !modifiers.contains(.option) && !modifiers.contains(.command)
+    }
+
+    /// 终端空格补分隔符的唯一判定：
+    /// - 只认无修饰键的空格、中文态、确认过的 CLI 宿主；
+    /// - 必须是「本轮组合串整段上屏」（剩余组合串为空），部分上屏不能提前补空格；
+    /// - 只给纯 ASCII 的命令 / 英文片段补空格；中文候选（含汉字）保持选词语义。
+    /// 纯函数便于在不构造 IMK 宿主的情况下回归终端空格行为。
+    public static func shouldAppendSpaceAfterCLICommit(
+        key: String,
+        modifiers: Set<KeyModifier>,
+        mode: InputMode,
+        hadComposition: Bool,
+        committedText: String?,
+        remainingComposition: String,
+        isCLIHost: Bool
+    ) -> Bool {
+        guard key == "space",
+              modifiers.isDisjoint(with: [.shift, .control, .option, .command]),
+              isCLIHost, mode == .chinese else {
+            return false
+        }
+        guard hadComposition, remainingComposition.isEmpty else { return false }
+        guard let text = committedText, !text.isEmpty, !text.hasSuffix(" ") else {
+            return false
+        }
+        return text.unicodeScalars.allSatisfy { $0.isASCII }
     }
 
     /// 把字面串写进宿主：先清 marked text 再插入，避免残留拼音与新文本叠加。
