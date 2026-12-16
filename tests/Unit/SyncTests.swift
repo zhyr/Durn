@@ -193,6 +193,42 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
                         ["蓝牙"], "主动关闭局域网后只应报蓝牙断开")
     },
 
+    // 监听体检必须读真实链路状态：SO_ACCEPTCONN 在 Darwin 上不受支持（ENOPROTOOPT），
+    // 旧实现因此永远判「不健康」，每 15 秒重建监听并弹一条「已自动重建」。
+    TestCase(name: "lan_transport_reports_real_listen_health") {
+        let transport = LANTransport(identity: DeviceIdentity())
+        transport.start()
+        try expect(transport.isRunning, "局域网通道必须真的进入监听")
+        try expect(transport.boundPort > 0, "监听端口必须真实绑定")
+        try expect(transport.isListeningHealthy, "监听中的 socket 必须判定为健康")
+
+        transport.simulateListenerDeathForDiagnostics()
+        try expect(!transport.isListeningHealthy, "socket 失效后必须判定为不健康")
+
+        transport.stop()
+        transport.start()
+        try expect(transport.isListeningHealthy, "自愈重启后必须重新判定为健康")
+        transport.stop()
+        try expect(!transport.isListeningHealthy, "停止后不得再报告健康")
+    },
+
+    // 自愈成功只是后台状态：留在设置页状态栏与审计里，不再周期性弹提示。
+    TestCase(name: "sync_recovery_is_silent_unless_still_broken") {
+        let recovered = LocalSyncCoordinator.recoveryOutcome(
+            reason: "局域网监听已失效，已自动重建", recovered: true)
+        try expectEqual(recovered, "局域网监听已失效，已自动重建")
+        try expect(DurnSyncNoticePolicy.outcomeNotice(
+            SyncOutcome(kind: .info, message: recovered)) == nil,
+                   "自愈成功不得产生一次性提示")
+
+        let broken = LocalSyncCoordinator.recoveryOutcome(
+            reason: "局域网监听已失效，已自动重建", recovered: false)
+        try expectEqual(broken, "局域网监听已失效，已自动重建，但通道仍不可用")
+        try expectEqual(DurnSyncNoticePolicy.outcomeNotice(
+            SyncOutcome(kind: .failure, message: broken))?.kind, .error,
+                        "重建后仍不可用必须升级为可见失败")
+    },
+
     // 同步结果映射：失败必须 error，纯状态信息不能变成一次性通知。
     TestCase(name: "sync_notice_policy_maps_failure_to_error") {
         try expect(DurnSyncNoticePolicy.outcomeNotice(

@@ -662,5 +662,31 @@ let pluginWorkerSuite = TestSuite(name: "PluginWorker", cases: [
             try expectEqual(event.text ?? "", "", "只录音模式不能产出任何转写文本")
             try expectEqual(event.durationMilliseconds, 1234, "录音时长必须原样回传")
         }
+    },
+
+    // 识别回调不能落在主队列：helper 主线程一直阻塞读 stdin，主队列永不执行。
+    // 0.1.30 的现场就是「helper 起来了、一条 partial 都没有、停止只能等超时」。
+    TestCase(name: "voice_recognizer_callbacks_avoid_main_queue") {
+        guard let url = DurnPluginWorkerHost.defaultExecutableURL() else {
+            throw AssertionFailure(message: "durn-plugin-worker 未构建；test-unit.sh 应产出 helper",
+                                   file: #file, line: #line)
+        }
+        let process = Process()
+        process.executableURL = url
+        process.arguments = ["--voice-selftest"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard let report = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw AssertionFailure(message: "语音自检必须输出 JSON，实际：\(text)",
+                                   file: #file, line: #line)
+        }
+        try expectEqual(report["callbackQueueIsMain"] as? Bool, false,
+                        "识别回调必须落在独立队列，不能依赖被阻塞的主队列")
+        try expectEqual(report["callbackQueueName"] as? String,
+                        "com.durn.worker.voice.result")
     }
 ])

@@ -156,10 +156,16 @@ public final class LANTransport: NSObject, NetServiceDelegate, NetServiceBrowser
         let alive = running && fd >= 0
         lock.unlock()
         guard alive else { return false }
-        var value: Int32 = 0
-        var size = socklen_t(MemoryLayout<Int32>.size)
-        let ok = getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &value, &size)
-        return ok == 0 && value != 0
+        // SO_ACCEPTCONN 在 Darwin 上不受支持：实测 getsockopt 返回 -1 / ENOPROTOOPT(42)，
+        // 旧实现因此永远得到「不健康」，每 15 秒体检都会重建一次监听并弹一条提示。
+        // 改读 TCP_CONNECTION_INFO 的真实链路状态：监听中 tcpi_state == TCPS_LISTEN，
+        // socket 已被系统回收时 getsockopt 直接失败（EBADF）。
+        var info = tcp_connection_info()
+        var size = socklen_t(MemoryLayout<tcp_connection_info>.size)
+        guard getsockopt(fd, IPPROTO_TCP, TCP_CONNECTION_INFO, &info, &size) == 0 else {
+            return false
+        }
+        return info.tcpi_state == TCPS_LISTEN
     }
 
     /// 仅诊断使用：模拟「监听 socket 已失效但 running 仍为 true」的现场。

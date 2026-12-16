@@ -479,6 +479,15 @@ private func stopVoice(id: String, sessionID: String?, cancel: Bool) {
 // MARK: - 主循环
 
 installSignalHandlers()
+// 仅诊断：`--voice-selftest` 只报告识别器真实的回调队列 / 可用性，不启动麦克风。
+if CommandLine.arguments.contains("--voice-selftest") {
+    if let data = try? JSONSerialization.data(
+        withJSONObject: WorkerVoiceSession.selftestReport(), options: [.sortedKeys]),
+       let text = String(data: data, encoding: .utf8) {
+        print(text)
+    }
+    exit(0)
+}
 write(DurnPluginWorkerResponse(type: .ready))
 
 while let line = readLine(strippingNewline: true) {

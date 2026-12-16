@@ -2032,12 +2032,16 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         if state.lanEnabled {
             if !lan.isRunning {
                 lan.start()
-                if lan.isRunning { reportTransportRecovery("局域网通道掉线，已自动重启") }
+                if lan.isRunning {
+                    reportTransportRecovery("局域网通道掉线，已自动重启",
+                                            recovered: lan.isListeningHealthy)
+                }
             } else if !lan.isListeningHealthy {
                 // 关键：先彻底关闭再重启，保证 Bonjour 重新发布、accept 线程重新绑定。
                 lan.stop()
                 lan.start()
-                reportTransportRecovery("局域网监听已失效，已自动重建")
+                reportTransportRecovery("局域网监听已失效，已自动重建",
+                                        recovered: lan.isRunning && lan.isListeningHealthy)
             }
         }
         if state.bluetoothEnabled, !bluetooth.isRunning {
@@ -2045,15 +2049,22 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         }
     }
 
-    private func reportTransportRecovery(_ reason: String) {
-        publishOutcome(reason, kind: .warning)
+    private func reportTransportRecovery(_ reason: String, recovered: Bool) {
+        let message = Self.recoveryOutcome(reason: reason, recovered: recovered)
+        publishOutcome(message, kind: recovered ? .info : .failure)
         store.appendAudit(SyncAuditEntry(
             timestamp: Date().timeIntervalSince1970, kind: .snapshot, channel: .lan,
-            peerName: "", scopeNames: [], recordCount: 0, confirmed: false, result: reason))
+            peerName: "", scopeNames: [], recordCount: 0, confirmed: false, result: message))
         NotificationCenter.default.post(
             name: LocalSyncCoordinator.didRecoverTransportNotification, object: nil,
-            userInfo: ["reason": reason])
+            userInfo: ["reason": reason, "recovered": recovered])
         onChange?()
+    }
+
+    /// 通道自愈的文案与级别：成功只是一次后台状态变化，留在设置页状态栏与审计里，
+    /// 不做周期性弹窗；只有重建后仍然不可用才值得打断用户。
+    public static func recoveryOutcome(reason: String, recovered: Bool) -> String {
+        recovered ? reason : "\(reason)，但通道仍不可用"
     }
 
     public func lanTransport(_ transport: LANTransport, didUpdatePeers peers: [SyncPeer]) {

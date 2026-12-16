@@ -77,9 +77,14 @@ final class WorkerVoiceSession: @unchecked Sendable {
                  message: "助手进程拿不到语音识别授权（\(Self.describe(speech))）")
             return
         }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: payload.locale)) else {
+        guard let recognizer = Self.makeRecognizer(locale: payload.locale) else {
             fail(code: "recognizerUnavailable",
                  message: "系统未提供 \(payload.locale) 语音识别器")
+            return
+        }
+        // 与系统听写同一口径：服务当前不可用时如实报错，由主进程降级到进程内实现。
+        guard recognizer.isAvailable else {
+            fail(code: "recognizerUnavailable", message: "系统语音识别服务当前不可用")
             return
         }
         var onDevice = false
@@ -396,6 +401,43 @@ final class WorkerVoiceSession: @unchecked Sendable {
 
     private static func epochMilliseconds() -> Double {
         Date().timeIntervalSince1970 * 1000
+    }
+
+    /// 识别回调队列。
+    ///
+    /// `SFSpeechRecognizer.queue` 默认是「App 的主队列」，而 helper 的主线程一直在阻塞读
+    /// stdin（见 main.swift 的 readLine 循环），主队列永远不会执行：结果是 partial / level
+    /// 之外的识别结果一条都收不到，停止时也等不到 final，只能等主进程超时。
+    /// 固定到独立串行队列后，识别回调不再依赖主线程。
+    private static let resultQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.durn.worker.voice.result"
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
+
+    /// 生产与自检共用同一个构造入口，保证自检看到的就是真实回调队列。
+    static func makeRecognizer(locale: String) -> SFSpeechRecognizer? {
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)) else {
+            return nil
+        }
+        recognizer.queue = resultQueue
+        return recognizer
+    }
+
+    /// 仅诊断使用：不碰麦克风与识别授权，只报告识别器真实的回调队列与可用性，
+    /// 供 `durn-plugin-worker --voice-selftest` 与单测核对。
+    static func selftestReport() -> [String: Any] {
+        let recognizer = makeRecognizer(locale: "zh-CN")
+        return [
+            "recognizerAvailable": recognizer != nil,
+            "supportsOnDevice": recognizer?.supportsOnDeviceRecognition ?? false,
+            "serviceAvailable": recognizer?.isAvailable ?? false,
+            "callbackQueueIsMain": recognizer.map { $0.queue === OperationQueue.main } ?? false,
+            "callbackQueueName": recognizer?.queue.name ?? "",
+            "microphoneStatus": Int(AVCaptureDevice.authorizationStatus(for: .audio).rawValue),
+            "speechStatus": Int(SFSpeechRecognizer.authorizationStatus().rawValue)
+        ]
     }
 
     /// 显式释放 `AVAudioFile`：它在 deinit 时才写 WAV header，
