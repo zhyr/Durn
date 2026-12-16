@@ -1,0 +1,47 @@
+{
+  "aiOptimizationRenderedText" : "",
+  "aiPanelWidth" : 654,
+  "aiPromptItemsRendered" : 0,
+  "aiPromptLineCounts" : [
+
+  ],
+  "aiPromptMaxScrollLine" : 0,
+  "aiPromptScrollLine" : 0,
+  "aiPromptWheelDelta" : 0,
+  "aiScreenshotSource" : "window-server",
+  "aiWindowMapped" : true,
+  "basePanelWidth" : 438,
+  "candidatePoolCount" : 18,
+  "candidateSummaries" : [
+    "西安|xian|durn.native",
+    "现在的|xianzaide|durn.habit",
+    "西岸|xian|durn.native",
+    "锡安|xian|durn.native",
+    "系|xi|durn.native",
+    "希|xi|durn.native",
+    "西|xi|durn.native",
+    "洗|xi|durn.native",
+    "喜|xi|durn.native",
+    "息|xi|durn.native",
+    "细|xi|durn.native",
+    "吸|xi|durn.native"
+  ],
+  "candidatesGenerated" : 7,
+  "compositionText" : "xi'an",
+  "conclusion" : "PASS: 候选已生成且窗口可见",
+  "dictionaryEntries" : 973698,
+  "engineIdentifier" : "durn.native",
+  "frame" : "328,318,438,294",
+  "hidesOnDeactivate" : false,
+  "pageSize" : 7,
+  "panelIsVisible" : true,
+  "relatedSummaries" : [
+    "西岸|xian|durn.native",
+    "锡安|xian|durn.native",
+    "洗|xi|durn.native"
+  ],
+  "renderedCandidateCount" : 7,
+  "screenshotSource" : "window-server",
+  "usesCustomPosition" : false,
+  "windowMapped" : true
+}

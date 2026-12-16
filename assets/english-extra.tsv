@@ -4,7 +4,7 @@
 #   word        规范拼写（小写键用于匹配；含大写即候选展示 / 上屏的规范形式）
 #   frequency   近似使用频次，仅在该小写键不在 google 100k 词频表时生效；
 #               用于给「词频表天然缺失」的缩写与专有名词一个可比先验
-#   category    contraction / abbrev / tech / company，便于维护与统计
+#   category    contraction / core / name / abbrev / tech / company，便于维护与统计
 #   gloss       可选中文释义（进入候选详情区，支撑英文学习）
 #
 # 为什么需要这份表：
@@ -359,3 +359,138 @@ Bezos	20000000	company	贝索斯
 Zuckerberg	30000000	company	扎克伯格
 Pichai	10000000	company	皮查伊
 Nadella	10000000	company	纳德拉
+# ── 2026-12 英文输入评估补缺（docs/Durn-英文输入能力评估-2026-12.md）──────────────
+# 这批词条都是「现有随包词表没有、且真实常用」的缺口，四类：
+#   1) 表外常见缩写：原表 56 条不含 he'll / she'll / it'll / mustn't / c'mon，
+#      实测这 9 个常见缩写 0/9 能召唤出缩写形式。
+#   2) 词典缺失的真实词：were / its / ill / wed 与 an / be / to / no 等两字母功能词。
+#      它们只存在于 Google 词频表，词典缺 key，于是被「缺撇号」还原候选
+#      （we're / it's / I'll / we'd）顶掉。补进词典后按真实词优先，还原排第二。
+#   3) 现代 / 技术词：随包 17.5 万词表完全没有 key，只能靠原始串兜底或被近词接管
+#      （chatbot → ChatGPT、onboarding → boarding）。
+#   4) 常用专名 canonical：原表只覆盖 287 条，macOS / iOS / Google / Linux / Python
+#      等最常用专名没有大小写来源，小写输入只能原样上屏。
+he'll	120000000	contraction	he will / he shall 的缩写
+she'll	130000000	contraction	she will 的缩写
+it'll	90000000	contraction	it will 的缩写
+that'll	80000000	contraction	that will 的缩写
+there'll	50000000	contraction	there will 的缩写
+mustn't	30000000	contraction	must not 的缩写
+mightn't	8000000	contraction	might not 的缩写
+y'know	5000000	contraction	you know 的口语缩写
+c'mon	7000000	contraction	come on 的口语缩写
+its	525627757	core	它的
+were	570699558	core	be 的过去式（复数）
+ill	16143967	core	生病的
+wed	66796198	core	结婚
+an	1518266000	core	一个
+be	2398724162	core	是
+to	12136980858	core	到；向
+in	8469404971	core	在……里面
+on	3750423199	core	在……上面
+do	950751722	core	做
+at	2272272772	core	在（某处 / 某时）
+by	3350048871	core	由；靠
+go	421086358	core	去
+no	937112320	core	不；没有
+ad	78774069	core	广告
+hi	67566273	core	嗨
+I	3086225000	core	我（第一人称代词）
+emoji	40000000	tech	表情符号
+chatbot	60000000	tech	聊天机器人
+tokenization	5000000	tech	分词 / 词元化
+finetune	4000000	tech	微调（模型）
+finetuning	3000000	tech	微调（模型）
+onboarding	20000000	tech	入职 / 上手引导
+offboarding	4000000	tech	离职 / 退出流程
+webhook	5000000	tech	网络回调
+microservice	6000000	tech	微服务
+serverless	8000000	tech	无服务器架构
+agentic	4000000	tech	智能体式的
+zeroshot	1000000	tech	零样本
+macOS	2305222	tech	苹果桌面操作系统
+iOS	3522845	tech	苹果移动操作系统
+iPadOS	1500000	tech	苹果平板操作系统
+AWS	757244	company	亚马逊云服务
+Azure	1042257	company	微软云平台
+Linux	90854231	tech	开源操作系统内核
+Android	548244	tech	安卓操作系统
+Chrome	9329259	tech	谷歌浏览器
+Safari	22479030	tech	苹果浏览器
+Python	17610578	tech	Python 编程语言
+Swift	5850031	tech	Swift 编程语言
+Rust	3629881	tech	Rust 编程语言
+React	4126376	tech	React 前端框架
+Vue	1433007	tech	Vue 前端框架
+Zoom	31373629	company	视频会议平台
+Excel	14133468	tech	电子表格
+PowerPoint	7303201	tech	演示文稿
+Google	84568679	company	谷歌
+Microsoft	102159580	company	微软
+Apple	50551171	company	苹果
+Amazon	58657636	company	亚马逊
+Meta	12731331	company	Meta（原 Facebook）
+Copilot	438051	tech	AI 编程助手
+Cursor	5122085	tech	AI 代码编辑器
+John	199642644	name	人名：约翰
+Mary	54418499	name	人名：玛丽
+London	121079315	name	伦敦
+Paris	48831449	name	巴黎
+China	124472054	name	中国
+America	136214727	name	美国
+English	172371546	name	英语
+Monday	79697206	name	星期一
+January	310345867	name	一月
+Christmas	68648778	name	圣诞节
+Ferrari	6048131	company	法拉利
+Nike	12009663	company	耐克
+Adidas	8021560	company	阿迪达斯
+a	9081174698	core	一（不定冠词）
+# 常用固定搭配（人工确认）：随包 CC-CEDICT 反查里的多词 key 是释义注解，
+# 不是搭配（"according to belief"、"such things as ..."），已在
+# EnglishGlossary.sharedEnglishLexicon 里按「多词 key 只保留本表白名单」过滤。
+# 这些词条的真实作用是：用户敲首词时，整条搭配作为可显式选择的候选出现在首屏；
+# 单空格仍然是「提交当前词 + 补空格」，不会整条短语上屏（见评估报告 P1-5）。
+such as	60000000	phrase	例如
+because of	80000000	phrase	因为
+according to	40000000	phrase	根据
+thank you	60000000	phrase	谢谢
+thank you very much	10000000	phrase	非常感谢
+of course	120000000	phrase	当然
+make sure	60000000	phrase	确保
+find out	50000000	phrase	查明
+for example	80000000	phrase	例如
+as well as	60000000	phrase	以及
+at least	80000000	phrase	至少
+by the way	30000000	phrase	顺便说一句
+in order to	50000000	phrase	为了
+on the other hand	30000000	phrase	另一方面
+at the same time	40000000	phrase	同时
+take care of	30000000	phrase	照顾
+as soon as possible	20000000	phrase	尽快
+in terms of	30000000	phrase	就……而言
+get rid of	20000000	phrase	摆脱
+in charge of	15000000	phrase	负责
+look forward to	15000000	phrase	期待
+come up with	25000000	phrase	想出
+good morning	15000000	phrase	早上好
+a lot of	60000000	phrase	很多
+kind of	40000000	phrase	有点
+as long as	30000000	phrase	只要
+in fact	50000000	phrase	事实上
+no matter	20000000	phrase	无论
+right now	40000000	phrase	现在
+so far	30000000	phrase	到目前为止
+async	20000000	tech	异步（async / await）
+agi	3000000	tech	通用人工智能（AGI）
+# 两字母真实词（补全第二批评测里仍被更长词顶掉的虚词 / 叹词）
+ah	50000000	core	啊
+ha	40000000	core	哈
+oh	60000000	core	哦
+oi	2000000	core	喂
+um	10000000	core	嗯
+uh	8000000	core	呃
+eh	5000000	core	诶
+ow	6000000	core	哎哟
+ya	8000000	core	你（口语）
+yo	5000000	core	哟

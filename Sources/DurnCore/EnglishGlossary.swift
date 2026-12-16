@@ -209,6 +209,11 @@ public final class EnglishGlossary {
     public static let sharedEnglishLexicon: [String: String] = {
         var table: [String: String] = [:]
         for (key, gloss) in bundled.reverse {
+            // CC-CEDICT 反查里的多词 key 绝大多数是释义注解（"according to belief"、
+            // "such things as ..."、"sucheng district of suqian city"），不是固定搭配：
+            // 它们召不回真实短语，却会在首词前缀下堆满候选，还会参与编辑距离计算。
+            // 多词条目只保留 english-extra.tsv 里人工确认的搭配（phrase 行）。
+            if key.contains(" ") { continue }
             table[key] = gloss.meaning ?? ""
         }
         for entry in englishExtraEntries {

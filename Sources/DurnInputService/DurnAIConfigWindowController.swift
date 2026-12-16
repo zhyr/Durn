@@ -5,7 +5,7 @@ import Foundation
 // API Key 密码态、默认模型可拉取、测试连接。每个按钮都发真 HTTP 请求或真写盘。
 // 非翻转坐标系，y 从窗口底部算（K-028/K-034 同款坑）。
 
-private final class AIConfigPageView: NSView {}
+private final class AIConfigPageView: DSView {}
 
 public struct DurnAIConfigWindowState: Codable, Equatable {
     public var windowTitle: String
@@ -77,6 +77,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         let container = AIConfigPageView(frame: rect)
         container.wantsLayer = true
         container.layer?.backgroundColor = DS.current.window.cgColor
+        container.themeStyle = { [weak self] theme in self?.applyTheme(theme) }
         win.contentView = container
         page = container
 
@@ -168,8 +169,15 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
                  size: 11, secondary: true, frame: NSRect(x: 20, y: 48, width: 780, height: 28))
 
         window = win
+        container.applyTheme()
         rebuildVendorPopup()
         render()
+    }
+
+    /// 主题变化时统一重刷窗口底、文本与输入区，避免残留旧主题的 CGColor 快照。
+    private func applyTheme(_ theme: DS.Theme) {
+        guard let page else { return }
+        DS.applyTheme(theme, to: page, window: window)
     }
 
     @discardableResult
@@ -182,6 +190,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         field.drawsBackground = false
         field.font = bold ? NSFont.boldSystemFont(ofSize: size) : NSFont.systemFont(ofSize: size)
         field.textColor = secondary ? DS.current.textSecondary : DS.current.text
+        field.identifier = secondary ? DS.Role.secondary : DS.Role.text
         field.lineBreakMode = .byWordWrapping
         page?.addSubview(field)
         return field

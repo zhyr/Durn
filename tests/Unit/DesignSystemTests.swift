@@ -7,6 +7,41 @@ import DurnProtocol
 import DurnSession
 
 let designSystemSuite = TestSuite(name: "DesignSystem", cases: [
+    TestCase(name: "independent_windows_retheme_all_roles") {
+        // 独立窗口（快速翻译 / AI 配置 / 插件…）不是 DSView，靠 DS.applyTheme 重刷。
+        // 这里锁定「浅色 → 深色」后每个语义角色的实际颜色都换掉，
+        // 防止再次把 DS.current 快照写死在 layer / textColor 上。
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+        root.wantsLayer = true
+        let title = NSTextField(labelWithString: "标题")
+        title.identifier = DS.Role.text
+        let note = NSTextField(labelWithString: "说明")
+        note.identifier = DS.Role.secondary
+        let warning = NSTextField(labelWithString: "警告")
+        warning.identifier = DS.Role.warning
+        let input = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 60))
+        root.addSubview(title)
+        root.addSubview(note)
+        root.addSubview(warning)
+        root.addSubview(input)
+
+        DS.applyTheme(DS.lightTheme, to: root)
+        try expect(title.textColor == DS.lightTheme.text, "浅色标题角色未设为正文色")
+        try expect(note.textColor == DS.lightTheme.textSecondary, "浅色说明角色未设为次要色")
+        try expect(warning.textColor == DS.lightTheme.warning, "浅色警告角色未设为警告色")
+        try expect(input.backgroundColor == DS.lightTheme.surface, "浅色输入区未设为卡片色")
+
+        DS.applyTheme(DS.darkTheme, to: root)
+        try expect(title.textColor == DS.darkTheme.text, "深色标题角色仍停留在浅色快照")
+        try expect(note.textColor == DS.darkTheme.textSecondary, "深色说明角色仍停留在浅色快照")
+        try expect(warning.textColor == DS.darkTheme.warning, "深色警告角色仍停留在浅色快照")
+        try expect(input.backgroundColor == DS.darkTheme.surface, "深色输入区仍停留在浅色快照")
+        try expect(DS.contrastRatio(DS.darkTheme.recording, against: DS.darkTheme.surface) >= 4.5,
+                   "深色录音状态点对比度不足")
+        try expect(DS.contrastRatio(DS.lightTheme.success, against: DS.lightTheme.surface) >= 4.5,
+                   "浅色成功状态对比度不足")
+    },
+
     TestCase(name: "appearance_three_states_resolve_expected_theme") {
         let light = DS.theme(for: .light, systemIsDark: true)
         let dark = DS.theme(for: .dark, systemIsDark: false)

@@ -1,56 +1,217 @@
 import AppKit
+import AVFoundation
 import Foundation
 import DurnCore
 import DurnProtocol
 
+// MARK: - 通知契约
+
+/// 听写模式的进程内契约：一次「按快捷键」= 一次听写。
+/// 控制器只负责把三段内容接起来：
+///   · preview → 写进宿主的 marked text（还没确认，用户能看见但不会落到文本里）；
+///   · insert  → 在光标处真实上屏（一个 insertText，⌘Z 一步撤销）；
+///   · finished → 收起悬浮条并给出结果提示。
 public enum DurnVoiceInputActions {
-    /// 菜单「语音输入」点一次进入 / 再点一次退出 composer 语音模式。
+    /// 按一次开始听写；已经在听写时再按一次 = 结束并上屏。
     public static let toggleNotification = Notification.Name("com.durn.voiceInput.toggle")
+    /// 请求结束并上屏（回车 / 点悬浮条上的「完成」）。
+    public static let finishNotification = Notification.Name("com.durn.voiceInput.finish")
+    /// 取消本次听写：丢弃还没上屏的内容（Esc / 点「取消」）。
     public static let exitNotification = Notification.Name("com.durn.voiceInput.exit")
-    /// 任何状态变化都广播，控制器只做「刷新面板文本」，不重建整棵树。
+    /// 状态变化：只刷新悬浮条，不重建视图树。
     public static let stateDidChangeNotification = Notification.Name("com.durn.voiceInput.stateDidChange")
+    /// 实时转译：控制器据此原地更新 marked text，绝不反复清空再写入。
+    public static let previewNotification = Notification.Name("com.durn.voiceInput.preview")
+    /// 已确认文本：控制器在光标处插入一次。
+    public static let insertNotification = Notification.Name("com.durn.voiceInput.insert")
+    /// 一次听写收尾：成功插入了几字，或者失败原因。
+    public static let finishedNotification = Notification.Name("com.durn.voiceInput.finished")
+
+    public static let textKey = "text"
+    public static let insertedCountKey = "count"
+    public static let emptyKey = "empty"
 }
 
-/// 语音输入会话：一次「打开语音输入」= 一次会话。
+// MARK: - 失败与恢复
+
+/// 面向用户的失败说明：标题说「发生了什么」，detail 说「现在该怎么办」。
+/// 不允许出现 ASR / 兜底 / 模型推理 / 插件 这类只有开发者看得懂的说法。
+public struct DurnVoiceFailure: Equatable {
+    public enum Remedy: Equatable {
+        case none
+        case openMicrophoneSettings
+        case copyInstallCommand
+    }
+
+    public var title: String
+    public var detail: String
+    public var remedy: Remedy
+
+    public init(title: String, detail: String, remedy: Remedy = .none) {
+        self.title = title
+        self.detail = detail
+        self.remedy = remedy
+    }
+
+    /// 日志 / 诊断里的一行摘要。
+    public var message: String { detail.isEmpty ? title : "\(title)：\(detail)" }
+}
+
+// MARK: - 悬浮条状态
+
+/// 听写悬浮条要显示的全部内容。会话负责算状态与文案，视图只负责画。
+public struct DurnVoiceHUDState: Equatable {
+    public enum Phase: String, Codable, Equatable {
+        /// 正在申请麦克风权限，还没开始听。
+        case requesting
+        case listening
+        /// 已停止录音，正在等识别结果。
+        case transcribing
+        case failed
+        case idle
+    }
+
+    public var phase: Phase
+    public var title: String
+    public var detail: String
+    public var hint: String
+    public var actionTitle: String
+    public var elapsed: TimeInterval
+    public var level: Float
+    /// 波形只在真正录音时出现；等待转写 / 出错时换成静态圆点。
+    public var showsWaveform: Bool
+    /// 「完成」按钮可点；错误态的按钮只是关闭。
+    public var canFinish: Bool
+
+    public init(phase: Phase, title: String, detail: String, hint: String,
+                actionTitle: String, elapsed: TimeInterval = 0, level: Float = 0,
+                showsWaveform: Bool = false, canFinish: Bool = false) {
+        self.phase = phase
+        self.title = title
+        self.detail = detail
+        self.hint = hint
+        self.actionTitle = actionTitle
+        self.elapsed = elapsed
+        self.level = level
+        self.showsWaveform = showsWaveform
+        self.canFinish = canFinish
+    }
+}
+
+// MARK: - 统一文案
+
+/// 语音输入的全部用户可见文案集中在这里，改文案只改这一处。
+/// 口径：说清楚「这个键会做什么、现在是什么状态」，不写内部实现和版本对比。
+public enum DurnVoiceCopy {
+    public static let requestingTitle = "正在申请麦克风权限"
+    public static let requestingDetail = "在系统弹窗里选「允许」就开始听写"
+    public static let requestingHint = "Esc 取消"
+
+    public static let listeningTitle = "正在听写"
+    public static let listeningPlaceholder = "说话就好，文字会出现在光标处"
+    public static let listeningHint = "再按 ⌃⌥V 结束 · Esc 取消"
+    /// 本机离线识别的整段出字方式：先说清楚，避免用户以为没反应。
+    public static let listeningHintLocal = "再按 ⌃⌥V 结束 · 本机识别，出字会慢一点"
+    public static let stopAction = "完成"
+
+    public static let transcribingTitle = "正在把刚才的话变成文字"
+    public static let transcribingDetail = "稍等一下，好了会自动上屏"
+    public static let transcribingHint = "Esc 取消这次听写"
+    public static let cancelAction = "取消"
+
+    public static let closeAction = "关闭"
+    public static let failedHint = "Esc 关闭"
+
+    public static let microphoneDeniedTitle = "麦克风没有授权"
+    public static let microphoneDeniedDetail =
+        "到「系统设置 › 隐私与安全性 › 麦克风」打开 Durn，再按 ⌃⌥V 重试"
+    public static let noMicrophoneTitle = "没有找到麦克风"
+    public static let noMicrophoneDetail = "接上麦克风后，再按 ⌃⌥V 开始听写"
+    public static let noEngineTitle = "这台 Mac 暂时没法把语音变成文字"
+    public static let noEngineDetail = "系统听写不可用，本地识别也没安装；可以先直接打字"
+    public static let engineStartFailedTitle = "没能开始听写"
+    public static let unrecognizedTitle = "这次没听清"
+    public static let unrecognizedDetail = "再按 ⌃⌥V 说一次"
+    public static let emptyResultTitle = "没有听到内容"
+    public static let emptyResultDetail = "再说一次，声音大一点"
+
+    public static let cancelledTitle = "已取消听写"
+    public static let cancelledDetail = "刚才说的话没有上屏"
+
+    public static func insertedTitle(_ count: Int) -> String { "已插入 \(count) 个字" }
+    public static let insertedDetail = "⌘Z 可撤销 · 内容已存进录音笔 · 再按 ⌃⌥V 接着说"
+
+    /// 诊断与回归据此判断文案是否仍是「开发者口吻」。
+    public static let forbiddenTerms = [
+        "ASR", "composer", "插件", "兜底", "模型", "后端", "设备端", "转译", "会话"
+    ]
+
+    public static var allUserFacing: [String] {
+        [
+            requestingTitle, requestingDetail, requestingHint,
+            listeningTitle, listeningPlaceholder, listeningHint, listeningHintLocal,
+            stopAction,
+            transcribingTitle, transcribingDetail, transcribingHint, cancelAction,
+            closeAction, failedHint,
+            microphoneDeniedTitle, microphoneDeniedDetail,
+            noMicrophoneTitle, noMicrophoneDetail,
+            noEngineTitle, noEngineDetail, engineStartFailedTitle,
+            unrecognizedTitle, unrecognizedDetail,
+            emptyResultTitle, emptyResultDetail,
+            cancelledTitle, cancelledDetail,
+            insertedTitle(12), insertedDetail
+        ]
+    }
+}
+
+// MARK: - 会话
+
+/// 一次「按 ⌃⌥V 开始听写」= 一次会话。
 ///
 /// 真源约定：
-///  · 标注 3 = `liveText`（当前这句的实时转译）+ 识别状态 / 波形；
-///  · 标注 4 = `transcript`（**本次打开以来所有语音输入的转译结果**），
-///    编辑 / 复制 / 发送 / 清空四处都读同一个 `DurnASRTranscriptBuffer`；
-///  · 退出语音模式时会话清空，不跨会话保留（用户口径「此次打开」）。
-///  · 系统 ASR 优先；系统不可用时走本机离线模型；都没有时只录音 + 手动编辑，
-///    绝不生成占位文本冒充识别结果。
+///  · `previewText` 是还没确认的整句转译，控制器写进宿主 marked text；
+///  · 停止录音后只上屏一次，一次 insertText → ⌘Z 可整段撤销，不会与后续识别互相覆盖；
+///  · 每次听写都会在录音笔里留一条可回查的记录，但不要求用户先建笔记；
+///  · 系统听写优先；系统不可用时走本机离线识别；都没有时明确告知并拒绝假装成功。
 public final class DurnVoiceInputSession {
     public static let shared = DurnVoiceInputSession()
 
     public private(set) var isActive = false
     public private(set) var isRecording = false
-    /// 已发出停止、正在等待 ASR 收尾（本地离线模型可能推理数秒）。
+    /// 已发出停止、正在等待识别收尾（本机离线识别可能推理数秒）。
     public private(set) var isStopping = false
-    /// 每次退出语音模式递增，用于丢弃旧 stop 任务/回调的迟到结果。
-    private var sessionGeneration = 0
-    public private(set) var liveText = ""
+    /// 还没确认的实时转译，用于宿主里的 marked text 预览。
+    public private(set) var previewText = ""
     public private(set) var level: Float = 0
     public private(set) var elapsed: TimeInterval = 0
     public private(set) var errorMessage = ""
     public private(set) var asrStatus = ""
+    /// 这一次听写为什么没成；成功时为空。
+    public private(set) var failure: DurnVoiceFailure?
+    /// 这一次听写实际上屏了多少字。
+    public private(set) var lastInsertedCount = 0
     public private(set) var resolution: DurnASRRouter.Resolution
-    public private(set) var flushReason = ""
-    public private(set) var lastSanitizeReasons: [String] = []
 
-    public let parameters = DurnASRParameters.default.normalized()
-    public let transcript = DurnASRTranscriptBuffer()
+    /// 诊断 / 集成测试注入点：为 nil 时使用真实设备、真实权限与真实识别后端。
+    public var capabilityOverride: DurnRecorderCapability?
+    public var resolutionOverride: DurnASRRouter.Resolution?
+    public var backendFactory: ((DurnASRRouter.Resolution) -> DurnASRBackend)?
+    /// 听写记录写入哪个录音笔目录；测试注入临时目录，避免污染用户数据。
+    public var recorderStore = DurnRecorderStore()
 
     private var backend: DurnASRBackend?
     private var timer: Timer?
     private var recordingStartedAt: Date?
-    private var phraseStartedAt = Date()
-    private var lastPartialChangeAt = Date()
-    /// 系统 ASR 的 partial 是「整段全文」；这里记录已经提交进右栏的字符数。
+    /// 系统听写的 partial 是「整段全文」；这里保留单调合并后的全文。
     private var fullHypothesis = ""
-    private var committedChars = 0
-    private var didAppendFinal = false
     private var engineKind: DurnASREngineKind = .streamingIncremental
+    /// 每次退出递增，用于丢弃旧 stop 任务 / 回调的迟到结果。
+    private var sessionGeneration = 0
+    private var didRequestAuthorization = false
+    private var isFinishing = false
+    private var audioFileName = ""
+    private var lastDuration: TimeInterval = 0
+    private var lastPostedPreview = ""
 
     private init() {
         resolution = DurnASRRouter.resolve()
@@ -61,119 +222,131 @@ public final class DurnVoiceInputSession {
     public func enter() {
         guard !isActive else { return }
         isActive = true
-        transcript.clear()
-        liveText = ""
+        previewText = ""
         errorMessage = ""
         asrStatus = ""
-        flushReason = ""
+        failure = nil
+        lastInsertedCount = 0
+        isFinishing = false
+        lastPostedPreview = ""
         refreshResolution()
         notify()
     }
 
+    /// 取消 / 退出：丢掉还没上屏的内容，不产生任何提示（由调用方决定怎么说）。
     public func exitVoiceMode() {
         let backend = self.backend
-        let wasRecording = isRecording
-        let wasStopping = isStopping
+        let wasBusy = isRecording || isStopping
         sessionGeneration &+= 1
         isActive = false
         isRecording = false
         isStopping = false
+        isFinishing = false
         timer?.invalidate()
         timer = nil
-        liveText = ""
+        previewText = ""
         level = 0
         elapsed = 0
-        transcript.clear()
         self.backend = nil
-        // 退出是「丢弃本次输入」：停止麦克风，并真正取消 helper 中正在进行的离线推理。
-        // 绝不阻塞菜单/面板主线程，也不把迟到的转写结果写进下一次会话。
-        if wasRecording || wasStopping {
+        // 退出是「丢弃本次输入」：停止麦克风，并真正取消正在进行的离线推理。
+        // 绝不阻塞菜单 / 面板主线程，也不把迟到的转写结果写进下一次会话。
+        if wasBusy {
             Task { @MainActor in backend?.cancel() }
         }
-        DurnPluginRuntimeCenter.shared.report(.voiceInput, .idle, "语音输入已退出")
+        postPreview("")
+        DurnPluginRuntimeCenter.shared.report(.voiceInput, .idle, "听写已结束")
         notify()
     }
 
     public func refreshResolution() {
-        resolution = DurnASRRouter.resolve()
+        resolution = resolutionOverride ?? DurnASRRouter.resolve()
         notify()
-    }
-
-    public func requestAuthorization() {
-        DurnRecorderEnvironment.requestAuthorization { [weak self] _ in
-            self?.refreshResolution()
-            guard let self else { return }
-            DurnNoticeCenter.shared.show(DurnNotice(kind: .inferred(from: self.statusLine),
-                                                    title: "语音识别授权已更新",
-                                                    detail: self.statusLine,
-                                                    source: "voice-input"))
-        }
     }
 
     // MARK: - 录音
 
-    public func toggleRecording() {
-        guard !isStopping else { return }
-        if isRecording {
-            // 停止等待 ASR 收尾（本地模型可能较慢），立即返回给菜单/面板。
-            Task { @MainActor [weak self] in await self?.stopRecording() }
-        } else {
-            startRecording()
-        }
-    }
-
     public func startRecording() {
         guard isActive, !isRecording, !isStopping else { return }
         refreshResolution()
+        failure = nil
         errorMessage = ""
-        didAppendFinal = false
         fullHypothesis = ""
-        committedChars = 0
-        liveText = ""
+        previewText = ""
+        lastInsertedCount = 0
         asrStatus = "starting"
-        phraseStartedAt = Date()
-        lastPartialChangeAt = Date()
         recordingStartedAt = Date()
         elapsed = 0
+        audioFileName = ""
+
+        let caps = capabilityOverride ?? DurnRecorderEnvironment.probe(store: recorderStore)
+        // ① 没有任何识别能力时不做「只录音但什么也不上屏」的假动作。
+        guard resolution.route != "unavailable" else {
+            fail(DurnVoiceFailure(title: DurnVoiceCopy.noEngineTitle,
+                                  detail: DurnVoiceCopy.noEngineDetail,
+                                  remedy: .copyInstallCommand))
+            return
+        }
+        // ② 麦克风：未决定时真的申请一次；被拒绝时直接说清楚去哪打开。
+        if !caps.microphoneAuthorized {
+            let status = AVCaptureDevice.authorizationStatus(for: .audio)
+            if status == .notDetermined, !didRequestAuthorization, capabilityOverride == nil {
+                didRequestAuthorization = true
+                asrStatus = "requesting"
+                notify()
+                DurnRecorderEnvironment.requestAuthorization(store: recorderStore) { [weak self] updated in
+                    guard let self, self.isActive else { return }
+                    if updated.microphoneAuthorized {
+                        self.startRecording()
+                    } else {
+                        self.fail(DurnVoiceFailure(title: DurnVoiceCopy.microphoneDeniedTitle,
+                                                   detail: DurnVoiceCopy.microphoneDeniedDetail,
+                                                   remedy: .openMicrophoneSettings))
+                    }
+                }
+                return
+            }
+            fail(DurnVoiceFailure(title: DurnVoiceCopy.microphoneDeniedTitle,
+                                  detail: DurnVoiceCopy.microphoneDeniedDetail,
+                                  remedy: .openMicrophoneSettings))
+            return
+        }
+        // ③ 有权限但没有任何输入设备。
+        guard caps.hasInputDevice else {
+            fail(DurnVoiceFailure(title: DurnVoiceCopy.noMicrophoneTitle,
+                                  detail: DurnVoiceCopy.noMicrophoneDetail))
+            return
+        }
 
         let selected: DurnASRBackend
-        switch resolution.route {
-        case "system":
-            selected = DurnSystemASRBackend()
-            engineKind = .streamingIncremental
-        case "local-fallback":
+        if let backendFactory {
+            selected = backendFactory(resolution)
+        } else if resolution.route == "system" {
+            // 系统听写的录音与设备端识别都放在 `.voiceInput` helper 里执行；
+            // helper 拿不到麦克风 / 识别授权时它自己回退进程内，功能不会消失。
+            selected = DurnVoiceHelperBackend(store: recorderStore)
+        } else {
             selected = DurnLocalASRBackend()
-            engineKind = .localOfflineLine
-        default:
-            // 无识别引擎：仍用本地通道真实录音（不推理），UI 明确「本地兜底未安装」。
-            selected = DurnLocalASRBackend()
-            engineKind = .localOfflineLine
         }
+        engineKind = resolution.route == "system" ? .streamingIncremental : .localOfflineLine
         backend = selected
 
         let noteID = "voice-\(Int(Date().timeIntervalSince1970))"
         do {
-            _ = try selected.start(
+            let url = try selected.start(
                 noteID: noteID,
                 onPartial: { [weak self] text in self?.handlePartial(text) },
                 onFinal: { [weak self] text in self?.handleFinal(text) },
-                onError: { [weak self] message in
-                    self?.errorMessage = message
-                    self?.asrStatus = "error"
-                    self?.notify()
-                    DurnNoticeCenter.shared.show(DurnNotice(kind: .error,
-                                                            title: "语音识别出错",
-                                                            detail: message,
-                                                            source: "voice-input"))
-                },
+                onError: { [weak self] message in self?.handleEngineError(message) },
                 onLevel: { [weak self] value in
                     self?.level = value
                     self?.notify()
                 }
             )
+            audioFileName = url.path.hasPrefix(recorderStore.rootURL.path)
+                ? url.lastPathComponent : ""
             isRecording = true
             asrStatus = "recording"
-            DurnPluginRuntimeCenter.shared.report(.voiceInput, .running, "语音录制中")
+            DurnPluginRuntimeCenter.shared.report(.voiceInput, .running, "正在听写")
             startTimer()
         } catch {
             errorMessage = error.localizedDescription
@@ -181,11 +354,31 @@ public final class DurnVoiceInputSession {
             backend = nil
             DurnPluginRuntimeCenter.shared.report(.voiceInput, .failed,
                                                   error.localizedDescription)
-            DurnNoticeCenter.shared.show(DurnNotice(kind: .error,
-                                                    title: "语音输入启动失败",
-                                                    detail: error.localizedDescription,
-                                                    source: "voice-input"))
+            fail(DurnVoiceFailure(title: DurnVoiceCopy.engineStartFailedTitle,
+                                  detail: error.localizedDescription))
         }
+        notify()
+    }
+
+    /// 结束并上屏。调用方（控制器）拿到返回值后负责收起悬浮条与给提示。
+    @MainActor
+    public func finish() async {
+        guard isActive, !isFinishing else { return }
+        isFinishing = true
+        if isRecording { await stopRecording() }
+        // 等待识别期间用户可能已取消 / 宿主切走。
+        guard isActive else { isFinishing = false; return }
+        let count = lastInsertedCount
+        let empty = count == 0
+        if empty, failure == nil {
+            failure = DurnVoiceFailure(title: DurnVoiceCopy.emptyResultTitle,
+                                       detail: DurnVoiceCopy.emptyResultDetail)
+        }
+        if empty, let failure, failure.remedy == .copyInstallCommand {
+            DurnVoiceCopyInstaller.copyInstallCommand()
+        }
+        postFinished(count: count, empty: empty)
+        isFinishing = false
         notify()
     }
 
@@ -198,12 +391,12 @@ public final class DurnVoiceInputSession {
         timer?.invalidate()
         timer = nil
         level = 0
-        flush(force: true)
+        lastDuration = elapsed
         asrStatus = "stopping"
-        DurnPluginRuntimeCenter.shared.report(.voiceInput, .stopping, "正在等待语音转写收尾")
+        DurnPluginRuntimeCenter.shared.report(.voiceInput, .stopping, "正在把刚才的话变成文字")
         notify()
         let result = await backend.stop()
-        // 等待期间用户可能退出语音模式；旧任务不得再污染新会话状态。
+        // 等待期间用户可能取消；旧任务不得再污染新会话状态。
         guard generation == sessionGeneration else { return }
         isStopping = false
         self.backend = nil
@@ -213,26 +406,131 @@ public final class DurnVoiceInputSession {
             result.asrStatus.hasPrefix("localFailed") || result.asrStatus == "error"
                 ? .failed : .idle,
             result.asrStatus)
-        // 系统 ASR 的 final 回调走主队列、可能晚于 stop()；此时 flush(force:) 已经把
-        // 当前句写进右栏，不能再把整段全文 append 一次，否则会重复。
-        // 离线后端在 stop() 内部同步给 onFinal，didAppendFinal 会先置位。
-        if engineKind == .localOfflineLine, !didAppendFinal, !result.transcript.isEmpty {
-            appendFinalText(result.transcript)
-        }
         asrStatus = result.asrStatus
+
+        // 整段确认一次：系统听写用单调合并后的全文，离线识别用整段结果。
+        let raw = engineKind == .localOfflineLine
+            ? result.transcript
+            : (fullHypothesis.isEmpty ? result.transcript : fullHypothesis)
+        let cleaned = DurnASRTextSanitizer.sanitize(raw, engine: engineKind)
+        previewText = ""
+        postPreview("")
+
+        guard !cleaned.text.isEmpty else {
+            failure = resultFailure(result.asrStatus)
+            lastInsertedCount = 0
+            notify()
+            return
+        }
+        lastInsertedCount = cleaned.text.count
+        insertCleanedText(cleaned.text)
+        saveHistory(cleaned.text, status: result.asrStatus)
+        DurnPluginRuntimeCenter.shared.report(.voiceInput, .idle, "听写完成")
         notify()
     }
 
-    private func startTimer() {
-        timer?.invalidate()
-        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
-            guard let self = self, self.isRecording else { return }
-            self.elapsed = Date().timeIntervalSince(self.recordingStartedAt ?? Date())
-            self.flushIfNeeded()
-            self.notify()
+    // MARK: - 宿主上屏 / 历史
+
+    private func insertCleanedText(_ text: String) {
+        NotificationCenter.default.post(
+            name: DurnVoiceInputActions.insertNotification,
+            object: nil,
+            userInfo: [DurnVoiceInputActions.textKey: text])
+    }
+
+    private func saveHistory(_ text: String, status: String) {
+        let noteStatus: String
+        switch status {
+        case "onDevice": noteStatus = "onDevice"
+        case "localOnDevice": noteStatus = "onDevice"
+        case "localFailed", "localEmpty", "localCancelled": noteStatus = "partial"
+        case "localUnavailable", "unavailable": noteStatus = "unavailable"
+        default: noteStatus = "manual"
         }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "MM-dd HH:mm"
+        let title = "语音输入 · \(formatter.string(from: Date()))"
+        recorderStore.insert(DurnRecorderNote(
+            title: title,
+            duration: lastDuration,
+            audioFileName: audioFileName,
+            transcript: text,
+            asrStatus: noteStatus))
+        DurnEventLog.record("voice dictation saved to recorder history")
+    }
+
+    private func resultFailure(_ status: String) -> DurnVoiceFailure {
+        switch status {
+        case "localUnavailable":
+            return DurnVoiceFailure(title: DurnVoiceCopy.noEngineTitle,
+                                    detail: DurnVoiceCopy.noEngineDetail,
+                                    remedy: .copyInstallCommand)
+        case "localEmpty":
+            return DurnVoiceFailure(title: DurnVoiceCopy.unrecognizedTitle,
+                                    detail: errorMessage.isEmpty
+                                        ? DurnVoiceCopy.unrecognizedDetail : errorMessage)
+        case "localFailed", "error":
+            return DurnVoiceFailure(title: DurnVoiceCopy.unrecognizedTitle,
+                                    detail: errorMessage.isEmpty
+                                        ? DurnVoiceCopy.unrecognizedDetail : errorMessage)
+        default:
+            return DurnVoiceFailure(title: DurnVoiceCopy.emptyResultTitle,
+                                    detail: DurnVoiceCopy.emptyResultDetail)
+        }
+    }
+
+    // MARK: - 状态
+
+    public var hudState: DurnVoiceHUDState {
+        if asrStatus == "requesting", !isRecording, !isStopping {
+            return DurnVoiceHUDState(
+                phase: .requesting,
+                title: DurnVoiceCopy.requestingTitle,
+                detail: DurnVoiceCopy.requestingDetail,
+                hint: DurnVoiceCopy.requestingHint,
+                actionTitle: DurnVoiceCopy.cancelAction)
+        }
+        if let failure, !isRecording, !isStopping {
+            return DurnVoiceHUDState(
+                phase: .failed,
+                title: failure.title,
+                detail: failure.detail,
+                hint: DurnVoiceCopy.failedHint,
+                actionTitle: DurnVoiceCopy.closeAction)
+        }
+        if isStopping {
+            return DurnVoiceHUDState(
+                phase: .transcribing,
+                title: DurnVoiceCopy.transcribingTitle,
+                detail: previewText.isEmpty ? DurnVoiceCopy.transcribingDetail : previewText,
+                hint: DurnVoiceCopy.transcribingHint,
+                actionTitle: DurnVoiceCopy.cancelAction,
+                elapsed: elapsed,
+                level: 0,
+                showsWaveform: false)
+        }
+        if isRecording {
+            let hint = resolution.route == "local-fallback"
+                ? DurnVoiceCopy.listeningHintLocal : DurnVoiceCopy.listeningHint
+            return DurnVoiceHUDState(
+                phase: .listening,
+                title: DurnVoiceCopy.listeningTitle,
+                detail: previewText.isEmpty ? DurnVoiceCopy.listeningPlaceholder : previewText,
+                hint: hint,
+                actionTitle: DurnVoiceCopy.stopAction,
+                elapsed: elapsed,
+                level: level,
+                showsWaveform: true,
+                canFinish: true)
+        }
+        return DurnVoiceHUDState(
+            phase: .idle,
+            title: DurnVoiceCopy.listeningTitle,
+            detail: DurnVoiceCopy.listeningPlaceholder,
+            hint: DurnVoiceCopy.listeningHint,
+            actionTitle: DurnVoiceCopy.stopAction,
+            canFinish: false)
     }
 
     // MARK: - 流式结果处理
@@ -240,140 +538,90 @@ public final class DurnVoiceInputSession {
     private func handlePartial(_ hypothesis: String) {
         guard isActive, !isStopping else { return }
         let folded = DurnASRStreamMerger.pickMonotonicPartial(fullHypothesis, hypothesis)
-        guard folded != fullHypothesis || !hypothesis.isEmpty else { return }
+        guard folded != fullHypothesis else { return }
         fullHypothesis = folded
-        let chars = Array(fullHypothesis)
-        let live = committedChars < chars.count ? String(chars[committedChars...]) : ""
-        if live != liveText { lastPartialChangeAt = Date() }
-        liveText = live
+        previewText = folded
+        postPreview(folded)
         notify()
     }
 
     private func handleFinal(_ text: String) {
-        guard isActive else { return }
+        guard isActive, !isStopping else { return }
         fullHypothesis = DurnASRStreamMerger.pickMonotonicPartial(fullHypothesis, text)
-        flush(force: true)
-        if !text.isEmpty {
-            appendFinalText(text)
-            didAppendFinal = true
-        }
-    }
-
-    /// 离线模型整段返回：按 10~20 字口语节奏切句后逐句追加，避免一整坨无标点文本。
-    private func appendFinalText(_ text: String) {
-        let sentences = DurnASRPunctuator.segment(text, parameters: parameters)
-        if sentences.isEmpty {
-            let cleaned = DurnASRTextSanitizer.sanitize(text, engine: engineKind)
-            lastSanitizeReasons = cleaned.reasons
-            if !cleaned.text.isEmpty { transcript.append(phrase: cleaned.text, engine: engineKind) }
-        } else {
-            for sentence in sentences {
-                transcript.append(phrase: sentence, engine: .localOfflineLine)
-            }
-            lastSanitizeReasons = ["segmented"] + DurnASRTextSanitizer.sanitize(text, engine: engineKind).reasons
-        }
-    }
-
-    private func flushIfNeeded() {
-        let count = liveText.filter { !"，。！？；：,.!?;:\n \t".contains($0) }.count
-        let stableMs = Int(Date().timeIntervalSince(lastPartialChangeAt) * 1000)
-        // macOS 没有鸿蒙那种 VAD 事件码；用「partial 稳定超过静音阈值」近似句末线索。
-        let vadEnded = count >= parameters.softBreathChars && stableMs >= parameters.silenceBoundaryMs
-        let elapsedMs = Int(Date().timeIntervalSince(phraseStartedAt) * 1000)
-        let decision = DurnASRPhraseFlusher.decide(
-            liveCharCount: count, elapsedMs: elapsedMs,
-            vadEnded: vadEnded, force: false, parameters: parameters)
-        guard decision.shouldFlush else { return }
-        flush(force: false, reason: decision.reason)
-    }
-
-    private func flush(force: Bool, reason: String = "force") {
-        let cleaned = DurnASRTextSanitizer.sanitize(liveText, engine: engineKind)
-        if !cleaned.text.isEmpty {
-            lastSanitizeReasons = cleaned.reasons
-            transcript.append(phrase: cleaned.text, engine: engineKind)
-            flushReason = reason.isEmpty ? "force" : reason
-        }
-        committedChars = Array(fullHypothesis).count
-        liveText = ""
-        phraseStartedAt = Date()
-        lastPartialChangeAt = Date()
-    }
-
-    // MARK: - 结果窗口四个动作
-
-    public func updateEdited(_ text: String) {
-        transcript.setEdited(text)
+        previewText = fullHypothesis
+        postPreview(fullHypothesis)
         notify()
     }
 
-    public func clearTranscript() {
-        transcript.clear()
-        liveText = ""
-        fullHypothesis = ""
-        committedChars = 0
-        flushReason = "cleared"
+    private func handleEngineError(_ message: String) {
+        errorMessage = message
+        asrStatus = "error"
         notify()
-        DurnNoticeCenter.shared.show(DurnNotice(kind: .info, title: "已清空语音输入文本",
-                                                source: "voice-input"))
     }
 
-    @discardableResult
-    public func copyTranscript() -> Bool {
-        let text = transcript.currentText
-        guard !text.isEmpty else {
-            DurnNoticeCenter.shared.show(DurnNotice(kind: .warning, title: "没有可复制的语音文本",
-                                                    source: "voice-input"))
-            return false
-        }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        let copied = pasteboard.setString(text, forType: .string)
-        DurnNoticeCenter.shared.show(DurnNotice(kind: copied ? .success : .error,
-                                                title: copied ? "已复制语音文本" : "复制语音文本失败",
-                                                detail: "\(text.count) 个字符",
-                                                source: "voice-input"))
-        return copied
-    }
-
-    @discardableResult
-    public func sendTranscript() -> Bool {
-        let text = transcript.currentText
-        guard !text.isEmpty else {
-            DurnNoticeCenter.shared.show(DurnNotice(kind: .warning, title: "没有可发送的语音文本",
-                                                    source: "voice-input"))
-            return false
-        }
-        // 复用 K-028 已验证的上屏链路：DurnInputController.insertText 到当前输入框。
+    /// 预览只在内容真的变化时才发；宿主写入侧的节流由控制器负责，
+    /// 这里不再丢更新，避免「说完了预览还停在上一句」。
+    private func postPreview(_ text: String, force: Bool = false) {
+        guard force || text != lastPostedPreview else { return }
+        lastPostedPreview = text
         NotificationCenter.default.post(
-            name: DurnRecorderActions.sendTextNotification,
+            name: DurnVoiceInputActions.previewNotification,
             object: nil,
-            userInfo: [DurnRecorderActions.textKey: text]
-        )
-        DurnEventLog.record("voice input transcript sent")
-        DurnNoticeCenter.shared.show(DurnNotice(kind: .success, title: "已把语音文本发送到当前输入框",
-                                                detail: "\(text.count) 个字符",
-                                                source: "voice-input"))
-        return true
+            userInfo: [DurnVoiceInputActions.textKey: text])
     }
 
-    public var statusLine: String {
-        if isRecording {
-            switch resolution.route {
-            case "system": return "● 录音中 · macOS 系统语音识别，设备端"
-            case "local-fallback": return "● 录音中 · 本地离线模型兜底"
-            default: return "● 仅录音 · 无可用识别引擎，可手动编辑"
-            }
+    private func startTimer() {
+        timer?.invalidate()
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            guard let self = self, self.isRecording else { return }
+            self.elapsed = Date().timeIntervalSince(self.recordingStartedAt ?? Date())
+            self.notify()
         }
-        if !errorMessage.isEmpty { return "错误：\(errorMessage)" }
-        switch resolution.route {
-        case "system": return "就绪 · 点红色麦克风开始语音输入"
-        case "local-fallback": return "就绪 · 系统 ASR 不可用，将使用本地离线模型"
-        default: return "本地兜底未安装 · 点「安装本地兜底」查看安装方式"
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func fail(_ failure: DurnVoiceFailure) {
+        self.failure = failure
+        asrStatus = "error"
+        backend = nil
+        isRecording = false
+        isStopping = false
+        timer?.invalidate()
+        timer = nil
+        DurnPluginRuntimeCenter.shared.report(.voiceInput, .failed, failure.message)
+        if failure.remedy == .copyInstallCommand {
+            DurnVoiceCopyInstaller.copyInstallCommand()
         }
+        postFinished(count: 0, empty: true)
+        notify()
+    }
+
+    private func postFinished(count: Int, empty: Bool) {
+        NotificationCenter.default.post(
+            name: DurnVoiceInputActions.finishedNotification,
+            object: nil,
+            userInfo: [
+                DurnVoiceInputActions.insertedCountKey: count,
+                DurnVoiceInputActions.emptyKey: empty
+            ])
     }
 
     private func notify() {
-        NotificationCenter.default.post(name: DurnVoiceInputActions.stateDidChangeNotification, object: nil)
+        NotificationCenter.default.post(name: DurnVoiceInputActions.stateDidChangeNotification,
+                                        object: nil)
+    }
+}
+
+// MARK: - 安装入口
+
+enum DurnVoiceCopyInstaller {
+    /// 本机识别模型不随包分发；这里只把真实的安装脚本命令放进剪贴板，绝不假装已经装好。
+    static func copyInstallCommand() {
+        let script = Bundle.main.path(forResource: "install-local-asr", ofType: "sh")
+        let command = script.map { "bash \"\($0)\"" } ?? "bash scripts/install-local-asr.sh"
+        NSPasteboard.general.clearContents()
+        _ = NSPasteboard.general.setString(command, forType: .string)
+        DurnEventLog.record("local asr install command copied")
     }
 }

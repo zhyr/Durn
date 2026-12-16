@@ -1,0 +1,6 @@
+2026-12-16 09:17:59.449 durn-imk[12698:1655338] Using your own bundle identifier as an NSUserDefaults suite name does not make sense and will not work. Break on _NSUserDefaults_Log_Nonsensical_Suites to find this
+[durn] log write failed: Error Domain=NSPOSIXErrorDomain Code=13 "Permission denied"
+[durn] log write failed: Error Domain=NSPOSIXErrorDomain Code=13 "Permission denied"
+[durn] log write failed: Error Domain=NSPOSIXErrorDomain Code=13 "Permission denied"
+[durn] log write failed: Error Domain=NSPOSIXErrorDomain Code=13 "Permission denied"
+[durn] log write failed: Error Domain=NSPOSIXErrorDomain Code=13 "Permission denied"

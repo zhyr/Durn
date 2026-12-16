@@ -19,7 +19,9 @@ public final class EnglishEngine: InputEngine {
     private let canonical: [String: String]
     /// 输入词在 Google 词频里达到该量级时，视为「用户确实想输入这个词」，
     /// 不再让撇号还原候选顶到它前面（its / were / ill 不该被 it's / we're / I'll 挤掉）。
-    private static let establishedInputFrequency = 10_000_000
+    /// 词频表是 n-gram token 统计，不是词典：里面既有 no / too / seem 这样的真实词，
+    /// 也有 hel（52 万）这类片段。完整输入只在词频达到门槛时才按真实词处理，
+    /// 门槛按词长区分（见 realWordFrequencyFloor）。
     private var sequence = 0
 
     public init(words: [String] = EnglishEngine.defaultWords,
@@ -41,6 +43,46 @@ public final class EnglishEngine: InputEngine {
 
     private func isDictionaryWord(_ input: String) -> Bool {
         dictionaryWords.contains(input) || lexicon[input] != nil
+    }
+
+    /// 缺撇号缩写会命中的词干（dont / cant / were / ill …）。
+    /// 词表里的缩写 key（don't / can't / we're）去掉撇号就是词干；只有词典里
+    /// 独立成词的形式（its / were / ill / wed 由随包补充词库收录）才算真实词。
+    /// 三份表都要扫：canonical 只保存大小写有变化的那几条（I've / I'm），
+    /// 缩写也可能只出现在 lexicon（补充词库的 gloss）或 frequency（只会出现在
+    /// 补充词库注入的那部分）。
+    private lazy var contractionStems: Set<String> = {
+        var stems = Set<String>()
+        for key in lexicon.keys where key.contains("'") {
+            stems.insert(key.replacingOccurrences(of: "'", with: ""))
+        }
+        for key in canonical.keys where key.contains("'") {
+            stems.insert(key.replacingOccurrences(of: "'", with: ""))
+        }
+        for key in frequency.keys where key.contains("'") {
+            stems.insert(key.replacingOccurrences(of: "'", with: ""))
+        }
+        return stems
+    }()
+
+    /// 完整输入按真实词处理所需的词频门槛。词频表里的短串最容易是打字中途的
+    /// 前缀片段（hel 52 万 / th），门槛必须高；4 个字母以上完整敲完基本就是词
+    /// （amaze 79 万、fascinate 15 万），门槛放到 10 万。
+    private static func realWordFrequencyFloor(forLength length: Int) -> Int {
+        length >= 4 ? 100_000 : 1_000_000
+    }
+
+    /// 完整输入是否「真实单词」。词频表里的 key 不等于单词：hel、dont 这类片段
+    /// 一旦被当成完整词置顶，用户敲前缀（hel → hello）或漏打撇号（dont → don't）
+    /// 就会被打断。因此词频词还要通过词频门槛、最小长度、缺撇号缩写三道判定；
+    /// no / too / seem / open 这类真实词则直接升为完全匹配。
+    private func isRealWord(_ input: String) -> Bool {
+        if isDictionaryWord(input) { return true }
+        // 两字母真实词（a / an / be / no / to …）都已在补充词库里，词频表里的
+        // 其余两字母 token（re / th / ca）是缩写或片段，不置顶。
+        guard input.count >= 3 else { return false }
+        guard !contractionStems.contains(input) else { return false }
+        return (frequency[input] ?? 0) >= Self.realWordFrequencyFloor(forLength: input.count)
     }
 
     /// 撇号规范化：弯引号 / 全角重音统一成 ASCII 撇号。
@@ -341,13 +383,14 @@ public final class EnglishEngine: InputEngine {
         // 位置数只与词长有关（≤ maxCompositionLength），不做全词表扫描。
         let restored = contractionRestorations(for: input)
         let restoredSet = Set(restored)
-        let inputIsWord = isDictionaryWord(input)
-        // 输入本身是「有分量的词」时，用户敲出的原词保留第一位：
-        // its / were / id / hell 不能被 it's / we're / I'd / he'll 顶掉。
-        // 词频表里 dont（2000 万）这类高频错拼 token 不算完整词，仍让还原候选靠前。
-        let establishedInput = inputIsWord
-            || (frequency[input] ?? 0) >= Self.establishedInputFrequency
-        let restorationIndex = establishedInput ? 1 : 0
+        // 完整输入本身就是真实词时（no / too / seem / apply / its），它必须进完全匹配层
+        // 并占据第一位；被词频更高的屈折形式顶掉（no → not）、或直接掉出前缀 top-K
+        // （elect → electronics）都是这个判定缺失造成的。
+        let inputIsRealWord = isRealWord(input)
+        // 输入本身是真实词时，用户敲出的原词保留第一位：
+        // its / were / ill 不能被 it's / we're / I'll 顶掉。
+        // dont / cant / theyre 这类缺撇号缩写不是真实词，还原候选仍然置顶。
+        let restorationIndex = inputIsRealWord ? 1 : 0
 
         var seen = Set<String>()
         var results: [Candidate] = []
@@ -363,16 +406,17 @@ public final class EnglishEngine: InputEngine {
             } else {
                 matches = index.prefixMatches(input, limit: limit)
             }
-            // 输入本身是完整单词时，完整单词必须排第一；拓展词（hel→help/hello）
-            // 不能因为词频更高就把整词挤到后面。
+            // 完整输入是真实词时无条件置顶：它可能被词频更高的屈折形式压住
+            // （no → not、too → tools），也可能被挤出前缀 top-K（elect → electronics、
+            // ban → bank），只在“已在前 K 名里”时才提前是救不回来的。
             var ordered = matches
-            if inputIsWord, let position = ordered.firstIndex(of: input) {
-                ordered.remove(at: position)
+            if inputIsRealWord {
+                ordered.removeAll { $0 == input }
                 ordered.insert(input, at: 0)
             }
             if !restored.isEmpty {
                 ordered.removeAll { restoredSet.contains($0) }
-                // 完整单词 / 高频原词（its / were）仍然第一位，缩写紧随其后；
+                // 完整单词（its / were）仍然第一位，缩写紧随其后；
                 // 拼写缺撇号且不是真实词（dont / cant / theyre）时，还原候选置顶。
                 ordered.insert(contentsOf: restored, at: min(restorationIndex, ordered.count))
             }
@@ -381,9 +425,10 @@ public final class EnglishEngine: InputEngine {
                 guard seen.insert(word).inserted else { continue }
                 results.append(makeCandidate(
                     displayWord(word), request: request, meaning: lexicon[word],
-                    exact: word == input && isDictionaryWord(word),
+                    exact: word == input && inputIsRealWord,
                     strategy: restoredSet.contains(word) ? .fuzzy : nil,
-                    tags: restoredSet.contains(word) ? ["apostrophe-restored"] : []))
+                    tags: restoredSet.contains(word) ? ["apostrophe-restored"] : [],
+                    engineRank: results.count))
             }
         } else {
             // 小型 / 自定义词表保持原有确定性排序（单元测试、用户注入词表）。
@@ -427,10 +472,10 @@ public final class EnglishEngine: InputEngine {
                 }
             }
 
-            if let exact = exactWord, isDictionaryWord(exact),
-               let position = prefixed.firstIndex(of: exact) {
-                prefixed.remove(at: position)
-                prefixed.insert(exact, at: 0)
+            // 完整输入是真实词时显式置顶；词频表里的非词 token（hel）不置顶。
+            if inputIsRealWord {
+                prefixed.removeAll { $0 == input }
+                prefixed.insert(input, at: 0)
             }
             if !restored.isEmpty {
                 prefixed.removeAll { restoredSet.contains($0) }
@@ -442,9 +487,10 @@ public final class EnglishEngine: InputEngine {
                 guard seen.insert(word).inserted else { continue }
                 results.append(makeCandidate(
                     displayWord(word), request: request, meaning: lexicon[word],
-                    exact: word == exactWord && isDictionaryWord(word),
+                    exact: word == input && inputIsRealWord,
                     strategy: restoredSet.contains(word) ? .fuzzy : nil,
-                    tags: restoredSet.contains(word) ? ["apostrophe-restored"] : []))
+                    tags: restoredSet.contains(word) ? ["apostrophe-restored"] : [],
+                    engineRank: results.count))
             }
         }
 
@@ -495,7 +541,7 @@ public final class EnglishEngine: InputEngine {
                 guard seen.insert(key).inserted else { continue }
                 results.append(makeCandidate(
                     displayWord(key), request: request, meaning: lexicon[key],
-                    exact: false, strategy: .fuzzy))
+                    exact: false, strategy: .fuzzy, engineRank: results.count))
             }
         }
         return results
@@ -635,7 +681,8 @@ public final class EnglishEngine: InputEngine {
 
     private func makeCandidate(
         _ word: String, request: MatchRequest, meaning: String?,
-        exact: Bool, strategy: MatchStrategy?, tags: [String] = []
+        exact: Bool, strategy: MatchStrategy?, tags: [String] = [],
+        engineRank: Int
     ) -> Candidate {
         sequence += 1
         let resolvedStrategy = strategy ?? (exact ? .exact : .prefix)
@@ -663,7 +710,8 @@ public final class EnglishEngine: InputEngine {
                 confidence: exact ? "high" : "medium"
             ),
             ranking: CandidateRanking(
-                priority: exact ? 70 : 50, personalWeight: 0.1, usageWeight: usageWeight)
+                priority: exact ? 70 : 50, personalWeight: 0.1, usageWeight: usageWeight,
+                engineRank: exact ? nil : engineRank)
         )
     }
 

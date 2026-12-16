@@ -400,7 +400,7 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
         try expectEqual(status.delivered, 0, "没有回执就不能算送达")
         let persisted = store.outbox()
         try expectEqual(persisted.count, 1, "待发内容必须落盘，进程重启后仍能补发")
-        try expect(persisted.first?.lastError.contains("不在线") == true,
+        try expect(persisted.first?.lastError.contains("等待重连后补发") == true,
                    "待发条目必须带明确原因：\(persisted.first?.lastError ?? "nil")")
     },
 
@@ -433,6 +433,46 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
                                  didReceive: accept, fromDeviceID: "peer-1", endpoint: nil)
         try expectEqual(coordinator.clipboardSyncStatus().delivered, 1, "收到回执才算真正送达")
         try expectEqual(store.outbox().first?.state, .delivered)
+    },
+
+    TestCase(name: "sync_runtime_starts_only_when_user_enabled_it") {
+        let root = tempRoot()
+        let store = SyncStore(root: root)
+        let coordinator = LocalSyncCoordinator(
+            identityStore: identity(root), store: store,
+            airTransferCodes: DurnAirTransferCodeStore(url: root.appendingPathComponent("air.json")))
+        store.updateState { state in
+            state.enabled = false
+            state.lanEnabled = true
+            state.bluetoothEnabled = false
+        }
+        try expect(!DurnSyncRuntime.startIfEnabled(coordinator),
+                   "未启用同步时，进程启动不得偷偷开网络通道")
+        store.updateState { $0.enabled = true }
+        try expect(DurnSyncRuntime.startIfEnabled(coordinator),
+                   "用户明确开启过同步时，进程重启必须自愈（否则重启后双向静默失效）")
+        try expect(coordinator.lanListenPortForDiagnostics > 0,
+                   "自愈后必须有真实 TCP 监听端口，否则接收方向必然失效")
+        coordinator.stop()
+    },
+
+    TestCase(name: "clipboard_is_not_queued_after_sync_stopped") {
+        let root = tempRoot()
+        let store = SyncStore(root: root)
+        let coordinator = LocalSyncCoordinator(
+            identityStore: identity(root), store: store,
+            airTransferCodes: DurnAirTransferCodeStore(url: root.appendingPathComponent("air.json")))
+        store.updateState { state in
+            state.enabled = false
+            state.clipboardHistoryAutoSync = true
+            state.pairedDevices = [PairedDevice(
+                deviceID: "peer-1", name: "手机", pairDigest: "digest",
+                lastSeen: 0, trusted: true, model: "Phone",
+                securityKey: Data("shared-key".utf8).base64EncodedString())]
+        }
+        coordinator.sendText("停止同步后复制的内容", note: LocalSyncCoordinator.clipboardAutoSyncNote)
+        try expectEqual(store.outbox().count, 0,
+                        "用户已停止同步时不应入队，否则每次复制都记一条注定失败的记录")
     },
 
     TestCase(name: "received_auto_clipboard_is_attributed_to_sender") {

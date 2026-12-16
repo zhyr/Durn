@@ -281,6 +281,84 @@ public enum DurnSelectedTextReader {
     }
 }
 
+// MARK: - OCR 结果可用性
+
+/// Vision OCR 的原始行 → 可翻译文本。宁可如实说「没识别到文字」，也不把一整片
+/// 乱码 / 符号当成原文发去翻译。
+public struct DurnOCRUsability: Equatable {
+    public var text: String
+    public var lineCount: Int
+    public var rejected: Bool
+    public var truncated: Bool
+    public var reason: String
+
+    public init(text: String, lineCount: Int, rejected: Bool,
+                truncated: Bool, reason: String) {
+        self.text = text
+        self.lineCount = lineCount
+        self.rejected = rejected
+        self.truncated = truncated
+        self.reason = reason
+    }
+}
+
+public enum DurnOCRSanity {
+    /// 单次翻译的原文上限：超大区域（整屏网页 / 终端）识别出几千字时，
+    /// 只取前若干行，避免把一整屏内容塞进翻译请求。
+    public static let maxCharacters = 1500
+    /// 汉字 / 字母占「有效字符」的最低比例，低于此值判为乱码或纯符号。
+    public static let minimumLetterRatio = 0.5
+
+    public static func evaluate(_ lines: [String]) -> DurnOCRUsability {
+        let cleaned = lines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let joined = cleaned.joined(separator: "\n")
+        guard !joined.isEmpty else {
+            return DurnOCRUsability(text: "", lineCount: 0, rejected: true,
+                                    truncated: false, reason: "这张图里没有识别到文字")
+        }
+        let meaningful = joined.unicodeScalars.filter { scalar in
+            let value = scalar.value
+            return (0x3400...0x9FFF).contains(value)
+                || (0x20000...0x2FA1F).contains(value)
+                || (0x41...0x5A).contains(value)
+                || (0x61...0x7A).contains(value)
+                || (0x3040...0x30FF).contains(value)
+                || (0xC0...0x24F).contains(value)
+        }.count
+        let visible = joined.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.count
+        let ratio = visible == 0 ? 0 : Double(meaningful) / Double(visible)
+        guard joined.count >= 2, ratio >= minimumLetterRatio else {
+            return DurnOCRUsability(text: "", lineCount: cleaned.count, rejected: true,
+                                    truncated: false,
+                                    reason: "识别结果不像文字，已跳过翻译")
+        }
+        var text = joined
+        var truncated = false
+        if text.count > maxCharacters {
+            var kept: [String] = []
+            var length = 0
+            for line in cleaned {
+                let extra = line.count + (kept.isEmpty ? 0 : 1)
+                if length + extra > maxCharacters { break }
+                kept.append(line)
+                length += extra
+            }
+            // 至少保留一行，即使单行本身超长（按字符截断）。
+            text = kept.isEmpty
+                ? String(joined.prefix(maxCharacters))
+                : kept.joined(separator: "\n")
+            truncated = true
+        }
+        return DurnOCRUsability(text: text, lineCount: cleaned.count, rejected: false,
+                                truncated: truncated,
+                                reason: truncated
+                                    ? "文字较多，只翻译前 \(text.count) 字"
+                                    : "")
+    }
+}
+
 // MARK: - 消费决策与去重
 
 public enum DurnQuickTranslateDecision: String, Codable, Equatable {
@@ -345,7 +423,14 @@ public struct DurnQuickTranslateStep: Codable, Equatable {
 }
 
 public enum DurnQuickTranslateChain {
-    /// Command+S 的兜底判定：只有系统翻译真实失败才允许 LLM 接手。
+    /// 只有「选中 / 复制翻译」且用户显式允许时才用 LLM 兜底。
+    /// 截图翻译严格只走系统 OCR + 系统翻译，不依赖任何用户配置的 AI 服务。
+    public static func allowsLLMFallback(action: DurnQuickTranslateAction,
+                                         settings: DurnQuickTranslateSettings) -> Bool {
+        action == .selection && settings.allowLLMForSelection
+    }
+
+    /// 兜底判定：只有系统翻译真实失败才允许 LLM 接手。
     public static func needsLLMFallback(_ outcome: DurnTranslationOutcome, allow: Bool) -> Bool {
         allow && !outcome.isSuccess
     }
@@ -360,7 +445,7 @@ public enum DurnQuickTranslateChain {
             let hasOCR = !(ocrText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             result.append(DurnQuickTranslateStep(
                 stage: "ocr", status: hasOCR ? "ok" : "noText",
-                detail: hasOCR ? "Vision OCR 识别到文字" : "Vision OCR 未识别到文字"))
+                detail: hasOCR ? "文字识别到文字" : "文字识别没有读到文字"))
         }
         if let apple {
             result.append(DurnQuickTranslateStep(stage: "apple", status: apple.status,

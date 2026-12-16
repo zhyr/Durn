@@ -627,7 +627,7 @@ function ModelScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void }
                 styles.primaryBtn,
                 { backgroundColor: busy ? theme.border : theme.primary, marginTop: 12 },
               ]}>
-              <Text style={styles.primaryBtnText}>
+              <Text style={[styles.primaryBtnText, { color: theme.onPrimary }]}>
                 {downloading ? '正在下载…' : '下载模型（约 25 MB）'}
               </Text>
             </TouchableOpacity>
@@ -1111,7 +1111,7 @@ function VoiceScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void }
                 marginTop: 8,
               },
             ]}>
-            <Text style={styles.primaryBtnText}>
+            <Text style={[styles.primaryBtnText, { color: theme.onPrimary }]}>
               {busy ? '处理中…' : recording ? '结束并识别' : '开始语音输入'}
             </Text>
           </TouchableOpacity>
@@ -1320,7 +1320,7 @@ function RecorderScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
                 marginTop: 10,
               },
             ]}>
-            <Text style={styles.primaryBtnText}>
+            <Text style={[styles.primaryBtnText, { color: theme.onPrimary }]}>
               {busy ? '处理中…' : recording ? '结束并转写' : '开始录音'}
             </Text>
           </TouchableOpacity>
@@ -2031,7 +2031,7 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
               setMessageRefreshLater(refresh);
             }}
             style={[styles.primaryBtn, { backgroundColor: theme.primary, marginTop: 12 }]}>
-            <Text style={styles.primaryBtnText}>打开系统输入法设置</Text>
+            <Text style={[styles.primaryBtnText, { color: theme.onPrimary }]}>打开系统输入法设置</Text>
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => {
@@ -2071,7 +2071,7 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
               value={inputPrefs.chinesePunctuation}
               onValueChange={updateChinesePunctuation}
               trackColor={{ true: theme.primary, false: theme.border }}
-              thumbColor="#ffffff"
+              thumbColor={theme.onPrimary}
             />
           </View>
           <Text style={[styles.hint, { color: theme.subtext }]}>
@@ -2087,7 +2087,7 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
               value={prefs.keySound}
               onValueChange={updateSound}
               trackColor={{ true: theme.primary, false: theme.border }}
-              thumbColor="#ffffff"
+              thumbColor={theme.onPrimary}
             />
           </View>
           <View style={styles.switchRow}>
@@ -2096,7 +2096,7 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
               value={prefs.keyHaptic}
               onValueChange={updateHaptic}
               trackColor={{ true: theme.primary, false: theme.border }}
-              thumbColor="#ffffff"
+              thumbColor={theme.onPrimary}
             />
           </View>
           <Text style={[styles.hint, { color: theme.subtext }]}>
@@ -2275,7 +2275,7 @@ function CorpusScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void 
                 setStatus(s => (s ? { ...s, autoSync: v } : s));
               }}
               trackColor={{ true: theme.primary, false: theme.border }}
-              thumbColor="#ffffff"
+              thumbColor={theme.onPrimary}
             />
           </View>
           <View style={styles.switchRow}>
@@ -2287,7 +2287,7 @@ function CorpusScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void 
                 setStatus(s => (s ? { ...s, receiveConfirmation: v } : s));
               }}
               trackColor={{ true: theme.primary, false: theme.border }}
-              thumbColor="#ffffff"
+              thumbColor={theme.onPrimary}
             />
           </View>
           <Text style={[styles.hint, { color: theme.subtext }]}>
@@ -2328,7 +2328,7 @@ function CorpusScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void 
               styles.primaryBtn,
               { backgroundColor: busy ? theme.border : theme.primary },
             ]}>
-            <Text style={styles.primaryBtnText}>{busy ? '同步中…' : '立即同步'}</Text>
+            <Text style={[styles.primaryBtnText, { color: theme.onPrimary }]}>{busy ? '同步中…' : '立即同步'}</Text>
           </TouchableOpacity>
         </View>
 
@@ -2569,7 +2569,7 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     alignItems: 'center',
   },
-  primaryBtnText: { color: '#ffffff', fontSize: 15, fontWeight: '600' },
+  primaryBtnText: { fontSize: 15, fontWeight: '600' },
   secondaryBtn: {
     borderRadius: 10,
     borderWidth: 1,

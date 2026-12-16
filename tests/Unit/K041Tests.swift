@@ -310,5 +310,62 @@ let k041Suite = TestSuite(name: "K041", cases: [
                    "功能窗口必须允许跨 Space 显示")
         try expectEqual(window.isReleasedWhenClosed, false,
                         "单例窗口不能关闭时释放，否则第二次点击会崩")
+    },
+
+    // 实机回归：偏好设置窗是 .floating，从「插件 → 配置…」打开的配置窗若仍是
+    // .normal，WindowServer 按 level 分层，orderFront 只会把它排在偏好设置后面 ——
+    // 用户看到的就是「配置窗口总被偏好设置挡住、点不到」。
+    TestCase(name: "plugin_config_window_presents_above_floating_preferences") {
+        let prefs = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
+                             styleMask: [.titled, .closable],
+                             backing: .buffered, defer: false)
+        prefs.title = "k041-prefs-probe"
+        prefs.level = .floating
+        prefs.orderFrontRegardless()
+        let config = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 640),
+                              styleMask: [.titled, .closable],
+                              backing: .buffered, defer: false)
+        config.title = "k041-plugin-config-probe"
+        config.level = .normal
+        defer {
+            config.orderOut(nil)
+            prefs.orderOut(nil)
+        }
+
+        DurnWindowPresentation.present(config)
+
+        try expect(config.level.rawValue >= prefs.level.rawValue,
+                   "配置窗 level 必须不低于偏好设置窗，否则永远被 .floating 的偏好设置压住")
+        try expect(DurnWindowPresentation.isPresentable(config),
+                   "配置窗必须真实呈现（窗口号有效、可见、hidesOnDeactivate 已关闭）")
+        if let numbers = NSWindow.windowNumbers(options: []),
+           let prefsIndex = numbers.firstIndex(of: NSNumber(value: prefs.windowNumber)),
+           let configIndex = numbers.firstIndex(of: NSNumber(value: config.windowNumber)) {
+            try expect(configIndex < prefsIndex,
+                       "配置窗必须排在偏好设置窗之前（z-order：config=\(configIndex), prefs=\(prefsIndex)）")
+        }
+    },
+
+    // 复用窗口可能停在上次的位置（换屏 / 分辨率变化后整窗在屏幕外）：
+    // present 必须把它拉回可视区，而不是让用户面对一个看不见的窗口。
+    TestCase(name: "reused_off_screen_window_is_brought_back_on_screen") {
+        let visible = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        try expect(DurnWindowPresentation.needsRecentering(
+            frame: NSRect(x: -5000, y: 3000, width: 800, height: 640), in: [visible]),
+            "整窗在屏幕外时必须判定为需要重新居中")
+        try expect(!DurnWindowPresentation.needsRecentering(
+            frame: NSRect(x: 100, y: 100, width: 800, height: 640), in: [visible]),
+            "屏幕内的窗口不得被无谓移动")
+
+        guard let screenFrame = NSScreen.main?.visibleFrame else { return }
+        let reused = NSWindow(contentRect: NSRect(x: screenFrame.maxX + 4000,
+                                                  y: screenFrame.maxY + 4000,
+                                                  width: 400, height: 300),
+                              styleMask: [.titled, .closable],
+                              backing: .buffered, defer: false)
+        defer { reused.orderOut(nil) }
+        DurnWindowPresentation.present(reused)
+        try expect(reused.frame.intersects(screenFrame),
+                   "present 后窗口必须回到可视区，实际 frame=\(reused.frame)")
     }
 ])

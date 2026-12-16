@@ -178,6 +178,23 @@ public final class DurnNativeEngine: InputEngine {
         userEntrySnapshot = snapshot
     }
 
+    /// 让内核在会话组装阶段就把「个人词条注入」引起的索引重建做完。
+    ///
+    /// 注入只把静态索引标脏，真正的全量重建发生在**下一个真实查询**里
+    /// （本机实测 957k 条 × 5 类索引约 210ms，其中 abbrev 索引 ~200ms）。
+    /// 这笔开销如果留给用户，就是「切到 Durn 后第一个字明显卡一下」。
+    /// 调用方在 `replaceUserEntries` 之后、用户按键之前调用一次即可；
+    /// 注入被短路（快照未变）时索引本来就是干净的，这次查询只花一次热查询的钱。
+    public func prewarmQueryIndex() {
+        guard let engine = handle else { return }
+        var buffer = [durn_candidate_t](repeating: durn_candidate_t(), count: 1)
+        _ = buffer.withUnsafeMutableBufferPointer { pointer in
+            "a".withCString { input in
+                durn_engine_query(engine, input, pointer.baseAddress, 1)
+            }
+        }
+    }
+
     /// 注入个人词库 / 短语 / 自定义快捷码。批量注入，索引只在下次查询时重建一次。
     public func addUserEntries(_ entries: [(word: String, reading: String, abbrev: String?, frequency: UInt32, type: Int32)]) {
         guard let engine = handle else { return }

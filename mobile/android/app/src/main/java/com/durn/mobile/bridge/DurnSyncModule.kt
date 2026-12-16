@@ -11,6 +11,7 @@ import com.durn.mobile.air.AirTransfer
 import com.durn.mobile.corpus.CorpusItem
 import com.durn.mobile.identity.DeviceIdentityManager
 import com.durn.mobile.sync.DurnSyncCoordinator
+import com.durn.mobile.sync.DurnSyncHost
 import com.durn.mobile.sync.DurnSyncListener
 import com.durn.mobile.sync.PairedDevice
 import com.durn.mobile.sync.SyncStatus
@@ -109,7 +110,9 @@ class DurnSyncModule(reactContext: ReactApplicationContext) :
     }
 
     private val coordinator by lazy {
-        DurnSyncCoordinator(reactApplicationContext).also { c ->
+        // 进程级共享实例：输入法服务可能已经先把它启动起来，这里只补界面监听，
+        // 不能各建一份（会争同一 TCP 端口与 NSD 服务名）。
+        DurnSyncHost.shared(reactApplicationContext).also { c ->
             c.setListener(
                 object : DurnSyncListener {
                     override fun onPeersChanged(peers: List<SyncPeer>) = emitPeers(peers)

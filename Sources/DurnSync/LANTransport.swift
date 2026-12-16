@@ -145,8 +145,47 @@ public final class LANTransport: NSObject, NetServiceDelegate, NetServiceBrowser
         queue.async { [weak self] in self?.acceptLoop() }
     }
 
-    public func stop() {
+    /// 监听 socket 是否仍处于 LISTEN。
+    ///
+    /// 睡眠唤醒 / Wi-Fi 切换之后底层 socket 可能已被系统关闭，而 `running` 仍是 true：
+    /// 旧实现没有检查入口，accept 会一直空转，表现为「进程在跑却永远收不到、也发现不到
+    /// 对端」。上层据此做自愈重建。
+    public var isListeningHealthy: Bool {
         lock.lock()
+        let fd = listenFD
+        let alive = running && fd >= 0
+        lock.unlock()
+        guard alive else { return false }
+        var value: Int32 = 0
+        var size = socklen_t(MemoryLayout<Int32>.size)
+        let ok = getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &value, &size)
+        return ok == 0 && value != 0
+    }
+
+    /// 仅诊断使用：模拟「监听 socket 已失效但 running 仍为 true」的现场。
+    public func simulateListenerDeathForDiagnostics() {
+        lock.lock()
+        let fd = listenFD
+        listenFD = -1
+        lock.unlock()
+        if fd >= 0 { close(fd) }
+    }
+
+    /// 重新发起 Bonjour 浏览。
+    ///
+    /// 长时间运行、睡眠唤醒、Wi-Fi 切换之后，mDNSResponder 可能静默停止回调：
+    /// 进程还活着、TCP 监听也还在，但再也发现不到对端，表现为「一直在跑却永远
+    /// 显示设备不在线」。旧实现没有任何恢复入口，这里提供显式重启浏览。
+    public func restartBrowsing() {
+        lock.lock()
+        let isRunning = running && listenFD >= 0
+        lock.unlock()
+        guard isRunning else { return }
+        browser.stop()
+        browser.searchForServices(ofType: "_durn-sync._tcp.", inDomain: "local.")
+    }
+
+    public func stop() {        lock.lock()
         let fd = listenFD
         listenFD = -1
         boundPort = 0
@@ -339,6 +378,19 @@ public final class LANTransport: NSObject, NetServiceDelegate, NetServiceBrowser
     }
 
     // MARK: - Bonjour
+
+    /// 浏览被系统停掉（网络切换 / mDNS 异常）时必须自愈，否则进程还在跑却永远
+    /// 发现不到对端——用户看到的就是「设备不在线」。
+    public func netServiceBrowser(_ browser: NetServiceBrowser,
+                                  didNotSearch errorDict: [String: NSNumber]) {
+        lock.lock()
+        let isRunning = running && listenFD >= 0
+        lock.unlock()
+        guard isRunning else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.restartBrowsing()
+        }
+    }
 
     public func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
         guard service.name != published?.name else { return }

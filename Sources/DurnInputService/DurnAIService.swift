@@ -23,6 +23,17 @@ public struct DurnAIChatResult: Codable, Equatable {
     public var answer: String
     public var endpoint: String
     public var detail: String
+
+    public init(ok: Bool, status: String, httpCode: Int, elapsedMilliseconds: Int,
+                answer: String, endpoint: String, detail: String) {
+        self.ok = ok
+        self.status = status
+        self.httpCode = httpCode
+        self.elapsedMilliseconds = elapsedMilliseconds
+        self.answer = answer
+        self.endpoint = endpoint
+        self.detail = detail
+    }
 }
 
 /// 第三列「AI 优化」的状态。输入法只在用户停手后请求一次，

@@ -17,11 +17,13 @@ public struct CandidatePanelAppearance: Equatable {
     /// 第二列「解释扩展」：默认关闭。开启时 composer 增加右侧扩展列，
     /// 关闭时第二列不参与宽度 / 高度布局（与第三列 AI 优化互相独立）。
     public var showExplanationColumn: Bool
-    /// 第二列下半部分：AI 英文翻译（最多 3 条，固定编号 4/5/6）。
+    /// 第二列下半部分：英文翻译（编号 4 起，最多 3 条）。系统翻译优先，AI 仅补充。
     public var englishTranslations: [String]
     public var englishSelectedIndex: Int
     public var englishTranslationLoading: Bool
-    /// AI 翻译不可用时的如实提示（未配置 / 请求失败）。
+    /// 当前译文来自系统翻译还是 AI 补充；标题里如实标注。
+    public var englishTranslationSource: DurnEnglishTranslationSource
+    /// 翻译不可用时的如实提示（语言包未下载 / AI 超时等短原因）。
     public var englishTranslationMessage: String?
     /// 输入法窗口透明度（0–30，百分比），来自偏好设置「外观」。
     public var panelTransparency: CGFloat
@@ -64,6 +66,7 @@ public struct CandidatePanelAppearance: Equatable {
         englishTranslations: [String] = [],
         englishSelectedIndex: Int = -1,
         englishTranslationLoading: Bool = false,
+        englishTranslationSource: DurnEnglishTranslationSource = .none,
         englishTranslationMessage: String? = nil,
         panelTransparency: CGFloat = 0,
         outputScript: DurnOutputScript = .simplified,
@@ -96,6 +99,7 @@ public struct CandidatePanelAppearance: Equatable {
         self.englishTranslations = englishTranslations
         self.englishSelectedIndex = englishSelectedIndex
         self.englishTranslationLoading = englishTranslationLoading
+        self.englishTranslationSource = englishTranslationSource
         self.englishTranslationMessage = englishTranslationMessage
         self.panelTransparency = panelTransparency
         self.outputScript = outputScript
@@ -216,41 +220,81 @@ final class CandidateRowView: DSView {
     }
 
     /// 逐键刷新只更新现有行的内容，避免重复分配视图与注册主题观察者。
+    /// 内容与选中态都没变时直接返回：字体对象、无障碍标签、主题色与重绘标记
+    /// 都是「用户看不见的重复工作」。主题切换由 `DSView` 自己的观察者负责，
+    /// 不依赖这里每键调用 `applyTheme()`。
     func update(index: Int, candidate: Candidate, selected: Bool,
                 appearance: CandidatePanelAppearance, width: CGFloat) {
-        self.selected = selected
-        self.candidateText = candidate.content.primary
         isHidden = false
         downLocation = nil
+        let badge = CandidateRowView.badge(for: candidate, appearance: appearance)
+        let signature = ContentSignature(
+            index: index, text: candidate.content.primary, selected: selected,
+            fontSize: appearance.fontSize, width: width,
+            badgeText: badge.text, badgeVisible: badge.visible)
+        guard signature != lastSignature else { return }
+        lastSignature = signature
+        self.selected = selected
+        self.candidateText = candidate.content.primary
         selectionBar.isHidden = !selected
         indexLabel.stringValue = "\(index + 1)"
         indexLabel.font = DS.Font.digits(11, weight: selected ? .semibold : .regular)
         titleLabel.stringValue = candidateText
         titleLabel.font = DS.Font.scaled(appearance.fontSize, weight: selected ? .medium : .regular)
-        applyPredictionBadge(candidate: candidate, appearance: appearance, width: width)
-        let predictionSuffix = predictionBadge.isHidden ? "" : "，\(predictionBadge.stringValue)候选"
+        applyPredictionBadge(badge, appearance: appearance, width: width)
+        let predictionSuffix = badge.visible ? "，\(badge.text)候选" : ""
         setAccessibilityLabel("第 \(index + 1) 个候选，\(candidateText)\(predictionSuffix)\(selected ? "，已选中" : "")")
         selectionBar.applyTheme()
         applyTheme()
     }
 
+    /// 行的「用户可见内容」指纹：只有它变化时才需要重排文字、换字体与重绘。
+    private struct ContentSignature: Equatable {
+        var index: Int
+        var text: String
+        var selected: Bool
+        var fontSize: CGFloat
+        var width: CGFloat
+        var badgeText: String
+        var badgeVisible: Bool
+    }
+
+    private var lastSignature: ContentSignature?
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 右侧来源标记的纯计算：预测 / LLM 知识候选显示「预测 / 推断 / AI」，
+    /// 其它来源不显示。抽出来是为了让刷新路径能先算指纹再决定要不要重建。
+    static func badge(
+        for candidate: Candidate, appearance: CandidatePanelAppearance
+    ) -> (text: String, visible: Bool) {
+        let isPrediction = CandidatePolicy.isContextPrediction(candidate)
+            && candidate.metadata.tags.contains("prediction")
+        let isKnowledge = candidate.metadata.source == "durn.knowledge"
+        let text = isKnowledge
+            ? (candidate.metadata.tags.contains("knowledge-inferred") ? "推断" : "AI")
+            : "预测"
+        return (text, appearance.showTypeBadge && (isPrediction || isKnowledge))
+    }
 
     /// 预测 / LLM 知识候选仍显示在普通候选行里，只加一个右侧小标记；
     /// 关闭「显示候选类型」时保持与既有行完全一致的布局。
     private func applyPredictionBadge(
         candidate: Candidate, appearance: CandidatePanelAppearance, width: CGFloat
     ) {
-        let isPrediction = CandidatePolicy.isContextPrediction(candidate)
-            && candidate.metadata.tags.contains("prediction")
-        let isKnowledge = candidate.metadata.source == "durn.knowledge"
-        let shows = appearance.showTypeBadge && (isPrediction || isKnowledge)
-        predictionBadge.stringValue = isKnowledge
-            ? (candidate.metadata.tags.contains("knowledge-inferred") ? "推断" : "AI")
-            : "预测"
-        predictionBadge.isHidden = !shows
+        applyPredictionBadge(
+            CandidateRowView.badge(for: candidate, appearance: appearance),
+            appearance: appearance, width: width)
+    }
+
+    private func applyPredictionBadge(
+        _ badge: (text: String, visible: Bool),
+        appearance: CandidatePanelAppearance, width: CGFloat
+    ) {
+        predictionBadge.stringValue = badge.text
+        predictionBadge.isHidden = !badge.visible
         predictionBadge.font = DS.Font.scaled(max(9, appearance.fontSize - 5), weight: .medium)
-        if shows {
+        if badge.visible {
             let badgeWidth: CGFloat = 26
             predictionBadge.frame = NSRect(
                 x: width - badgeWidth - 8, y: 7, width: badgeWidth, height: 16)
@@ -691,14 +735,19 @@ final class CandidateDetailView: DSView {
             y -= 4
         }
 
-        // 第二列下半部分：AI 英文翻译（固定编号 4/5/6），↓ 从相关候选继续向下进入。
+        // 第二列下半部分：英文翻译（编号 4 起），↓ 从相关候选继续向下进入。
         let englishRows = appearance.englishTranslations
         if !englishRows.isEmpty {
-            let header = NSTextField(labelWithString: "英文翻译 · 4/5/6")
+            let numbers = englishRows.count > 1 ? "4-\(3 + englishRows.count)" : "4"
+            let source = appearance.englishTranslationSource.shortLabel
+            let title = source.isEmpty
+                ? "英文翻译 · \(numbers)"
+                : "英文翻译 · \(source) · \(numbers)"
+            let header = NSTextField(labelWithString: title)
             header.font = DS.Font.scaled(10, weight: .medium)
             header.frame = NSRect(x: DS.Space.md, y: y - 16, width: width - DS.Space.md * 2, height: 15)
             header.tag = 2
-            header.setAccessibilityLabel("AI 英文翻译，编号 4 到 6")
+            header.setAccessibilityLabel("英文翻译，编号 \(numbers)")
             addSubview(header)
             textLabels.append(header)
             y -= 20
@@ -722,7 +771,7 @@ final class CandidateDetailView: DSView {
             y -= 4
         } else if appearance.englishTranslationLoading || appearance.englishTranslationMessage != nil {
             addLabel(appearance.englishTranslationLoading
-                     ? "英文翻译：AI 生成中…"
+                     ? "英文翻译：生成中…"
                      : "英文翻译：\(appearance.englishTranslationMessage ?? "暂不可用")",
                      semantic: 2)
         }
@@ -1277,6 +1326,22 @@ final class CandidatePanel: NSPanel {
 
     private let container = DSView()
     private var candidateRowViews: [CandidateRowView] = []
+    /// 右侧详情列：内容指纹没变时复用上一帧的视图，避免每键 3ms 的重建。
+    private var detailView: CandidateDetailView?
+    private var detailSignature: DetailSignature?
+
+    /// 详情列「建视图」的全部输入。任一字段变化都必须重建。
+    private struct DetailSignature: Equatable {
+        var detail: CandidateDetail
+        var gloss: EnglishGloss?
+        var appearance: CandidatePanelAppearance
+        var width: CGFloat
+        var height: CGFloat
+        var related: [Candidate]
+        var relatedSelectedIndex: Int
+        var focus: CandidateFocus
+    }
+
     /// 输入法窗口透明度（0–30，百分比），由 Appearance 设置下发。
     private var panelTransparency: CGFloat = 0
     private let footerLabel = NSTextField(labelWithString: "")
@@ -1298,10 +1363,10 @@ final class CandidatePanel: NSPanel {
     private var currentDetail: CandidateDetail?
     private var pageIndex = 0
     private var pageCount = 1
-    /// K-030：语音输入模式下 composer 整体切换成两栏语音界面。
-    /// 该模式下窗口必须允许成为 key，否则 NSTextView 无法编辑转译结果。
-    private var voiceModeActive = false
-    private var voiceView: DurnVoiceInputPanelView?
+    /// 听写悬浮条要结束 / 取消时回调控制器；悬浮条本身不碰会话。
+    var onVoiceFinish: (() -> Void)?
+    var onVoiceCancel: (() -> Void)?
+    private var voiceHUD: DurnVoiceHUDView?
 
     /// 全局单实例：同一时刻只允许一个输入上下文的面板可见。
     /// 每个 IMKInputController 各持有一个 NSPanel；旧实现里只要有一个控制器
@@ -1410,31 +1475,19 @@ final class CandidatePanel: NSPanel {
         contentView = container
     }
 
-    /// 语音模式要让转译结果可编辑；普通候选窗永远保持 non-activating，不抢宿主焦点。
-    override var canBecomeKey: Bool { voiceModeActive }
+    /// 听写悬浮条永远保持 non-activating：焦点留在宿主输入框，文字才上屏得进去。
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
     /// 诊断 / 回归用：真实渲染出来的组合串文本。
     var displayedComposition: String { preeditLabel.stringValue }
-    /// 诊断 / 回归用：语音模式下真实渲染的右栏文本与按钮数量。
-    var displayedVoiceTranscript: String? { voiceView?.transcriptView.string }
-    var voiceModeIsActive: Bool { voiceModeActive }
-    /// 诊断 / 回归用：真实 UI 树里的按钮标题，用来断言四个动作不是文字占位。
-    var voiceActionTitles: [String] {
-        guard let root = voiceView?.root else { return [] }
-        var titles: [String] = []
-        func collect(_ view: NSView) {
-            if let button = view as? NSButton { titles.append(button.title) }
-            for sub in view.subviews { collect(sub) }
-        }
-        collect(root)
-        return titles
-    }
-    var voiceStatusText: String? { voiceView?.statusText }
-    var voiceFirstResponderIsTranscriptView: Bool {
-        guard let view = voiceView else { return false }
-        return view.transcriptView.window?.firstResponder === view.transcriptView
-    }
+    /// 诊断 / 回归用：听写悬浮条是否在窗口里、以及它真实渲染出来的文字。
+    var isDictationHUDActive: Bool { voiceHUD != nil }
+    var voiceHUDTitle: String? { voiceHUD?.renderedTitle }
+    var voiceHUDDetail: String? { voiceHUD?.renderedDetail }
+    var voiceHUDHint: String? { voiceHUD?.renderedHint }
+    var voiceHUDActionTitle: String? { voiceHUD?.renderedActionTitle }
+    var voiceHUDTimer: String? { voiceHUD?.renderedTimer }
 
     // MARK: - 拖拽定位
 
@@ -1555,8 +1608,9 @@ final class CandidatePanel: NSPanel {
         correctionHint: String? = nil,
         composition: String = ""
     ) {
-        // 从语音模式切回普通候选：先摘掉两栏语音视图，恢复 non-activating 语义。
-        if voiceModeActive { clearVoiceMode() }
+        // 从听写悬浮条切回普通候选：先摘掉悬浮条，恢复 non-activating 语义。
+        DurnInputLatencyTrace.mark("panel.enter")
+        if isDictationHUDActive { hideDictationHUD() }
         guard !candidates.isEmpty else {
             hidePanel()
             return
@@ -1571,6 +1625,9 @@ final class CandidatePanel: NSPanel {
         }
         preeditLabel.stringValue = composition
         // 透明度来自偏好设置「外观」，每次重建时同步，避免设置窗口改完不生效。
+        // 只有真的变了才重跑主题闭包：容器是整窗底色，多余的 applyTheme 会把
+        // 整个面板标记成需要重绘（panel.display 的主要来源）。
+        let transparencyChanged = panelTransparency != appearance.panelTransparency
         panelTransparency = appearance.panelTransparency
         currentDetail = detail
         pageIndex = appearance.pageIndex
@@ -1602,6 +1659,7 @@ final class CandidatePanel: NSPanel {
         let bodyHeight = max(max(CandidatePanel.preeditHeight + rowsHeight, detailNeeded),
                             wantsAI ? CandidatePanel.aiColumnMinHeight : 0)
         let detailHeight = bodyHeight
+        DurnInputLatencyTrace.mark("panel.measure")
 
         let rawSize = NSSize(
             width: listWidth + detailW + aiW + gaps + DS.Space.sm * 2,
@@ -1627,9 +1685,17 @@ final class CandidatePanel: NSPanel {
         )
         let contentWidth = placement.size.width
         let contentHeight = placement.size.height
+        let newContentSize = placement.size
+        if DurnInputLatencyTrace.isEnabled {
+            DurnInputLatencyTrace.annotate(
+                "panelSize",
+                "\(Int(newContentSize.width))x\(Int(newContentSize.height))")
+            DurnInputLatencyTrace.annotate(
+                "panelResized", newContentSize == frame.size ? "0" : "1")
+        }
         setContentSize(placement.size)
         container.frame = NSRect(x: 0, y: 0, width: contentWidth, height: contentHeight)
-        container.applyTheme()
+        if transparencyChanged { container.applyTheme() }
 
         let preeditY = contentHeight - DS.Space.sm - CandidatePanel.preeditHeight
         preeditView.frame = NSRect(x: DS.Space.sm, y: preeditY,
@@ -1638,7 +1704,7 @@ final class CandidatePanel: NSPanel {
         preeditLabel.frame = NSRect(x: 10, y: 4,
                                     width: max(40, listWidth - 46), height: 22)
         preeditGrip.frame = NSRect(x: listWidth - 34, y: 4, width: 26, height: 22)
-        preeditView.applyTheme()
+        DurnInputLatencyTrace.mark("panel.size")
 
         let top = preeditY - DS.Space.xs
         for (index, candidate) in candidates.enumerated() {
@@ -1670,24 +1736,42 @@ final class CandidatePanel: NSPanel {
                 candidateRowViews[index].isHidden = true
             }
         }
+        DurnInputLatencyTrace.mark("panel.rows")
 
         if wantsDetail, let detail = detail {
             let gloss = appearance.showEnglishInDetail ? glossary?.gloss(for: detail.candidate.content.primary) : nil
-            let view = CandidateDetailView(
-                detail: detail,
-                gloss: gloss,
-                appearance: appearance,
-                width: detailW,
-                height: detailHeight,
-                relatedCandidates: relatedCandidates,
-                relatedSelectedIndex: relatedSelectedIndex,
-                focus: focus,
-                onRelatedSelect: { [weak self] index in self?.onRelatedSelect?(index) },
-                onRelatedCommit: { [weak self] index in self?.onRelatedCommit?(index) },
-                onEnglishSelect: { [weak self] index in self?.onEnglishSelect?(index) },
-                onEnglishCommit: { [weak self] index in self?.onEnglishCommit?(index) },
-                onSettings: { [weak self] in self?.onOpenSettings?() }
-            )
+            // 详情区重建一次要 3ms 左右（每个标签都要 CoreText 折行度量 + 建
+            // NSTextField + 注册无障碍）。相邻按键的选中候选与相关词经常没变，
+            // 内容指纹一致时直接复用上一帧的视图，只挪位置。
+            let signature = DetailSignature(
+                detail: detail, gloss: gloss, appearance: appearance,
+                width: detailW, height: detailHeight,
+                related: relatedCandidates, relatedSelectedIndex: relatedSelectedIndex,
+                focus: focus)
+            let view: CandidateDetailView
+            if let cached = detailView, detailSignature == signature {
+                view = cached
+                DurnInputLatencyTrace.annotate("detailReused", "1")
+            } else {
+                view = CandidateDetailView(
+                    detail: detail,
+                    gloss: gloss,
+                    appearance: appearance,
+                    width: detailW,
+                    height: detailHeight,
+                    relatedCandidates: relatedCandidates,
+                    relatedSelectedIndex: relatedSelectedIndex,
+                    focus: focus,
+                    onRelatedSelect: { [weak self] index in self?.onRelatedSelect?(index) },
+                    onRelatedCommit: { [weak self] index in self?.onRelatedCommit?(index) },
+                    onEnglishSelect: { [weak self] index in self?.onEnglishSelect?(index) },
+                    onEnglishCommit: { [weak self] index in self?.onEnglishCommit?(index) },
+                    onSettings: { [weak self] in self?.onOpenSettings?() }
+                )
+                detailView = view
+                detailSignature = signature
+                DurnInputLatencyTrace.annotate("detailReused", "0")
+            }
             view.frame = NSRect(
                 x: DS.Space.sm + listWidth + DS.Space.sm,
                 y: DS.Space.sm + CandidatePanel.footerHeight,
@@ -1699,8 +1783,13 @@ final class CandidatePanel: NSPanel {
                 guard let real = self?.currentDetail?.availableActions.first(where: { $0.actionID == action.actionID }) else { return }
                 self?.onAction?(real, selectedIndex)
             }
-            container.addSubview(view)
+            if view.superview !== container { container.addSubview(view) }
+        } else {
+            detailView?.removeFromSuperview()
+            detailView = nil
+            detailSignature = nil
         }
+        DurnInputLatencyTrace.mark("panel.detail")
 
         if wantsAI {
             let aiX = DS.Space.sm + listWidth
@@ -1720,8 +1809,10 @@ final class CandidatePanel: NSPanel {
             )
             container.addSubview(view)
         }
+        DurnInputLatencyTrace.mark("panel.ai")
 
         let canPage = appearance.pagingEnabled && appearance.pageCount > 1
+        DurnInputLatencyTrace.mark("panel.views")
         previousPageButton.isHidden = !canPage
         nextPageButton.isHidden = !canPage
         previousPageButton.isEnabled = canPage && appearance.pageIndex > 0
@@ -1753,16 +1844,12 @@ final class CandidatePanel: NSPanel {
         if !relatedCandidates.isEmpty { hints.append("Tab 切换列 · 数字选当前列") }
         if appearance.showDetail { hints.append("⇧Tab 展开详情") }
         if canPage { hints.append("-/= 或 PageUp/PageDown 翻页") }
-        // 选中候选的类型 / 来源 / 语言属于状态信息，统一放到底部状态栏，
-        // 不再占用右侧详情主区域（详情区只展示释义、例句与相关候选）。
+        // 选中候选的类型属于用户能理解的状态；引擎标识（durn.native）与语言码（zh-CN）
+        // 是开发期信息，不再放进状态栏：footer 右对齐 + 尾部截断，它们会挤掉
+        // 「- /= 翻页」「Tab 切换列」这类真正可操作的提示。
         if candidates.indices.contains(selectedIndex) {
             let selected = candidates[selectedIndex]
-            var meta = [selected.type.displayName]
-            if !selected.metadata.source.isEmpty { meta.append(selected.metadata.source) }
-            if !selected.metadata.languages.isEmpty {
-                meta.append(selected.metadata.languages.joined(separator: "/"))
-            }
-            hints.insert(meta.joined(separator: " · "), at: 0)
+            hints.insert(selected.type.displayName, at: 0)
         }
         // 当前输入模式固定放在最左：footer 右对齐 + 尾部截断，放末尾会被截掉。
         var footerParts = [appearance.outputScript.displayName]
@@ -1771,13 +1858,17 @@ final class CandidatePanel: NSPanel {
             footerParts.append("共 \(appearance.totalCandidateCount) 项")
         }
         footerParts.append(contentsOf: hints)
-        footerLabel.stringValue = footerParts.joined(separator: " · ")
+        // 同一份文案不重复赋值：NSTextField 的 stringValue 赋值会触发
+        // 段落样式与行内布局重算，纯文本没变时是白做的。
+        let footerText = footerParts.joined(separator: " · ")
+        if footerLabel.stringValue != footerText { footerLabel.stringValue = footerText }
         footerLabel.frame = NSRect(
             x: DS.Space.sm,
             y: 3,
             width: contentWidth - DS.Space.sm * 2 - 26 - (canPage ? 62 : 0),
             height: 16
         )
+        DurnInputLatencyTrace.mark("panel.footer")
 
         // 定位与尺寸由 DurnPanelPlacementEngine 统一决策：
         // 用户拖拽位置 > 宿主真实插入点 > 现有默认锚点；
@@ -1786,138 +1877,74 @@ final class CandidatePanel: NSPanel {
         if let resolvedPlacement = placement.placement {
             logPlacementChange(resolvedPlacement)
         }
+        DurnInputLatencyTrace.mark("panel.layout")
         movePanel(to: placement.origin)
         orderFrontRegardless()
+        DurnInputLatencyTrace.mark("panel.orderFront")
+        // 只在计时模式里把这一帧的绘制同步做掉：绘制成本本来就要发生，
+        // 这里只是把它从 RunLoop 尾部前移到可观测区间，并单独记为 panel.display。
+        if DurnInputLatencyTrace.isEnabled {
+            displayIfNeeded()
+            DurnInputLatencyTrace.mark("panel.display")
+        }
     }
 
-    // MARK: - 语音输入模式（K-030）
+    // MARK: - 听写悬浮条
 
-    /// 菜单「语音输入」触发：整个 composer 换成左「状态 + 实时转译」/ 右「本次累积结果」两栏。
-    /// 同一个 NSPanel、同一套固定居中 / 拖拽位置 / 主题机制，不新开窗口、不叠一层浮窗。
-    func showVoiceInput(_ session: DurnVoiceInputSession,
-                        appearance: CandidatePanelAppearance) {
-        for view in container.subviews where view !== footerLabel
-            && view !== previousPageButton && view !== nextPageButton
-            && view !== preeditView && view !== settingsButton {
+    /// 听写时只显示一条贴着光标的悬浮条：现在在听什么、怎么结束。
+    /// 它不是笔记编辑器，不抢焦点；确认后的文字由控制器直接 insertText 到宿主光标处。
+    func showDictationHUD(_ state: DurnVoiceHUDState,
+                          appearance: CandidatePanelAppearance,
+                          caretRect: NSRect?) {
+        for view in container.subviews where view !== voiceHUD?.root {
             view.removeFromSuperview()
         }
-        voiceModeActive = true
-
-        let view: DurnVoiceInputPanelView
-        if let existing = voiceView {
+        let view: DurnVoiceHUDView
+        if let existing = voiceHUD {
             view = existing
         } else {
-            view = DurnVoiceInputPanelView()
-            voiceView = view
-            wireVoiceActions(view, session: session)
+            view = DurnVoiceHUDView()
+            view.onFinish = { [weak self] in self?.onVoiceFinish?() }
+            view.onCancel = { [weak self] in self?.onVoiceCancel?() }
+            voiceHUD = view
         }
         if view.root.superview !== container { container.addSubview(view.root) }
 
-        var contentWidth: CGFloat = 760
-        // 左卡 272pt + 顶部组合条 34 + footer 22 + 间距，低于 366 会把
-        // 「申请权限… / 安装本地兜底」两个按钮裁掉半截（首轮诊断截图实测）。
-        var contentHeight: CGFloat = 368
-        if let screenFrame = NSScreen.main?.visibleFrame {
-            contentWidth = min(contentWidth, screenFrame.width - 16)
-            contentHeight = min(contentHeight,
-                                screenFrame.height - max(0, appearance.panelBottomInset) - 16)
-        }
-        setContentSize(NSSize(width: contentWidth, height: contentHeight))
-        container.frame = NSRect(x: 0, y: 0, width: contentWidth, height: contentHeight)
-        container.applyTheme()
-
-        let barWidth = contentWidth - DS.Space.sm * 2
-        let preeditY = contentHeight - DS.Space.sm - CandidatePanel.preeditHeight
-        preeditView.frame = NSRect(x: DS.Space.sm, y: preeditY, width: barWidth,
-                                   height: CandidatePanel.preeditHeight - DS.Space.xs)
-        preeditLabel.frame = NSRect(x: 10, y: 4, width: max(40, barWidth - 46), height: 22)
-        preeditGrip.frame = NSRect(x: barWidth - 34, y: 4, width: 26, height: 22)
-        preeditLabel.stringValue = "语音输入 · \(session.resolution.backend.displayName)"
-        preeditView.applyTheme()
-
-        view.root.frame = NSRect(
-            x: DS.Space.sm,
-            y: CandidatePanel.footerHeight + DS.Space.sm,
-            width: barWidth,
-            height: max(120, preeditY - CandidatePanel.footerHeight - DS.Space.sm * 2)
+        let screens = NSScreen.screens
+        let placement = DurnPanelPlacementEngine.resolve(
+            caretRect: caretRect,
+            rawSize: DurnVoiceHUDView.size,
+            screenFrames: screens.map(\.frame),
+            visibleFrames: screens.map(\.visibleFrame),
+            mainScreenIndex: CandidatePanel.mainScreenIndex,
+            hasCustomPosition: DurnPanelPosition.shared.hasCustomPosition,
+            screenCentered: appearance.panelAnchor == .screenCenter,
+            panelBottomInset: appearance.panelBottomInset,
+            fallbackOrigin: { [weak self] size, screen in
+                self?.fallbackOrigin(screen: screen, size: size, appearance: appearance)
+                    ?? NSPoint(x: screen.midX - size.width / 2, y: screen.minY + 40)
+            },
+            latch: &placementLatch,
+            previousOrigin: frame.origin
         )
-        previousPageButton.isHidden = true
-        nextPageButton.isHidden = true
-        // 语音模式底部整条是操作说明，齿轮让位，避免和文字重叠。
-        settingsButton.isHidden = true
-        footerLabel.stringValue = "拖组合条移动 · 红色麦克风开始/停止 · 编辑 / 复制 / 发送 / 清空 · 返回键盘输入"
-        footerLabel.frame = NSRect(x: DS.Space.sm, y: 3,
-                                   width: contentWidth - DS.Space.sm * 2, height: 16)
-
-        placeAtDefaultOrDraggedPosition(
-            contentSize: NSSize(width: contentWidth, height: contentHeight),
-            appearance: appearance)
+        setContentSize(placement.size)
+        container.frame = NSRect(origin: .zero, size: placement.size)
+        container.applyTheme()
+        view.root.frame = container.bounds
+        setFrameOrigin(placement.origin)
+        view.update(state)
         claimExclusiveVisibility()
         orderFrontRegardless()
-        view.update(session)
     }
 
-    /// 状态变化只刷新文本 / 波形 / 按钮态，不重建视图树（partial 每 200ms 来一次）。
-    func refreshVoiceInput(_ session: DurnVoiceInputSession) {
-        guard voiceModeActive, let view = voiceView else { return }
-        preeditLabel.stringValue = "语音输入 · \(session.resolution.backend.displayName)"
-        view.update(session)
+    /// 状态变化只更新文字 / 波形 / 按钮标题，不重建视图树（电平每 200ms 来一次）。
+    func updateDictationHUD(_ state: DurnVoiceHUDState) {
+        voiceHUD?.update(state)
     }
 
-    func clearVoiceMode() {
-        voiceModeActive = false
-        voiceView?.root.removeFromSuperview()
-        voiceView = nil
-        preeditLabel.stringValue = ""
-    }
-
-    private func wireVoiceActions(_ view: DurnVoiceInputPanelView,
-                                  session: DurnVoiceInputSession) {
-        view.onToggleRecording = { [weak session] in session?.toggleRecording() }
-        view.onCopy = { [weak session] in _ = session?.copyTranscript() }
-        view.onSend = { [weak session] in _ = session?.sendTranscript() }
-        view.onClear = { [weak session] in session?.clearTranscript() }
-        view.onEdited = { [weak session] text in session?.updateEdited(text) }
-        view.onExit = {
-            NotificationCenter.default.post(name: DurnVoiceInputActions.exitNotification, object: nil)
-        }
-        view.onRequestAuthorization = { [weak session] in session?.requestAuthorization() }
-        view.onInstallLocal = {
-            // 真实动作：把「随包安装脚本」的绝对路径放进剪贴板，不假装已经装好模型。
-            // 脚本由 build-app.sh 复制进 Durn.app/Contents/Resources/。
-            let script = Bundle.main.path(forResource: "install-local-asr", ofType: "sh")
-            let command = script.map { "bash \"\($0)\"" }
-                ?? "bash scripts/install-local-asr.sh"
-            NSPasteboard.general.clearContents()
-            _ = NSPasteboard.general.setString(command, forType: .string)
-            DurnEventLog.record("local asr install command copied")
-            DurnNoticeCenter.shared.show(DurnNotice(kind: .info,
-                                                    title: "安装命令已复制",
-                                                    detail: "在终端执行即可安装本地兜底模型",
-                                                    source: "voice-input"))
-        }
-    }
-
-    /// 与 `show(...)` 完全相同的定位口径：默认屏幕中间底部 + 123px，拖拽后跟随用户位置。
-    private func placeAtDefaultOrDraggedPosition(contentSize: NSSize,
-                                                  appearance: CandidatePanelAppearance) {
-        let screen = NSScreen.main?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        var defaultOrigin = NSPoint(
-            x: screen.midX - contentSize.width / 2,
-            y: screen.minY + appearance.panelBottomInset
-        )
-        if appearance.panelAnchor == .screenCenter {
-            defaultOrigin.y = screen.midY - contentSize.height / 2
-        }
-        var origin = DurnPanelPosition.shared.origin(
-            for: screen, defaultOrigin: defaultOrigin, panelSize: contentSize)
-        let minY = screen.minY + 4
-        let maxY = max(minY, screen.maxY - contentSize.height - 4)
-        origin.x = min(max(origin.x, screen.minX + 4),
-                       max(screen.minX + 4, screen.maxX - contentSize.width - 4))
-        origin.y = min(max(origin.y, minY), maxY)
-        setFrameOrigin(origin)
+    func hideDictationHUD() {
+        voiceHUD?.root.removeFromSuperview()
+        voiceHUD = nil
     }
 
     func hidePanel() {
@@ -1934,13 +1961,26 @@ final class CandidatePanel: NSPanel {
         }
     }
 
+    /// 文本宽度记忆：相邻按键之间候选列表高度重叠，同一个词会被反复度量。
+    /// 只按「字号 → 文本 → 宽度」缓存，条目上限 512，不会无限增长。
+    private var titleWidthCache: [CGFloat: [String: CGFloat]] = [:]
+
     private func measuredListWidth(_ candidates: [Candidate], appearance: CandidatePanelAppearance) -> CGFloat {
         var widest: CGFloat = 0
         let titleFont = DS.Font.scaled(appearance.fontSize)
+        var cache = titleWidthCache[appearance.fontSize] ?? [:]
         for candidate in candidates {
-            let size = (candidate.content.primary as NSString).size(withAttributes: [.font: titleFont]).width
-            widest = max(widest, size)
+            let text = candidate.content.primary
+            let width: CGFloat
+            if let cached = cache[text] {
+                width = cached
+            } else {
+                width = (text as NSString).size(withAttributes: [.font: titleFont]).width
+                if cache.count < 512 { cache[text] = width }
+            }
+            widest = max(widest, width)
         }
+        titleWidthCache[appearance.fontSize] = cache
         // 序号列 + 行内左右留白；类型/英文标签已移除，不再为其预留宽度。
         let extra: CGFloat = 44
         return min(max(widest + extra, 180), appearance.listWidth)

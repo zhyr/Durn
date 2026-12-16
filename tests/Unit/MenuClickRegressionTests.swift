@@ -3,6 +3,7 @@ import Foundation
 import InputMethodKit
 import DurnCore
 import DurnInputService
+import DurnPlugins
 import DurnProtocol
 
 // 用户反馈顶部输入法菜单「点子菜单没反应」。本套件锁住真实修复：
@@ -59,8 +60,11 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
         }
         let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
         // 一级项就是各分组的正式入口，不再有「功能菜单…」这类山寨转发项。
-        try expectEqual(titles, ["偏好设置…", "智能与个性化", "插件", "数据", "关于启椟 Durn"],
-                        "系统输入菜单必须精简为一级分组入口")
+        // 「语音输入」是「插件」分组唯一的一级直达项：嵌套子菜单的点击不会被
+        // TextInputMenuAgent 可靠回投，所以它只能与「插件」相邻地留在这一层。
+        try expectEqual(titles, ["偏好设置…", "智能与个性化", "插件", "语音输入", "数据",
+                                 "关于启椟 Durn"],
+                        "系统输入菜单必须精简为一级分组入口 + 语音输入直达项")
         try expect(menu.items.allSatisfy { $0.submenu == nil },
                    "系统输入菜单不能依赖子菜单：TextInputMenuAgent 不会回投二级项")
         try expect(!titles.contains("功能菜单…"), "不应再有「功能菜单…」转发项")
@@ -114,6 +118,72 @@ let menuClickRegressionSuite = TestSuite(name: "MenuClickRegression", cases: [
             }
         }
         try verify(menu.items)
+    },
+
+    TestCase(name: "voice_input_entry_shares_shortcut_action_and_never_goes_silent") {
+        // 回归：用户要求系统输入法菜单「插件」分区能直接唤起语音输入。
+        // 嵌套子菜单的点击不会被 TextInputMenuAgent 可靠回投，所以入口必须是与
+        // 「插件」相邻的一级项，且动作与 Ctrl+Option+V 完全同源。
+        let (store, root) = regressionTempStore("voice-entry")
+        defer {
+            DurnMenuActions.setStoreForTesting(DurnSettingsStore())
+            try? FileManager.default.removeItem(atPath: root)
+        }
+        // 模拟旧偏好把语音输入记成关闭：入口不能因此变成「点了没反应」的死项。
+        var disabled = store.load()
+        disabled.roadmapFeatures["voiceInput"] = false
+        store.save(disabled)
+        DurnMenuActions.setStoreForTesting(store)
+
+        guard let controller = DurnInputController(server: nil, delegate: nil, client: nil),
+              let menu = controller.menu() else {
+            throw AssertionFailure(message: "无法构造系统输入菜单", file: #filePath, line: #line)
+        }
+        guard let item = menu.items.first(where: { $0.title == "语音输入" }) else {
+            throw AssertionFailure(message: "系统输入菜单缺少「语音输入」入口",
+                                   file: #filePath, line: #line)
+        }
+        // 一级 + 无子菜单：这是宿主唯一可靠回投的形态。
+        try expect(item.submenu == nil, "语音输入必须是单层一级项，不能挂嵌套子菜单")
+        try expect(item.isEnabled, "插件未启用时入口也必须可点，点击会启用并给出反馈")
+        // 与快捷键同一动作真源，不另起一套实现。
+        try expect(item.action == DurnFunctionShortcutID.voice.selector,
+                   "语音输入必须与快捷键共用同一个动作")
+        try expect((item.target as? DurnInputController) === controller,
+                   "语音输入必须以控制器为 target，系统投递才回得来")
+        // 菜单右侧键位与快捷键真源同源（用户清空绑定则不再显示键位）。
+        let binding = DurnFunctionShortcutCatalog.binding(for: .voice, settings: DurnSettingsStore().load())
+        try expectEqual(item.keyEquivalent,
+                        binding.flatMap(DurnShortcutFormatter.menuKeyEquivalent) ?? "",
+                        "菜单右侧必须显示语音输入的真实键位")
+
+        var toggles = 0
+        let token = NotificationCenter.default.addObserver(
+            forName: DurnVoiceInputActions.toggleNotification, object: nil, queue: nil) { _ in
+            toggles += 1
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        DurnVoiceInputSession.shared.exitVoiceMode()
+        // 先放一条基线提示：上一个用例也可能留下同名提示，直接比较「点前/点后」
+        // 会因文案相同而恒真或恒假，这里用一条可区分的基线保证断言有效。
+        DurnNoticeCenter.shared.show(DurnNotice(kind: .info, title: "菜单回归基线提示",
+                                                source: "menu-regression"))
+        let noticeBefore = DurnNoticeCenter.shared.lastNotice
+
+        let sent = DurnIMKMenuCommandRouter.handle(
+            item.action, info: [kIMKCommandMenuItemName: item])
+        try expect(sent, "语音输入菜单动作必须送达")
+        try expectEqual(toggles, 1, "一次点击只能触发一次语音输入切换")
+        // 未启用状态下点击必须真的启用插件，而不是静默返回。
+        try expect(DurnPluginRegistry(store: store).isEnabled("voiceInput"),
+                   "点击语音输入必须真实启用该插件")
+        // 没有活动输入上下文时必须有可见提示，绝不能点了既没反应也不报错。
+        try expect(!DurnVoiceInputSession.shared.isActive, "测试前提：没有活动输入上下文")
+        try expect(DurnNoticeCenter.shared.lastNotice != noticeBefore,
+                   "没有输入上下文时必须给出提示")
+        try expectEqual(DurnNoticeCenter.shared.lastNotice?.title, "没有可以听写的输入框")
+        try expect(DurnNoticeCenter.shared.lastNotice?.kind == .warning,
+                   "没有输入上下文时的提示必须是警示级别")
     },
 
     TestCase(name: "in_process_diagnostic_endpoint_forwards_to_action_source") {

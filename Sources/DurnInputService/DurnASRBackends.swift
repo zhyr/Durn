@@ -15,6 +15,16 @@ public struct DurnASRBackendStatus: Equatable, Codable {
     public var detail: String
     public var binaryPath: String?
     public var modelPath: String?
+
+    public init(identifier: String, displayName: String, available: Bool,
+                detail: String, binaryPath: String? = nil, modelPath: String? = nil) {
+        self.identifier = identifier
+        self.displayName = displayName
+        self.available = available
+        self.detail = detail
+        self.binaryPath = binaryPath
+        self.modelPath = modelPath
+    }
 }
 
 public protocol DurnASRBackend: AnyObject {
@@ -112,6 +122,7 @@ public final class DurnLocalASRBackend: DurnASRBackend {
     public let identifier = "local"
 
     private let fileManager = FileManager.default
+    /// 进程内回退用的引擎；helper 路径下不会被启动。
     private var audioEngine = AVAudioEngine()
     private var audioFile: AVAudioFile?
     private var audioURL: URL?
@@ -119,19 +130,79 @@ public final class DurnLocalASRBackend: DurnASRBackend {
     private var outputFormat: AVAudioFormat?
     private var isRunning = false
     private var startedAt: Date?
-    private var didFail = false
     private var onFinal: ((String) -> Void)?
     private var onError: ((String) -> Void)?
     private var onLevel: ((Float) -> Void)?
     /// 正在 helper 中执行的 whisper 请求；退出语音模式时据此真正取消推理。
     private var activeRequestID: String?
+    /// 录音采集当前在哪执行："starting" / "helper" / "in-process"。
+    /// 采集搬进 helper 后，进程内只作为授权缺失或 helper 起不来时的回退。
+    private var recordingLocation = "starting"
+    /// 走进程内回退的真实原因；helper 路径下为 nil。诊断与事件日志都读这一份。
+    private var fallbackReason: String?
+    /// 本次录音的真实时长（毫秒），来自 helper final 事件或进程内计时。
+    private var lastRecordingDurationMilliseconds = 0
+    private var helperFailed = false
+    private var cancelled = false
+    private var stopped = false
+    /// 进程内引擎是否真的起来了；只有它为 true 时才允许 stop/removeTap，
+    /// 避免在「helper 启动失败、进程内又没起来」的路径上碰没有 tap 的 inputNode。
+    private var inProcessActive = false
+    /// 异步启动 helper 采集；`stop` 先等它收敛，避免「停了个还没起来的会话」。
+    private var startTask: Task<Void, Never>?
+    private let sessionID = "local-asr-" + UUID().uuidString
+    private let recordingDirectory: URL?
+    private let forceInProcess: Bool
+    private let stateLock = NSLock()
 
-    public init() {}
+    /// - Parameters:
+    ///   - recordingDirectory: 诊断注入点：录音写到指定目录，便于核对落盘文件；
+    ///     模型 / CLI 的查找仍走 `supportDirectory`，不被注入改变。
+    ///   - forceInProcess: 诊断注入点：跳过 helper，强制走进程内采集。
+    public init(recordingDirectory: URL? = nil, forceInProcess: Bool = false) {
+        self.recordingDirectory = recordingDirectory
+        self.forceInProcess = forceInProcess
+    }
 
     public var supportDirectory: URL {
         let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory())
         return base.appendingPathComponent("Durn", isDirectory: true)
+    }
+
+    /// 本次录音的落盘目录：默认与历史记录一致（`Durn/voice`）。
+    private var audioOutputDirectory: URL {
+        recordingDirectory ?? supportDirectory.appendingPathComponent("voice", isDirectory: true)
+    }
+
+    /// 诊断读取：本次录音实际在 helper 还是进程内完成。
+    public var recordingPath: String {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return recordingLocation
+    }
+
+    /// 诊断读取：走进程内回退的真实原因；nil 表示采集在 helper 内。
+    public var recordingFallbackReason: String? {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return fallbackReason
+    }
+
+    /// 诊断读取：本次录音的真实时长（毫秒）。
+    public var recordingDurationMilliseconds: Int {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return lastRecordingDurationMilliseconds
+    }
+
+    /// nil 表示 helper 采集可用。纯录音只要求麦克风授权，与识别授权无关。
+    public static func helperUnavailableReason(forceInProcess: Bool = false) -> String? {
+        if forceInProcess { return "forcedInProcess" }
+        guard DurnPluginWorkerHost.defaultExecutableURL() != nil else {
+            return "executableMissing"
+        }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            return "microphoneDenied"
+        }
+        return nil
     }
 
     private func existingFile(_ path: String) -> URL? {
@@ -209,16 +280,152 @@ public final class DurnLocalASRBackend: DurnASRBackend {
         onError: @escaping (String) -> Void,
         onLevel: @escaping (Float) -> Void
     ) throws -> URL {
-        guard !isRunning else { return audioURL ?? supportDirectory }
+        stateLock.lock()
+        let alreadyRunning = isRunning
+        let existing = audioURL
+        stateLock.unlock()
+        if alreadyRunning { return existing ?? audioOutputDirectory }
         // 缺 CLI / 模型时**仍然真实录音**（录音不依赖模型），但停止时明确返回
-        // localUnavailable、不产出任何伪造文本；UI 会显示「本地兜底未安装」。
-        let canTranscribe = status.available
+        // localUnavailable、不产出任何伪造文本；悬浮条会显示「暂时没法转写」。
 
-        let directory = supportDirectory.appendingPathComponent("voice", isDirectory: true)
+        let directory = audioOutputDirectory
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("\(noteID).wav", isDirectory: false)
         try? fileManager.removeItem(at: url)
 
+        self.onFinal = onFinal
+        self.onError = onError
+        self.onLevel = onLevel
+        stateLock.lock()
+        audioURL = url
+        isRunning = true
+        cancelled = false
+        stopped = false
+        helperFailed = false
+        inProcessActive = false
+        startedAt = nil
+        lastRecordingDurationMilliseconds = 0
+        recordingLocation = "starting"
+        fallbackReason = nil
+        stateLock.unlock()
+
+        if let reason = Self.helperUnavailableReason(forceInProcess: forceInProcess) {
+            // 授权 / helper 文件缺失：进程内采集（保留原有行为），原因照实记录。
+            stateLock.lock(); fallbackReason = reason; stateLock.unlock()
+            DurnEventLog.record("local asr capture in-process reason=\(reason)")
+            do {
+                try startInProcess(url: url)
+            } catch {
+                stateLock.lock()
+                isRunning = false
+                audioURL = nil
+                stateLock.unlock()
+                throw error
+            }
+            return url
+        }
+
+        startTask = Task { [weak self] in await self?.startInHelper(audioPath: url.path) }
+        return url
+    }
+
+    /// helper 采集：只录音不识别。16kHz 单声道 WAV 由 helper 写盘，
+    /// 停止后主进程再走既有 whisper 推理流程，识别语义与之前完全一致。
+    private func startInHelper(audioPath: String) async {
+        do {
+            _ = try await DurnPluginWorkerHost.shared(.voiceInput).startVoice(
+                DurnPluginWorkerVoiceStartPayload(
+                    audioPath: audioPath, requiresOnDevice: false, transcribe: false),
+                sessionID: sessionID,
+                onEvent: { [weak self] event in self?.handle(event) },
+                timeout: 8)
+            stateLock.lock()
+            let aborted = cancelled || stopped
+            if !aborted {
+                recordingLocation = "helper"
+                startedAt = Date()
+            }
+            stateLock.unlock()
+            if aborted {
+                DurnPluginWorkerHost.shared(.voiceInput).cancelVoice(sessionID: sessionID)
+                return
+            }
+            DurnEventLog.record("local asr capture in helper path=\(audioPath)")
+        } catch {
+            await fallBackToInProcess(error)
+        }
+    }
+
+    private func handle(_ event: DurnPluginWorkerVoiceEvent) {
+        switch event.kind {
+        case .level:
+            stateLock.lock(); let ignore = cancelled || stopped; stateLock.unlock()
+            guard !ignore else { return }
+            DispatchQueue.main.async { [weak self] in self?.onLevel?(event.level) }
+        case .error:
+            stateLock.lock()
+            let ignore = cancelled || stopped
+            if !ignore {
+                helperFailed = true
+                fallbackReason = event.code
+            }
+            stateLock.unlock()
+            guard !ignore else { return }
+            let message = event.message ?? "隔离进程录音中断"
+            DispatchQueue.main.async { [weak self] in
+                self?.onError?("隔离进程录音中断：\(message)；已保存的录音仍会尝试转写")
+            }
+        case .started, .partial, .final, .stopped:
+            break
+        }
+    }
+
+    /// helper 起不来（授权 / 启动失败 / 被禁用）：回退进程内采集，功能不消失，
+    /// 真实原因写进事件日志与诊断字段。
+    private func fallBackToInProcess(_ error: Error) async {
+        stateLock.lock()
+        let background = cancelled || stopped
+        stateLock.unlock()
+        guard !background else { return }
+        if case DurnPluginWorkerError.disabled = error {
+            await MainActor.run { [weak self] in
+                self?.onError?("本地兜底已关闭，本次录音已停止")
+            }
+            return
+        }
+        if case DurnPluginWorkerError.cancelled = error { return }
+        let reason: String
+        if case DurnPluginWorkerError.voiceUnavailable(let code, _) = error {
+            reason = code
+        } else if let workerError = error as? DurnPluginWorkerError {
+            reason = workerError.localizedDescription
+        } else {
+            reason = error.localizedDescription
+        }
+        DurnEventLog.record("local asr capture falls back to in-process reason=\(reason)")
+        DurnPluginWorkerHost.shared(.voiceInput).cancelVoice(sessionID: sessionID)
+        await MainActor.run { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let background = self.cancelled || self.stopped
+            let url = self.audioURL
+            self.fallbackReason = reason
+            self.stateLock.unlock()
+            guard !background, let url else { return }
+            do {
+                try self.startInProcess(url: url)
+            } catch {
+                self.stateLock.lock()
+                self.isRunning = false
+                self.recordingLocation = "in-process"
+                self.stateLock.unlock()
+                self.onError?("没能开始录音：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 进程内采集（回退路径）：与搬迁前完全同格式、同电平口径。
+    private func startInProcess(url: URL) throws {
         // whisper.cpp 要求 16kHz / 单声道 PCM；麦克风硬件通常是 48kHz，
         // 必须用 AVAudioConverter 真实重采样，直接写硬件格式会得到无法识别的 wav。
         let input = audioEngine.inputNode
@@ -235,12 +442,7 @@ public final class DurnLocalASRBackend: DurnASRBackend {
                                     commonFormat: .pcmFormatInt16, interleaved: true)
         guard audioFile != nil else { throw DurnLocalASRFailure.audioFile(url.path) }
 
-        self.onFinal = onFinal
-        self.onError = onError
-        self.onLevel = onLevel
-        didFail = false
-        audioURL = url
-
+        let started = Date()
         input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             guard let self = self, let target = self.outputFormat,
                   let converter = self.converter else { return }
@@ -267,25 +469,67 @@ public final class DurnLocalASRBackend: DurnASRBackend {
             try audioEngine.start()
         } catch {
             input.removeTap(onBus: 0)
+            audioFile = nil
             throw DurnLocalASRFailure.engineStart(error.localizedDescription)
         }
-        isRunning = true
-        startedAt = Date()
-        // 离线模型没有流式 partial：明确告知 UI，不伪造「实时转写」。
-        onPartial(canTranscribe
-                  ? "离线模型整段识别中…，停止录音后出结果"
-                  : "本地兜底未安装 · 本次只录音，可手动编辑文字")
-        return url
+        stateLock.lock()
+        recordingLocation = "in-process"
+        startedAt = started
+        inProcessActive = true
+        stateLock.unlock()
     }
 
     @MainActor
     public func stop() async -> (transcript: String, asrStatus: String) {
-        guard isRunning else { return ("", "localUnavailable") }
-        stopAudioEngine()
+        stateLock.lock()
+        let running = isRunning
+        stateLock.unlock()
+        guard running else { return ("", "localUnavailable") }
+        // 录音刚开始就按了停止：等 helper 真的把会话拉起来再停。
+        await startTask?.value
+        startTask = nil
+        stateLock.lock()
+        stopped = true
+        let location = recordingLocation
+        let failed = helperFailed
+        stateLock.unlock()
+
+        switch location {
+        case "helper":
+            if !failed {
+                do {
+                    let event = try await DurnPluginWorkerHost.shared(.voiceInput)
+                        .stopVoice(sessionID: sessionID)
+                    stateLock.lock()
+                    lastRecordingDurationMilliseconds = event.durationMilliseconds
+                    stateLock.unlock()
+                } catch {
+                    // helper 已经不在（崩溃 / 超时）：录音可能不完整，仍然尝试转写，
+                    // 失败时由下面既有分支如实报错，不伪造文本。
+                    DurnEventLog.record(
+                        "local asr stop voice failed: \(error.localizedDescription)")
+                }
+            }
+        default:
+            stopAudioEngine()
+        }
+
+        if location == "starting" {
+            // 采集从未真正开始（helper 被禁用 / 启动即失败）：没有录音可转写。
+            stateLock.lock()
+            isRunning = false
+            audioURL = nil
+            stateLock.unlock()
+            return ("", "localUnavailable")
+        }
+
+        stateLock.lock()
         let url = audioURL
+        isRunning = false
+        audioURL = nil
+        stateLock.unlock()
         let binary = binaryURL
         let model = modelURL
-        audioURL = nil
 
         guard let url, let binary, let model else {
             onError?("本地兜底未安装，本次只保存了录音")
@@ -340,11 +584,21 @@ public final class DurnLocalASRBackend: DurnASRBackend {
         }
     }
 
-    /// 放弃本次输入：关闭麦克风，并终止 helper 中正在进行的 whisper 推理。
+    /// 放弃本次输入：先关 helper 里的采集，再终止正在进行的 whisper 推理。
     @MainActor
     public func cancel() {
+        stateLock.lock()
+        cancelled = true
+        let location = recordingLocation
+        stateLock.unlock()
+        if location == "helper" {
+            DurnPluginWorkerHost.shared(.voiceInput).cancelVoice(sessionID: sessionID)
+        }
         stopAudioEngine()
+        stateLock.lock()
         audioURL = nil
+        isRunning = false
+        stateLock.unlock()
         if let requestID = activeRequestID {
             DurnPluginWorkerHost.shared(.voiceInput).cancel(requestID: requestID)
             activeRequestID = nil
@@ -352,11 +606,21 @@ public final class DurnLocalASRBackend: DurnASRBackend {
     }
 
     private func stopAudioEngine() {
-        guard isRunning else { return }
+        stateLock.lock()
+        let active = inProcessActive
+        let started = startedAt
+        inProcessActive = false
+        isRunning = false
+        stateLock.unlock()
+        guard active else { return }
         audioEngine.stop()
         audioEngine.inputNode.removeTap(onBus: 0)
         audioFile = nil           // 关闭 wav，确保 header 与数据完整落盘
-        isRunning = false
+        stateLock.lock()
+        lastRecordingDurationMilliseconds = started.map {
+            Int(Date().timeIntervalSince($0) * 1000)
+        } ?? 0
+        stateLock.unlock()
     }
 }
 
@@ -386,6 +650,18 @@ public enum DurnASRRouter {
         /// "system" | "local-fallback" | "unavailable"
         public var route: String
         public var reason: String
+
+        public init(backend: DurnASRBackendStatus,
+                    system: DurnASRBackendStatus,
+                    local: DurnASRBackendStatus,
+                    route: String,
+                    reason: String) {
+            self.backend = backend
+            self.system = system
+            self.local = local
+            self.route = route
+            self.reason = reason
+        }
     }
 
     /// 只做能力解析，不启动麦克风；UI / 诊断共用同一份判定。

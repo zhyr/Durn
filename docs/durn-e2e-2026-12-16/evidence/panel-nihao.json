@@ -1,0 +1,47 @@
+{
+  "aiOptimizationRenderedText" : "",
+  "aiPanelWidth" : 654,
+  "aiPromptItemsRendered" : 0,
+  "aiPromptLineCounts" : [
+
+  ],
+  "aiPromptMaxScrollLine" : 0,
+  "aiPromptScrollLine" : 0,
+  "aiPromptWheelDelta" : 0,
+  "aiScreenshotSource" : "window-server",
+  "aiWindowMapped" : true,
+  "basePanelWidth" : 438,
+  "candidatePoolCount" : 36,
+  "candidateSummaries" : [
+    "你好|nihao|durn.native",
+    "你好啊|nihaoa|durn.native",
+    "拟好|nihao|durn.native",
+    "你|ni|durn.native",
+    "呢|ni|durn.native",
+    "尼|ni|durn.native",
+    "泥|ni|durn.native",
+    "逆|ni|durn.native",
+    "拟|ni|durn.native",
+    "腻|ni|durn.native",
+    "倪|ni|durn.native",
+    "霓|ni|durn.native"
+  ],
+  "candidatesGenerated" : 7,
+  "compositionText" : "nihao",
+  "conclusion" : "PASS: 候选已生成且窗口可见",
+  "dictionaryEntries" : 973698,
+  "engineIdentifier" : "durn.native",
+  "frame" : "328,318,438,294",
+  "hidesOnDeactivate" : false,
+  "pageSize" : 7,
+  "panelIsVisible" : true,
+  "relatedSummaries" : [
+    "拟好|nihao|durn.native",
+    "你好好|nihaohao|durn.native",
+    "你好吗|nihaoma|durn.native"
+  ],
+  "renderedCandidateCount" : 7,
+  "screenshotSource" : "window-server",
+  "usesCustomPosition" : false,
+  "windowMapped" : true
+}

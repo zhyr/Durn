@@ -456,13 +456,19 @@ public struct ContinuousInputModel: Codable, Equatable {
     }
 
     /// 达到确认门槛的新词，取出后标记为已注入；控制器把它们写进个人词库。
+    /// 逐键热路径调用：单次遍历、不重复查字典、无命中时不分配任何数组。
     public mutating func takePendingInjections() -> [BondInjection] {
-        let keys = bonds.keys.filter { key in
-            guard let record = bonds[key] else { return false }
-            return record.confirmations >= max(1, parameters.minConfirmationsForDictionary) && !record.injected
-        }.sorted()
+        let threshold = max(1, parameters.minConfirmationsForDictionary)
+        var pendingKeys: [String] = []
+        for (key, record) in bonds
+        where record.confirmations >= threshold && !record.injected {
+            pendingKeys.append(key)
+        }
+        guard !pendingKeys.isEmpty else { return [] }
+        pendingKeys.sort()
         var result: [BondInjection] = []
-        for key in keys {
+        result.reserveCapacity(pendingKeys.count)
+        for key in pendingKeys {
             guard var record = bonds[key] else { continue }
             record.injected = true
             bonds[key] = record

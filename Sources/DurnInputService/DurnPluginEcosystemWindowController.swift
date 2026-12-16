@@ -39,20 +39,23 @@ public final class DurnPluginEcosystemWindowController: NSObject,
         win.minSize = NSSize(width: 700, height: 460)
         win.isReleasedWhenClosed = false
         win.level = .floating
-        let container = NSView(frame: rect)
+        let container = DSView(frame: rect)
         container.wantsLayer = true
         container.layer?.backgroundColor = DS.current.window.cgColor
+        container.themeStyle = { [weak self] theme in self?.applyTheme(theme) }
         win.contentView = container
         window = win
 
         let heading = NSTextField(labelWithString: "第三方插件与 Agent Connector")
         heading.font = DS.Font.scaled(20, weight: .semibold)
+        heading.identifier = DS.Role.text
         heading.frame = NSRect(x: 20, y: 514, width: 780, height: 26)
         container.addSubview(heading)
         let note = NSTextField(labelWithString:
             "只支持声明式插件包（提示词包 / HTTP Connector）；不会执行插件里的任意代码。")
         note.font = DS.Font.scaled(11)
         note.textColor = DS.current.textSecondary
+        note.identifier = DS.Role.secondary
         note.frame = NSRect(x: 20, y: 486, width: 780, height: 20)
         container.addSubview(note)
 
@@ -76,6 +79,7 @@ public final class DurnPluginEcosystemWindowController: NSObject,
         permissionNote = NSTextField(labelWithString: "")
         permissionNote.font = DS.Font.scaled(11)
         permissionNote.textColor = DS.current.textSecondary
+        permissionNote.identifier = DS.Role.secondary
         permissionNote.frame = NSRect(x: 20, y: 118, width: 780, height: 20)
         container.addSubview(permissionNote)
 
@@ -99,10 +103,18 @@ public final class DurnPluginEcosystemWindowController: NSObject,
         statusLabel = NSTextField(labelWithString: "")
         statusLabel.font = DS.Font.scaled(11)
         statusLabel.textColor = DS.current.textSecondary
+        statusLabel.identifier = DS.Role.secondary
         statusLabel.frame = NSRect(x: 20, y: 30, width: 780, height: 32)
         statusLabel.lineBreakMode = .byWordWrapping
         statusLabel.maximumNumberOfLines = 2
         container.addSubview(statusLabel)
+        container.applyTheme()
+    }
+
+    /// 主题变化时重刷窗口底、表头/表格与文本，避免旧主题快照残留。
+    private func applyTheme(_ theme: DS.Theme) {
+        guard let root = window?.contentView else { return }
+        DS.applyTheme(theme, to: root, window: window)
     }
 
     @objc private func refreshClicked() { reload() }

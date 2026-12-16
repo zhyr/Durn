@@ -626,6 +626,9 @@ public final class InputSession {
 
     /// 统一候选策略：个人数据 > 点击调权 > 完全匹配 > 最大子串 > 模糊纠错 > 组合句 > 扩展 > 五笔。
     private func applyCandidatePolicy(_ candidates: [Candidate]) -> [Candidate] {
+        // 逐键延迟诊断：内部再分四段（准备 / 提权 / 排序 / 有界重排 / 收尾），
+        // 否则「cand.policy 6ms」无法判断该优化哪一块。未开计时时是空操作。
+        DurnInputLatencyTrace.mark("policy.begin")
         // 没有学习记录（首次安装 / 回放）时跳过全量映射，避免给每键查询增加固定开销。
         let hasFeedback = !selectionPolicy.records.isEmpty
         // 整串完整命中存在时，读音只覆盖前缀的候选只是辅助回退位（回退链 /
@@ -639,6 +642,12 @@ public final class InputSession {
             ? Set(candidates.lazy.filter { Self.isPrefixOnly($0, input: self.composition) }
                 .map(\.candidateID))
             : []
+        DurnInputLatencyTrace.mark("policy.prepare")
+        // 批量提权先算：它会顺带建好「词 → 记录」倒排索引，后面习惯词的
+        // boost / 否定判断就能只查自己的桶，不再整表重扫。
+        selectionPolicy.prepareLookupIndex()
+        let boosts = selectionPolicy.selectionBoosts(for: candidates, input: composition)
+        DurnInputLatencyTrace.mark("policy.boosts")
         // 个人层出口：仅对自动学习的 durn.habit 习惯词生效。被明确否定后
         // 打上 personal-demoted，让 CandidatePolicy 将其降回普通词层；
         // 用户自定义词典、短语库与前缀快捷码仍保持个人置顶。
@@ -667,9 +676,7 @@ public final class InputSession {
                 return candidate
             }
             : candidates
-        let boosts = Dictionary(uniqueKeysWithValues: candidates.map {
-            ($0.candidateID, selectionPolicy.selectionBoost(for: $0, input: composition))
-        })
+        DurnInputLatencyTrace.mark("policy.habits")
         // 点击层同权时用「最近一次确认」排序：单字（wei→为）反复选择才能稳定上位，
         // 不会被历史 maxRank 永久压制。
         let recencies = hasFeedback ? Dictionary(uniqueKeysWithValues: candidates.map {
@@ -699,6 +706,7 @@ public final class InputSession {
             candidates, input: composition, boosts: boosts, recencies: recencies,
             promotedIDs: promotedIDs
         )
+        DurnInputLatencyTrace.mark("policy.order")
         guard ordered.count > 1 else { return ordered }
 
         // 学习反馈只在相同匹配层内微调；最大子串还必须保持相同覆盖率，
@@ -728,6 +736,7 @@ public final class InputSession {
             }
             start = end
         }
+        DurnInputLatencyTrace.mark("policy.reorder")
 
         let input = composition.lowercased()
         // sh / zh 不是完整音节。没有完整匹配时，先给一个单字锚点，再放多字补全，
@@ -782,6 +791,7 @@ public final class InputSession {
                 }
             }
         }
+        DurnInputLatencyTrace.mark("policy.tail")
         return result
     }
 
@@ -2428,6 +2438,7 @@ public final class InputSession {
 
     /// 返回非 nil 表示「精确快捷码自动上屏」已产生提交结果。
     private func requestCandidates() -> SessionOutput? {
+        DurnInputLatencyTrace.mark("cand.enter")
         // 用户继续输入（而不是上屏刚单击的候选）：这次单击是真实选择，落账。
         flushPendingPreviewSelect()
         // 显式隔音符只在切分有效时下发给引擎（数组随组合串变化可能暂时失效）。
@@ -2460,8 +2471,10 @@ public final class InputSession {
         currentCorrectionHint = nil
 
         var results = cachedEngineCandidates(for: request, limit: configuration.maxCandidates)
+        DurnInputLatencyTrace.mark("cand.engine")
         results.append(contentsOf: cachedProviderCandidates(
             request, limit: configuration.maxCandidates))
+        DurnInputLatencyTrace.mark("cand.providers")
         // 拼音习惯纠错与原串的离线习惯词：两者都只在中文模式下参与召回。
         // 显式隔音符下跳过纠错：纠错规则针对扁平串重新猜测音节切分，
         // 与用户已经声明的边界冲突（xian → xiang 之类会重新引入整音节候选）。
@@ -2475,6 +2488,7 @@ public final class InputSession {
         results.append(contentsOf: correction.candidates)
         currentCorrectionHint = correction.hint
         results.append(contentsOf: habitCandidates(for: composition))
+        DurnInputLatencyTrace.mark("cand.correction")
         // 上下文预测：根据最近上屏词预测当前拼音对应的后续词 / 短语。
         // 只追加扩展层候选；同词候选只做有界的上下文可信度加成，不改变其层级。
         var predictions = contextPredictionCandidates(for: composition)
@@ -2496,6 +2510,7 @@ public final class InputSession {
             })
         }
         // 中英混输：只在中文模式追加「原样上屏」兜底位，与词库里的 U盘 / prompt
+        DurnInputLatencyTrace.mark("cand.predict")
         // 共存，由用户显式选择。英文模式由 EnglishEngine 做前缀补全，追加原样位
         // 会把 `hel` 顶到 `hello` 前面（K-025），因此这里必须限定中文模式。
         if configuration.mixedInputEnabled,
@@ -2551,6 +2566,7 @@ public final class InputSession {
         }
 
         // 首音节单字池：回退链每层只取排名前 3，`折` / `哲` / `遮` 这类
+        DurnInputLatencyTrace.mark("cand.backoff")
         // 排第 4 及以后的同音字会被永久隐藏（zhehang 翻两页也找不到「折」）。
         // 这里按真实音节切分取首音节，请求足量候选后补齐全部单字，作为通用兜底；
         // 有界（最多 12 个）且放在候选池末尾，不影响第一页的正常组词排序。
@@ -2584,6 +2600,7 @@ public final class InputSession {
         }
 
         if !configuration.fuzzyMatchEnabled {
+            DurnInputLatencyTrace.mark("cand.syllable")
             results.removeAll { $0.match.strategy == .fuzzy }
         }
 
@@ -2642,7 +2659,9 @@ public final class InputSession {
         // 输出脚本归一化（简 / 繁 / 英）→ 统一候选策略（个人数据 / 点击 / 完全匹配 /
         // 最大子串 / 模糊纠错 / 扩展 / 五笔）→ 截断。
         let normalized = ScriptNormalizer.normalize(ranked, script: configuration.outputScript)
+        DurnInputLatencyTrace.mark("cand.rank")
         let matched = applyCandidatePolicy(normalized)
+        DurnInputLatencyTrace.mark("cand.policy")
         // 五笔单键简码：单字母输入时把所有「未被点击提权」的简码候选固定到
         // 第一页末尾，保证 86/98 两套方案的字都可见；被用户点击调权过的那条
         // 已经处于点击层（优先级高于完全匹配），不再移动。
@@ -2718,7 +2737,9 @@ public final class InputSession {
             filtered.insert(candidate, at: min(max(1, configuration.pageSize) - 1, filtered.count))
         }
         allCandidates = filtered
+        DurnInputLatencyTrace.mark("cand.filter")
         applyPage()
+        DurnInputLatencyTrace.mark("cand.done")
         state = candidates.isEmpty ? .composing : .presenting
 
         // 兜底位（中英混输原样上屏 / 拼音原样位）不是真实召回结果，
@@ -2762,6 +2783,7 @@ public final class InputSession {
         visiblePredictionIDs = visible
         if resetSelection { selectedIndex = 0 }
         refreshRelated()
+        DurnInputLatencyTrace.mark("page.related")
     }
 
     /// 同一次组合内，逐键回退链会反复查询已经算过的前缀与首音节。

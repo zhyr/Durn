@@ -74,6 +74,10 @@ public final class DurnClipboardMonitor: NSObject {
     private var lastChangeCount = -1
     private var textEditingActive = false
     private var observers: [NSObjectProtocol] = []
+    /// 采集落库不在主线程做：复制一张大图时，PNG 重编码 + SQLite 写入 + 列表刷新
+    /// 都是几十到几百毫秒的活，压在输入法主线程上会直接吃掉按键。
+    /// 主线程只做「廉价判定」（changeCount / 类型 / 文本），字节解码与入库走这里。
+    private let captureQueue = DispatchQueue(label: "com.durn.clipboard.capture", qos: .utility)
 
     public func start() {
         guard timer == nil else { return }
@@ -139,19 +143,35 @@ public final class DurnClipboardMonitor: NSObject {
         if textEditingActive, shouldIgnoreTextEditing?() == true { return }
 
         let source = DurnClipboardSession.shared.frontmostAppName()
-        let imageData = DurnClipboardMonitor.rawImageData(from: pasteboard)
-        switch DurnClipboardCapturePolicy.decide(
-            text: pasteboard.string(forType: .string), hasImage: imageData != nil) {
-        case .text(let text):
-            onCaptureText?(text, source)
+        // 只看「有没有图片类型」：一次 100MB 以内的字节拷贝也足够阻塞按键。
+        let hasImage = DurnClipboardMonitor.hasImageType(pasteboard)
+        let text = pasteboard.string(forType: .string)
+        switch DurnClipboardCapturePolicy.decide(text: text, hasImage: hasImage) {
+        case .text(let captured):
+            let deliver = onCaptureText
+            captureQueue.async { deliver?(captured, source) }
         case .image:
-            if let imageData,
-               let png = DurnClipboardMonitor.decodePNG(imageData) {
-                onCaptureImage?(png.data, png.width, png.height, source)
+            let deliver = onCaptureImage
+            // 读字节与解码/编码都放到采集队列：粘贴板里的图片上限是 100MB，
+            // 在主线程搬这块数据本身就是卡键来源。这里有意把一次粘贴板读取放到后台，
+            // 换取按键路径不再承担图片拷贝与 PNG 重编码。
+            captureQueue.async {
+                guard let imageData = DurnClipboardMonitor.rawImageData(from: pasteboard),
+                      let png = DurnClipboardMonitor.decodePNG(imageData) else { return }
+                deliver?(png.data, png.width, png.height, source)
             }
         case .ignore:
             break
         }
+    }
+
+    /// 剪贴板里有没有可采集的图片类型（不读字节，只读类型，主线程可承受）。
+    public static func hasImageType(_ pasteboard: NSPasteboard) -> Bool {
+        let wanted: Set<String> = [NSPasteboard.PasteboardType.png.rawValue,
+                                   NSPasteboard.PasteboardType.tiff.rawValue,
+                                   "public.jpeg"]
+        guard let types = pasteboard.types else { return false }
+        return types.contains { wanted.contains($0.rawValue) }
     }
 
     // MARK: - 图片（Perch ClipboardImage）

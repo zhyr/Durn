@@ -38,6 +38,7 @@ import android.widget.PopupWindow
 import android.widget.TextView
 import com.durn.mobile.R
 import com.durn.mobile.asr.DurnAsrBackend
+import com.durn.mobile.sync.DurnSyncHost
 import java.util.concurrent.Executors
 
 /**
@@ -114,12 +115,15 @@ class DurnImeService : InputMethodService() {
     private var introVisible = false
     private var introGeneration = 0
 
-    private val bg: Int get() = if (dark) Color.parseColor("#17191E") else Color.parseColor("#E9EBF0")
-    private val keyBg: Int get() = if (dark) Color.parseColor("#2C2F36") else Color.WHITE
-    private val funcKeyBg: Int get() = if (dark) Color.parseColor("#3A3D44") else Color.parseColor("#D5D9E0")
-    private val keyText: Int get() = if (dark) Color.parseColor("#F2F3F7") else Color.parseColor("#1C1C1E")
-    private val subText: Int get() = if (dark) Color.parseColor("#9AA0AA") else Color.parseColor("#6B7280")
-    private val accent: Int = Color.parseColor("#2563EB")
+    // 语义色只从 DurnColors 读取，键盘内不再出现原始色值。
+    // 深色不是把浅色反转：accent 取提亮变体，键帽 #232A38 上仍有 5.34:1。
+    private val colors: DurnColors.Palette get() = DurnColors.forNight(dark)
+    private val bg: Int get() = colors.window
+    private val keyBg: Int get() = colors.key
+    private val funcKeyBg: Int get() = colors.funcKey
+    private val keyText: Int get() = colors.text
+    private val subText: Int get() = colors.textSecondary
+    private val accent: Int get() = colors.brand
 
     /** 全角标点只在「中文模式 + 中文标点开关开启」时生效；英文与数字始终半角。 */
     private val fullWidthPunctuation: Boolean
@@ -131,6 +135,9 @@ class DurnImeService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        // 输入法服务是常驻的，且作为默认输入法拥有剪贴板读取豁免：
+        // 用户开启过同步时由它托管，页面被回收 / 进程重建后仍能保持广播与剪贴板监听。
+        DurnSyncHost.startIfEnabled(this)
         // 中英模式跨进程保留：重进应用/输入法被回收后不无故退回中文。
         english = prefs.getBoolean("input_english", false)
         // 「中文标点」开关在键盘展开时改动也要立刻生效，不能等下次弹键盘。
@@ -1099,7 +1106,7 @@ class DurnImeService : InputMethodService() {
      */
     private fun keyBackground(fill: Int): Drawable {
         val inset = InsetDrawable(rounded(fill), dp(2))
-        return RippleDrawable(ColorStateList.valueOf(Color.argb(60, 37, 99, 235)), inset, null)
+        return RippleDrawable(ColorStateList.valueOf(DurnColors.brandAlpha(colors, 60)), inset, null)
     }
 
     /** 删除键：功能键样式，长按连续删除。 */
@@ -1352,8 +1359,8 @@ class DurnImeService : InputMethodService() {
                     setTextColor(if (candidate.isPhrase) accent else keyText)
                     gravity = Gravity.CENTER
                     setPadding(dp(10), dp(8), dp(10), dp(8))
-                    // 首候选 = 空格默认上屏项：加一层浅色底，明确「空格会出哪个词」。
-                    if (index == 0) background = rounded(Color.argb(28, 37, 99, 235))
+                    // 首候选 = 空格默认上屏项：加一层品牌浅底，明确「空格会出哪个词」。
+                    if (index == 0) background = rounded(colors.brandSubtle)
                     isClickable = true
                     setOnClickListener { commitCandidate(candidate) }
                 }

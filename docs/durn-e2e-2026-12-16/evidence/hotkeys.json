@@ -1,0 +1,73 @@
+{
+  "actionButtons" : [
+    "上屏译文",
+    "关闭",
+    "复制译文",
+    "打开系统翻译设置…",
+    "清空",
+    "申请辅助功能授权…",
+    "试跑 Command+S 链路",
+    "重新注册全局热键",
+    "重新翻译当前原文"
+  ],
+  "bindings" : [
+    "copyTranslate|Ctrl+A|0|2",
+    "screenshotTranslate|Command+S|1|8",
+    "screenshot|Ctrl+1|18|2",
+    "screenRecording|Ctrl+Command+S|1|10",
+    "composeSelectionWord|Ctrl+Shift+=|24|3"
+  ],
+  "capsLockIgnored" : true,
+  "carbonCallbackVerified" : false,
+  "carbonConflictsNotGlobal" : true,
+  "carbonFailures" : [
+
+  ],
+  "carbonHandlerInstalled" : true,
+  "carbonRegistered" : [
+    "Ctrl+2:screenshot",
+    "Ctrl+Command+S:screenRecording"
+  ],
+  "healthy" : false,
+  "lastError" : "见各布尔字段；任一为 false 都不放宽断言",
+  "menuCarriesKeys" : true,
+  "oldBindingsRetired" : true,
+  "page" : "hotkeys",
+  "recordingBytesAreFixture" : true,
+  "recordingExportBytes" : 8192,
+  "recordingFixtureNote" : "本诊断不启动系统 screencapture；用真实字节文件验证「最近录屏 → 另存为 → 输出账本」的文件链路。真录屏落盘由 --diagnose-capture 覆盖。",
+  "recordingOutputRecordOK" : true,
+  "recordingSourceBytes" : 8192,
+  "requirementText" : "复制翻译(Ctrl+A) · 截图翻译(Command+S) · 截图(Ctrl+1) · 录屏(Ctrl+Command+S)",
+  "resolved" : [
+    "copyTranslate:copyTranslate",
+    "screenshotTranslate:screenshotTranslate",
+    "screenshot:screenshot",
+    "screenRecording:screenRecording"
+  ],
+  "saveDirectoryCreated" : true,
+  "saveDirectoryPath" : "\/var\/folders\/n6\/bkxd00jn3vg1b7hz5z_kcdfc0000gn\/T\/durn-hotkeys-E82D7162-6F1B-4712-B8A3-5A68650A0C1C\/My Local Shots",
+  "saveSettingsPersisted" : true,
+  "screenshotExportBytes" : 12787,
+  "screenshotExportMatches" : true,
+  "screenshotOutputRecordOK" : true,
+  "screenshotSavedBytes" : 12787,
+  "screenshotSource" : "window-server",
+  "screenshotUsable" : true,
+  "settingTitles" : [
+    "Ctrl+A 系统翻译失败时允许 LLM API 兜底",
+    "全局注册 Ctrl+1 和 Ctrl+Command+S",
+    "全局注册 Ctrl+A 和 Command+S，会占用宿主快捷键",
+    "启用 Command+S 截图翻译",
+    "启用 Ctrl+1 截图并存到本地",
+    "启用 Ctrl+A 复制翻译",
+    "启用 Ctrl+Command+S 录屏并存到本地",
+    "没读到文本时放行 Ctrl+A，保护行首"
+  ],
+  "settingsCount" : 8,
+  "statusText" : "尚未翻译 · 选中文字后按 Ctrl+A，或按 Command+S 截屏翻译",
+  "strict" : true,
+  "switchesEffective" : true,
+  "windowCarriesKeys" : true,
+  "windowMapped" : true
+}

@@ -130,8 +130,7 @@ public struct DurnCaptureCapability: Codable, Equatable {
     public var canRecord: Bool { screenCaptureAuthorized && screenRecorderAvailable && storageWritable }
 }
 
-public enum DurnCaptureEnvironment {
-    /// 移植 socorin：从磁盘镜像 / Gatekeeper 临时副本运行时，macOS 不会弹出屏幕录制授权，
+public enum DurnCaptureEnvironment {    /// 移植 socorin：从磁盘镜像 / Gatekeeper 临时副本运行时，macOS 不会弹出屏幕录制授权，
     /// 必须明确告诉用户把 app 装到 /Library/Input Methods 或 /Applications，不能假装是权限问题。
     public static func installIssue(for executablePath: String = Bundle.main.executablePath ?? "") -> String? {
         if executablePath.contains("/AppTranslocation/") { return "translocated" }
@@ -183,6 +182,84 @@ public enum DurnCaptureEnvironment {
     @discardableResult
     public static func requestScreenCaptureAccess() -> Bool {
         DurnScreenCaptureSymbols.request()
+    }
+}
+
+// MARK: - 屏幕几何与框选区域换算
+
+/// 单块屏幕的几何信息。抽成纯数据结构后，坐标换算可以在没有窗口服务器的环境里单测。
+public struct DurnScreenGeometry: Equatable {
+    /// AppKit 全局坐标（左下原点，单位：点）。
+    public var frame: CGRect
+    public var backingScaleFactor: CGFloat
+    public var displayID: UInt32
+
+    public init(frame: CGRect, backingScaleFactor: CGFloat, displayID: UInt32) {
+        self.frame = frame
+        self.backingScaleFactor = backingScaleFactor
+        self.displayID = displayID
+    }
+}
+
+/// 框选结果最终要交给 helper 的抓屏参数：抓哪块屏幕、裁剪哪块像素矩形。
+public struct DurnRegionCaptureTarget: Equatable {
+    public var displayID: UInt32
+    /// CGDisplayCreateImage 的像素坐标（左上原点，已乘 Retina 缩放）。
+    public var pixelRect: CGRect
+    public var screenFrame: CGRect
+
+    public init(displayID: UInt32, pixelRect: CGRect, screenFrame: CGRect) {
+        self.displayID = displayID
+        self.pixelRect = pixelRect
+        self.screenFrame = screenFrame
+    }
+}
+
+public enum DurnCaptureRegion {
+    /// 至少一半的选区落在同一块屏幕上才允许抓屏，跨屏框选如实失败。
+    public static let minimumCoverage: CGFloat = 0.5
+
+    /// AppKit 全局点坐标 → 目标屏幕 + 该屏幕内的像素坐标。
+    /// 与 `DurnCaptureCenter.pixelRect` 的区别：这里能处理外接屏（非主屏）与不同缩放比。
+    public static func target(appKitRect: CGRect,
+                              screens: [DurnScreenGeometry]) -> DurnRegionCaptureTarget? {
+        guard appKitRect.width > 1, appKitRect.height > 1, !screens.isEmpty else { return nil }
+        let area = appKitRect.width * appKitRect.height
+        var best: (screen: DurnScreenGeometry, rect: CGRect, coverage: CGFloat)?
+        for screen in screens {
+            let clipped = appKitRect.intersection(screen.frame)
+            guard !clipped.isNull, clipped.width > 1, clipped.height > 1 else { continue }
+            let coverage = (clipped.width * clipped.height) / area
+            if best == nil || coverage > best!.coverage {
+                best = (screen, clipped, coverage)
+            }
+        }
+        guard let best, best.coverage >= minimumCoverage else { return nil }
+        let scale = max(best.screen.backingScaleFactor, 1)
+        let rect = best.rect
+        let pixel = CGRect(x: (rect.minX - best.screen.frame.minX) * scale,
+                           y: (best.screen.frame.maxY - rect.maxY) * scale,
+                           width: rect.width * scale,
+                           height: rect.height * scale)
+        guard pixel.width > 1, pixel.height > 1 else { return nil }
+        return DurnRegionCaptureTarget(displayID: best.screen.displayID,
+                                       pixelRect: pixel, screenFrame: best.screen.frame)
+    }
+
+    /// 生产入口：读取当前所有在线屏幕。
+    public static func currentScreens() -> [DurnScreenGeometry] {
+        NSScreen.screens.map { screen in
+            let displayID = (screen.deviceDescription[
+                NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+                ?? CGMainDisplayID()
+            return DurnScreenGeometry(frame: screen.frame,
+                                      backingScaleFactor: screen.backingScaleFactor,
+                                      displayID: displayID)
+        }
+    }
+
+    public static func target(appKitRect: CGRect) -> DurnRegionCaptureTarget? {
+        target(appKitRect: appKitRect, screens: currentScreens())
     }
 }
 
@@ -247,7 +324,15 @@ public enum DurnCaptureOCR {
         } catch {
             return Result(lines: [])
         }
-        let lines = (request.results ?? []).compactMap { observation in
+        // 与 helper 同一排序口径：先按行（从上到下），同一行再按左到右。
+        // 多行 / 中英混排时不能按 Vision 返回顺序直接拼，否则译文会串行。
+        let observations = (request.results ?? []).sorted { lhs, rhs in
+            let ly = lhs.boundingBox.midY
+            let ry = rhs.boundingBox.midY
+            if abs(ly - ry) > 0.01 { return ly > ry }
+            return lhs.boundingBox.minX < rhs.boundingBox.minX
+        }
+        let lines = observations.compactMap { observation in
             observation.topCandidates(1).first?.string
         }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         return Result(lines: lines)

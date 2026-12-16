@@ -87,6 +87,9 @@ private final class DurnRegionSelectionView: NSView {
 public final class DurnRegionSelector: NSObject {
     private var window: NSWindow?
     private var completion: ((CGRect?) -> Void)?
+    /// 从快捷键在其它 App 里触发框选时，overlay 会临时抢到前台；
+    /// 结束后必须把焦点还给原来的 App，否则用户框完没法继续打字。
+    private var previousApplication: NSRunningApplication?
 
     public static let shared = DurnRegionSelector()
 
@@ -124,6 +127,10 @@ public final class DurnRegionSelector: NSObject {
         panel.contentView = view
         self.window = panel
         self.completion = completion
+        // 记录触发前的宿主 App：只有不是 Durn 自己时才需要恢复焦点。
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        previousApplication = frontmost?.bundleIdentifier == Bundle.main.bundleIdentifier
+            ? nil : frontmost
 
         view.onFinish = { [weak self] rect in
             self?.finish(rect)
@@ -141,6 +148,14 @@ public final class DurnRegionSelector: NSObject {
         window = nil
         let callback = completion
         completion = nil
+        if let previous = previousApplication {
+            if #available(macOS 14.0, *) {
+                previous.activate()
+            } else {
+                previous.activate(options: [.activateIgnoringOtherApps])
+            }
+        }
+        previousApplication = nil
         callback?(rect)
     }
 

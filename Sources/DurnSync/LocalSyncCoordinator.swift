@@ -177,6 +177,10 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     private var clipboardFailedCount = 0
     private var lastClipboardDeliveredAt: Double?
     private var lastClipboardError = ""
+    /// 上一次主动重启 Bonjour 浏览的时间：发现不到对端时最多每分钟踢一次。
+    private var lastDiscoveryKickAt: Double = 0
+    /// 待补发的回执（对端刚重启、Bonjour 尚未解析出端点时先存着）。
+    private var queuedReceipts: [QueuedReceipt] = []
 
     /// 单帧（信封 JSON）上限 8MB，base64 膨胀 4/3，再叠加 JSON 开销；
     /// 取 512KB 原始数据一块，base64 ≈ 683KB，远低于帧上限且对蓝牙 MCSession 稳定。
@@ -221,6 +225,8 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     public private(set) var outcomeRevision = 0
     /// 用户是否主动停止。用于区分「用户关掉」与「通道意外断开」。
     public private(set) var stoppedByUser = false
+    /// 协调器是否已被主动启动过（用于区分「用户没启用」与「通道掉线需要自愈」）。
+    private var active = false
     public var lastMessage: String { lastOutcome.message }
     /// 本机发起、等待应答的设备 ID：只接受自己主动配对过的 pairAccept，
     /// 避免任意设备单方面把本机加入它的信任列表。
@@ -279,6 +285,11 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     /// 报文仍走生产 send / accept 与长度前缀帧，不伪造任何传输结果。
     public var lanListenPortForDiagnostics: Int { lan.boundPort }
 
+    /// 仅诊断使用：模拟监听 socket 静默失效，验证上层 15 秒体检能自愈重建。
+    public func simulateListenerDeathForDiagnostics() {
+        lan.simulateListenerDeathForDiagnostics()
+    }
+
     /// 仅诊断使用：注入一个由真实监听端口构造的 peer。生产代码不要调用。
     public func injectPeerForDiagnostics(_ peer: SyncPeer) {
         lock.lock()
@@ -294,10 +305,12 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         let state = store.state()
         guard state.enabled else {
             // 关闭同步是用户状态选择，不是失败事件；UI 不应弹 warning。
+            active = false
             publishOutcome("同步未启用，默认关闭")
             onChange?()
             return
         }
+        active = true
         if state.lanEnabled { lan.start() }
         if state.bluetoothEnabled { bluetooth.start() }
         // 请求了通道但实际没起来时必须如实报失败，不能显示「已启动」。
@@ -324,6 +337,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
 
     public func stop() {
         stoppedByUser = true
+        active = false
         clearPairAttempt()
         stopClipboardOutbox()
         autoSyncTimer?.invalidate()
@@ -794,6 +808,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             guard let self, self.outboxTimer == nil else { return }
             let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
                 self?.flushClipboardOutbox()
+                self?.flushQueuedReceipts()
             }
             RunLoop.main.add(timer, forMode: .common)
             self.outboxTimer = timer
@@ -808,6 +823,9 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     /// 入队：对每一台已信任的配对设备各存一条。
     /// - 在线设备立即尝试发送；离线设备保留到重连（15 分钟内），重连后自动补发。
     private func enqueueClipboard(text: String?, image: (Data, Int, Int)?) {
+        // 用户点过「停止同步」后不再入队：否则监听还在、队列一直涨，
+        // 每次复制都记一条注定失败的记录。
+        guard store.state().enabled else { return }
         let devices = store.state().pairedDevices
             .filter { $0.trusted && !($0.securityKey ?? "").isEmpty }
         guard !devices.isEmpty else {
@@ -883,8 +901,18 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
                 }
                 guard now >= entries[index].nextAttemptAt else { continue }
                 if primaryPeer(for: entries[index].deviceID) == nil {
-                    if entries[index].lastError != "设备不在线，等待重连后补发" {
-                        entries[index].lastError = "设备不在线，等待重连后补发"
+                    // 长期发现不到任何对端时，主动重启一次 Bonjour 浏览（睡眠唤醒 /
+                    // 网络切换后 mDNS 可能静默失效），而不是无限等待。
+                    if now - lastDiscoveryKickAt > 60 {
+                        lastDiscoveryKickAt = now
+                        lan.restartBrowsing()
+                    }
+                    let found = discoveredPeers.count
+                    let reason = found == 0
+                        ? "未发现任何已配对设备在线，等待重连后补发"
+                        : "已发现 \(found) 台设备，但不是 \(entries[index].deviceName)"
+                    if entries[index].lastError != reason {
+                        entries[index].lastError = reason
                         entries[index].nextAttemptAt = now + 2
                     }
                     continue
@@ -1424,13 +1452,68 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     }
 
     /// 统一回执：note 里带投递 ID，发送端据此把「写出帧」升级为「真正送达」。
+    ///
+    /// 对端刚重启 / 刚连入时，Bonjour 可能还没解析出它的监听端口，此时不能把回执
+    /// 直接丢掉——否则发送端一直收不到 ack，内容明明已经落地却会被判成「未送达」。
+    /// 发不出去的回执先入内存队列，等发现到对端或下一轮 tick 再补发。
     private func emitReceipt(_ kind: SyncMessageKind, deviceID: String,
                              channel: SyncChannel, note: String?) {
         let receipt = SyncEnvelope(kind: kind, deviceID: identity.deviceID,
                                    deviceName: identity.deviceName,
                                    deviceModel: identity.hardwareModel,
                                    pairDigest: identity.digest, channel: channel, note: note)
-        sendToDevice(receipt, deviceID: deviceID)
+        guard let peer = primaryPeer(for: deviceID) else {
+            queueReceipt(receipt, deviceID: deviceID, attempts: 0)
+            return
+        }
+        send(receipt, to: peer) { [weak self] delivered in
+            guard !delivered else { return }
+            self?.queueReceipt(receipt, deviceID: deviceID, attempts: 1)
+        }
+    }
+
+    private struct QueuedReceipt {
+        var envelope: SyncEnvelope
+        var deviceID: String
+        var createdAt: Double
+        var attempts: Int
+    }
+
+    private func queueReceipt(_ receipt: SyncEnvelope, deviceID: String, attempts: Int) {
+        let work = { [weak self] in
+            guard let self else { return }
+            guard !self.queuedReceipts.contains(where: {
+                $0.envelope.messageID == receipt.messageID
+            }) else { return }
+            self.queuedReceipts.append(QueuedReceipt(
+                envelope: receipt, deviceID: deviceID,
+                createdAt: Date().timeIntervalSince1970, attempts: attempts))
+            if self.queuedReceipts.count > 30 {
+                self.queuedReceipts.removeFirst(self.queuedReceipts.count - 30)
+            }
+        }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+    }
+
+    /// 补发积压回执：最多重试 6 次、60 秒内有效。
+    private func flushQueuedReceipts() {
+        guard !queuedReceipts.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        var keep: [QueuedReceipt] = []
+        for item in queuedReceipts {
+            guard now - item.createdAt < 60, item.attempts < 6 else { continue }
+            guard let peer = primaryPeer(for: item.deviceID) else {
+                keep.append(item)
+                continue
+            }
+            // 已派出：成功即结束；失败由 completion 带着 attempts+1 重新入队。
+            send(item.envelope, to: peer) { [weak self] delivered in
+                guard !delivered else { return }
+                self?.queueReceipt(item.envelope, deviceID: item.deviceID,
+                                   attempts: item.attempts + 1)
+            }
+        }
+        queuedReceipts = keep
     }
 
     /// 分块剪贴板（大文本 / 图片）：按 transferID 聚合，收齐后一次性落地并回执。
@@ -1931,10 +2014,46 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
 
     private func autoSyncTick() {
         let state = store.state()
-        guard state.enabled, state.autoSync else { return }
+        guard state.enabled else { return }
+        // 通道体检不依赖「自动同步」开关：只开着手动同步同样需要通道是活的。
+        ensureTransportHealth()
+        guard state.autoSync else { return }
         guard discoveredPeers.contains(where: { isPaired($0.deviceID) }) else { return }
         syncNow(notify: false, quiet: true)
         flushClipboardOutbox()
+    }
+
+    /// 通道自愈：睡眠唤醒 / 网络切换后监听 socket 可能已失效但进程毫无察觉，
+    /// 表现为「同步一直开着却永远收不到、也发现不到对端」。每 15 秒体检一次。
+    private func ensureTransportHealth() {
+        guard active else { return }
+        let state = store.state()
+        guard state.enabled else { return }
+        if state.lanEnabled {
+            if !lan.isRunning {
+                lan.start()
+                if lan.isRunning { reportTransportRecovery("局域网通道掉线，已自动重启") }
+            } else if !lan.isListeningHealthy {
+                // 关键：先彻底关闭再重启，保证 Bonjour 重新发布、accept 线程重新绑定。
+                lan.stop()
+                lan.start()
+                reportTransportRecovery("局域网监听已失效，已自动重建")
+            }
+        }
+        if state.bluetoothEnabled, !bluetooth.isRunning {
+            bluetooth.start()
+        }
+    }
+
+    private func reportTransportRecovery(_ reason: String) {
+        publishOutcome(reason, kind: .warning)
+        store.appendAudit(SyncAuditEntry(
+            timestamp: Date().timeIntervalSince1970, kind: .snapshot, channel: .lan,
+            peerName: "", scopeNames: [], recordCount: 0, confirmed: false, result: reason))
+        NotificationCenter.default.post(
+            name: LocalSyncCoordinator.didRecoverTransportNotification, object: nil,
+            userInfo: ["reason": reason])
+        onChange?()
     }
 
     public func lanTransport(_ transport: LANTransport, didUpdatePeers peers: [SyncPeer]) {
@@ -1943,6 +2062,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         autoSyncNewConnectionsIfNeeded()
         // 对端重新上线：立即补发断网期间积压的剪贴板内容，不等下一轮定时器。
         flushClipboardOutbox()
+        flushQueuedReceipts()
     }
 
     public func bluetoothTransport(_ transport: BluetoothTransport, didReceive envelope: SyncEnvelope, fromDeviceID deviceID: String) {
@@ -1954,11 +2074,14 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         onChange?()
         autoSyncNewConnectionsIfNeeded()
         flushClipboardOutbox()
+        flushQueuedReceipts()
     }
 
     public static let didAcceptTransferNotification = Notification.Name("com.durn.sync.transferAccepted")
     /// 剪贴板内容最终未送达（重试耗尽 / 对端拒绝 / 超时）：UI 可据此给出明确说明。
     public static let didClipboardSyncFailNotification = Notification.Name("com.durn.sync.clipboardFailed")
+    /// 通道掉线后自动重建：UI 可据此提示「已在后台恢复连接」。
+    public static let didRecoverTransportNotification = Notification.Name("com.durn.sync.transportRecovered")
     /// 任一方向完成配对时广播；发起方与接收方都会收到，用于双侧提示。
     public static let didPairNotification = Notification.Name("com.durn.sync.didPair")
 }

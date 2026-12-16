@@ -15,6 +15,8 @@ public enum DurnQuickTranslateActions {
 
 private struct DurnQuickTranslateAnalysis {
     let ok: Bool
+    /// 失败时面向使用者的短原因；成功为空。
+    let message: String
     let image: CGImage?
     let savedPath: String?
     let ocr: DurnCaptureOCR.Result?
@@ -61,6 +63,12 @@ public final class DurnQuickTranslateCenter {
     public private(set) var result = DurnQuickTranslateResult.empty
     public private(set) var settings: DurnQuickTranslateSettings = .default
     public private(set) var lastDecision: DurnQuickTranslateDecision = .disabled
+
+    /// 框选区域的生产实现（覆盖所有屏幕的透明 overlay）。
+    /// 单测可注入固定矩形或 nil（模拟用户取消），翻译 / 抓屏链路本身仍是真实实现。
+    public var regionSelector: (@escaping (CGRect?) -> Void) -> Void = {
+        DurnRegionSelector.shared.select(completion: $0)
+    }
 
     public init() {
         settings = DurnQuickTranslateSettingsStore.load()
@@ -120,12 +128,15 @@ public final class DurnQuickTranslateCenter {
     public func run(action: DurnQuickTranslateAction,
                     source: DurnQuickTranslateSource = .menu,
                     reading: DurnSelectedTextReading? = nil,
-                    imageOverride: CGImage? = nil) async {
+                    imageOverride: CGImage? = nil,
+                    axFrontmostPID: pid_t? = nil,
+                    axSelectedText: String? = nil) async {
         guard runtimeEnabled else { return }
         pendingReading = action == .selection
             ? (reading ?? DurnSelectedTextReader.read(baseline: clipboardBaseline)) : nil
         lastDecision = .consumeAndTranslate
-        await execute(action: action, source: source, imageOverride: imageOverride)
+        await execute(action: action, source: source, imageOverride: imageOverride,
+                      axFrontmostPID: axFrontmostPID, axSelectedText: axSelectedText)
     }
 
     // MARK: - 异步真实链路
@@ -133,7 +144,9 @@ public final class DurnQuickTranslateCenter {
     @MainActor
     private func execute(action: DurnQuickTranslateAction,
                          source: DurnQuickTranslateSource,
-                         imageOverride: CGImage?) async {
+                         imageOverride: CGImage?,
+                         axFrontmostPID: pid_t? = nil,
+                         axSelectedText: String? = nil) async {
         guard !isRunning, runtimeEnabled else { return }
         isRunning = true
         DurnPluginRuntimeCenter.shared.report(.translation, .running, "翻译链路执行中")
@@ -149,6 +162,7 @@ public final class DurnQuickTranslateCenter {
         var savedPath = ""
         var trusted = false
         var textChannel = "none"
+        var screenshotFallbackPrefix: String?
 
         if action == .selection {
             let reading = pendingReading ?? DurnSelectedTextReader.read(baseline: clipboardBaseline)
@@ -159,9 +173,59 @@ public final class DurnQuickTranslateCenter {
                 stage: "input", status: reading.hasText ? "ok" : "noText",
                 detail: reading.detail))
         } else {
-            // 真抓屏；诊断只替换输入图，权限预检 / OCR / 翻译仍是真 API。
-            // 抓屏、PNG 落盘、Vision OCR 全部在后台完成，主线程只接收结果并刷新 UI。
-            let analysis = await analyzeScreenshot(imageOverride: imageOverride,
+            // ① 优先路径：宿主机里已经有选中文字时直接送系统翻译，
+            //    不抓屏、不做 OCR。只有读不到文字时才退回框选截图。
+            if imageOverride == nil, source == .imk || source == .globalHotKey {
+                let ax: DurnAXSelectionOutcome
+                if let axSelectedText {
+                    ax = .text(axSelectedText, source: .focusedElement)
+                } else if let axFrontmostPID {
+                    ax = DurnAXSelectionProbe.read(frontmostPID: axFrontmostPID,
+                                                   trusted: AXIsProcessTrusted())
+                } else {
+                    ax = DurnAXSelectionProbe.read()
+                }
+                if case let .text(text, axSource) = ax {
+                    steps.append(DurnQuickTranslateStep(
+                        stage: "selection", status: "ok",
+                        detail: "辅助功能读取\(axSource.displayName)的选中文字 \(text.count) 字，不抓屏"))
+                    await translateText(text, action: action, source: source, baseSteps: steps,
+                                        savedPath: "", trusted: true, textChannel: "axSelection",
+                                        pathNote: "选中文字")
+                    return
+                }
+                steps.append(DurnQuickTranslateStep(
+                    stage: "selection", status: selectionStatus(ax), detail: ax.note))
+                guard ax.shouldFallBackToOCR else {
+                    publish(action: action, source: source, original: "", translated: "",
+                            channel: "none", steps: steps, savedPath: "",
+                            trusted: true, textChannel: "none", status: ax.note)
+                    return
+                }
+                screenshotFallbackPrefix = ax.shortReason
+            }
+            // ② 兜底路径：框选屏幕区域，只翻译框住的那块内容。
+            // 诊断注入图片时跳过框选（图片就是输入），其余每一级仍是真实实现。
+            var region: CGRect?
+            if imageOverride == nil {
+                guard let selected = await selectRegion() else {
+                    steps.append(DurnQuickTranslateStep(
+                        stage: "region", status: "cancelled",
+                        detail: "用户取消框选，没有抓屏"))
+                    publish(action: action, source: source, original: "", translated: "",
+                            channel: "none", steps: steps, savedPath: "",
+                            trusted: false, textChannel: "none",
+                            status: "已取消截图翻译：没有选择区域")
+                    return
+                }
+                region = selected
+                steps.append(DurnQuickTranslateStep(
+                    stage: "region", status: "ok",
+                    detail: String(format: "已框选 %.0f×%.0f 点区域",
+                                   selected.width, selected.height)))
+            }
+            let analysis = await analyzeScreenshot(region: region,
+                                                   imageOverride: imageOverride,
                                                    root: settingsRoot)
             if imageOverride != nil {
                 steps.append(DurnQuickTranslateStep(
@@ -173,22 +237,36 @@ public final class DurnQuickTranslateCenter {
                     status: analysis.ok ? "ok" : "screenCaptureDenied",
                     detail: analysis.ok
                         ? "helper 进程真实抓屏（主进程不执行 CGDisplayCreateImage）"
-                        : "抓屏 helper 失败：屏幕录制权限未授予或进程不可用"))
+                        : "抓屏失败：\(analysis.message)"))
             }
             guard analysis.ok, let ocr = analysis.ocr else {
                 publish(action: action, source: source, original: "", translated: "",
                         channel: "none", steps: steps, savedPath: "",
                         trusted: false, textChannel: "none",
-                        status: "截屏失败：请到「系统设置 → 隐私与安全性 → 屏幕录制」授权启椟 Durn")
+                        status: analysis.message.isEmpty
+                            ? "截屏失败：请到「系统设置 → 隐私与安全性 → 屏幕录制」授权 Durn"
+                            : "截屏失败：\(analysis.message)")
                 return
             }
             savedPath = analysis.savedPath ?? ""
-            original = ocr.text
+            // OCR 结果先做可用性判定：空结果 / 一整片乱码不进入翻译，
+            // 超大区域按行截断，避免把整屏内容塞进一次翻译。
+            let usability = DurnOCRSanity.evaluate(ocr.lines)
+            original = usability.text
+            if usability.rejected {
+                steps.append(DurnQuickTranslateStep(stage: "ocr", status: "noText",
+                                                    detail: usability.reason))
+                publish(action: action, source: source, original: "", translated: "",
+                        channel: "none", steps: steps, savedPath: savedPath,
+                        trusted: false, textChannel: "none",
+                        status: "没有可翻译的文字：\(usability.reason)")
+                return
+            }
             steps.append(DurnQuickTranslateStep(
-                stage: "ocr", status: ocr.lines.isEmpty ? "noText" : "ok",
-                detail: ocr.lines.isEmpty
-                    ? "Vision OCR 未识别到文字，不回填原文、不伪造译文"
-                    : "Vision OCR 识别到 \(ocr.lines.count) 行文字（后台执行）"))
+                stage: "ocr", status: "ok",
+                detail: usability.truncated
+                    ? "文字识别到 \(usability.lineCount) 行，\(usability.reason)"
+                    : "文字识别到 \(usability.lineCount) 行文字（后台执行）"))
         }
 
         guard !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -201,8 +279,36 @@ public final class DurnQuickTranslateCenter {
             return
         }
 
+        // 截图翻译的目标是中文：原文已经是中文时直接保留，不做「中文翻中文」。
+        if action == .screenshot, DurnTranslationProviders.isPredominantlyChinese(original) {
+            steps.append(DurnQuickTranslateStep(
+                stage: "apple", status: "sourceIsChinese",
+                detail: "识别到的原文已是中文，未翻译"))
+            publish(action: action, source: source, original: original, translated: "",
+                    channel: "none", steps: steps, savedPath: savedPath,
+                    trusted: trusted, textChannel: textChannel,
+                    status: "识别到中文原文，已保留原文、未翻译")
+            return
+        }
+
         await translateText(original, action: action, source: source, baseSteps: steps,
-                            savedPath: savedPath, trusted: trusted, textChannel: textChannel)
+                            savedPath: savedPath, trusted: trusted, textChannel: textChannel,
+                            pathNote: action == .screenshot ? "框选截图" : nil,
+                            prefixNote: screenshotFallbackPrefix)
+    }
+
+    /// 选中文字失败时的内部状态码，只用于结果窗口的链路行。
+    private func selectionStatus(_ outcome: DurnAXSelectionOutcome) -> String {
+        switch outcome {
+        case .text: return "ok"
+        case .emptyWithTextElement: return "empty"
+        case .emptyWithoutTextElement: return "noText"
+        case .selectionAcrossElements: return "multiElement"
+        case .secureField: return "secureField"
+        case .notTrusted: return "notTrusted"
+        case .ownApp: return "ownApp"
+        case .unreadable: return "unreadable"
+        }
     }
 
     /// 用户在结果窗口里编辑原文后重新翻译：仍走真实的系统翻译 → LLM 兜底链路，
@@ -237,15 +343,19 @@ public final class DurnQuickTranslateCenter {
                                baseSteps: [DurnQuickTranslateStep],
                                savedPath: String,
                                trusted: Bool,
-                               textChannel: String) async {
+                               textChannel: String,
+                               pathNote: String? = nil,
+                               prefixNote: String? = nil) async {
         var steps = baseSteps
         // ① 系统默认自带翻译（Apple Translation framework）。
         let apple = await DurnTranslationProviders.appleTranslate(original)
         steps.append(DurnQuickTranslateStep(stage: "apple", status: apple.status,
                                             detail: apple.detail))
 
-        // ② LLM 兜底：Command+S 按用户要求始终允许；Ctrl+A 仅在设置显式开启时允许。
-        let allowLLM = action == .screenshot || settings.allowLLMForSelection
+        // ② LLM 兜底：只有用户显式允许时才接手。截图翻译严格只走系统 OCR + 系统翻译，
+        //    不依赖、也不经过任何用户配置的 AI 服务。
+        let allowLLM = DurnQuickTranslateChain.allowsLLMFallback(action: action,
+                                                                 settings: settings)
         var llm: DurnTranslationOutcome?
         if DurnQuickTranslateChain.needsLLMFallback(apple, allow: allowLLM) {
             let config = DurnLLMConfigStore.load()
@@ -256,9 +366,19 @@ public final class DurnQuickTranslateCenter {
         }
 
         let final = DurnQuickTranslateChain.finalTranslation(apple: apple, llm: llm)
-        let status = final.text.isEmpty
-            ? "翻译未完成：\(apple.status)\(llm.map { " / \($0.status)" } ?? "")，详见各级状态"
-            : "翻译完成 · \(final.channel)"
+        let status: String
+        if !final.text.isEmpty {
+            var parts: [String] = []
+            if let prefixNote { parts.append(prefixNote) }
+            parts.append("翻译完成")
+            parts.append(final.channel)
+            if let pathNote { parts.append(pathNote) }
+            status = parts.joined(separator: " · ")
+        } else if llm != nil {
+            status = "翻译未完成：\(DurnTranslationProviders.failureMessage(apple))；AI 补充也没有结果"
+        } else {
+            status = "翻译未完成：\(DurnTranslationProviders.failureMessage(apple))"
+        }
         publish(action: action, source: source, original: original,
                 translated: final.text, channel: final.channel, steps: steps,
                 savedPath: savedPath, trusted: trusted, textChannel: textChannel,
@@ -324,8 +444,9 @@ public final class DurnQuickTranslateCenter {
         DurnEventLog.record("global hotkeys re-registered signature=\(signature)")
     }
 
-    /// 抓屏 + 落盘 + OCR：生产走隔离 helper，诊断注入图仍走本进程插件队列。
-    private func analyzeScreenshot(imageOverride: CGImage?,
+    /// 抓屏 + 落盘 + OCR：生产走隔离 helper（按框选区域裁剪），诊断注入图仍走本进程插件队列。
+    private func analyzeScreenshot(region: CGRect?,
+                                   imageOverride: CGImage?,
                                    root: String?) async -> DurnQuickTranslateAnalysis {
         if let imageOverride {
             let result = try? await DurnPluginRuntimeCenter.shared.perform(.translation) {
@@ -337,15 +458,32 @@ public final class DurnQuickTranslateCenter {
                 let saved = DurnScreenCapture.writePNG(imageOverride, to: url) ? url.path : nil
                 let ocr = DurnCaptureOCR.recognize(imageOverride)
                 return DurnQuickTranslateAnalysis(
-                    ok: true, image: imageOverride, savedPath: saved, ocr: ocr)
+                    ok: true, message: "", image: imageOverride, savedPath: saved, ocr: ocr)
             }
             return result
-                ?? DurnQuickTranslateAnalysis(ok: false, image: nil, savedPath: nil, ocr: nil)
+                ?? DurnQuickTranslateAnalysis(ok: false, message: "后台插件队列不可用",
+                                              image: nil, savedPath: nil, ocr: nil)
         }
         let paths = root.map { DurnCapturePaths(root: $0 + "/capture") }
             ?? DurnCapturePaths.resolved()
         guard paths.ensureDirectories() else {
-            return DurnQuickTranslateAnalysis(ok: false, image: nil, savedPath: nil, ocr: nil)
+            return DurnQuickTranslateAnalysis(ok: false, message: "本机保存目录不可写",
+                                              image: nil, savedPath: nil, ocr: nil)
+        }
+        var displayID: UInt32?
+        var rect: DurnPluginWorkerRect?
+        if let region {
+            // 框选可能落在外接屏：按目标屏幕换算像素坐标，交给 helper 抓对应屏幕再裁剪。
+            guard let target = DurnCaptureRegion.target(appKitRect: region) else {
+                return DurnQuickTranslateAnalysis(
+                    ok: false, message: "选区横跨多块屏幕或超出屏幕范围，请在一块屏幕内重新框选",
+                    image: nil, savedPath: nil, ocr: nil)
+            }
+            displayID = target.displayID
+            rect = DurnPluginWorkerRect(x: Int(target.pixelRect.origin.x),
+                                        y: Int(target.pixelRect.origin.y),
+                                        width: Int(target.pixelRect.width),
+                                        height: Int(target.pixelRect.height))
         }
         let url = DurnScreenCapture.timestampedURL(directory: paths.screenshots,
                                                    prefix: "quick-translate", extension: "png")
@@ -353,13 +491,31 @@ public final class DurnQuickTranslateCenter {
             let result = try await DurnPluginWorkerHost.shared(.translation)
                 .requestScreenshot(
                     DurnPluginWorkerScreenshotPayload(
-                        outputPath: url.path, runOCR: true),
+                        outputPath: url.path, displayID: displayID, rect: rect, runOCR: true),
                     timeout: 30)
             return DurnQuickTranslateAnalysis(
-                ok: true, image: nil, savedPath: result.path,
+                ok: true, message: "", image: nil, savedPath: result.path,
                 ocr: DurnCaptureOCR.Result(lines: result.ocrLines))
         } catch {
-            return DurnQuickTranslateAnalysis(ok: false, image: nil, savedPath: nil, ocr: nil)
+            return DurnQuickTranslateAnalysis(
+                ok: false, message: error.localizedDescription,
+                image: nil, savedPath: nil, ocr: nil)
+        }
+    }
+
+    /// 等待用户在 overlay 上框选。Esc / 选区过小 → nil；90s 兜底取消，避免链路永远卡住。
+    @MainActor
+    private func selectRegion() async -> CGRect? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<CGRect?, Never>) in
+            let once = DurnRegionSelectionOnce(continuation)
+            regionSelector { rect in _ = once.finish(rect) }
+            Task {
+                try? await Task.sleep(nanoseconds: 90_000_000_000)
+                if once.finish(nil) {
+                    // 超时后收起 overlay；既有的 DurnRegionSelector 只保留一份选中会话。
+                    DurnRegionSelector.shared.cancelForDiagnostics()
+                }
+            }
         }
     }
 
@@ -395,7 +551,31 @@ public final class DurnQuickTranslateCenter {
     }
 
     public func openSystemTranslationSettings() {
-        guard let url = URL(string: DurnTranslationProviders.systemTranslationSettingsURL) else { return }
-        NSWorkspace.shared.open(url)
+        DurnTranslationProviders.openSystemTranslationSettings()
+    }
+}
+
+/// 框选回调与 90s 兜底超时只允许一个完成者，避免 continuation 被二次恢复。
+private final class DurnRegionSelectionOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    private let continuation: CheckedContinuation<CGRect?, Never>
+
+    init(_ continuation: CheckedContinuation<CGRect?, Never>) {
+        self.continuation = continuation
+    }
+
+    /// 返回 true 表示本次调用真正完成了等待。
+    @discardableResult
+    func finish(_ rect: CGRect?) -> Bool {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return false
+        }
+        finished = true
+        lock.unlock()
+        continuation.resume(returning: rect)
+        return true
     }
 }

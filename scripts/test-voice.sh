@@ -1,6 +1,6 @@
 #!/bin/bash
-# K-030 回归：菜单「语音输入」必须把 composer 整体切成两栏语音样式，
-# 且四个动作 / 断句标点算法 / 截图证据都真实有效，不是占位 UI。
+# 语音输入回归：⌃⌥V 必须是「按一次开始听、说完再按一次直接上屏」的听写交互，
+# 悬浮条真实可见、文案面向使用者、断句标点算法仍真实生效，不是占位 UI。
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="$ROOT_DIR/.build/manual/bin/durn-imk"
@@ -21,7 +21,7 @@ SHOT="$SHOT_DIR/voice.png"
 if ! OUTPUT="$(DURN_PROJECT_ROOT="$ROOT_DIR" DURN_DIAG_VOICE_SCREENSHOT="$SHOT" \
   "$BIN" --diagnose-voice 2>/dev/null)"; then
   printf '%s\n' "$OUTPUT"
-  echo "FAIL: composer 语音输入自检未通过（两栏 / 动作 / 算法 / 截图其一失效）" >&2
+  echo "FAIL: 听写悬浮条自检未通过（可见性 / 文案 / 算法 / 截图其一失效）" >&2
   exit 1
 fi
 printf '%s\n' "$OUTPUT"
@@ -34,23 +34,24 @@ check() {
   fi
 }
 
-check '"voiceModeActive"[[:space:]]*:[[:space:]]*true' "composer 没有切进语音模式"
+check '"hudActive"[[:space:]]*:[[:space:]]*true' "听写悬浮条没有真的显示在窗口里"
 check '"recordingStarted"[[:space:]]*:[[:space:]]*false' "诊断不应偷偷占用麦克风"
-check '"screenshotUsable"[[:space:]]*:[[:space:]]*true' "语音面板截图是全透明白图"
-check '"copyWorked"[[:space:]]*:[[:space:]]*true' "复制动作没有真实写入剪贴板"
-check '"clearWorked"[[:space:]]*:[[:space:]]*true' "清空动作没有真的清空真源"
+check '"screenshotUsable"[[:space:]]*:[[:space:]]*true' "听写悬浮条截图是全透明白图"
+check '"hudTitle"[[:space:]]*:[[:space:]]*"正在听写"' "悬浮条没有显示正在听写"
+check '"hudActionTitle"[[:space:]]*:[[:space:]]*"完成"' "悬浮条缺少结束入口"
+check '"hudHint"[[:space:]]*:[[:space:]]*"[^"]*⌃⌥V' "悬浮条没有说明怎么结束"
+check '"plainLanguage"[[:space:]]*:[[:space:]]*true' "文案里仍有开发者术语"
+check '"failureTitle"[[:space:]]*:[[:space:]]*"麦克风没有授权"' "权限失败没有面向使用者的说明"
+check '"insertedTitle"[[:space:]]*:[[:space:]]*"已插入 12 个字"' "上屏结果提示不是使用者的说法"
 check '"hasPunctuation"[[:space:]]*:[[:space:]]*true' "离线整段文本没有按口语节奏加标点"
 check '"flushAt15"[[:space:]]*:[[:space:]]*"target_15_chars"' "15 字断句阈值未生效"
 check '"flushAt20"[[:space:]]*:[[:space:]]*"max_20_chars"' "20 字上限断句未生效"
-for title in "编辑" "复制" "发送" "清空" "返回键盘输入"; do
-  check "\"$title\"" "缺少真实动作按钮：$title"
-done
 
 SHOT_BYTES="$(stat -f%z "$SHOT" 2>/dev/null || echo 0)"
 if [[ ! -s "$SHOT" ]] || (( SHOT_BYTES < 2048 )); then
-  echo "FAIL: 语音面板截图未写出真实可见内容（bytes=$SHOT_BYTES）" >&2
+  echo "FAIL: 听写悬浮条截图未写出真实可见内容（bytes=$SHOT_BYTES）" >&2
   exit 1
 fi
 
 ROUTE="$(printf '%s\n' "$OUTPUT" | grep -Eo '"route"[[:space:]]*:[[:space:]]*"[^"]+"' | head -1 || true)"
-echo "PASS: composer 语音输入两栏 / 四动作 / 10-15-20 字断句标点 / 截图均真实 (${SHOT_BYTES}B, ${ROUTE})"
+echo "PASS: 听写悬浮条 / ⌃⌥V 结束 / 使用者文案 / 10-15-20 字断句标点 / 截图均真实 (${SHOT_BYTES}B, ${ROUTE})"

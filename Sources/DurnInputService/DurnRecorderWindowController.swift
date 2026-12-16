@@ -196,7 +196,7 @@ public final class DurnRecorderWindowController: NSObject {
         micButton.image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "开始录音")
         micButton.bezelStyle = .circular
         micButton.wantsLayer = true
-        micButton.layer?.backgroundColor = NSColor.systemRed.cgColor
+        micButton.layer?.backgroundColor = DS.current.recording.cgColor
         micButton.layer?.cornerRadius = 19
         micButton.contentTintColor = .white
         micButton.imageScaling = .scaleProportionallyUpOrDown
@@ -265,7 +265,7 @@ public final class DurnRecorderWindowController: NSObject {
         newNote.image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "新建录音")
         newNote.bezelStyle = .circular
         newNote.wantsLayer = true
-        newNote.layer?.backgroundColor = NSColor.systemRed.cgColor
+        newNote.layer?.backgroundColor = DS.current.recording.cgColor
         newNote.layer?.cornerRadius = 19
         newNote.contentTintColor = .white
         newNote.frame = NSRect(x: sidebarWidth / 2 - 19, y: contentHeight - 56, width: 38, height: 38)
@@ -281,7 +281,7 @@ public final class DurnRecorderWindowController: NSObject {
 
         orb.wantsLayer = true
         orb.layer?.cornerRadius = 32
-        orb.layer?.backgroundColor = NSColor.systemTeal.withAlphaComponent(0.45).cgColor
+        orb.layer?.backgroundColor = DS.current.teal.withAlphaComponent(0.45).cgColor
         orb.frame = NSRect(x: panelWidth / 2 - 32, y: 18, width: 64, height: 64)
         panel.addSubview(orb)
 
@@ -353,7 +353,7 @@ public final class DurnRecorderWindowController: NSObject {
         stopButton.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "停止录音")
         stopButton.bezelStyle = .circular
         stopButton.wantsLayer = true
-        stopButton.layer?.backgroundColor = NSColor.systemRed.cgColor
+        stopButton.layer?.backgroundColor = DS.current.recording.cgColor
         stopButton.layer?.cornerRadius = 12
         stopButton.contentTintColor = .white
         stopButton.frame = NSRect(x: bar.frame.width - 38, y: 5, width: 24, height: 24)
@@ -427,7 +427,7 @@ public final class DurnRecorderWindowController: NSObject {
             checklistLabels[index].textColor = ok ? DS.current.text : DS.current.textTertiary
             let dot = checklistDots[index]
             dot.wantsLayer = true
-            dot.layer?.backgroundColor = (ok ? NSColor.systemGreen : NSColor.systemOrange).cgColor
+            dot.layer?.backgroundColor = (ok ? DS.current.success : DS.current.warning).cgColor
         }
         deviceLabel.stringValue = capability.inputDeviceNames.isEmpty
             ? "输入设备：未检测到"
@@ -454,7 +454,7 @@ public final class DurnRecorderWindowController: NSObject {
             button.alignment = .left
             button.font = DS.Font.scaled(11, weight: selected ? .semibold : .regular)
             button.wantsLayer = true
-            button.layer?.backgroundColor = (selected ? NSColor.systemTeal.withAlphaComponent(0.22) : NSColor.clear).cgColor
+            button.layer?.backgroundColor = (selected ? DS.current.teal.withAlphaComponent(0.22) : NSColor.clear).cgColor
             button.toolTip = note.subtitle
             button.identifier = NSUserInterfaceItemIdentifier(note.id)
             button.frame = NSRect(x: 0, y: 0, width: 164, height: 30)

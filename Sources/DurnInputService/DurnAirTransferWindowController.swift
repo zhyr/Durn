@@ -141,7 +141,7 @@ public final class DurnAirTransferWindowController: NSObject {
 
         codeOverlay.frame = root.bounds
         codeOverlay.wantsLayer = true
-        codeOverlay.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.28).cgColor
+        codeOverlay.layer?.backgroundColor = DS.current.scrim.cgColor
         codeOverlay.autoresizingMask = [.width, .height]
         codeOverlay.isHidden = true
         root.addSubview(codeOverlay)

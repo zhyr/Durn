@@ -169,7 +169,7 @@ public enum DurnFunctionShortcutID: String, Codable, CaseIterable, Equatable {
         case .sync: return "本机设备发现、配对与同步状态，经真实 Bonjour / socket"
         case .clipboard: return "最近 99 条去重剪贴板、按天每屏 10 条、LIKE 搜索、复制 / 上屏 / 发送"
         case .airTransfer: return "真实设备列表与 6 位 / 5 分钟连接码"
-        case .voice: return "把候选窗整体切成语音输入，再按一次返回键盘输入"
+        case .voice: return "按一次开始听，说完再按一次把文字写进光标处；Esc 取消"
         case .recorder: return "检测麦克风权限 / 设备 / 本机转写模型后开始录音"
         case .quickTranslate: return "Ctrl+A 复制翻译、Command+S 截图翻译的配置与结果窗口"
         case .aiConfig: return "统一配置推理服务，真 HTTP 测试连接 / 拉模型 / 测试对话"

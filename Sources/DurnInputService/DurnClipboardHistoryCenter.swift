@@ -239,26 +239,40 @@ public final class DurnClipboardHistoryCenter: NSObject {
         coordinator.sendClipboardImage(png, width: width, height: height)
     }
 
+    /// 采集落库的重活（PNG 编码 / 写盘 / SQLite）在采集队列执行，状态与 UI 更新回主线程。
+    /// 主线程只保留刷新与同步发送，顺序与旧实现一致（先 refresh 再同步）。
+    private func deliverOnMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+    }
+
     /// Perch handleExternalCopy：先入库，再按「非空白字符 < 5」清理过短复制。
     @discardableResult
     public func recordExternalText(_ text: String, source: String,
                                    atMs: Int64 = DurnClipboardTime.msNow()) -> String? {
         guard store.isAvailable else {
-            lastActionMessage = "存储不可用：\(store.openError ?? "未知原因")"
+            deliverOnMain { [weak self] in
+                self?.lastActionMessage = "存储不可用：\(self?.store.openError ?? "未知原因")"
+            }
             return nil
         }
+        // 接收远端内容时禁止自动同步：这个判断必须取「采集发生时」的值，
+        // 否则回到主线程时 isReceivingRemote 已被复位，会把收到的内容再发回去（回环）。
+        let allowAutoSync = !isReceivingRemote
         do {
             let chunkID = try store.insertExternal(content: text, source: source, atMs: atMs)
             if DurnClipboardCaptureFilter.isTooShort(text) {
                 _ = try store.deleteChunk(chunkID)
                 return nil
             }
-            refresh()
-            onChange?()
-            maybeAutoSync(text)
+            deliverOnMain { [weak self] in
+                guard let self else { return }
+                self.refresh()
+                self.onChange?()
+                if allowAutoSync { self.maybeAutoSync(text) }
+            }
             return chunkID
         } catch {
-            lastActionMessage = "保存失败：\(error)"
+            deliverOnMain { [weak self] in self?.lastActionMessage = "保存失败：\(error)" }
             return nil
         }
     }
@@ -268,18 +282,22 @@ public final class DurnClipboardHistoryCenter: NSObject {
                                     source: String,
                                     atMs: Int64 = DurnClipboardTime.msNow()) -> String? {
         guard store.isAvailable else { return nil }
+        let allowAutoSync = !isReceivingRemote
         do {
             let relative = try store.savePNG(png, atMs: atMs)
             let text = DurnClipboardMonitor.imageChunkText(
                 width: width, height: height, bytes: png.count)
             let chunkID = try store.insertExternal(
                 content: text, attachment: relative, source: source, atMs: atMs)
-            refresh()
-            onChange?()
-            maybeAutoSyncImage(png, width: width, height: height)
+            deliverOnMain { [weak self] in
+                guard let self else { return }
+                self.refresh()
+                self.onChange?()
+                if allowAutoSync { self.maybeAutoSyncImage(png, width: width, height: height) }
+            }
             return chunkID
         } catch {
-            lastActionMessage = "图片保存失败：\(error)"
+            deliverOnMain { [weak self] in self?.lastActionMessage = "图片保存失败：\(error)" }
             return nil
         }
     }

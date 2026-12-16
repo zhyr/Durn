@@ -137,9 +137,9 @@ let engineSuite = TestSuite(name: "Engines", cases: [
         try expectEqual(curly.first?.content.primary, "don't",
                         "弯引号输入必须归一到 ASCII 撇号：\(curly.map { $0.content.primary })")
 
-        // 漏打撇号：dont（词频表常见错拼 token）→ don't 必须进入前两位并带标签。
+        // 漏打撇号：dont 不是真实词（词频表里的错拼 token），don't 必须置顶并带标签。
         let restored = query("dont")
-        try expectEqual(Array(restored.prefix(2)).map { $0.content.primary }, ["dont", "don't"],
+        try expectEqual(Array(restored.prefix(2)).map { $0.content.primary }, ["don't", "dont"],
                         "dont 必须给出 don't：\(restored.map { $0.content.primary })")
         try expectEqual(restored.first { $0.content.primary == "don't" }?.match.strategy, .fuzzy)
         try expect(restored.first { $0.content.primary == "don't" }?
@@ -197,11 +197,36 @@ let engineSuite = TestSuite(name: "Engines", cases: [
         }
         try expect(rows.count >= 300, "补充词库至少 300 条，实际 \(rows.count)")
         let words = Set(rows.map { $0.word.lowercased() })
+        let canonicalWords = Set(rows.map { $0.word })
         let categories = Set(rows.map { $0.category })
         for required in ["don't", "it's", "we're", "i've", "can't", "openai", "kubernetes", "nasa"] {
             try expect(words.contains(required), "补充词库缺少 \(required)")
         }
         for category in ["contraction", "abbrev", "tech", "company"] {
+            try expect(categories.contains(category), "补充词库缺少分类 \(category)")
+        }
+        // 2026-12 英文输入评估补缺（见 docs/Durn-英文输入能力评估-2026-12.md）：
+        // 表外缩写、词典缺失的真实词、现代技术词、现代词、专名 canonical、人工搭配。
+        for required in ["he'll", "she'll", "it'll", "that'll", "there'll",
+                         "mustn't", "mightn't", "y'know", "c'mon"] {
+            try expect(words.contains(required), "补充词库缺少表外缩写 \(required)")
+        }
+        for required in ["its", "were", "ill", "wed", "no", "a", "i"] {
+            try expect(words.contains(required), "补充词库缺少真实词 \(required)")
+        }
+        for required in ["emoji", "chatbot", "tokenization", "finetune", "onboarding",
+                         "offboarding", "webhook", "microservice", "serverless",
+                         "agentic", "zeroshot", "async", "agi"] {
+            try expect(words.contains(required), "补充词库缺现代词 \(required)")
+        }
+        for required in ["macOS", "iOS", "AWS", "Linux", "Android", "Python", "Swift",
+                         "Google", "Microsoft", "Apple", "Zoom", "Nike", "Adidas", "I"] {
+            try expect(canonicalWords.contains(required), "补充词库缺专名规范拼写 \(required)")
+        }
+        for required in ["thank you", "such as", "take care of", "as soon as possible"] {
+            try expect(words.contains(required), "补充词库缺人工搭配 \(required)")
+        }
+        for category in ["core", "name", "phrase"] {
             try expect(categories.contains(category), "补充词库缺少分类 \(category)")
         }
     },
@@ -253,6 +278,110 @@ let engineSuite = TestSuite(name: "Engines", cases: [
             for: MatchRequest(sessionID: "s", input: "h", mode: .english), limit: 70)
         try expectEqual(wide.count, 70)
         try expectEqual(Array(wide.prefix(3)).map { $0.content.primary }, ["have", "hello", "help"])
+    },
+
+    TestCase(name: "english_complete_frequency_word_is_exact_and_first") {
+        // 2026-12 实测：词频表里的完整词（no / too / seem / open）以前不算词典词，
+        // 完整键入后被词频更高的屈折形式压到第 2 位（no → not、too → tools、
+        // seem → seems、open → OpenAI），NGSL 2212 的单空格命中率只有 89.51%。
+        let engine = EnglishEngine(
+            lexicon: ["no": "不；没有"],
+            frequency: [
+                "no": 937_112_320, "not": 2_633_487_000, "now": 611_387_000,
+                "too": 176_093_000, "tools": 400_000_000, "took": 150_000_000,
+                "seem": 100_000_000, "seems": 150_000_000, "seemed": 120_000_000
+            ])
+        func query(_ text: String) -> [Candidate] {
+            engine.candidates(for: MatchRequest(sessionID: "s", input: text, mode: .english), limit: 5)
+        }
+        for word in ["no", "too", "seem"] {
+            let candidates = query(word)
+            try expectEqual(candidates.first?.content.primary, word,
+                            "\(word) 必须是首候选：\(candidates.map { $0.content.primary })")
+            try expectEqual(candidates.first?.match.strategy, .exact,
+                            "\(word) 完整键入必须是完全匹配")
+        }
+    },
+
+    TestCase(name: "english_complete_word_is_inserted_outside_prefix_window") {
+        // elect / ban 被 electronics / bank 等高词频长词挤出前缀 top-K：
+        // 完整输入是真实词时必须无条件补进候选并置顶，不能只在「已在前 K 名」时提前。
+        var lexicon: [String: String] = [:]
+        var frequency: [String: Int] = [:]
+        for index in 0..<1200 {
+            lexicon["introword\(index)"] = "占位"
+            frequency["introword\(index)"] = 1_000 + index
+        }
+        frequency["electronics"] = 90_000_000
+        frequency["election"] = 80_000_000
+        frequency["electric"] = 70_000_000
+        frequency["electrical"] = 60_000_000
+        frequency["electricity"] = 50_000_000
+        frequency["electron"] = 40_000_000
+        frequency["electronic"] = 30_000_000
+        frequency["electrode"] = 20_000_000
+        frequency["elect"] = 10_000_000
+
+        let engine = EnglishEngine(lexicon: lexicon, frequency: frequency)
+        let candidates = engine.candidates(
+            for: MatchRequest(sessionID: "s", input: "elect", mode: .english), limit: 9)
+        try expectEqual(candidates.first?.content.primary, "elect",
+                        "完整词必须插进候选并置顶：\(candidates.map { $0.content.primary })")
+        try expectEqual(candidates.first?.match.strategy, .exact)
+    },
+
+    TestCase(name: "english_real_word_gate_keeps_prefix_segments_unpinned") {
+        // 词频表是 n-gram token 统计，不是词典：hel（52 万）是打字中途的片段，
+        // 不能因为「完整键入」就被置顶，否则 hel → hello 的前缀补全被打断。
+        let segment = EnglishEngine(frequency: [
+            "hel": 521_616, "help": 611_054_034, "hello": 32_960_381
+        ]).candidates(for: MatchRequest(sessionID: "s", input: "hel", mode: .english), limit: 5)
+        try expectEqual(segment.first?.content.primary, "help",
+                        "hel 不是真实词，不能置顶：\(segment.map { $0.content.primary })")
+        try expectEqual(segment.first { $0.content.primary == "hel" }?.match.strategy, .prefix)
+
+        // 缺撇号缩写词干（dont / cant / wont）不是真实词：还原候选必须置顶，
+        // 否则「无撇号缩写还原」会从 33/56 掉到 3/56（粗粒度 exact 修复的副作用）。
+        let contraction = EnglishEngine(
+            lexicon: ["don't": "do not 的缩写", "can't": "cannot 的缩写", "won't": "will not 的缩写"],
+            frequency: [
+                "don't": 850_000_000, "can't": 780_000_000, "won't": 430_000_000,
+                "dont": 20_071_832, "cant": 8_363_193, "wont": 3_978_693
+            ])
+        for (typed, expected) in [("dont", "don't"), ("cant", "can't"), ("wont", "won't")] {
+            let candidates = contraction.candidates(
+                for: MatchRequest(sessionID: "s", input: typed, mode: .english), limit: 5)
+            try expectEqual(candidates.first?.content.primary, expected,
+                            "\(typed) 应还原为 \(expected)：\(candidates.map { $0.content.primary })")
+        }
+
+        // 词典里独立成词的形式（its / were）仍然按真实词优先，还原排第二。
+        let standalone = EnglishEngine(
+            lexicon: ["its": "它的", "were": "be 的过去式", "it's": "it is 的缩写", "we're": "we are 的缩写"],
+            frequency: ["its": 525_627_757, "were": 570_699_558,
+                        "it's": 1_200_000_000, "we're": 420_000_000])
+        let its = standalone.candidates(
+            for: MatchRequest(sessionID: "s", input: "its", mode: .english), limit: 3)
+        try expectEqual(Array(its.prefix(2)).map { $0.content.primary }, ["its", "it's"],
+                        "its 是真词，不能被 it's 顶掉：\(its.map { $0.content.primary })")
+        let were = standalone.candidates(
+            for: MatchRequest(sessionID: "s", input: "were", mode: .english), limit: 3)
+        try expectEqual(Array(were.prefix(2)).map { $0.content.primary }, ["were", "we're"],
+                        "were 是真词，不能被 we're 顶掉：\(were.map { $0.content.primary })")
+    },
+
+    TestCase(name: "english_lexicon_drops_annotation_keys_and_keeps_curated_phrases") {
+        // CC-CEDICT 反查里的多词 key 是释义注解（"according to belief"、
+        // "such things as ..."），不是固定搭配：必须从英文候选索引里过滤，
+        // 否则首词前缀下会堆一屏噪声。人工确认的搭配（phrase 行）保留。
+        let lexicon = EnglishGlossary.sharedEnglishLexicon
+        for phrase in ["such as", "because of", "according to", "thank you", "of course"] {
+            try expect(lexicon[phrase] != nil, "人工搭配 \(phrase) 必须保留在候选索引里")
+        }
+        for noise in ["according to belief", "according to custom", "such things as ..."] {
+            try expect(lexicon[noise] == nil, "释义注解 \(noise) 必须被过滤")
+        }
+        try expect(lexicon["hello"] != nil, "单词条目不受多词过滤影响")
     },
 
 

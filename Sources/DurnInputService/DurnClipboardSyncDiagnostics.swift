@@ -146,7 +146,8 @@ public enum DurnClipboardSyncDiagnostics {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let (sender, _) = makeDevice(at: root.appendingPathComponent("sender"))
+        let senderRoot = root.appendingPathComponent("sender")
+        let (sender, storeA) = makeDevice(at: senderRoot)
         let (receiver, storeB) = makeDevice(at: root.appendingPathComponent("receiver"))
         storeB.updateState { $0.clipboardHistoryAutoSync = true }
         sender.start()
@@ -377,6 +378,89 @@ public enum DurnClipboardSyncDiagnostics {
             failures.append("接收端关闭自动同步后，发送端状态仍是「\(sender.lastMessage)」，失败被静默吞掉")
         }
         storeB.updateState { $0.clipboardHistoryAutoSync = true }
+
+        // ⑪ 进程重启后自愈：输入法进程重启（版本更新 / 系统重启）后，只要用户开启过同步，
+        // 新进程必须自己把通道拉起来并补发重启前积压的剪贴板内容——这是 0.1.29 反馈里
+        // 「刚开始正常、后来说不行就不行」的直接场景。
+        let restartStarted = Date()
+        receiver.stop()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let restartToken = "durn-clip-restart-\(UUID().uuidString.prefix(6))"
+        clipboard.recordExternalText(restartToken, source: "诊断")
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        sender.stop()  // 模拟进程退出：内存状态全部丢失，只剩落盘的 outbox
+        // 用同一份存储新建协调器：等价于进程重启后重新读取 identity / state / outbox。
+        let restarted = LocalSyncCoordinator(
+            identityStore: DeviceIdentityStore(url: senderRoot.appendingPathComponent("identity.json")),
+            store: storeA,
+            airTransferCodes: DurnAirTransferCodeStore(
+                url: senderRoot.appendingPathComponent("air-code.json")))
+        let autoStarted = DurnSyncRuntime.startIfEnabled(restarted)
+        if !autoStarted {
+            failures.append("重启后 startIfEnabled 没有把同步通道拉起来（用户明确开启过同步）")
+        }
+        if restarted.lanListenPortForDiagnostics <= 0 {
+            failures.append("重启后没有真实 TCP 监听端口，接收方向必然失效")
+        }
+        receiver.start()
+        if discoveryMode == "direct-port" {
+            let portA = restarted.lanListenPortForDiagnostics
+            let portB = receiver.lanListenPortForDiagnostics
+            restarted.injectPeerForDiagnostics(SyncPeer(
+                key: "lan|\(receiver.deviceID)", deviceID: receiver.deviceID,
+                name: receiver.deviceName, channel: .lan, endpoint: "127.0.0.1:\(portB)"))
+            receiver.injectPeerForDiagnostics(SyncPeer(
+                key: "lan|\(restarted.deviceID)", deviceID: restarted.deviceID,
+                name: restarted.deviceName, channel: .lan, endpoint: "127.0.0.1:\(portA)"))
+        }
+        let restartDeadline = Date().addingTimeInterval(40)
+        while Date() < restartDeadline, !deliveredTexts.contains(restartToken) {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let restartDelivered = deliveredTexts.contains(restartToken) ? 1 : 0
+        if restartDelivered == 0 {
+            failures.append("进程重启后，重启前积压的剪贴板内容没有补发")
+        }
+        rounds.append(DurnClipboardSyncRound(
+            name: "restart-recovery", attempted: 1, delivered: restartDelivered,
+            bytes: restartToken.utf8.count,
+            elapsedMs: Int(Date().timeIntervalSince(restartStarted) * 1000)))
+        // ⑫ 监听 socket 静默失效后自愈：睡眠唤醒 / 网络切换的典型现场。
+        // 现场证据：进程还活着、audit 仍在写，但 lsof 里监听 socket 已经是 (CLOSED)。
+        restarted.simulateListenerDeathForDiagnostics()
+        let healStarted = Date()
+        let healDeadline = Date().addingTimeInterval(25)
+        while Date() < healDeadline, restarted.lanListenPortForDiagnostics <= 0 {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        let healed = restarted.lanListenPortForDiagnostics > 0
+        if !healed {
+            failures.append("监听 socket 失效后没有自愈，接收方向会永久失效")
+        } else if discoveryMode == "direct-port" {
+            let portA = restarted.lanListenPortForDiagnostics
+            let portB = receiver.lanListenPortForDiagnostics
+            receiver.injectPeerForDiagnostics(SyncPeer(
+                key: "lan|\(restarted.deviceID)", deviceID: restarted.deviceID,
+                name: restarted.deviceName, channel: .lan, endpoint: "127.0.0.1:\(portA)"))
+            restarted.injectPeerForDiagnostics(SyncPeer(
+                key: "lan|\(receiver.deviceID)", deviceID: receiver.deviceID,
+                name: receiver.deviceName, channel: .lan, endpoint: "127.0.0.1:\(portB)"))
+        }
+        let healToken = "durn-clip-heal-\(UUID().uuidString.prefix(6))"
+        restarted.sendText(healToken, note: LocalSyncCoordinator.clipboardAutoSyncNote)
+        let healDeliverDeadline = Date().addingTimeInterval(15)
+        while Date() < healDeliverDeadline, !deliveredTexts.contains(healToken) {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let healDelivered = deliveredTexts.contains(healToken) ? 1 : 0
+        if healDelivered == 0 {
+            failures.append("监听自愈后仍无法投递，通道没有真正恢复")
+        }
+        rounds.append(DurnClipboardSyncRound(
+            name: "listener-self-heal", attempted: 1, delivered: healDelivered,
+            bytes: healToken.utf8.count,
+            elapsedMs: Int(Date().timeIntervalSince(healStarted) * 1000)))
+        restarted.stop()
 
         let attempted = rounds.reduce(0) { $0 + $1.attempted }
         let delivered = rounds.reduce(0) { $0 + $1.delivered }

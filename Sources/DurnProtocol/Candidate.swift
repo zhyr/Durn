@@ -247,17 +247,23 @@ public struct CandidateRanking: Codable, Equatable {
     /// 词频相差一个量级时，学习/点击/补全不得翻转先后。0 表示未知/不适用。
     /// 设为可选是因为它属于新增协议字段，旧 JSON 没有该键时必须能正常解码。
     public var staticFrequency: UInt32?
+    /// 引擎给出的原始候选次序（0 = 引擎首选）。英文引擎已经按「完整词 > 前缀 >
+    /// 屈折 / 纠错」排好语义顺序，会话层必须按该次序稳定输出，否则 apply 会被
+    /// reply、marry 会被 early 顶掉。nil 表示该候选没有引擎次序（其他来源）。
+    public var engineRank: Int?
 
     public init(
         priority: Int = 50,
         personalWeight: Double = 0.5,
         usageWeight: Double = 0.0,
-        staticFrequency: UInt32? = nil
+        staticFrequency: UInt32? = nil,
+        engineRank: Int? = nil
     ) {
         self.priority = priority
         self.personalWeight = personalWeight
         self.usageWeight = usageWeight
         self.staticFrequency = staticFrequency
+        self.engineRank = engineRank
     }
 
     enum CodingKeys: String, CodingKey {
@@ -265,5 +271,6 @@ public struct CandidateRanking: Codable, Equatable {
         case personalWeight = "personal_weight"
         case usageWeight = "usage_weight"
         case staticFrequency = "static_frequency"
+        case engineRank = "engine_rank"
     }
 }

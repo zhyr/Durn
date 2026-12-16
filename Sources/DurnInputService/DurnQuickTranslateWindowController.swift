@@ -7,7 +7,7 @@ import Foundation
 //   复制翻译(Ctrl+A) · 截图翻译(Command+S) · 截图(Ctrl+1) · 录屏(Ctrl+Command+S)
 // 页面容器使用 AppKit 默认非翻转坐标系，y 从窗口底部算（K-028 / K-034 同款坑）。
 
-private final class QuickTranslatePageView: NSView {}
+private final class QuickTranslatePageView: DSView {}
 
 public struct DurnQuickTranslateWindowState: Codable, Equatable {
     public var windowTitle: String
@@ -78,6 +78,7 @@ public final class DurnQuickTranslateWindowController: NSObject {
         let container = QuickTranslatePageView(frame: rect)
         container.wantsLayer = true
         container.layer?.backgroundColor = DS.current.window.cgColor
+        container.themeStyle = { [weak self] theme in self?.applyTheme(theme) }
         win.contentView = container
         page = container
 
@@ -131,6 +132,9 @@ public final class DurnQuickTranslateWindowController: NSObject {
             box.target = self
             box.action = #selector(settingChanged(_:))
             box.font = NSFont.systemFont(ofSize: 11)
+            // 复选框强调色统一为品牌蓝，避免和系统强调蓝出现两种蓝。
+            box.identifier = DS.Role.brand
+            box.contentTintColor = DS.current.brand
             if let id = conflictByTag[tag] {
                 box.toolTip = "\(id.title) \(DurnHotKeyCatalog.binding(id).label)：\(id.conflictNote)"
             }
@@ -138,9 +142,10 @@ public final class DurnQuickTranslateWindowController: NSObject {
             checkboxes[tag] = box
         }
 
-        addLabel("系统翻译语言包未安装时，Ctrl+A 不会拿 LLM 译文冒充系统翻译；「打开系统翻译设置」可去下载语言包。",
+        addLabel("系统翻译说明：截图翻译优先翻选中的文字，没有选中才框选截图。\n"
+                 + "语言包在「系统设置 → 通用 → 语言与地区 → 翻译语言」下载：中文（普通话，简体）和英语（美国）。",
                  size: 11, secondary: true,
-                 frame: NSRect(x: 20, y: 146, width: 740, height: 28))
+                 frame: NSRect(x: 20, y: 146, width: 740, height: 32))
 
         let row1: [(String, Selector, CGFloat, CGFloat)] = [
             ("重新翻译当前原文", #selector(retranslate(_:)), 20, 140),
@@ -166,7 +171,15 @@ public final class DurnQuickTranslateWindowController: NSObject {
                  frame: NSRect(x: 20, y: 26, width: 740, height: 24))
 
         window = win
+        container.applyTheme()
         render()
+    }
+
+    /// 主题变化时统一重刷窗口底、文本与输入区。
+    /// 只改 `DS.current` 的快照会停留在旧主题，造成「深色窗口 + 浅色文本」的混搭。
+    private func applyTheme(_ theme: DS.Theme) {
+        guard let page else { return }
+        DS.applyTheme(theme, to: page, window: window)
     }
 
     private func setStatus(_ text: String) {
@@ -187,6 +200,7 @@ public final class DurnQuickTranslateWindowController: NSObject {
         field.drawsBackground = false
         field.font = bold ? NSFont.boldSystemFont(ofSize: size) : NSFont.systemFont(ofSize: size)
         field.textColor = secondary ? DS.current.textSecondary : DS.current.text
+        field.identifier = secondary ? DS.Role.secondary : DS.Role.text
         field.lineBreakMode = .byWordWrapping
         page?.addSubview(field)
         return field
@@ -270,8 +284,41 @@ public final class DurnQuickTranslateWindowController: NSObject {
             return "尚未执行 · 按 Ctrl+A 或 Command+S 后显示每一级的真实状态"
         }
         return steps.enumerated().map { index, step in
-            "\(index + 1). [\(step.stage)] \(step.status) — \(step.detail)"
+            "\(index + 1). [\(Self.readableStage(step.stage))] "
+                + "\(Self.readableStatus(step.status)) — \(step.detail)"
         }.joined(separator: "\n")
+    }
+
+    /// 链路行面向使用者：不把 apple / ocr / capture 这类内部名直接摆到界面上。
+    static func readableStage(_ stage: String) -> String {
+        switch stage {
+        case "selection": return "选中文字"
+        case "region": return "框选"
+        case "capture": return "抓屏"
+        case "ocr": return "文字识别"
+        case "apple": return "系统翻译"
+        case "llm": return "AI 翻译"
+        case "input": return "原文"
+        default: return stage
+        }
+    }
+
+    static func readableStatus(_ status: String) -> String {
+        switch status {
+        case "ok": return "成功"
+        case "noText": return "没有文字"
+        case "empty": return "没有选中"
+        case "cancelled": return "已取消"
+        case "diagnosticImage": return "诊断图"
+        case "notTrusted": return "没有权限"
+        case "ownApp": return "Durn 窗口"
+        case "multiElement": return "跨多个区域"
+        case "secureField": return "密码框"
+        case "sourceIsChinese": return "原文是中文"
+        case "languagePackMissing": return "缺少语言包"
+        case "tooLong": return "内容太长"
+        default: return status
+        }
     }
 
     public func stateForDiagnostics() -> DurnQuickTranslateWindowState {

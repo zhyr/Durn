@@ -37,6 +37,12 @@ public enum DS {
         public static let paper = color(0xF7F8FA)        // 浅色·底
         // 橙红警告：在白底与警告浅底上都需 >= 4.5:1，故比原派生色略深。
         public static let warning = color(0xC2300A)
+        // 录音 / 成功属于状态语义，不是品牌色：录音沿用红，成功用绿。
+        // 两者都取双主题各自达标的变体，避免深色下红点发黑、绿点发荧光。
+        public static let recording = color(0xD92D20)
+        public static let recordingDark = color(0xFF6B6B)
+        public static let success = color(0x067647)
+        public static let successDark = color(0x4ED8A0)
 
         // 为保证 WCAG 达标而从基准色派生的语义变体，仅在本文件内使用
         public static let textSecondaryLight = color(0x4A5262)
@@ -98,6 +104,9 @@ public enum DS {
         public let warning: NSColor       // 橙红警告（文字 / 图标）
         public let onWarning: NSColor
         public let warningSubtle: NSColor // 破坏性操作提示底
+        public let recording: NSColor     // 录音中状态点 / 波形
+        public let success: NSColor       // 成功 / 已连接的图形指示
+        public let scrim: NSColor         // 覆盖层遮罩（连接码页等）
         public let focusRing: NSColor
 
         /// 供单测与运行时自检：所有必须达标的正文 / 非文本配对。
@@ -124,6 +133,10 @@ public enum DS {
                 ("警告文字 / 窗口", warning, window, 4.5),
                 ("警告文字 / 卡片", warning, surface, 4.5),
                 ("警告文字 / 警告底", warning, warningSubtle, 4.5),
+                ("录音状态 / 窗口", recording, window, 4.5),
+                ("录音状态 / 卡片", recording, surface, 4.5),
+                ("成功状态 / 窗口", success, window, 4.5),
+                ("成功状态 / 卡片", success, surface, 4.5),
                 ("青色图形 / 窗口", teal, window, 3.0),
                 ("青色图形 / 卡片", teal, surface, 3.0),
                 ("青色图形 / 次级面", teal, surfaceAlt, 3.0),
@@ -160,6 +173,9 @@ public enum DS {
         warning: Palette.warning,
         onWarning: Palette.white,
         warningSubtle: Palette.warningSubtleLight,
+        recording: Palette.recording,
+        success: Palette.success,
+        scrim: Palette.ink.withAlphaComponent(0.32),
         focusRing: Palette.brand
     )
 
@@ -182,6 +198,9 @@ public enum DS {
         warning: Palette.warningDark,
         onWarning: Palette.ink,
         warningSubtle: Palette.warningSubtleDark,
+        recording: Palette.recordingDark,
+        success: Palette.successDark,
+        scrim: Palette.ink.withAlphaComponent(0.62),
         focusRing: Palette.tealLight
     )
 
@@ -258,6 +277,59 @@ public enum DS {
     public enum Motion {
         public static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
         public static var duration: TimeInterval { reduce ? 0 : 0.15 }
+    }
+
+    // MARK: - 独立窗口的主题角色
+
+    /// 独立窗口用 `identifier` 声明语义角色，主题切换时由 `applyTheme(_:to:)` 统一重刷。
+    /// 不在 UI 代码里缓存 NSColor 快照是硬约束：CGColor 一旦写进 layer 就不会跟随
+    /// NSApp.appearance 自动变化，深浅色切换后会留下「旧底色 + 新控件」的撕裂。
+    public enum Role {
+        public static let text = NSUserInterfaceItemIdentifier("durn.role.text")
+        public static let secondary = NSUserInterfaceItemIdentifier("durn.role.secondary")
+        public static let brand = NSUserInterfaceItemIdentifier("durn.role.brand")
+        public static let warning = NSUserInterfaceItemIdentifier("durn.role.warning")
+    }
+
+    public static func walk(_ root: NSView, _ visit: (NSView) -> Void) {
+        visit(root)
+        for subview in root.subviews { walk(subview, visit) }
+    }
+
+    /// 给独立窗口统一上色：窗口底、按 role 标注的文本、文本输入区与表格。
+    public static func applyTheme(_ theme: Theme, to root: NSView, window: NSWindow? = nil) {
+        window?.backgroundColor = theme.window
+        root.layer?.backgroundColor = theme.window.cgColor
+        walk(root) { view in
+            if let role = view.identifier {
+                if let field = view as? NSTextField {
+                    switch role {
+                    case Role.text: field.textColor = theme.text
+                    case Role.secondary: field.textColor = theme.textSecondary
+                    case Role.brand: field.textColor = theme.brand
+                    case Role.warning: field.textColor = theme.warning
+                    default: break
+                    }
+                }
+                // 复选框 / 开关的强调色默认取系统强调色，会和品牌蓝出现两种蓝。
+                if let button = view as? NSButton, role == Role.brand {
+                    button.contentTintColor = theme.brand
+                }
+            }
+            if let text = view as? NSTextView {
+                text.textColor = theme.text
+                text.backgroundColor = theme.surface
+                if let scroll = text.enclosingScrollView {
+                    scroll.wantsLayer = true
+                    scroll.backgroundColor = theme.surface
+                    scroll.layer?.borderColor = theme.border.cgColor
+                }
+            }
+            if let table = view as? NSTableView {
+                table.backgroundColor = theme.surfaceAlt
+                table.reloadData()
+            }
+        }
     }
 }
 

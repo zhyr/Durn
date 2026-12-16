@@ -1,0 +1,47 @@
+{
+  "aiOptimizationRenderedText" : "",
+  "aiPanelWidth" : 654,
+  "aiPromptItemsRendered" : 0,
+  "aiPromptLineCounts" : [
+
+  ],
+  "aiPromptMaxScrollLine" : 0,
+  "aiPromptScrollLine" : 0,
+  "aiPromptWheelDelta" : 0,
+  "aiScreenshotSource" : "window-server",
+  "aiWindowMapped" : true,
+  "basePanelWidth" : 438,
+  "candidatePoolCount" : 17,
+  "candidateSummaries" : [
+    "中国|zhongguo|durn.native",
+    "中果|zhongguo|durn.native",
+    "中过|zhongguo|durn.native",
+    "种过|zhongguo|durn.native",
+    "种果|zhongguo|durn.native",
+    "中|zhong|durn.native",
+    "种|zhong|durn.native",
+    "重|zhong|durn.native",
+    "中古|zhonggu|durn.native",
+    "中蛊|zhonggu|durn.native",
+    "钟鼓|zhonggu|durn.native",
+    "zhonggup|zhonggup|durn.mixed"
+  ],
+  "candidatesGenerated" : 7,
+  "compositionText" : "zhonggup",
+  "conclusion" : "PASS: 候选已生成且窗口可见",
+  "dictionaryEntries" : 973698,
+  "engineIdentifier" : "durn.native",
+  "frame" : "328,318,438,294",
+  "hidesOnDeactivate" : false,
+  "pageSize" : 7,
+  "panelIsVisible" : true,
+  "relatedSummaries" : [
+    "中古|zhonggu|durn.native",
+    "中蛊|zhonggu|durn.native",
+    "zhonggup|zhonggup|durn.mixed"
+  ],
+  "renderedCandidateCount" : 7,
+  "screenshotSource" : "window-server",
+  "usesCustomPosition" : false,
+  "windowMapped" : true
+}

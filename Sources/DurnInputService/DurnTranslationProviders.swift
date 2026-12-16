@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import NaturalLanguage
 import Translation
@@ -125,6 +126,31 @@ public struct DurnLanguagePair: Codable, Equatable {
     public var targetName: String { target.hasPrefix("zh") ? "简体中文" : "英文" }
 }
 
+/// 系统翻译（Translation.framework）的真实可用性。
+/// 只描述本机事实：语言包是否已下载、语言对是否受支持、系统版本是否够用。
+public enum DurnSystemTranslationStatus: String, Codable, Equatable {
+    /// 语言包已安装，可以直接调用 TranslationSession。
+    case ready
+    /// 系统支持该语言对，但语言包还没下载；用户需要到系统设置里下载。
+    case needsDownload
+    /// 系统不支持该语言对。
+    case unsupported
+    /// 系统版本低于 macOS 15，没有 Translation.framework 的编程入口。
+    case requiresNewerOS
+    case unknown
+
+    /// 面向使用者的简短状态说明（不出现框架名 / API 名）。
+    public var shortMessage: String {
+        switch self {
+        case .ready: return "系统翻译可用"
+        case .needsDownload: return "系统翻译语言包未下载"
+        case .unsupported: return "系统翻译不支持该语言"
+        case .requiresNewerOS: return "系统版本过低"
+        case .unknown: return "系统翻译状态未知"
+        }
+    }
+}
+
 public enum DurnTranslationProviders {
     public static let systemTranslationSettingsURL =
         "x-apple.systempreferences:com.apple.Translation-Settings.extension"
@@ -140,7 +166,152 @@ public enum DurnTranslationProviders {
         return DurnLanguagePair(source: "en", target: "zh-Hans")
     }
 
+    /// 中文占比判定：用于「原文已经是中文就不要再硬翻成中文」。
+    /// 只统计汉字与拉丁字母，数字 / 标点不参与，避免一整片符号被当成中文。
+    public static func isPredominantlyChinese(_ text: String) -> Bool {
+        var han = 0
+        var latin = 0
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x3400...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2FA1F:
+                han += 1
+            case 0x41...0x5A, 0x61...0x7A:
+                latin += 1
+            default:
+                break
+            }
+        }
+        let total = han + latin
+        guard total > 0 else { return false }
+        return Double(han) / Double(total) >= 0.5
+    }
+
+    // MARK: 系统翻译可用性（真实查询语言包）
+
+    public static func systemStatus(for text: String) async -> DurnSystemTranslationStatus {
+        await systemStatus(for: languagePair(for: text))
+    }
+
+    public static func systemStatus(for pair: DurnLanguagePair) async
+        -> DurnSystemTranslationStatus {
+        guard #available(macOS 15.0, *) else { return .requiresNewerOS }
+        let availability = LanguageAvailability()
+        let status = await availability.status(
+            from: Locale.Language(identifier: pair.source),
+            to: Locale.Language(identifier: pair.target))
+        switch status {
+        case .installed: return .ready
+        case .supported: return .needsDownload
+        case .unsupported: return .unsupported
+        @unknown default: return .unknown
+        }
+    }
+
+    /// 语言包下载入口：系统设置 → 通用 → 语言与地区 → 翻译语言。
+    public static func openSystemTranslationSettings() {
+        guard let url = URL(string: systemTranslationSettingsURL) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// 系统翻译失败时给使用者看的一句话（不带状态码 / 框架名）。
+    public static func failureMessage(_ outcome: DurnTranslationOutcome) -> String {
+        switch outcome.status {
+        case "emptyInput": return "没有可翻译的文字"
+        case "languagePackMissing": return "系统翻译语言包未下载，请到系统设置下载后再试"
+        case "unsupportedPair": return "系统翻译不支持这个语言对"
+        case "requiresOS15", "requiresOS26": return "当前系统版本不支持系统翻译"
+        case "unknownAvailability": return "暂时无法确认系统翻译是否可用"
+        case "emptyResult": return "系统翻译没有返回内容"
+        default: return "系统翻译失败"
+        }
+    }
+
     // MARK: ① Apple 系统翻译
+
+    /// 分段送给系统翻译的一段文字，以及它与下一段之间的原始分隔符。
+    /// 段落结构（空行 / 换行）在译文里原样保留，不做「一刀切截断」。
+    public struct DurnTranslationChunk: Equatable {
+        public var text: String
+        public var separatorAfter: String
+
+        public init(text: String, separatorAfter: String) {
+            self.text = text
+            self.separatorAfter = separatorAfter
+        }
+    }
+
+    public enum DurnTextChunker {
+        /// 单段上限：系统翻译对长句质量会下降，按段落 / 行 / 句切开更稳。
+        public static let defaultLimit = 800
+        /// 单次翻译的原文上限：超过就明确告诉用户缩小选区，不静默截断。
+        public static let maxCharacters = 6000
+
+        public static func chunks(_ text: String, limit: Int = defaultLimit) -> [DurnTranslationChunk] {
+            let normalized = text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            let blocks = normalized.components(separatedBy: "\n\n")
+            var result: [DurnTranslationChunk] = []
+            for (index, block) in blocks.enumerated() {
+                let trimmed = block.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                let pieces = splitBlock(trimmed, limit: max(80, limit))
+                let blockSeparator = index < blocks.count - 1 ? "\n\n" : ""
+                for (pieceIndex, piece) in pieces.enumerated() {
+                    let separator = pieceIndex == pieces.count - 1 ? blockSeparator : "\n"
+                    result.append(DurnTranslationChunk(text: piece, separatorAfter: separator))
+                }
+            }
+            return result
+        }
+
+        /// 先按行装箱；单行本身超长时再按句号切，最后才按字符切（兜底）。
+        static func splitBlock(_ block: String, limit: Int) -> [String] {
+            if block.count <= limit { return [block] }
+            var pieces: [String] = []
+            var current = ""
+            func flush() {
+                let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { pieces.append(trimmed) }
+                current = ""
+            }
+            for line in block.components(separatedBy: "\n") {
+                if line.count > limit {
+                    flush()
+                    pieces.append(contentsOf: splitLongLine(line, limit: limit))
+                    continue
+                }
+                let candidate = current.isEmpty ? line : current + "\n" + line
+                if candidate.count > limit {
+                    flush()
+                    current = line
+                } else {
+                    current = candidate
+                }
+            }
+            flush()
+            return pieces
+        }
+
+        static func splitLongLine(_ line: String, limit: Int) -> [String] {
+            var pieces: [String] = []
+            var current = ""
+            for character in line {
+                current.append(character)
+                let isSentenceEnd = "。！？；.!?;".contains(character)
+                if isSentenceEnd, current.count >= limit / 2 {
+                    pieces.append(current.trimmingCharacters(in: .whitespaces))
+                    current = ""
+                } else if current.count >= limit {
+                    pieces.append(current.trimmingCharacters(in: .whitespaces))
+                    current = ""
+                }
+            }
+            let tail = current.trimmingCharacters(in: .whitespaces)
+            if !tail.isEmpty { pieces.append(tail) }
+            return pieces
+        }
+    }
 
     public struct AppleAvailability: Codable, Equatable {
         public var osSupported: Bool
@@ -173,40 +344,80 @@ public enum DurnTranslationProviders {
                                  pairStatus: label, ready: ready)
     }
 
+    /// 系统翻译：先查语言包，再调用设备端翻译会话。
+    /// 语言包缺失 / 语言对不支持 / 系统太旧都返回明确状态，绝不回填原文。
     public static func appleTranslate(_ text: String) async -> DurnTranslationOutcome {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return DurnTranslationOutcome(channel: "apple", status: "emptyInput", detail: "没有可翻译的文字")
         }
-        if #available(macOS 15.0, *) {
-            let availability = await appleAvailability(for: text)
-            guard availability.pairStatus == "installed" else {
-                return DurnTranslationOutcome(
-                    channel: "apple", status: "languagePackMissing",
-                    detail: "系统翻译语言包未下载，当前状态 \(availability.pairStatus)。到「系统设置 → 通用 → 语言与地区 → 翻译语言」下载，或改用 LLM API。")
-            }
-            guard #available(macOS 26.0, *) else {
-                return DurnTranslationOutcome(
-                    channel: "apple", status: "requiresOS26",
-                    detail: "无界面翻译会话需要 macOS 26 或更新版本；当前系统请用系统翻译浮层或 LLM API 通道。")
-            }
-            let pair = languagePair(for: text)
-            do {
-                // TranslationSession(installedSource:target:) 只在语言包已安装、
-                // 且系统为 macOS 26+ 时可用，构造参数同样要在这里才转成 Locale.Language。
-                let session = TranslationSession(
-                    installedSource: Locale.Language(identifier: pair.source),
-                    target: Locale.Language(identifier: pair.target))
-                let response = try await session.translate(text)
-                return DurnTranslationOutcome(channel: "apple", status: "ok",
-                                              translated: response.targetText,
-                                              detail: "Apple Translation 设备端翻译，不联网")
-            } catch {
-                return DurnTranslationOutcome(channel: "apple", status: "requestFailed",
-                                              detail: "系统翻译失败：\(error.localizedDescription)")
-            }
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        guard normalized.count <= DurnTextChunker.maxCharacters else {
+            return DurnTranslationOutcome(
+                channel: "apple", status: "tooLong",
+                detail: "选中的文字有 \(normalized.count) 字，超过单次上限 "
+                    + "\(DurnTextChunker.maxCharacters) 字；请缩小选区后再试")
         }
-        return DurnTranslationOutcome(channel: "apple", status: "requiresOS15",
-                                      detail: "系统翻译框架需要 macOS 15 或更新版本")
+        switch await systemStatus(for: text) {
+        case .requiresNewerOS:
+            return DurnTranslationOutcome(channel: "apple", status: "requiresOS15",
+                                          detail: "系统翻译需要 macOS 15 或更新版本")
+        case .unsupported:
+            return DurnTranslationOutcome(
+                channel: "apple", status: "unsupportedPair",
+                detail: "系统翻译不支持这个语言对；请改用其它翻译方式")
+        case .needsDownload:
+            return DurnTranslationOutcome(
+                channel: "apple", status: "languagePackMissing",
+                detail: "系统翻译语言包未下载：到「系统设置 → 通用 → 语言与地区 → 翻译语言」下载后重试")
+        case .unknown:
+            return DurnTranslationOutcome(channel: "apple", status: "unknownAvailability",
+                                          detail: "暂时无法确认系统翻译是否可用，请稍后重试")
+        case .ready:
+            break
+        }
+        guard #available(macOS 26.0, *) else {
+            return DurnTranslationOutcome(
+                channel: "apple", status: "requiresOS26",
+                detail: "系统翻译会话需要 macOS 26 或更新版本；当前系统请用系统翻译浮层")
+        }
+        let pair = languagePair(for: text)
+        do {
+            // TranslationSession(installedSource:target:) 只在语言包已安装、
+            // 且系统为 macOS 26+ 时可用，构造参数同样要在这里才转成 Locale.Language。
+            let session = TranslationSession(
+                installedSource: Locale.Language(identifier: pair.source),
+                target: Locale.Language(identifier: pair.target))
+            let chunks = DurnTextChunker.chunks(normalized)
+            var pieces: [String] = []
+            for chunk in chunks {
+                let response = try await session.translate(chunk.text)
+                let part = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !part.isEmpty else {
+                    return DurnTranslationOutcome(channel: "apple", status: "emptyResult",
+                                                  detail: "系统翻译没有返回内容")
+                }
+                pieces.append(part + chunk.separatorAfter)
+            }
+            let translated = pieces.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !translated.isEmpty else {
+                return DurnTranslationOutcome(channel: "apple", status: "emptyResult",
+                                              detail: "系统翻译没有返回内容")
+            }
+            let segmented = chunks.count > 1 ? "，分 \(chunks.count) 段保留段落" : ""
+            return DurnTranslationOutcome(channel: "apple", status: "ok",
+                                          translated: translated,
+                                          detail: "系统翻译（设备端）\(segmented)，不联网")
+        } catch let error as TranslationError where TranslationError.notInstalled ~= error {
+            // 语言包在查询与调用之间被移除：同样如实报「未下载」，不冒充成功。
+            return DurnTranslationOutcome(
+                channel: "apple", status: "languagePackMissing",
+                detail: "系统翻译语言包未下载：到「系统设置 → 通用 → 语言与地区 → 翻译语言」下载后重试")
+        } catch {
+            return DurnTranslationOutcome(channel: "apple", status: "requestFailed",
+                                          detail: "系统翻译失败：\(error.localizedDescription)")
+        }
     }
 
     // MARK: ② OpenAI 兼容 LLM API

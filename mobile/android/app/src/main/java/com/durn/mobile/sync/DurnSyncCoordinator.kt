@@ -199,6 +199,8 @@ class DurnSyncCoordinator(private val context: Context) {
 
     fun start() {
         main.post {
+            // 记住用户的选择：进程重建后由输入法服务据此自动恢复同步。
+            SyncEnabledStore.setEnabled(context, true)
             if (server != null) return@post
             // 启动时真正清理超过 7 天 / 超量的日志，而不是只在 UI 隐藏。
             SyncEventLogStore.pruneNow(context)
@@ -264,6 +266,8 @@ class DurnSyncCoordinator(private val context: Context) {
             server = null
             autoSyncGate.reset()
             lastOnlinePairedIDs.clear()
+            // 用户主动停止：进程重建后不再自动恢复同步。
+            SyncEnabledStore.setEnabled(context, false)
         }
     }
 

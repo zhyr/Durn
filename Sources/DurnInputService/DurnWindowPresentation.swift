@@ -20,11 +20,39 @@ import DurnStorage
 // 这不是放宽断言，而是让生产路径和诊断路径走同一套真实呈现规则。
 
 public enum DurnWindowPresentation {
+    /// 功能窗口的最低 level。偏好设置窗固定 `.floating`（accessory 进程要压在其他
+    /// app 之上），而 WindowServer 先按 level 分层、再在层内排序：`.normal` 的插件
+    /// 配置窗即使调了 makeKeyAndOrderFront / orderFrontRegardless，也永远排在偏好
+    /// 设置窗下面 —— 实机表现就是「点『配置…』打开的窗口被偏好设置挡住、点不到」。
+    /// 因此经此入口呈现的窗口统一抬到 `.floating`，同级之间再由 orderFront 决定前后。
+    public static let minimumLevel: NSWindow.Level = .floating
+
     /// 在窗口创建后、任何 orderFront 之前调用一次即可。
     public static func prepare(_ window: NSWindow) {
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
+        raiseToMinimumLevel(window)
+    }
+
+    /// 只抬不降：已经是 `.floating` 以上（如截图浮层）的窗口保持原 level。
+    static func raiseToMinimumLevel(_ window: NSWindow) {
+        if window.level.rawValue < minimumLevel.rawValue { window.level = minimumLevel }
+    }
+
+    /// 复用的单例窗口可能因为换屏 / 分辨率变化整窗落到可视区之外：
+    /// 与任何屏幕可视区都没有交集时按主屏重新居中，绝不让用户面对一个看不见的窗口。
+    public static func keepOnScreen(_ window: NSWindow) {
+        let visibleFrames = NSScreen.screens.map(\.visibleFrame)
+        if needsRecentering(frame: window.frame, in: visibleFrames) {
+            centerOnMainScreen(window)
+        }
+    }
+
+    /// 纯几何判定，供单测覆盖「窗口跑到屏幕外」这一行为。
+    public static func needsRecentering(frame: NSRect, in visibleFrames: [NSRect]) -> Bool {
+        guard !visibleFrames.isEmpty else { return false }
+        return !visibleFrames.contains { $0.intersects(frame) }
     }
 
     public static func centeredOrigin(for size: NSSize, in visibleFrame: NSRect) -> NSPoint {
@@ -48,11 +76,13 @@ public enum DurnWindowPresentation {
     }
 
     /// 生产 show() 的唯一入口：显示并置前。
-    /// prepare 已把 hidesOnDeactivate 关掉，此时再 activate 不会被 deactivate 反向隐藏；
+    /// prepare 已把 hidesOnDeactivate 关掉并抬到 `.floating`；此时再 activate 不会被
+    /// deactivate 反向隐藏，也能让窗口与偏好设置同层、再靠 orderFront 排到它前面。
     /// 显式激活让窗口成为 key window，否则 accessory 进程的窗口虽然可见，
     /// 用户第一次点击会被系统当成「激活窗口」吞掉，表现为按钮点不动。
     public static func present(_ window: NSWindow) {
         prepare(window)
+        keepOnScreen(window)
         if !NSApp.isActive {
             NSApp.activate(ignoringOtherApps: true)
         }

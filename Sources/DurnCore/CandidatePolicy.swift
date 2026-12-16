@@ -6,33 +6,39 @@ import DurnProtocol
 /// 从高到低：
 ///   0. 用户自定义词典 / 个人 pattern / 个人短语 / 个人提示词（个人数据）
 ///   1. 点击调权（一次上屏或多次显式选择后的完整读音候选）
-///   2. 完全匹配（中文读音 == 输入；英文输入本身是词典词）
+///   2. 完全匹配（中文读音 == 输入；英文输入本身是真实单词）
 ///      以及正字法等价读音：celue ≡ celve、jv ≡ ju、liou ≡ liu。
-///   3. 经过校验的近键修正（整串非法 + 变体整串命中词库）：它是「明确的
+///   3. 英文引擎前缀 / 缩写还原（英文候选保持引擎语义顺序）
+///   4. 经过校验的近键修正（整串非法 + 变体整串命中词库）：它是「明确的
 ///      误击恢复」，不是猜测式前缀分段，必须排在 substring / partial 之前，
 ///      否则 zhonggup 这类输入的空格默认上屏仍会落到「中古」。
-///   4. 最大子串匹配（读音是输入的前缀，用于连续部分上屏）
-///   5. 模糊音纠错（平翘舌、前后鼻音等，用户已确认「模糊纠错 > 扩展词」）
-///   6. 组合句（DP 拼接，独立弱层：不冒充完全匹配，也不参与回退链取词）
-///   7. 扩展词汇（读音比输入更长、短语、AI / 翻译扩展）
-///   8. 五笔扩展
-///   9. 原样输入兜底
+///   5. 最大子串匹配（读音是输入的前缀，用于连续部分上屏）
+///   6. 模糊音纠错（平翘舌、前后鼻音等，用户已确认「模糊纠错 > 扩展词」）
+///   7. 组合句（DP 拼接，独立弱层：不冒充完全匹配，也不参与回退链取词）
+///   8. 扩展词汇（读音比输入更长、短语、AI / 翻译扩展）
+///   9. 五笔扩展
+///   10. 原样输入兜底
 ///
 /// 屏蔽 / 删除的候选在进入本策略前已由 CandidateBanStore 过滤。
 public enum CandidateTier: Int, CaseIterable {
     case personal = 0
     case clicked = 1
     case exact = 2
+    /// 英文离线引擎的非完全匹配候选：顺序由引擎语义决定（完整词 → 前缀 →
+    /// 屈折 / 缩写还原 / 纠错），会话层不得按词频重排。
+    /// 旧实现把它们全部丢进 extended 再按 usageWeight 排序，apply 被 reply、
+    /// marry 被 early 顶掉（NGSL 2212 里 51 个原本正确的 top1 被翻转）。
+    case englishPrefix = 3
     /// 近键修正：原串非法，变体整串命中；只在非法串下出现，不参与学习跨层。
-    case nearKey = 3
-    case substring = 4
-    case fuzzy = 5
+    case nearKey = 4
+    case substring = 5
+    case fuzzy = 6
     /// DP 组合句：读音由引擎强行写成整串输入，但它是拼接产物，不是词典真词。
-    case composition = 6
-    case extended = 7
-    case wubi = 8
+    case composition = 7
+    case extended = 8
+    case wubi = 9
     /// 原样输入 / 拼音原样兜底：不是词，永远排在纠错之后。
-    case rawFallback = 9
+    case rawFallback = 10
 }
 
 /// 同分兜底来源诊断：先观察同分是被哪一级打破的，再决定是否调整全局先验系数。
@@ -211,6 +217,13 @@ public enum CandidatePolicy {
         // 但必须早于 substring（前导音节词 / 部分上屏）与模糊纠错。
         if isNearKeyCorrection(candidate) { return .nearKey }
         if isWubi(candidate) { return .wubi }
+        // 英文离线引擎：完整词进完全匹配层，其余（前缀补全 / 屈折 / 缩写还原 /
+        // 编辑距离纠错）统一进 englishPrefix 层，按引擎给出的原始次序稳定输出。
+        // 必须早于 isFuzzy：引擎的编辑距离纠错候选（apply → reply / happy）也是
+        // .fuzzy strategy，落进模糊音层就会压住引擎首选的完整词。
+        if candidate.metadata.source == "english.offline" {
+            return candidate.match.strategy == .exact ? .exact : .englishPrefix
+        }
         if isFuzzy(candidate) { return .fuzzy }
         // 整串已有完整命中时，只覆盖前缀的辅助回退位（会话层打上
         // auxiliary-prefix）不再占用「最大子串匹配」层：否则回退链 / 首音节
@@ -221,9 +234,6 @@ public enum CandidatePolicy {
 
         // Rime 兼容引擎不暴露拼音读音，候选顺序由引擎负责，保持其相对次序。
         if candidate.metadata.source == "rime" { return .extended }
-        if candidate.metadata.source == "english.offline" {
-            return candidate.match.strategy == .exact ? .exact : .extended
-        }
         if let reading, !reading.isEmpty {
             if reading == text { return .exact }
             if text.hasPrefix(reading), reading.count < text.count { return .substring }
@@ -296,6 +306,14 @@ public enum CandidatePolicy {
             }
             if a.tier == CandidateTier.substring.rawValue, a.coverage != b.coverage {
                 return a.coverage > b.coverage
+            }
+            // 英文候选保持引擎语义顺序：按引擎原始次序（engineRank）稳定输出，
+            // 不再用 usageWeight / 稳定 key 重排（apply 不该被 reply 压住）。
+            if a.tier == CandidateTier.englishPrefix.rawValue {
+                let left = candidates[lhs.offset].ranking.engineRank ?? Int.max
+                let right = candidates[rhs.offset].ranking.engineRank ?? Int.max
+                if left != right { return left < right }
+                return lhs.offset < rhs.offset
             }
             // 回退链的原样前缀位同分时，必须继续按「覆盖更长的前缀优先」排列；
             // 稳定 key 只用于真正无法区分先后时的最后兜底。

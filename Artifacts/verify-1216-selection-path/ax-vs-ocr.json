@@ -1,0 +1,19 @@
+{
+  "axP50Ms": 50,
+  "axP95Ms": 53,
+  "axTranslated": "早上好，祝你今天过得愉快",
+  "axTrusted": true,
+  "frontmostApp": "ax-selected-text-fixture",
+  "healthy": true,
+  "iterations": 15,
+  "lastError": "",
+  "ocrP50Ms": 183,
+  "ocrP95Ms": 191,
+  "ocrTextMatched": true,
+  "ocrTranslated": "德恩选区测试\n\n早上好，祝你今天过得愉快",
+  "regionLabel": "窗口抓取 1744×808 像素",
+  "savedMsPerCall": 133,
+  "savedPercent": 73,
+  "selectedChars": 29,
+  "selectedText": "Good morning, have a nice day"
+}

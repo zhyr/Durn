@@ -17,13 +17,8 @@ private final class DisabledEngine: InputEngine {
     func candidates(for request: MatchRequest, limit: Int) -> [Candidate] { [] }
 }
 
-/// 第二列英文翻译的异步状态：面板只读这一份，避免 loading / 失败 / 结果三套布尔量互相打架。
-enum DurnEnglishTranslationState: Equatable {
-    case idle
-    case loading
-    case ready([String])
-    case unavailable(String)
-}
+/// 第二列英文翻译的异步状态见 DurnEnglishTranslation.swift：
+/// 面板只读同一份状态，系统翻译优先、AI 仅补充，且每一级都有硬超时。
 
 /// InputMethodKit 控制器。
 /// 所有输入语义来自 InputSession，候选面板只负责渲染，保证与 Replay 重放共用同一链路。
@@ -70,6 +65,10 @@ public final class DurnInputController: IMKInputController {
     private var lastSavedContinuousModel: ContinuousInputModel?
     /// 上下文预测模型快照：内容变化才落盘，避免每个键都 encode。
     private var lastSavedContextPredictionModel: ContextPredictionModel?
+    /// 新词注入队列：注入个人词条会让内核索引标脏，下一次查询要重建全部索引
+    /// （本机实测约 200ms）。必须把注入 + 重建一起挪到空闲期，不能压在下一次按键前。
+    private var pendingBondInjections: [BondInjection] = []
+    private var bondInjectionFlush: DispatchWorkItem?
     /// 隐式负反馈：上屏后短时间删除 / 改选的检测状态机。
     private var correctionTracker = ImplicitCorrectionTracker()
     /// 偏好文件变更令牌的兜底轮询：通知被系统丢掉、或用户直接改 settings.json 时仍能生效。
@@ -85,11 +84,12 @@ public final class DurnInputController: IMKInputController {
     private var aiPromptTask: Task<Void, Never>?
     /// 最近一次渲染出去的会话输出，AI 结果回填时据此重画同一个面板。
     private var lastShownOutput: SessionOutput?
-    /// 第二列下半部分：AI 英文翻译（固定编号 4/5/6）。只在解释扩展列开启时请求。
+    /// 第二列下半部分：英文翻译（固定编号 4 起）。只在解释扩展列开启时请求。
     private var englishTranslationState: DurnEnglishTranslationState = .idle
     private var englishTranslationTask: Task<Void, Never>?
     private var englishTranslationKey: String?
-    private var englishTranslationCache: [String: [String]] = [:]
+    private var englishTranslationSource: DurnEnglishTranslationSource = .none
+    private var englishTranslationCache: [String: DurnEnglishTranslationResult] = [:]
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         let initStart = CFAbsoluteTimeGetCurrent()
@@ -129,6 +129,9 @@ public final class DurnInputController: IMKInputController {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 诊断专用：候选窗当前是否可见（不参与生产逻辑）。
+    public var isPanelVisibleForDiagnostics: Bool { panel.isVisible }
 
     deinit {
         nativeEngine?.deactivate()
@@ -187,6 +190,18 @@ public final class DurnInputController: IMKInputController {
         engine.replaceUserEntries(
             personalDictionaryEntries(runtime: runtime, settings: settings) + personalFrequencyEntries()
         )
+        // 注入个人词条会把内核静态索引标脏：重建被推迟到「下一个真实查询」，
+        // 也就是用户的第一键（本机实测约 210ms，落在 cand.engine 段）。
+        // 这里在会话组装期（切换输入法时，用户还没按键）跑一次最短查询把重建消化掉。
+        let warmStart = CFAbsoluteTimeGetCurrent()
+        engine.prewarmQueryIndex()
+        let warmMs = (CFAbsoluteTimeGetCurrent() - warmStart) * 1000
+        if warmMs > 50 {
+            FileHandle.standardError.write(
+                "[durn-startup] index prewarm=\(Int(warmMs))ms (after user entry injection)\n"
+                    .data(using: .utf8) ?? Data()
+            )
+        }
         var native: DurnNativeEngine?
         let chinese: InputEngine
         if engine.isAvailable {
@@ -332,17 +347,34 @@ public final class DurnInputController: IMKInputController {
             // 系统外观变化或用户切换主题时，已显示的候选面板必须重设 CGColor 快照。
             self?.panel.refreshTheme()
         })
-        // K-030 composer 语音输入：菜单 / 面板状态 / 退出都在同一个 IMK 进程内。
+        // 听写：快捷键 / 菜单 / 悬浮条按钮都只发同一个 toggle，真正行为在控制器里。
         observers.append(center.addObserver(forName: DurnVoiceInputActions.toggleNotification, object: nil, queue: .main) { [weak self] _ in
             self?.toggleVoiceMode()
         })
         observers.append(center.addObserver(forName: DurnVoiceInputActions.exitNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.exitVoiceMode()
+            self?.cancelVoiceMode(notifyUser: true)
+        })
+        observers.append(center.addObserver(forName: DurnVoiceInputActions.finishNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.requestVoiceFinish()
         })
         observers.append(center.addObserver(forName: DurnVoiceInputActions.stateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self = self, self.voiceSession.isActive else { return }
-            self.panel.refreshVoiceInput(self.voiceSession)
+            self?.refreshVoicePresentation()
         })
+        // 实时转译 → 宿主 marked text；确认文本 → 一次 insertText。两条链路分开，
+        // 保证「还没确认」和「已经上屏」永远不会互相覆盖。
+        observers.append(center.addObserver(forName: DurnVoiceInputActions.previewNotification, object: nil, queue: .main) { [weak self] note in
+            guard let text = note.userInfo?[DurnVoiceInputActions.textKey] as? String else { return }
+            self?.applyVoicePreview(text)
+        })
+        observers.append(center.addObserver(forName: DurnVoiceInputActions.insertNotification, object: nil, queue: .main) { [weak self] note in
+            guard let text = note.userInfo?[DurnVoiceInputActions.textKey] as? String else { return }
+            self?.insertVoiceText(text)
+        })
+        observers.append(center.addObserver(forName: DurnVoiceInputActions.finishedNotification, object: nil, queue: .main) { [weak self] note in
+            self?.presentVoiceResult(note)
+        })
+        panel.onVoiceFinish = { [weak self] in self?.requestVoiceFinish() }
+        panel.onVoiceCancel = { [weak self] in self?.cancelVoiceMode(notifyUser: true) }
         // 宿主失焦兜底：IMK 的 deactivateServer 在 Electron / 部分 Web 宿主里并不可靠，
         // 只靠它收起面板会留下永远置顶的孤儿 composer。前台 App 一旦不是当前输入宿主，
         // 就直接硬收起——这正是用户要求的「激活位置不是输入容器时自动收起」。
@@ -392,13 +424,17 @@ public final class DurnInputController: IMKInputController {
         return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
     }
 
-    // MARK: - composer 语音输入模式（K-030）
+    // MARK: - 听写（⌃⌥V）
 
     private var voiceSession: DurnVoiceInputSession { .shared }
+    /// 当前写进宿主的预览串，用来避免同一内容重复 setMarkedText 造成闪烁。
+    private var voiceMarkedText = ""
+    private var lastVoicePreviewAt = Date.distantPast
+    /// 本次听写的失败原因在收尾时读一次；退出会话会把它清空。
+    private var voiceFailureSnapshot: DurnVoiceFailure?
 
-    /// 语音模式下不隐藏 composer：它承载实时转译与本次会话结果，
-    /// 不是「组合串为空就该消失」的普通候选窗。
-    /// 但 AI 异步回填必须一起取消：否则结果回来会把已经隐藏的面板重新 show 出来。
+    /// 听写时普通候选窗要让位：真正显示的是贴着光标的悬浮条。
+    /// AI 异步回填必须一起取消，否则结果回来会把已经隐藏的面板重新 show 出来。
     private func hidePanelUnlessVoice() {
         cancelAIOptimization()
         aiPromptTask?.cancel()
@@ -411,7 +447,7 @@ public final class DurnInputController: IMKInputController {
     }
 
     /// 硬收起：输入上下文失活 / 切换输入法 / 宿主 App 切走时唯一收口。
-    /// 候选窗、语音 composer、AI 请求与「最近一次输出」全部作废，
+    /// 候选窗、听写悬浮条、AI 请求与「最近一次输出」全部作废，
     /// 保证任何异步路径都不能再把面板重新显示出来（旧实现的面板复活 bug）。
     private func dismissComposer(exitVoice: Bool = true) {
         cancelAIOptimization()
@@ -420,34 +456,165 @@ public final class DurnInputController: IMKInputController {
         aiPromptKey = nil
         session.clearAIPrompts()
         lastShownOutput = nil
-        if exitVoice, voiceSession.isActive { exitVoiceMode() }
+        if exitVoice, voiceSession.isActive { cancelVoiceMode(notifyUser: false) }
         panel.hidePanel()
     }
 
+    /// ⌃⌥V / 菜单「语音输入」：第一次按立刻开始听，正在听时再按 = 结束并上屏。
     private func toggleVoiceMode() {
         if voiceSession.isActive {
-            exitVoiceMode()
+            requestVoiceFinish()
             return
         }
-        // 没有活动输入上下文时，语音 composer 没有可锚定的输入框。
-        // 旧实现仍然 enter() 并把面板画在过期位置，用户看到的就是「点了没反应」。
-        // 可见提示由菜单入口统一给出（菜单在任何进程状态都能显示），这里只记录原因。
-        guard isInputContextActive, client() != nil else {
+        // 没有活动输入上下文时没有可写入的光标；可见提示由菜单入口统一给出。
+        guard isInputContextActive, let textClient = client() else {
             DurnEventLog.record("voice input skipped: no active input context")
             return
         }
+        // 进入听写前把还没上屏的组合串按原样落定，避免它被 marked text 覆盖后消失。
+        commitPendingComposition(to: textClient)
+        voiceMarkedText = ""
+        voiceFailureSnapshot = nil
         voiceSession.enter()
-        let appearance = CandidatePanelAppearance.applying(
-            settings, outputPageIndex: 0, outputPageCount: 1, total: 0)
-        panel.showVoiceInput(voiceSession, appearance: appearance)
-        DurnEventLog.record("voice input composer shown")
+        voiceSession.startRecording()
+        // 启动阶段可能同步失败（没有识别能力 / 没有麦克风权限），
+        // 此时 finished 通知已经收口并给出提示，这里不再画悬浮条。
+        guard voiceSession.isActive else { return }
+        panel.showDictationHUD(voiceSession.hudState,
+                               appearance: voicePanelAppearance(),
+                               caretRect: caretAnchor.rect)
+        DurnEventLog.record("voice dictation started")
     }
 
-    private func exitVoiceMode() {
+    private func requestVoiceFinish() {
+        guard voiceSession.isActive else { return }
+        // 先切到「正在变成文字」，让用户知道按键生效了，而不是等几秒没反应。
+        panel.updateDictationHUD(voiceSession.hudState)
+        Task { @MainActor [weak self] in
+            await self?.voiceSession.finish()
+        }
+    }
+
+    /// 取消听写：丢掉还没上屏的预览，已经上屏的文字保持不动。
+    private func cancelVoiceMode(notifyUser: Bool) {
+        guard voiceSession.isActive else { return }
+        panel.hideDictationHUD()
         voiceSession.exitVoiceMode()
-        panel.clearVoiceMode()
         panel.hidePanel()
-        DurnEventLog.record("voice input composer exited")
+        voiceMarkedText = ""
+        DurnEventLog.record("voice dictation cancelled")
+        if notifyUser {
+            DurnNoticeCenter.shared.show(DurnNotice(
+                kind: .info,
+                title: DurnVoiceCopy.cancelledTitle,
+                detail: DurnVoiceCopy.cancelledDetail,
+                source: "voice-input"))
+        }
+    }
+
+    /// 状态变化只刷新悬浮条；任何失败都在 finished 通知里统一收口。
+    private func refreshVoicePresentation() {
+        guard voiceSession.isActive, panel.isDictationHUDActive else { return }
+        let state = voiceSession.hudState
+        // 上屏完成后的 idle 只差一步收起，不要把标题改回「正在听写」再闪一下。
+        guard state.phase != .idle else { return }
+        panel.updateDictationHUD(state)
+    }
+
+    /// 预览：写进宿主的 marked text（还没确认），内容不变就不重写。
+    private func applyVoicePreview(_ text: String) {
+        guard let textClient = client() else { return }
+        if text.isEmpty {
+            clearVoiceMarkedText(textClient)
+            return
+        }
+        guard voiceSession.isActive, text != voiceMarkedText else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastVoicePreviewAt) >= 0.08 else { return }
+        lastVoicePreviewAt = now
+        voiceMarkedText = text
+        textClient.setMarkedText(
+            text,
+            selectionRange: NSRange(location: (text as NSString).length, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    private func clearVoiceMarkedText(_ textClient: IMKTextInput) {
+        guard !voiceMarkedText.isEmpty else { return }
+        voiceMarkedText = ""
+        textClient.setMarkedText(
+            "",
+            selectionRange: NSRange(location: 0, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    /// 确认文本：清掉预览后在光标处插入一次（⌘Z 一步撤销，不会和后续识别互相覆盖）。
+    private func insertVoiceText(_ text: String) {
+        guard !text.isEmpty else { return }
+        guard isInputContextActive, let textClient = client() else {
+            // 没有可写入的输入框时把文字留在剪贴板，绝不静默丢内容。
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            _ = pasteboard.setString(text, forType: .string)
+            DurnNoticeCenter.shared.show(DurnNotice(
+                kind: .warning,
+                title: "没有可以直接写入的输入框",
+                detail: "文字已复制到剪贴板（\(text.count) 个字）",
+                source: "voice-input"))
+            return
+        }
+        clearVoiceMarkedText(textClient)
+        textClient.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        DurnEventLog.record("voice dictation inserted")
+    }
+
+    /// 一次听写的统一收尾：收起悬浮条、退出会话、给出结果提示。
+    private func presentVoiceResult(_ note: Notification) {
+        let count = note.userInfo?[DurnVoiceInputActions.insertedCountKey] as? Int ?? 0
+        let failure = voiceSession.failure ?? voiceFailureSnapshot
+        voiceFailureSnapshot = failure
+        panel.hideDictationHUD()
+        if voiceSession.isActive { voiceSession.exitVoiceMode() }
+        panel.hidePanel()
+        voiceMarkedText = ""
+
+        if count > 0 {
+            DurnNoticeCenter.shared.show(DurnNotice(
+                kind: .success,
+                title: DurnVoiceCopy.insertedTitle(count),
+                detail: DurnVoiceCopy.insertedDetail,
+                source: "voice-input"))
+            return
+        }
+        guard let failure else { return }
+        let discoveredInstall = failure.remedy == .copyInstallCommand
+        let detail = discoveredInstall
+            ? failure.detail + " · 安装命令已复制到剪贴板"
+            : failure.detail
+        let kind: DurnNotice.Kind = failure.title == DurnVoiceCopy.emptyResultTitle
+            ? .info : .warning
+        DurnNoticeCenter.shared.show(DurnNotice(
+            kind: kind,
+            title: failure.title,
+            detail: detail,
+            source: "voice-input"))
+    }
+
+    /// 进入听写前把当前的组合串按屏幕上已有的字符落定，避免被 marked text 顶掉。
+    private func commitPendingComposition(to textClient: IMKTextInput) {
+        let pending = session.composition
+        guard !pending.isEmpty else { return }
+        textClient.setMarkedText(
+            "",
+            selectionRange: NSRange(location: 0, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        textClient.insertText(pending, replacementRange: NSRange(location: NSNotFound, length: 0))
+        session.reset()
+    }
+
+    private func voicePanelAppearance() -> CandidatePanelAppearance {
+        CandidatePanelAppearance.applying(
+            settings, outputPageIndex: 0, outputPageCount: 1, total: 0)
     }
 
     private func reloadSettings() {
@@ -570,6 +737,8 @@ public final class DurnInputController: IMKInputController {
         // 因此交给系统的菜单必须保持单层，一级项就是偏好设置的正式页面导航入口。
         // 点击「智能与个性化 / 插件 / 数据 / 关于」时直接打开偏好设置窗口并定位到
         // 对应 tab，不弹任何游离的自有菜单，也不依赖系统宿主回投二级子菜单。
+        // 「语音输入」是这一层唯一的直达动作：它必须与快捷键同源，又不能放进
+        // 「插件」的二级子菜单，因此作为紧邻「插件」的一级项出现。
         DurnMenuActions.shared.noteMenuOwner(self)
         let menu = DurnMenuActions.makeMenu(
             settings: settings, version: version, target: self, scope: .systemInput)
@@ -710,6 +879,8 @@ public final class DurnInputController: IMKInputController {
         dismissComposer()
         // 习惯模型与选词策略改为后台合并写盘：失活时同步落盘一次，
         // 保证切换输入源 / 宿主退出时最后一次学习结果不丢。
+        bondInjectionFlush?.cancel()
+        flushBondInjections()
         ContinuousInputStore.flush()
         ContextTimelineStore.shared.flush()
         SelectionRankingStore.flush()
@@ -746,6 +917,8 @@ public final class DurnInputController: IMKInputController {
         caretAnchor.reset()
         lastCaretAnchorOutcome = nil
         dismissComposer()
+        bondInjectionFlush?.cancel()
+        flushBondInjections()
         ContinuousInputStore.flush()
         ContextTimelineStore.shared.flush()
         SelectionRankingStore.flush()
@@ -783,11 +956,22 @@ public final class DurnInputController: IMKInputController {
     }
 
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+        // 端到端逐键计时只在本进程显式开启时生效；关闭时只多一次 Bool 判断。
+        guard DurnInputLatencyTrace.isEnabled else { return handleImpl(event, client: sender) }
+        DurnInputLatencyTrace.startKey()
+        let handled = handleImpl(event, client: sender)
+        DurnInputLatencyTrace.annotate("handled", handled ? "1" : "0")
+        DurnInputLatencyTrace.finishKey()
+        return handled
+    }
+
+    private func handleImpl(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event = event else { return false }
         // 密码框 / 安全输入（系统密码、终端 sudo、1Password 等）：
         // 一切按键原样交还系统，不弹候选、不切换模式、不学习、不记录。
         // 这是「替换系统默认输入法」的底线行为，与 ABC 输入法一致。
-        if IsSecureEventInputEnabled() {
+        if IsSecureEventInputEnabled(), !DurnInputLatencyTrace.isHarness {
+            DurnInputLatencyTrace.annotate("early", "secure")
             if !session.composition.isEmpty { session.reset() }
             shiftChordUsed = false
             // 与失活同一条硬收起路径：安全输入期间任何异步 AI 回填都不能把面板画回来。
@@ -796,7 +980,10 @@ public final class DurnInputController: IMKInputController {
             return false
         }
         // 统一宿主放行判定：密码提示与 CLI 英文直通合并在一处，避免两套规则互相抢按键。
-        if shouldPassThroughToHost(event, client: sender) { return false }
+        if shouldPassThroughToHost(event, client: sender) {
+            DurnInputLatencyTrace.annotate("early", "passthrough")
+            return false
+        }
         // 英文态组合串是纯 ASCII 时（密码、命令、邮箱、普通英文词），回车原样上屏。
         // 这是系统拼音的通行行为：输入 phase 按回车就上「phase」，不区分终端还是普通输入框。
         // 这次回车必须被输入法消费：组合串还没上屏就把它交还宿主，终端会先执行
@@ -817,14 +1004,24 @@ public final class DurnInputController: IMKInputController {
             DurnNoticeCenter.shared.hide()
             return true
         }
-        if event.type == .flagsChanged { return handleFlagsChanged(event, client: sender) }
-        guard event.type == .keyDown else { return false }
+        if event.type == .flagsChanged {
+            DurnInputLatencyTrace.annotate("early", "flags")
+            return handleFlagsChanged(event, client: sender)
+        }
+        guard event.type == .keyDown else {
+            DurnInputLatencyTrace.annotate("early", "notKeyDown")
+            return false
+        }
         if event.modifierFlags.contains(.shift), lastCapsLockState.shift {
             shiftChordUsed = true
         }
-        guard let textClient = sender as? IMKTextInput else { return false }
+        guard let textClient = sender as? IMKTextInput else {
+            DurnInputLatencyTrace.annotate("early", "noTextClient")
+            return false
+        }
         // 跨进程 / 通知丢失 / 用户直接改 JSON 的兜底：每次按键一次 stat，令牌变了才读盘。
         syncSettingsIfNeeded()
+        DurnInputLatencyTrace.mark("settings.sync")
         let quickSnapshot = eventSnapshot(for: event)
         // K-039：四个动作（Ctrl+A / Command+S / Ctrl+1 / Ctrl+Command+S）
         // 必须在「control / command 一律放行」之前判定。分发器真读设置：
@@ -852,10 +1049,19 @@ public final class DurnInputController: IMKInputController {
             return handleChord(chord, client: textClient)
         }
         guard var input = DurnInputController.keyInput(for: quickSnapshot) else { return false }
-        // 语音模式下 Esc 是「返回键盘输入」的稳定入口；面板上的按钮是等价入口。
-        if voiceSession.isActive, input.key == "escape" {
-            exitVoiceMode()
-            return true
+        // 听写进行中：Esc 取消、回车结束并上屏，其余按键不参与组词，
+        // 否则会插到还没确认的听写文字里，造成「上屏文本和新结果互相覆盖」。
+        if voiceSession.isActive {
+            if input.key == "escape" {
+                cancelVoiceMode(notifyUser: true)
+                return true
+            }
+            if input.key == "return" || input.key == "enter" {
+                requestVoiceFinish()
+                return true
+            }
+            if voiceSession.isRecording || voiceSession.isStopping,
+               !input.modifiers.contains(.command) { return true }
         }
 
         // Control+Space 通常被系统输入源切换截获；若用户明确选择它，尽力映射为会话的切换键。
@@ -866,6 +1072,7 @@ public final class DurnInputController: IMKInputController {
         if input.modifiers.contains(.command) || input.modifiers.contains(.control) {
             return false
         }
+        DurnInputLatencyTrace.mark("route")
 
         // 中英切换（Option+Space）与 Caps Lock 必须走同一条「全新会话」收尾：
         // 清组合 / 候选、取消 AI 回填、退出语音 composer、收起候选窗并给出状态提示。
@@ -902,8 +1109,10 @@ public final class DurnInputController: IMKInputController {
         }
 
         let output = session.handle(input)
+        DurnInputLatencyTrace.mark("session")
         guard output.handled else { return false }
         apply(output, to: textClient)
+        DurnInputLatencyTrace.mark("apply")
         return true
     }
 
@@ -913,6 +1122,8 @@ public final class DurnInputController: IMKInputController {
     ///   ② CLI 英文直通：逐键判定，只放行无 Command / Control / Option 的英文按键，
     ///      切中文或离开终端立即恢复组词。
     private func shouldPassThroughToHost(_ event: NSEvent, client: Any?) -> Bool {
+        // 诊断进程跳过依赖系统全局状态的放行判定（锁屏时安全输入 / 焦点探测都不可用）。
+        guard !DurnInputLatencyTrace.isHarness else { return false }
         if passwordPassthrough {
             // 回车 / 小键盘回车 / Esc 之后结束本轮保护，下次输入重新判断。
             if event.type == .keyDown,
@@ -1079,8 +1290,8 @@ public final class DurnInputController: IMKInputController {
                                                chineseOutputScript: settings.outputScript)
         // 切模式等同于开启一轮全新输入：上一轮的 AI 请求与缓存不得回填到新一轮。
         resetAIState()
-        // 语音 composer 也是「任意输入状态」之一：切模式必须退回键盘输入。
-        if voiceSession.isActive { exitVoiceMode() }
+        // 听写也是「任意输入状态」之一：切模式必须退回键盘输入。
+        if voiceSession.isActive { cancelVoiceMode(notifyUser: false) }
         if let textClient = sender as? IMKTextInput {
             // apply 内会走 DurnCapsLockHostSync，把 output.composition（空串）
             // 真正写进宿主 marked text；候选为空时同步隐藏候选窗。
@@ -1260,35 +1471,32 @@ public final class DurnInputController: IMKInputController {
         if let committed = output.committedText, !committed.isEmpty {
             _ = DurnInputPersonalizationStore.record(committed)
         }
+        DurnInputLatencyTrace.mark("io.personalization")
         // 选词反馈只写本机文件，不联网、不随同步上传；内容变化时立即落盘。
         persistSelectionPolicyIfNeeded()
+        DurnInputLatencyTrace.mark("io.policy")
         let model = session.continuousInput
         if model != lastSavedContinuousModel {
             ContinuousInputStore.save(model)
             lastSavedContinuousModel = model
         }
+        DurnInputLatencyTrace.mark("io.continuous")
         let prediction = session.contextPrediction
         if prediction != lastSavedContextPredictionModel {
             ContextPredictionStore.save(prediction)
             lastSavedContextPredictionModel = prediction
         }
+        DurnInputLatencyTrace.mark("io.prediction")
         for learning in session.takeCorrectionLearnings() {
             PinyinHabitStore.record(raw: learning.raw, corrected: learning.corrected)
         }
-        // 达到确认门槛的新词：注入原生引擎索引，并落到 SQLite 个人词库以便重启后仍在。
-        for entry in session.takeBondInjections() {
-            nativeEngine?.addUserEntries([
-                (word: entry.word, reading: entry.reading, abbrev: nil,
-                 frequency: entry.frequency, type: Int32(1))
-            ])
-            let row = DictionaryEntry(
-                id: "bond_\(entry.reading)_\(entry.word)",
-                word: entry.word, reading: entry.reading,
-                abbreviation: nil, frequency: Int(entry.frequency)
-            )
-            _ = try? runtime?.dictionaryRepository.upsert(row)
+        DurnInputLatencyTrace.mark("io.habits")
+        // 新词只可能在真正上屏的按键上达到确认门槛；其余按键跳过 3 万条 bonds 扫描。
+        if output.committedText != nil || output.bondedWord != nil {
+            enqueueBondInjections(session.takeBondInjections())
         }
-        // K-037：marked text 同步走唯一真函数，控制器与诊断探针共用，
+        DurnInputLatencyTrace.mark("bonds.scan")
+        DurnInputLatencyTrace.mark("io.bonds")
         // 保证 Caps Lock 切换后宿主里的拼音确实被清成空串，而不是只在会话里清了。
         _ = DurnCapsLockHostSync.apply(
             output,
@@ -1303,6 +1511,7 @@ public final class DurnInputController: IMKInputController {
                 textClient.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
             }
         )
+        DurnInputLatencyTrace.mark("markedText")
         // 必须在 marked text 写进宿主之后再取插入点：组合串刚变长时，
         // 宿主的真实光标已经移到新串末尾，候选窗才不会落后一个字符。
         // 瞬时拿不到（窗口未 key / 宿主尚未布局）时沿用同一宿主上一次可信矩形，
@@ -1312,6 +1521,7 @@ public final class DurnInputController: IMKInputController {
             rect: caretRect(for: textClient)
         )
         logCaretAnchorOutcome(caretOutcome)
+        DurnInputLatencyTrace.mark("caret")
 
         // 语音模式下宿主仍可正常打字上屏，但 composer 不能被普通候选列表覆盖。
         if voiceSession.isActive { return }
@@ -1320,6 +1530,7 @@ public final class DurnInputController: IMKInputController {
             cancelAIOptimization()
             session.clearAIPrompts()
             hidePanelUnlessVoice()
+            DurnInputLatencyTrace.mark("panel.hidden")
             return
         }
         refreshAIOptimization(for: output)
@@ -1328,7 +1539,10 @@ public final class DurnInputController: IMKInputController {
         aiPromptTask = nil
         aiPromptKey = nil
         session.clearAIPrompts()
+        DurnInputLatencyTrace.annotate("candidates", "\(output.candidates.count)")
+        DurnInputLatencyTrace.annotate("page", "\(output.pageIndex + 1)/\(output.pageCount)")
         showPanel(for: output)
+        DurnInputLatencyTrace.mark("panel.done")
     }
 
     /// 候选项面板的唯一渲染入口：控制器状态变化（设置、AI 结果回填）都走这里，
@@ -1365,6 +1579,7 @@ public final class DurnInputController: IMKInputController {
         appearance.englishTranslations = session.englishTranslations
         appearance.englishSelectedIndex = session.englishSelectedIndex
         appearance.englishTranslationLoading = englishTranslationState == .loading
+        appearance.englishTranslationSource = englishTranslationSource
         if case let .unavailable(message) = englishTranslationState {
             appearance.englishTranslationMessage = message
         }
@@ -1443,8 +1658,9 @@ public final class DurnInputController: IMKInputController {
 
     // MARK: - 第二列：AI 英文翻译
 
-    /// 中文组合停顿后自动翻译当前选中的中文，结果回填到第二列下半部分（编号 4/5/6）。
-    /// 只在解释扩展列开启时工作；连续敲键会取消上一个任务，只有最后一次停顿真正发出去。
+    /// 中文组合停顿后翻译当前选中的中文，结果回填到第二列下半部分（编号 4 起）。
+    /// 顺序固定：系统翻译优先 → 系统确实不可用时 AI 补充 → 都失败给出短原因。
+    /// 连续敲键会取消上一个任务；每一级都有硬超时，不会长期停在「生成中」。
     private func refreshEnglishTranslation(for output: SessionOutput) {
         guard settings.showExplanationColumn,
               session.configuration.mode == .chinese,
@@ -1454,8 +1670,8 @@ public final class DurnInputController: IMKInputController {
             return
         }
         let text = output.candidates[output.selectedIndex].content.primary
-        // 只有中文才需要翻译；英文 / 数字 / 符号串不发起请求。
-        guard text.unicodeScalars.contains(where: { (0x3400...0x9FFF).contains($0.value) }) else {
+        // 只有含中文的候选才需要翻译；英文 / 数字 / 符号串不发起请求。
+        guard DurnEnglishTranslationChain.shouldTranslate(text) else {
             cancelEnglishTranslation(clear: true)
             return
         }
@@ -1463,55 +1679,54 @@ public final class DurnInputController: IMKInputController {
         englishTranslationKey = text
         englishTranslationTask?.cancel()
         englishTranslationTask = nil
+        englishTranslationSource = .none
         if let cached = englishTranslationCache[text] {
-            englishTranslationState = .ready(cached)
-            session.setEnglishTranslations(cached)
+            englishTranslationSource = cached.source
+            englishTranslationState = .ready(cached.rows)
+            session.setEnglishTranslations(cached.rows)
             return
         }
         let config = DurnAIConfigStore.cached()
-        // 必须显式保存过 AI 配置才自动发请求：默认值指向本机 Ollama，
-        // 未配置的用户不该每输入一个词就打一次本地端口并收到失败提示。
-        guard FileManager.default.fileExists(atPath: DurnAIConfigStore.path()),
-              !config.model.isEmpty, !config.endpoints.chatURLString.isEmpty else {
-            englishTranslationState = .unavailable("AI 翻译未配置")
-            session.clearEnglishTranslations()
-            return
-        }
+        // 必须显式保存过 AI 配置才允许发 AI 请求：默认值指向本机端口，
+        // 未配置的用户不该每输入一个词就打一次请求。
+        let aiConfigured = FileManager.default.fileExists(atPath: DurnAIConfigStore.path())
+            && !config.model.isEmpty && !config.endpoints.chatURLString.isEmpty
         englishTranslationState = .loading
         session.clearEnglishTranslations()
         let template = settings.translatePrompt
         englishTranslationTask = Task { @MainActor [weak self] in
-            // 450ms 去抖：正常打字节奏内不会每个字都打一次模型。
+            // 450ms 去抖：正常打字节奏内不会每个字都请求一次。
             try? await Task.sleep(nanoseconds: 450_000_000)
             guard !Task.isCancelled, let self = self else { return }
-            let instruction = template.isEmpty
-                ? "把下面这段中文翻译为英文：\(text)"
-                : template.replacingOccurrences(of: "{text}", with: text)
-            let messages: [[String: String]] = [
-                ["role": "system",
-                 "content": "你是中文输入法的英译助手。把用户给出的中文翻译成 3 条不同表达的地道英文，每行一条；不要编号、不要解释、不要引号。"],
-                ["role": "user", "content": instruction]
-            ]
-            let result = await DurnAIService.chat(messages: messages, config: config)
+            let status = await DurnTranslationProviders.systemStatus(for: text)
+            guard !Task.isCancelled else { return }
+            let result = await DurnEnglishTranslationChain.resolve(
+                text: text,
+                systemStatus: status,
+                system: { await DurnTranslationProviders.appleTranslate(text) },
+                aiConfigured: aiConfigured,
+                ai: {
+                    await DurnEnglishTranslationChain.aiChat(
+                        text: text, promptTemplate: template, config: config)
+                })
+            // 期间又敲了新字 / 面板已切走：迟到结果不得覆盖新状态。
             guard !Task.isCancelled, self.englishTranslationKey == text else { return }
-            if result.ok {
-                let texts = Self.parseEnglishTranslations(result.answer)
-                if texts.isEmpty {
-                    self.englishTranslationState = .unavailable("没有可用的英文结果")
-                    self.session.clearEnglishTranslations()
-                } else {
-                    self.englishTranslationState = .ready(texts)
-                    // 长会话不无限缓存：超过 300 个词条整体丢弃，内存有界。
-                    if self.englishTranslationCache.count >= 300 {
-                        self.englishTranslationCache.removeAll(keepingCapacity: true)
-                    }
-                    self.englishTranslationCache[text] = texts
-                    self.session.setEnglishTranslations(texts)
-                }
-            } else {
-                self.englishTranslationState = .unavailable("AI 翻译暂不可用")
+            if result.rows.isEmpty {
+                self.englishTranslationSource = .none
+                self.englishTranslationState = .unavailable(result.message ?? "翻译暂不可用")
                 self.session.clearEnglishTranslations()
+            } else {
+                self.englishTranslationSource = result.source
+                self.englishTranslationState = .ready(result.rows)
+                if self.englishTranslationCache.count >= 300 {
+                    self.englishTranslationCache.removeAll(keepingCapacity: true)
+                }
+                self.englishTranslationCache[text] = result
+                self.session.setEnglishTranslations(result.rows)
             }
+            DurnEventLog.record(
+                "english-translation rows=\(result.rows.count) source=\(result.source.rawValue) "
+                + "ms=\(result.elapsedMilliseconds) message=\(result.message ?? "")")
             guard self.isInputContextActive, self.panel.isVisible,
                   let latest = self.lastShownOutput else { return }
             self.showPanel(for: latest)
@@ -1523,25 +1738,14 @@ public final class DurnInputController: IMKInputController {
         englishTranslationTask = nil
         englishTranslationKey = nil
         englishTranslationState = .idle
+        englishTranslationSource = .none
         if clear { session.clearEnglishTranslations() }
     }
 
     /// 解析模型输出：按行取前 3 条，去掉模型自作主张加的编号 / 引号 / 项目符号。
+    /// 保留这个公开入口：既有偏好页诊断与单测直接断言它。
     public static func parseEnglishTranslations(_ answer: String) -> [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for raw in answer.components(separatedBy: .newlines) {
-            var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            line = line.replacingOccurrences(
-                of: #"^\s*(?:\d+[\.\)、:：]|[-*•])\s*"#,
-                with: "", options: .regularExpression)
-            line = line.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”‘’"))
-            guard !line.isEmpty, line.rangeOfCharacter(from: .letters) != nil else { continue }
-            guard seen.insert(line.lowercased()).inserted else { continue }
-            result.append(line)
-            if result.count == 3 { break }
-        }
-        return result
+        DurnEnglishTranslationChain.parseRows(answer)
     }
 
     private func cancelAIOptimization() {
@@ -1666,6 +1870,44 @@ public final class DurnInputController: IMKInputController {
     }
 
     /// ② 全局词频学习可由策略关闭；开启时也只按缩放系数作为弱先验。
+    /// 新词注入入队：合并同一段连续输入内的多次注入，等打字停顿后一次性执行。
+    private func enqueueBondInjections(_ injections: [BondInjection]) {
+        guard !injections.isEmpty else { return }
+        pendingBondInjections.append(contentsOf: injections)
+        bondInjectionFlush?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.flushBondInjections() }
+        bondInjectionFlush = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
+    }
+
+    /// 空闲期执行注入，并主动触发一次索引重建，避免 200ms 重建落在下一次按键里。
+    private func flushBondInjections() {
+        bondInjectionFlush = nil
+        guard !pendingBondInjections.isEmpty else { return }
+        let entries = pendingBondInjections
+        pendingBondInjections.removeAll(keepingCapacity: true)
+        nativeEngine?.addUserEntries(entries.map {
+            (word: $0.word, reading: $0.reading, abbrev: nil,
+             frequency: $0.frequency, type: Int32(1))
+        })
+        // 注入会让内核把静态索引标脏；这里用一次最廉价的查询把重建消化在空闲段。
+        if let engine = nativeEngine, engine.isAvailable {
+            _ = engine.candidates(
+                for: MatchRequest(sessionID: session.configuration.sessionID, input: "a"),
+                limit: 1)
+        }
+        guard let repository = runtime?.dictionaryRepository else { return }
+        for entry in entries {
+            let row = DictionaryEntry(
+                id: "bond_\(entry.reading)_\(entry.word)",
+                word: entry.word, reading: entry.reading,
+                abbreviation: nil, frequency: Int(entry.frequency)
+            )
+            // SQLite 写入放后台：FULLMUTEX + 递归锁，跨线程安全，主线程不再等磁盘。
+            DispatchQueue.global(qos: .utility).async { _ = try? repository.upsert(row) }
+        }
+    }
+
     private func learnFromCommit(_ candidate: Candidate) {
         guard session.selectionPolicy.parameters.globalLearnEnabled,
               candidate.metadata.source == "durn.native" else { return }

@@ -10,8 +10,15 @@ import DurnProtocol
 // 取消由主进程终止本进程实现，因此这里的阻塞工作会随进程消失而真正终止；
 // 本进程退出前会在信号处理器里强杀自己拉起的 screencapture / whisper 子进程。
 
+// MARK: - 协议输出
+/// 语音的 partial / level 来自音频线程与识别回调线程，可能与主循环同时写 stdout。
+/// JSON Lines 必须整行原子写出，否则主进程会读到两行拼接后的坏 JSON。
+private let writeLock = NSLock()
+
 private func write(_ response: DurnPluginWorkerResponse) {
     guard let data = DurnPluginWorkerCodec.encode(response) else { return }
+    writeLock.lock()
+    defer { writeLock.unlock() }
     FileHandle.standardOutput.write(data)
 }
 
@@ -31,9 +38,9 @@ private func loadImage(path: String) -> CGImage? {
     return CGImageSourceCreateImageAtIndex(source, 0, nil)
 }
 
-private func captureDisplay() -> CGImage? {
+private func captureDisplay(_ displayID: CGDirectDisplayID? = nil) -> CGImage? {
     guard CGPreflightScreenCaptureAccess() else { return nil }
-    return CGDisplayCreateImage(CGMainDisplayID())
+    return CGDisplayCreateImage(displayID ?? CGMainDisplayID())
 }
 
 private func writePNG(_ image: CGImage, to path: String) -> Bool {
@@ -75,13 +82,15 @@ private func handleScreenshot(id: String,
         image = loadImage(path: inputPath)
     } else {
         writeProgress(id: id, "抓屏")
-        image = captureDisplay()
+        image = captureDisplay(payload.displayID.map { CGDirectDisplayID($0) })
     }
     guard var captured = image else {
         sendError(id: id, "屏幕录制权限未授予、抓屏失败或图片无法读取")
         return
     }
-    if let rect = payload.rect, !payload.inputPath.isNilOrEmpty {
+    // 区域框选必须真的裁剪：旧实现对「抓屏后裁剪」也要求 inputPath 非空，
+    // 结果框选区域被静默忽略、整屏 OCR。这里只按 rect 是否存在决定是否裁剪。
+    if let rect = payload.rect {
         let bounds = CGRect(x: 0, y: 0, width: captured.width, height: captured.height)
         let clipped = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
             .intersection(bounds)
@@ -115,12 +124,7 @@ private func handleScreenshot(id: String,
     write(DurnPluginWorkerResponse(id: id, type: .result, screenshot: result))
 }
 
-private extension Optional where Wrapped == String {
-    var isNilOrEmpty: Bool { self?.isEmpty ?? true }
-}
-
 // MARK: - 子进程与信号清理
-
 /// 信号处理器只能读这个全局 PID；helper 收到 SIGTERM / SIGINT 时先强杀子进程再退出。
 /// 这样主机取消请求、helper 崩溃前都能保证 screencapture / whisper 不会变成孤儿进程。
 private var childPIDForSignal: Int32 = 0
@@ -437,6 +441,41 @@ private func transcribe(id: String, payload: DurnPluginWorkerASRPayload) {
             durationMilliseconds: Int(Date().timeIntervalSince(started) * 1000))))
 }
 
+// MARK: - 语音（录音 + 设备端识别）
+
+/// 当前活跃的语音会话；键是会话 id（= voiceStart 的请求 id）。
+/// 语音的启动与停止都不阻塞主循环，否则识别期间连「停止 / 取消」都读不进来。
+private let voiceLock = NSLock()
+private var voiceSessions: [String: WorkerVoiceSession] = [:]
+
+private func startVoice(id: String, payload: DurnPluginWorkerVoiceStartPayload) {
+    let session = WorkerVoiceSession(sessionID: id, payload: payload, send: write)
+    voiceLock.lock()
+    let stale = voiceSessions.updateValue(session, forKey: id)
+    voiceLock.unlock()
+    // 同一会话 id 重复开始：先把旧会话收干净，避免两只麦克风同时开着。
+    stale?.stop(stopRequestID: id, cancel: true)
+    session.start()
+}
+
+private func stopVoice(id: String, sessionID: String?, cancel: Bool) {
+    let target = sessionID ?? id
+    voiceLock.lock()
+    let session = voiceSessions.removeValue(forKey: target)
+    voiceLock.unlock()
+    guard let session else {
+        // 没有会话也要如实回一条结果：不能让「停止了一个不存在的会话」看起来像成功收尾。
+        write(DurnPluginWorkerResponse(
+            id: id, type: .result, message: "当前没有正在进行的语音会话",
+            voice: DurnPluginWorkerVoiceEvent(
+                kind: .stopped, sessionID: target, isFinal: true,
+                code: "noActiveSession", message: "当前没有正在进行的语音会话",
+                emittedEpochMilliseconds: Double(Date().timeIntervalSince1970 * 1000))))
+        return
+    }
+    session.stop(stopRequestID: id, cancel: cancel)
+}
+
 // MARK: - 主循环
 
 installSignalHandlers()
@@ -477,6 +516,16 @@ while let line = readLine(strippingNewline: true) {
             continue
         }
         transcribe(id: request.id, payload: payload)
+    case .voiceStart:
+        guard let payload = request.voice else {
+            sendError(id: request.id, "缺少 voice payload")
+            continue
+        }
+        startVoice(id: request.id, payload: payload)
+    case .voiceStop:
+        stopVoice(id: request.id, sessionID: request.sessionID, cancel: false)
+    case .voiceCancel:
+        stopVoice(id: request.id, sessionID: request.sessionID, cancel: true)
     }
 }
 

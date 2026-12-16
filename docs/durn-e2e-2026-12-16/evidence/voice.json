@@ -1,0 +1,44 @@
+{
+  "actionButtons" : [
+    "",
+    "申请权限…",
+    "安装本地兜底",
+    "编辑",
+    "复制",
+    "发送",
+    "清空",
+    "返回键盘输入"
+  ],
+  "algorithm" : {
+    "flushAt15" : "target_15_chars",
+    "flushAt20" : "max_20_chars",
+    "hasPunctuation" : true,
+    "sanitizeInput" : "今天天气今天天气今天天气很好",
+    "sanitizeOutput" : "今天天气很好",
+    "sanitizeReasons" : [
+      "exact_repeat"
+    ],
+    "segments" : [
+      "今天天气很好我们去公园散步，",
+      "然后顺便买点水果回来，"
+    ]
+  },
+  "clearWorked" : true,
+  "copyWorked" : true,
+  "expectedTranscript" : "今天天气很好我们去公园散步，然后顺便买点水果回来，",
+  "firstResponderIsTextView" : false,
+  "healthy" : true,
+  "leftStatus" : "本地兜底未安装 · 点「安装本地兜底」查看安装方式",
+  "localAvailable" : false,
+  "localDetail" : "本地兜底未安装：缺少 whisper.cpp CLI 与 ggml 中文模型。运行 scripts\/install-local-asr.sh 后可启用",
+  "page" : "voice",
+  "recordingStarted" : false,
+  "renderedTranscript" : "今天天气很好我们去公园散步，然后顺便买点水果回来，",
+  "route" : "unavailable",
+  "screenshotSource" : "window-server",
+  "screenshotUsable" : true,
+  "sessionTextAtRender" : "今天天气很好我们去公园散步，然后顺便买点水果回来，",
+  "systemAvailable" : false,
+  "voiceModeActive" : true,
+  "windowMapped" : true
+}

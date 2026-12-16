@@ -443,7 +443,7 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         application.run()
         exit(1)
     case "--diagnose-voice":
-        // K-030 composer 语音输入自检：面板 / 会话真源都在 DurnInputService 模块内，
+        // 听写自检：悬浮条 / 会话真源都在 DurnInputService 模块内，
         // 探针与打印分离，避免入口模块越过模块边界伪造一份「看起来能跑」的报告。
         let application = NSApplication.shared
         application.setActivationPolicy(.accessory)
@@ -561,6 +561,24 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         }
         application.run()
         exit(1)
+    case "--diagnose-ax-translation":
+        // 选中文字直译 vs 框选抓屏 + OCR 的真机对照；前台需要有另一个应用选中了文字。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = await DurnAXTranslationDiagnostics.probe()
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report),
+                   let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
     case "--diagnose-ai":
         // K-036 AI API 配置自检：预设 / URL 规则 / 0600 与密钥 / 真 HTTP 连通 /
         // 真对话 / 统一配置投影 / 窗口 / 菜单。只连本机 Ollama，不发远程请求。
@@ -623,6 +641,26 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
                 }
                 DurnMainThreadWatchdog.writeReportIfNeeded()
                 exit(report.samples > 0 ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case "--diagnose-isolation":
+        // 插件隔离自检：注入崩溃 / 挂起 / 超大输出 / 垃圾协议，每次注入后都用真实
+        // InputSession 敲一次 nihao 上屏、真构建菜单树、读主线程卡顿观测。
+        // 结论只由这些观测决定；退出码 0 表示隔离边界成立。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = await DurnIsolationDiagnostics.probe()
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                exit(report.healthy ? 0 : 1)
             }
         }
         application.run()
@@ -826,6 +864,24 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
             print(text)
         }
         exit(0)
+    case "--diagnose-input-latency":
+        // 逐键端到端延迟取证：驱动真实 controller.handle + CandidatePanel，
+        // 分段输出 marked text / 插入点 / 候选窗测量 / 布局 / 排序前端 / 绘制耗时。
+        // 必须同时设置 DURN_INPUT_LATENCY_LOG=1 才会采集。
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            let report = DurnInputLatencyDiagnostics.probe()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+            exit(report.conclusion.hasPrefix("PASS") ? 0 : 1)
+        }
+        application.run()
+        exit(1)
     case "--diagnose-panel":
         // 候选窗口自检：验证「候选数据 + 窗口真正映射」，不读取用户输入。
         // 用法："/Library/Input Methods/Durn.app/Contents/MacOS/Durn" --diagnose-panel
@@ -850,7 +906,7 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         application.run()
         exit(1)
     default:
-        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--diagnose-recorder|--diagnose-voice|--diagnose-air-transfer|--diagnose-clipboard-history|--diagnose-snippets|--diagnose-capture|--diagnose-quick-translate|--diagnose-ai|--diagnose-sync|--diagnose-caps-lock|--diagnose-startup|--diagnose-startup-warmed|--diagnose-hotkeys|--diagnose-plugins|--diagnose-main-thread|--diagnose-icons|--diagnose-settings|--diagnose-menu-actions|--diagnose-text-assist|--print-menu|--print-version|--print-behavior-config|--check-update|--open-update-page]")
+        print("usage: Durn [--register-input-source|--enable-input-source|--select-input-source|--settings|--diagnose-panel|--diagnose-input-latency|--diagnose-recorder|--diagnose-voice|--diagnose-air-transfer|--diagnose-clipboard-history|--diagnose-snippets|--diagnose-capture|--diagnose-quick-translate|--diagnose-ai|--diagnose-sync|--diagnose-caps-lock|--diagnose-startup|--diagnose-startup-warmed|--diagnose-hotkeys|--diagnose-plugins|--diagnose-isolation|--diagnose-main-thread|--diagnose-icons|--diagnose-settings|--diagnose-menu-actions|--diagnose-text-assist|--print-menu|--print-version|--print-behavior-config|--check-update|--open-update-page]")
         exit(2)
     }
 }
@@ -896,6 +952,13 @@ DurnHostContextProvider.install()
 // 启动时更新检查：主源是飞书多维表格（版本号 / hashcode / 下载地址列由人工维护）。
 // 只读一次、不下载、不安装；命中后写菜单提示并弹一条非交互提示。
 runLaunchUpdateCheck()
+// 用户明确开启过同步时，进程启动即恢复通道与剪贴板监听：
+// 以前只有打开「设备与同步」设置页才启动，输入法进程一旦重启（版本更新 / 系统重启）
+// 同步就静默失效，双向都不同步，而且界面没有任何提示。
+// 延迟 2 秒避开首键的启动关键路径（剪贴板库打开与通道启动不阻塞输入）。
+DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+    DurnSyncRuntime.startIfEnabled()
+}
 application.run()
 _ = server
 

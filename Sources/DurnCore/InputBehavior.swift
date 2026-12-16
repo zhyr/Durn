@@ -377,7 +377,35 @@ public struct SelectionRankingPolicy: Codable, Equatable {
     }
 
     public var parameters: Parameters
-    public var records: [String: Record]
+    /// 任何写入（含 `records[key] = ...` 下标写入）都会让同音泛化的倒排索引失效。
+    public var records: [String: Record] {
+        didSet { recordsRevision &+= 1 }
+    }
+
+    /// 倒排索引：词 → 该词的记录键（`input|word`）。
+    ///
+    /// 只为同音跨串泛化服务：没有精确 `input|word` 记录的候选，只需要看「自己这个词」
+    /// 的历史记录，旧实现却要遍历全部记录（本机真实数据 5477 条 ≈ 3.2ms/键）。
+    /// 值类型 + 版本号：结构体被复制后各自失效，不会出现「A 用 B 的索引」。
+    private struct WordIndex {
+        var keysByWord: [String: [String]]
+        /// 同一个输入串下的全部记录键：`hasStrongAlternative` 只关心「这个串
+        /// 下还有没有别的词被反复上屏」，按输入串分桶后不必再扫全表。
+        var keysByInput: [String: [String]]
+    }
+
+    private var wordIndex: WordIndex?
+    private var wordIndexRevision: UInt64 = 0
+    private var recordsRevision: UInt64 = 0
+
+    /// 只编码业务字段：倒排索引是纯缓存，不落盘、不参与相等性判断。
+    private enum CodingKeys: String, CodingKey {
+        case parameters, records
+    }
+
+    public static func == (lhs: SelectionRankingPolicy, rhs: SelectionRankingPolicy) -> Bool {
+        lhs.parameters == rhs.parameters && lhs.records == rhs.records
+    }
 
     public init(parameters: Parameters = Parameters(), records: [String: Record] = [:]) {
         self.parameters = parameters
@@ -435,7 +463,17 @@ public struct SelectionRankingPolicy: Codable, Equatable {
                 current.commitHits += 1
             }
         }
+        // 倒排索引已就绪时增量补一条，避免「每次上屏后下一个键重建全部 5000+ 条」。
+        let indexWasCurrent = wordIndex != nil && wordIndexRevision == recordsRevision
+        let existed = records[key] != nil
         records[key] = current
+        if indexWasCurrent {
+            if !existed {
+                wordIndex?.keysByWord[word, default: []].append(key)
+                wordIndex?.keysByInput[input.lowercased(), default: []].append(key)
+            }
+            wordIndexRevision = recordsRevision
+        }
     }
 
     private func boostValue(_ record: Record, now: Date) -> Double {
@@ -494,11 +532,25 @@ public struct SelectionRankingPolicy: Codable, Equatable {
         // 同一候选在不同进程 / 不同次点击下得到不同的隐式调权。
         var bestUpdated = -Double.infinity
         var bestKey = ""
-        for (recordKey, record) in records {
+        // 倒排索引已就绪时（同一轮里 `selectionBoosts` 会先建好）只遍历这个词
+        // 自己的桶；索引还没建好时退回全表扫描。两条路径看到的记录集合、
+        // 过滤条件与平局规则完全相同，结果一致。
+        let candidateKeys: [String]
+        if wordIndexRevision == recordsRevision, let index = wordIndex {
+            // 该词没有任何记录时桶为空（`nil`），不能当成「索引未就绪」——
+            // 否则每查一个新词就退回全表扫描，正是习惯词逐键 10ms 的来源。
+            candidateKeys = index.keysByWord[word] ?? []
+        } else {
+            candidateKeys = records.keys.filter { key in
+                guard let separator = key.firstIndex(of: "|") else { return false }
+                return key[key.index(after: separator)...] == word[word.startIndex...]
+            }
+        }
+        for recordKey in candidateKeys {
+            guard let record = records[recordKey] else { continue }
             guard let separator = recordKey.firstIndex(of: "|") else { continue }
             let recordInput = String(recordKey[..<separator])
-            let recordWord = String(recordKey[recordKey.index(after: separator)...])
-            guard recordWord == word, recordInput != input else { continue }
+            guard recordInput != input else { continue }
             // 负反馈只属于产生它的输入串，绝不跨串继承；只有正向确认才泛化。
             let raw = boostValue(record, now: now)
             guard raw > 0 else { continue }
@@ -541,10 +593,18 @@ public struct SelectionRankingPolicy: Codable, Equatable {
     public func hasStrongAlternative(
         input: String, word: String, now: Date = Date()
     ) -> Bool {
-        let prefix = "\(input.lowercased())|"
-        for (key, record) in records {
-            guard key.hasPrefix(prefix) else { continue }
-            let recordWord = String(key.dropFirst(prefix.count))
+        let lowered = input.lowercased()
+        // 索引就绪时只看这个输入串自己的桶（通常 1~5 条）；未就绪时退回全表扫描。
+        let candidateKeys: [String]
+        if wordIndexRevision == recordsRevision, let index = wordIndex {
+            candidateKeys = index.keysByInput[lowered] ?? []
+        } else {
+            let prefix = "\(lowered)|"
+            candidateKeys = records.keys.filter { $0.hasPrefix(prefix) }
+        }
+        for key in candidateKeys {
+            guard let record = records[key] else { continue }
+            let recordWord = String(key.dropFirst(lowered.count + 1))
             guard !recordWord.isEmpty, recordWord != word,
                   record.commitHits >= 3,
                   decayedScore(record, now: now) > 0 else { continue }
@@ -559,6 +619,120 @@ public struct SelectionRankingPolicy: Codable, Equatable {
     ) -> Double {
         boost(input: input, word: candidate.content.primary,
               reading: candidate.content.secondary, now: now)
+    }
+
+    /// 懒构建倒排索引：命中版本号即复用；`records` 任何写入都会让版本号前进。
+    private mutating func wordIndexIfNeeded() -> WordIndex {
+        if let index = wordIndex, wordIndexRevision == recordsRevision { return index }
+        var keysByWord: [String: [String]] = [:]
+        var keysByInput: [String: [String]] = [:]
+        keysByWord.reserveCapacity(records.count / 4)
+        keysByInput.reserveCapacity(records.count / 4)
+        for key in records.keys {
+            guard let separator = key.firstIndex(of: "|") else { continue }
+            keysByWord[String(key[key.index(after: separator)...]), default: []].append(key)
+            keysByInput[String(key[..<separator]), default: []].append(key)
+        }
+        let index = WordIndex(keysByWord: keysByWord, keysByInput: keysByInput)
+        wordIndex = index
+        wordIndexRevision = recordsRevision
+        return index
+    }
+
+    /// 确保「词 → 记录」倒排索引与当前记录一致。
+    ///
+    /// 会话在逐键排序前调用一次：之后 `boost` / 批量提权这类非 mutating 查询
+    /// 都能命中索引，而不是各自扫一遍全表（本机 5000+ 条 ≈ 1~3ms/次）。
+    public mutating func prepareLookupIndex() {
+        _ = wordIndexIfNeeded()
+    }
+
+    /// 批量提权：语义与「对每个候选调用一次 `selectionBoost`」完全一致。
+    ///
+    /// 旧实现每次按键都会对每个候选遍历全部历史记录（本机实测 5445 条记录 ×
+    /// 约 40 个候选 ≈ 130ms/键）；上一轮改成整轮只遍历一遍记录（≈3.2ms/键）。
+    /// 这一步再往前：同音跨串泛化只可能命中「候选词自己的记录」，因此先建一次
+    /// `词 → 记录键` 倒排索引，按键时只遍历这些词自己的桶（通常 0~3 条）。
+    /// 平局规则（幅值 → `lastUpdated` → recordKey 升序）与原实现逐字一致，
+    /// 与记录遍历顺序无关。
+    public mutating func selectionBoosts(
+        for candidates: [Candidate], input: String, now: Date = Date()
+    ) -> [String: Double] {
+        guard !input.isEmpty, !candidates.isEmpty else { return [:] }
+        var result: [String: Double] = [:]
+        result.reserveCapacity(candidates.count)
+        // word → 该词出现的候选变体键（同词可能带不同读音）。
+        var pendingByWord: [String: [String]] = [:]
+        var variantReadings: [String: String] = [:]
+        var variantSeen: Set<String> = []
+        var variantCandidates: [String: [String]] = [:]
+        for candidate in candidates {
+            let word = candidate.content.primary
+            if let record = records[SelectionRankingPolicy.key(input: input, word: word)] {
+                result[candidate.candidateID] = boostValue(record, now: now)
+                continue
+            }
+            guard parameters.homophoneGeneralization > 0, input.count >= 3 else {
+                result[candidate.candidateID] = 0
+                continue
+            }
+            let variant = word + "\u{1}" + (candidate.content.secondary ?? "")
+            if variantSeen.insert(variant).inserted {
+                if let reading = candidate.content.secondary {
+                    variantReadings[variant] = PinyinHabitCorrector.readingKey(reading)
+                }
+                pendingByWord[word, default: []].append(variant)
+            }
+            variantCandidates[variant, default: []].append(candidate.candidateID)
+        }
+        guard !pendingByWord.isEmpty else { return result }
+        let index = wordIndexIfNeeded()
+        let target = PinyinHabitCorrector.readingKey(input)
+        let targetPrefix = String(target.prefix(min(3, target.count)))
+        // variant → (值, lastUpdated, recordKey)
+        var best: [String: (value: Double, updated: Double, key: String)] = [:]
+        for (word, variants) in pendingByWord {
+            guard let recordKeys = index.keysByWord[word] else { continue }
+            for recordKey in recordKeys {
+                guard let separator = recordKey.firstIndex(of: "|") else { continue }
+                // 先用 Substring 比较，过滤掉不相关的记录再分配 String。
+                guard recordKey[..<separator] != input else { continue }
+                guard let record = records[recordKey] else { continue }
+                let raw = boostValue(record, now: now)
+                guard raw > 0 else { continue }
+                let normalized = PinyinHabitCorrector.readingKey(String(recordKey[..<separator]))
+                let normalizedPrefix = String(normalized.prefix(min(3, normalized.count)))
+                let fullMatch = normalized == target
+                let prefixMatch = normalized.hasPrefix(targetPrefix) || target.hasPrefix(normalizedPrefix)
+                guard fullMatch || prefixMatch else { continue }
+                for variant in variants {
+                    let readingKey = variantReadings[variant]
+                    let similarity: Double
+                    if fullMatch || (readingKey != nil && normalized == readingKey!) {
+                        similarity = 1.0
+                    } else {
+                        similarity = 0.5
+                    }
+                    let value = raw * parameters.homophoneGeneralization * similarity
+                    let magnitude = abs(value)
+                    let current = best[variant]
+                    let currentMagnitude = current.map { abs($0.value) } ?? -Double.infinity
+                    if magnitude > currentMagnitude
+                        || (magnitude == currentMagnitude
+                            && ((current == nil)
+                                || record.lastUpdated > current!.updated
+                                || (record.lastUpdated == current!.updated
+                                    && recordKey < current!.key))) {
+                        best[variant] = (value, record.lastUpdated, recordKey)
+                    }
+                }
+            }
+        }
+        for (variant, candidateIDs) in variantCandidates {
+            let value = best[variant]?.value ?? 0
+            for candidateID in candidateIDs { result[candidateID] = value }
+        }
+        return result
     }
 
     /// 在既有排序结果上应用用户反馈：正向提权最多前移 maxPromotion 位，

@@ -120,7 +120,9 @@ private final class SettingsPage: DSView {
     }
 
     /// 单个设置项：标题在上、控件在下、说明再下一行，三者共用同一条左边界。
-    func row(_ title: String, _ control: NSView, note: String? = nil) {
+    /// `controlWidth` 用于让短选项的下拉框贴合内容，而不是一律拉满 420pt。
+    func row(_ title: String, _ control: NSView, note: String? = nil,
+             controlWidth: CGFloat? = nil) {
         var y = cursorY
         if !title.isEmpty {
             let label = NSTextField(labelWithString: title)
@@ -134,7 +136,8 @@ private final class SettingsPage: DSView {
             control.setAccessibilityLabel(title)
             control.setAccessibilityHelp(title)
         }
-        control.frame = NSRect(x: leftInset, y: y, width: min(contentWidth, 420),
+        control.frame = NSRect(x: leftInset, y: y,
+                               width: min(contentWidth, controlWidth ?? 420),
                                height: DS.Space.controlHeight)
         addSubview(control)
         y += DS.Space.controlHeight + 3
@@ -283,26 +286,20 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     private var translatePromptField: NSTextField?
     private var pendingAIPromptFocus: String?
 
+    /// 系统翻译语言包状态：页面重建后异步查询，不阻塞设置页打开。
+    private var systemTranslationStatusField: NSTextField?
+
     private func syncCoordinator() -> LocalSyncCoordinator {
-        if let existing = coordinator { return existing }
-        let instance = LocalSyncCoordinator()
+        // 进程级共享实例：启动时已创建 / 已在监听，设置页只负责绑定界面回调，
+        // 不能再新建一份（会争同一 TCP 端口与 Bonjour 服务名）。
+        let instance = DurnSyncRuntime.shared()
+        coordinator = instance
         instance.onChange = { [weak self] in
             DispatchQueue.main.async { self?.refreshSyncViews() }
         }
         instance.onPendingRequest = { [weak self] request in
             DispatchQueue.main.async { self?.presentSyncRequest(request) }
         }
-        // 录音笔记跨设备落地：同步记录写入 records.json 后，把 .recorder 记录物化到
-        // DurnRecorderStore（后台线程，避免阻塞 LAN 接收线程），窗口监听刷新通知。
-        instance.onRecordsApplied = { records in
-            DispatchQueue.global(qos: .utility).async {
-                _ = DurnRecorderSyncBridge.apply(records: records, to: DurnRecorderStore())
-            }
-        }
-        coordinator = instance
-        // 剪贴板历史中心共用同一协调器：负责接收文本写剪贴板/入库、
-        // 以及自动同步开启时监听本机剪贴板变化并广播给对端。
-        DurnClipboardHistoryCenter.shared.attachSync(instance)
         return instance
     }
 
@@ -674,7 +671,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
         let current = get(settings)
         if let index = options.firstIndex(where: { $0.1 == current }) { button.selectItem(at: index) }
-        page.row(title, button, note: note)
+        // 三项以内的短选项不需要 420pt 空槽：按最长标题收窄，减少横向空白。
+        let longest = options.map(\.0.count).max() ?? 4
+        let width = min(420, max(180, CGFloat(longest) * 13 + 56))
+        page.row(title, button, note: note, controlWidth: width)
         writers.append((button, { value in
             if let raw = button.selectedItem?.representedObject as? String { set(&value, raw) }
         }))
@@ -880,6 +880,21 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             ("AI API 配置…", #selector(openAIConfigClicked)),
             ("打开配置文件…", #selector(openAIConfigFileClicked))
         ]), height: 28)
+
+        page.section("系统翻译")
+        let translationStatus = NSTextField(labelWithString: "检查中…")
+        translationStatus.font = DS.Font.scaled(11)
+        translationStatus.lineBreakMode = .byTruncatingTail
+        systemTranslationStatusField = translationStatus
+        page.row("中英互译", translationStatus,
+                 note: "截图翻译和第二列的英文翻译都优先使用系统自带的翻译。")
+        page.paragraph("语言包在「系统设置 → 通用 → 语言与地区 → 翻译语言」下载："
+                       + "「中文（普通话，简体）」和「英语（美国）」两个都齐了才能互译。")
+        page.attach(actionRow([
+            ("打开系统翻译设置…", #selector(openSystemTranslationSettingsClicked)),
+            ("重新检查", #selector(checkSystemTranslationClicked))
+        ]), height: 28)
+        Task { @MainActor [weak self] in await self?.refreshSystemTranslationStatus() }
 
         page.section("候选内容")
         // 候选行不再显示类型/英文括注标签；保留此项会让用户误以为还能恢复，直接移除入口。
@@ -1934,6 +1949,14 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
         // 剪贴板自动同步开关变化：让中心据此启动/停止剪贴板监听。
         DurnClipboardHistoryCenter.shared.reconcileAutoSync()
+        // 开关必须真的改变运行状态：只写配置不动通道时，取消「启用本地同步」
+        // 仍然占着端口继续广播，勾选回来又没有任何恢复动作。
+        let state = syncCoordinator().syncStore.state()
+        if state.enabled, state.lanEnabled || state.bluetoothEnabled {
+            syncCoordinator().start()
+        } else {
+            syncCoordinator().stop()
+        }
         refreshSyncViews()
         // 通道启动失败时已由边沿检测弹出 error，不能再补一条“已保存”把它覆盖。
         if syncCoordinator().lastOutcome.kind != .failure {
@@ -1957,9 +1980,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                 confirmTitle: "重置") { [weak self] in
             guard let self = self else { return }
             _ = DeviceIdentityStore().regenerate()
-            self.syncCoordinator().syncStore.updateState { $0.pairedDevices.removeAll() }
-            self.coordinator?.stop()
+            // 旧协调器持有旧 deviceID / 密钥，必须丢弃后重建。
+            DurnSyncRuntime.reset()
             self.coordinator = nil
+            self.syncCoordinator().syncStore.updateState { $0.pairedDevices.removeAll() }
             self.reload()
             self.tabView.selectTabViewItem(at: DurnSettingsTab.sync.rawValue)
             self.syncCoordinator().start()
@@ -2048,7 +2072,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     }
 
     @objc private func stopSync() {
+        // 「停止同步」是持久选择：写入 enabled=false，重启进程后不再自动恢复，
+        // 否则启动自愈会把用户刚关掉的通道又拉起来。
+        syncCoordinator().syncStore.updateState { $0.enabled = false }
         syncCoordinator().stop()
+        DurnClipboardHistoryCenter.shared.reconcileAutoSync()
         refreshSyncViews()
     }
 
@@ -2341,6 +2369,43 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     @objc private func openAIAssistantClicked() {
         DurnAIWorkbenchWindowController.shared.show(mode: .rewrite)
+    }
+
+    /// 语言包只能在系统设置里下载：这里直接带用户过去，不让他自己找路径。
+    @objc private func openSystemTranslationSettingsClicked() {
+        DurnTranslationProviders.openSystemTranslationSettings()
+    }
+
+    @objc private func checkSystemTranslationClicked() {
+        systemTranslationStatusField?.stringValue = "检查中…"
+        systemTranslationStatusField?.textColor = .secondaryLabelColor
+        Task { @MainActor [weak self] in await self?.refreshSystemTranslationStatus() }
+    }
+
+    /// 中英两个方向都 installed 才算真正可用；缺语言包时如实说明，不假装能用。
+    private func refreshSystemTranslationStatus() async {
+        let enToZh = await DurnTranslationProviders.systemStatus(
+            for: DurnLanguagePair(source: "en", target: "zh-Hans"))
+        let zhToEn = await DurnTranslationProviders.systemStatus(
+            for: DurnLanguagePair(source: "zh-Hans", target: "en"))
+        let text: String
+        if enToZh == .ready, zhToEn == .ready {
+            text = "可用（中英双向）"
+            systemTranslationStatusField?.textColor = .systemGreen
+        } else if enToZh == .requiresNewerOS || zhToEn == .requiresNewerOS {
+            text = "当前系统版本不支持"
+            systemTranslationStatusField?.textColor = .secondaryLabelColor
+        } else if enToZh == .unsupported || zhToEn == .unsupported {
+            text = "当前系统不支持中英互译"
+            systemTranslationStatusField?.textColor = .secondaryLabelColor
+        } else if enToZh == .unknown || zhToEn == .unknown {
+            text = "暂时无法确认，可稍后重新检查"
+            systemTranslationStatusField?.textColor = .secondaryLabelColor
+        } else {
+            text = "需要下载语言包"
+            systemTranslationStatusField?.textColor = .systemOrange
+        }
+        systemTranslationStatusField?.stringValue = text
     }
 
     /// AI API Key 配置与推理服务联通的唯一窗口入口，与输入法菜单指向同一个窗口。

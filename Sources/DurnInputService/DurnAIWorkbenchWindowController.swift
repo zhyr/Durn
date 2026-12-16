@@ -29,7 +29,7 @@ public enum DurnAIWorkbenchMode: String {
     }
 }
 
-private final class AIWorkbenchPageView: NSView {}
+private final class AIWorkbenchPageView: DSView {}
 
 public final class DurnAIWorkbenchWindowController: NSObject {
     public static let shared = DurnAIWorkbenchWindowController()
@@ -78,6 +78,7 @@ public final class DurnAIWorkbenchWindowController: NSObject {
         let container = AIWorkbenchPageView(frame: rect)
         container.wantsLayer = true
         container.layer?.backgroundColor = DS.current.window.cgColor
+        container.themeStyle = { [weak self] theme in self?.applyTheme(theme) }
         win.contentView = container
         page = container
         window = win
@@ -116,6 +117,13 @@ public final class DurnAIWorkbenchWindowController: NSObject {
         statusLabel = label("", size: 11, frame: NSRect(x: 20, y: 60, width: 720, height: 32))
         statusLabel.lineBreakMode = .byWordWrapping
         statusLabel.maximumNumberOfLines = 2
+        container.applyTheme()
+    }
+
+    /// 主题变化时重刷窗口底、文本与输入区，避免旧主题快照残留。
+    private func applyTheme(_ theme: DS.Theme) {
+        guard let page else { return }
+        DS.applyTheme(theme, to: page, window: window)
     }
 
     private func applyMode() {
@@ -225,7 +233,10 @@ public final class DurnAIWorkbenchWindowController: NSObject {
                        frame: NSRect) -> NSTextField {
         let field = NSTextField(labelWithString: text)
         field.font = DS.Font.scaled(size, weight: bold ? .semibold : .regular)
-        field.textColor = DS.current.textSecondary
+        // 标题与正文必须分层：此前所有标签都用次要色，20pt 标题和 11pt 说明同色，
+        // 用户无法一眼判断窗口主标题。
+        field.textColor = bold ? DS.current.text : DS.current.textSecondary
+        field.identifier = bold ? DS.Role.text : DS.Role.secondary
         field.frame = frame
         field.lineBreakMode = .byTruncatingTail
         page?.addSubview(field)

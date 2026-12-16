@@ -238,12 +238,12 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         DurnClipboardHistoryWindowController.shared.show()
     }
 
-    /// 语音输入：把 composer 整体切换成两栏语音界面（K-030）。
+    /// 听写：按一次开始听，再按一次结束并直接写入当前输入框。
     /// 菜单 action 与 IMKInputController 在同一个 IMK 进程（K-026 已确认），
     /// 因此进程内通知即可生效，不需要 DistributedNotificationCenter。
     ///
     /// 实机反馈：菜单点击必须总有可见结果。没有活动输入上下文时，
-    /// composer 无法锚定到任何输入框——这里明确提示，绝不静默无反应。
+    /// 悬浮条没有可锚定的光标——这里明确提示，绝不静默无反应。
     @objc func toggleVoiceInput(_ sender: Any? = nil) {
         DurnEventLog.record("toggle voice input mode")
         // 语音能力本身已交付：即使旧偏好里把它记成关闭，点击菜单也直接启用并继续，
@@ -257,16 +257,13 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         if active == wasActive {
             // 状态没变说明没有活动输入上下文（或事件没被任何控制器接收）。
             DurnNoticeCenter.shared.show(DurnNotice(
-                kind: .warning, title: "语音输入未开启",
-                detail: "请先把光标放进任意可输入文本框，再点菜单「语音输入」",
+                kind: .warning, title: "没有可以听写的输入框",
+                detail: "先把光标放进能打字的地方，再按 ⌃⌥V",
                 source: "voice-input"))
             return
         }
-        DurnNoticeCenter.shared.show(DurnNotice(
-            kind: active ? .success : .info,
-            title: active ? "语音输入已开启" : "语音输入已关闭",
-            detail: active ? "说话即可实时转写；再点一次菜单返回键盘输入" : "已回到键盘输入",
-            source: "voice-input"))
+        // 开始听写由悬浮条本身反馈（它就在光标旁边）；
+        // 结束的提示由控制器在结果出来时统一给，这里不重复弹同一个状态。
     }
 
     /// 放弃用户拖拽过的候选窗位置，回到偏好设置里的默认锚点。
@@ -610,8 +607,9 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     /// 每个配置项在整棵菜单树里只有一处；勾选态由 `state(for:)` 从同一份偏好推导。
     /// `settings` 是构造时的快照（IMK 控制器传入 store.load()，测试可显式构造），
     /// 真正的实时同步由 `menuNeedsUpdate` 负责。
-    /// `scope = .systemInput` 时返回精简一级入口（偏好设置 / 智能与个性化 / 插件 / 数据 / 关于），
-    /// 因为 TextInputMenuAgent 只可靠回投一级项；每个一级项点击后直接打开偏好设置窗口并
+    /// `scope = .systemInput` 时返回精简一级入口（偏好设置 / 智能与个性化 / 插件 /
+    /// 语音输入 / 数据 / 关于），因为 TextInputMenuAgent 只可靠回投一级项；
+    /// 除「语音输入」是按需求直连真实动作外，其余一级项点击后直接打开偏好设置窗口并
     /// 定位到对应 tab（复用 show(tab:) 动作），不弹任何游离的自有菜单。
     /// 默认 `.functionPanel` 保留完整分组树，供进程内诊断/测试复用。
     public static func makeMenu(settings: DurnSettings, version: String? = nil,
@@ -682,11 +680,30 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
             // 一级项是偏好设置的正式页面导航：点击直接打开偏好设置窗口并定位到对应
             // tab（智能与个性化→智能与个性化、插件→插件、数据→数据管理、关于→关于），
             // 复用已有的 show(tab:) 动作，不弹任何游离的自有菜单。
+            // 唯一例外是「语音输入」：按用户要求它是直达动作，但它同样必须是单层项。
             menu.addItem(item("偏好设置…", #selector(DurnMenuActions.openSettings(_:)), ","))
             menu.addItem(item("智能与个性化", #selector(DurnMenuActions.openAIOptimizationSettings(_:)),
                               tip: "打开偏好设置 → 智能与个性化：AI 优化与个性化候选配置"))
             menu.addItem(item("插件", #selector(DurnMenuActions.openPlugins(_:)),
                               tip: "打开偏好设置 → 插件：语音、截图、录屏等启停与授权"))
+            // 「插件」分组的直达项。这一层只能是「分组入口 + 紧邻的直达项」：
+            // TextInputMenuAgent 只可靠回投一级项，嵌套 submenu 的点击会被静默丢弃，
+            // 所以不能把「语音输入」放进「插件」的子菜单里。
+            // 动作与 Ctrl+Option+V、进程内「插件管理…」子菜单完全同源
+            // （DurnFunctionShortcutID.voice.selector → DurnMenuActions.toggleVoiceInput），
+            // 不另造第二套实现。
+            // 可用性：插件被旧偏好记成关闭时，动作会先启用再继续；没有活动输入上下文时
+            // 明确提示而不是静默无反应，因此这里保持可点，不做「点了没反应」的禁用项。
+            let voice = DurnFunctionShortcutID.voice
+            let voiceBinding = DurnFunctionShortcutCatalog.binding(for: voice, settings: settings)
+            let voiceKey = voiceBinding.flatMap(DurnShortcutFormatter.menuKeyEquivalent) ?? ""
+            menu.addItem(item(
+                voice.title, voice.selector, voiceKey,
+                object: MenuPayload.make("voiceMode", "toggle"),
+                tip: voiceBinding.map { "\(DurnShortcutFormatter.label(for: $0)) 直达 · \(voice.note)" }
+                    ?? "未设置快捷键 · \(voice.note)",
+                shortcut: voiceKey.isEmpty ? nil : voice,
+                modifiers: voiceBinding.map(DurnShortcutFormatter.menuModifierMask)))
             menu.addItem(item("数据", #selector(DurnMenuActions.openDataPersonalizationSettings(_:)),
                               tip: "打开偏好设置 → 数据管理：词库、剪贴板与同步"))
             menu.addItem(.separator())

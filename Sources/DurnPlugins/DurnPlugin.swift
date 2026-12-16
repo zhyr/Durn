@@ -144,10 +144,10 @@ public enum DurnBuiltInPlugins {
             entryHint: "菜单 → 隔空传送…；界面 1 看设备与功能，界面 2 生成/输入连接码；开关真实控制 SyncState.enabled"),
         DurnPluginDescriptor(
             id: "voiceInput", name: "语音输入",
-            summary: "把说的话实时转成文字，编辑后上屏。",
+            summary: "说完就写进光标处，不用先建笔记。",
             phase: "本轮交付", permission: .microphone, availability: .requiresSetup,
             defaultEnabled: true,
-            entryHint: "菜单 → 语音输入；左栏实时转译、右栏本次会话累积结果，支持编辑/复制/发送/清空"),
+            entryHint: "菜单或 ⌃⌥V：按一次开始听，说完再按一次上屏；Esc 取消。每次听写在录音笔里留一条记录"),
         DurnPluginDescriptor(
             id: "aiRecorder", name: "AI 录音笔",
             summary: "录制会议或语音，并在本机转写成中文笔记。",

@@ -1,0 +1,395 @@
+{
+  "aboutChildren" : [
+    "启椟 Durn 0.1.29 · build 20261214185115",
+    "渠道 stable · ca15065",
+    "检查更新…",
+    "更新至最新版本…",
+    "访问社区",
+    "帮助与反馈",
+    "关于启椟 Durn…"
+  ],
+  "aiChildren" : [
+    "偏好设置 → 智能与个性化",
+    "AI 助手改写…",
+    "Prompt 执行…",
+    "AI API 配置…",
+    "编程优化…",
+    "快速翻译…"
+  ],
+  "dataChildren" : [
+    "偏好设置 → 数据管理",
+    "语义召回…",
+    "设备与同步…",
+    "剪贴板历史…",
+    "隔空传送…",
+    "提示词 \/ 常用语…",
+    "编辑自定义短语…",
+    "打开个性化调频词表…",
+    "重新载入用户数据",
+    "打开数据目录…",
+    "查看日志…",
+    "查看学习习惯模型…",
+    "恢复默认设置…"
+  ],
+  "flatDuplicates" : [
+
+  ],
+  "healthy" : true,
+  "notExecuted" : [
+    "打开个性化调频词表…",
+    "打开数据目录…",
+    "查看日志…",
+    "恢复默认设置…"
+  ],
+  "notExecutedReason" : "外部打开类（Finder \/ 编辑器）只验证 target\/action 与真实目标路径，不在诊断中弹窗；恢复默认设置是破坏性动作，只验证菜单接线，绝不真执行。",
+  "pluginChildren" : [
+    "偏好设置 → 插件",
+    "语音输入",
+    "录音笔笔记…",
+    "截图",
+    "截图翻译",
+    "录屏",
+    "第三方插件…"
+  ],
+  "screenshotBytes" : 253056,
+  "screenshotSource" : "view-cache",
+  "settingsTabReports" : [
+    {
+      "actualTab" : "常规",
+      "expectedTab" : "常规",
+      "id" : "偏好设置…",
+      "passed" : true,
+      "windowVisible" : true
+    },
+    {
+      "actualTab" : "常规",
+      "expectedTab" : "常规",
+      "id" : "输入习惯…",
+      "passed" : true,
+      "windowVisible" : true
+    },
+    {
+      "actualTab" : "智能与个性化",
+      "expectedTab" : "智能与个性化",
+      "id" : "偏好设置 → 智能与个性化",
+      "passed" : true,
+      "windowVisible" : true
+    },
+    {
+      "actualTab" : "插件",
+      "expectedTab" : "插件",
+      "id" : "偏好设置 → 插件",
+      "passed" : true,
+      "windowVisible" : true
+    },
+    {
+      "actualTab" : "数据管理",
+      "expectedTab" : "数据管理",
+      "id" : "偏好设置 → 数据管理",
+      "passed" : true,
+      "windowVisible" : true
+    }
+  ],
+  "shortcutReports" : [
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : true,
+      "extraModifierRejected" : true,
+      "id" : "sync",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+Y",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "设备与同步…"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : true,
+      "extraModifierRejected" : true,
+      "id" : "clipboard",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+C",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "剪贴板历史…"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : true,
+      "extraModifierRejected" : true,
+      "id" : "airTransfer",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+A",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "隔空传送…"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : true,
+      "extraModifierRejected" : true,
+      "id" : "voice",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+V",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "语音输入"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : true,
+      "extraModifierRejected" : true,
+      "id" : "recorder",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+R",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "录音笔笔记…"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : true,
+      "extraModifierRejected" : true,
+      "id" : "quickTranslate",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+T",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "快速翻译…"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : true,
+      "extraModifierRejected" : true,
+      "id" : "aiConfig",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+I",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "AI API 配置…"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : true,
+      "extraModifierRejected" : true,
+      "id" : "textAssist",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+P",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "编程优化…"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : true,
+      "extraModifierRejected" : true,
+      "id" : "snippets",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+N",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "提示词 \/ 常用语…"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : true,
+      "extraModifierRejected" : true,
+      "id" : "phrases",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+E",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "编辑自定义短语…"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : false,
+      "extraModifierRejected" : true,
+      "id" : "frequency",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+F",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "打开个性化调频词表…"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : true,
+      "extraModifierRejected" : true,
+      "id" : "reloadData",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+L",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "重新载入用户数据"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : false,
+      "extraModifierRejected" : true,
+      "id" : "dataFolder",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+O",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "打开数据目录…"
+    },
+    {
+      "actionMatches" : true,
+      "capsLockIgnored" : true,
+      "executed" : false,
+      "extraModifierRejected" : true,
+      "id" : "logs",
+      "keyEquivalentMatches" : true,
+      "label" : "Ctrl+Option+G",
+      "menuItemFound" : true,
+      "modifierMaskMatches" : true,
+      "resolved" : true,
+      "title" : "查看日志…"
+    }
+  ],
+  "sideEffectActionsVerified" : [
+    "语音输入:voiceToggleNotification",
+    "语音输入:noWindowByDesign",
+    "打开个性化调频词表…:actionAndPathVerified",
+    "重新载入用户数据:reloadDataNotification",
+    "重新载入用户数据:noWindowByDesign",
+    "打开数据目录…:actionAndPathVerified",
+    "查看日志…:actionAndPathVerified",
+    "恢复默认设置…:actionVerified"
+  ],
+  "topLevelTitles" : [
+    "偏好设置…",
+    "输入习惯…",
+    "智能优化…",
+    "插件管理…",
+    "数据与个性化…",
+    "关于启椟 Durn"
+  ],
+  "windowReports" : [
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "设备与同步…",
+      "windowNumber" : 17184
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "剪贴板历史…",
+      "windowNumber" : 17188
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "隔空传送…",
+      "windowNumber" : 17189
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "录音笔笔记…",
+      "windowNumber" : 17192
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "快速翻译…",
+      "windowNumber" : 17193
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "AI API 配置…",
+      "windowNumber" : 17195
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "编程优化…",
+      "windowNumber" : 17197
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "提示词 \/ 常用语…",
+      "windowNumber" : 17198
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "编辑自定义短语…",
+      "windowNumber" : 17198
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "AI 助手改写…",
+      "windowNumber" : 17205
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "Prompt 执行…",
+      "windowNumber" : 17205
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "语义召回…",
+      "windowNumber" : 17206
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "第三方插件…",
+      "windowNumber" : 17207
+    },
+    {
+      "hidesOnDeactivate" : false,
+      "isVisible" : true,
+      "presentable" : true,
+      "title" : "偏好设置 → AI 辅助优化",
+      "windowNumber" : 17205
+    }
+  ]
+}

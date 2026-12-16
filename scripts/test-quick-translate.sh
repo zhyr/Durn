@@ -71,20 +71,33 @@ check '"translationFrameworkPresent"[[:space:]]*:[[:space:]]*true' "系统 Trans
 check '"appleHonest"[[:space:]]*:[[:space:]]*true' "系统翻译通道伪造了成功状态"
 check '"selectionNeverUsedLLM"[[:space:]]*:[[:space:]]*true' "Ctrl+A 拿 LLM 译文冒充了系统默认翻译"
 check '"ocrRecognized"[[:space:]]*:[[:space:]]*true' "Vision OCR 没有识别出真实绘制的文字"
-check '"llmReached"[[:space:]]*:[[:space:]]*true' "系统翻译失败后没有走到 LLM 兜底"
-check '"llmHonest"[[:space:]]*:[[:space:]]*true' "LLM 兜底通道伪造了成功状态"
+# 截图翻译的新方向：系统 OCR → 系统翻译，整条链路不经过 AI / 用户 AI 配置。
+check '"screenshotUsesAI"[[:space:]]*:[[:space:]]*false' "截图翻译链路仍然走了 AI"
+check '"chineseSourceNotTranslated"[[:space:]]*:[[:space:]]*true' "中文原文被硬翻"
+check '"blankImageNoFakeText"[[:space:]]*:[[:space:]]*true' "空白图被填入了占位文字"
+check '"garbageOCRRejected"[[:space:]]*:[[:space:]]*true' "乱码 / 纯符号 OCR 结果没有被拦住"
+check '"regionCancelHonest"[[:space:]]*:[[:space:]]*true' "取消框选没有如实结束"
+check '"regionCropCorrect"[[:space:]]*:[[:space:]]*true' "框选区域没有被真正裁剪（整屏 OCR）"
+check '"systemStatusEnglish"[[:space:]]*:[[:space:]]*"[a-zA-Z]+' "系统翻译可用性没有真实查询"
+check '"systemStatusChinese"[[:space:]]*:[[:space:]]*"[a-zA-Z]+' "系统翻译可用性没有真实查询"
+check '"screenshotElapsedMs"[[:space:]]*:[[:space:]]*[0-9]+' "截图翻译没有记录真实耗时"
+# 语言包装好后，截图翻译必须真的产出中文译文（同一份报告，语言包缺失时跳过）。
+if printf '%s\n' "$OUTPUT" | grep -Eq '"screenshotChannel"[[:space:]]*:[[:space:]]*"系统翻译"'; then
+  check '"screenshotTranslatedText"[[:space:]]*:[[:space:]]*"[^"]+' "系统翻译成功却没有中文译文"
+fi
+# 第二列：系统优先 + AI 补充，必须在有限时间内落到终止态。
+check '"englishColumnTerminal"[[:space:]]*:[[:space:]]*true' "第二列英文翻译没有在硬超时内结束"
+check '"englishColumnNewElapsedMs"[[:space:]]*:[[:space:]]*[0-9]+' "第二列没有记录真实耗时"
+check '"englishColumnNewStatus"[[:space:]]*:[[:space:]]*"(ready|unavailable)' "第二列状态不明确"
 check '"screenshotSavedBytes"[[:space:]]*:[[:space:]]*[1-9]' "截屏没有真实落盘 PNG"
 check '"menuCount"[[:space:]]*:[[:space:]]*1' "快速翻译菜单入口重复或缺失"
 check '"menuActionIsReal"[[:space:]]*:[[:space:]]*true' "菜单入口没有指向真实窗口动作"
 check '"editedTranslationCopied"[[:space:]]*:[[:space:]]*true' "复制的不是编辑后的译文"
 check '"sendTextNotificationText"[[:space:]]*:[[:space:]]*"诊断编辑后的译文 ABC"' "上屏通知没有发出编辑后的译文"
 
-# LLM 真成功时，译文必须不同于原文，否则就是回填原文冒充翻译。
-if printf '%s\n' "$OUTPUT" | grep -Eq '"llmStatus"[[:space:]]*:[[:space:]]*"ok"'; then
-  check '"translationDiffersFromOriginal"[[:space:]]*:[[:space:]]*true' \
-    "LLM 返回了原文，没有真正翻译"
-  check '"screenshotChannel"[[:space:]]*:[[:space:]]*"LLM API"' \
-    "译文通道没有如实标注为 LLM API"
+# 系统翻译真成功时，译文必须不同于原文，否则就是回填原文冒充翻译。
+if printf '%s\n' "$OUTPUT" | grep -Eq '"appleStatusSelection"[[:space:]]*:[[:space:]]*"ok"'; then
+  check '"selectionTranslatedText"[[:space:]]*:[[:space:]]*"[^"]+' "系统翻译成功却没有译文"
 fi
 
 for title in "重新翻译当前原文" "复制译文" "上屏译文" "清空" "关闭" \

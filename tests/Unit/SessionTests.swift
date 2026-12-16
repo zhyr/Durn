@@ -1209,5 +1209,51 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         _ = chinese.handle(KeyInput(key: "'"))
         try expectEqual(chinese.composition, "xi", "中文隔音符不改变组合串")
         try expectEqual(chinese.syllableBreaks, [2], "中文隔音符必须记录音节边界")
+    },
+
+    TestCase(name: "english_session_keeps_engine_order_and_commits_complete_word") {
+        // 2026-12 实测：引擎原始 top1 正确（apply），会话层却把它翻到第 8 位
+        // （apply → reply / happy）。根因是英文非完全匹配候选全被丢进 extended，
+        // 引擎的编辑距离纠错候选（.fuzzy strategy）还进了模糊音层，压在完整词前面。
+        // 现在英文候选统一进 englishPrefix 层，按引擎原始次序稳定输出。
+        let engine = EnglishEngine(
+            lexicon: ["apply": "申请"],
+            frequency: ["apply": 200_000_000, "applying": 90_000_000, "apple": 500_000_000,
+                        "reply": 400_000_000, "happy": 600_000_000])
+        let session = InputSession(
+            configuration: SessionConfiguration(mode: .english), englishEngine: engine)
+        _ = typeText(session, "apply")
+        try expectEqual(session.candidates.first?.content.primary, "apply",
+                        "完整词必须首候选：\(session.candidates.map { $0.content.primary })")
+        try expectEqual(session.handle(KeyInput(key: "space")).committedText, "apply ",
+                        "单空格必须上屏用户敲完的完整词")
+
+        // 非完全匹配的前缀候选：会话 top1 必须等于引擎 top1（不按词频重排）。
+        let prefixEngine = EnglishEngine(frequency: [
+            "applying": 90_000_000, "apple": 500_000_000, "appl": 1_000,
+            "reply": 400_000_000, "happy": 600_000_000])
+        let raw = prefixEngine.candidates(
+            for: MatchRequest(sessionID: "s", input: "appl", mode: .english), limit: 9)
+        let prefixSession = InputSession(
+            configuration: SessionConfiguration(mode: .english), englishEngine: prefixEngine)
+        _ = typeText(prefixSession, "appl")
+        try expectEqual(prefixSession.candidates.first?.content.primary, raw.first?.content.primary,
+                        "英文前缀候选顺序必须与引擎一致：会话 \(prefixSession.candidates.map { $0.content.primary }) vs 引擎 \(raw.map { $0.content.primary })")
+    },
+
+    TestCase(name: "english_session_restores_contraction_when_input_is_not_a_word") {
+        // dont / cant 不是真实词：会话层必须让还原候选（don't / can't）置顶并上屏；
+        // 这条在旧实现里依赖 extended 层按 usageWeight 重排才碰巧成立。
+        let engine = EnglishEngine(
+            lexicon: ["don't": "do not 的缩写", "can't": "cannot 的缩写"],
+            frequency: ["don't": 850_000_000, "can't": 780_000_000,
+                        "dont": 20_071_832, "cant": 8_363_193])
+        for (typed, expected) in [("dont", "don't "), ("cant", "can't ")] {
+            let session = InputSession(
+                configuration: SessionConfiguration(mode: .english), englishEngine: engine)
+            _ = typeText(session, typed)
+            try expectEqual(session.handle(KeyInput(key: "space")).committedText, expected,
+                            "\(typed) 必须上屏 \(expected)")
+        }
     }
 ])

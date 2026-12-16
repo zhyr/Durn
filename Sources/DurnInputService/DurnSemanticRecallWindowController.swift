@@ -38,20 +38,23 @@ public final class DurnSemanticRecallWindowController: NSObject,
         win.minSize = NSSize(width: 620, height: 420)
         win.isReleasedWhenClosed = false
         win.level = .floating
-        let container = NSView(frame: rect)
+        let container = DSView(frame: rect)
         container.wantsLayer = true
         container.layer?.backgroundColor = DS.current.window.cgColor
+        container.themeStyle = { [weak self] theme in self?.applyTheme(theme) }
         win.contentView = container
         window = win
 
         let heading = NSTextField(labelWithString: "本地语义召回")
         heading.font = DS.Font.scaled(20, weight: .semibold)
+        heading.identifier = DS.Role.text
         heading.frame = NSRect(x: 20, y: 474, width: 680, height: 26)
         container.addSubview(heading)
         let note = NSTextField(labelWithString:
             "IDF 加权中文二元组 + 英文单词余弦相似度；数据只来自本机提示词、短语与词典，不联网。")
         note.font = DS.Font.scaled(11)
         note.textColor = DS.current.textSecondary
+        note.identifier = DS.Role.secondary
         note.frame = NSRect(x: 20, y: 446, width: 680, height: 20)
         container.addSubview(note)
 
@@ -93,8 +96,16 @@ public final class DurnSemanticRecallWindowController: NSObject,
         statusLabel = NSTextField(labelWithString: "")
         statusLabel.font = DS.Font.scaled(11)
         statusLabel.textColor = DS.current.textSecondary
+        statusLabel.identifier = DS.Role.secondary
         statusLabel.frame = NSRect(x: 20, y: 24, width: 680, height: 20)
         container.addSubview(statusLabel)
+        container.applyTheme()
+    }
+
+    /// 主题变化时重刷窗口底、表格与文本，避免旧主题快照残留。
+    private func applyTheme(_ theme: DS.Theme) {
+        guard let root = window?.contentView else { return }
+        DS.applyTheme(theme, to: root, window: window)
     }
 
     @objc private func reloadClicked() { reloadDocuments() }
