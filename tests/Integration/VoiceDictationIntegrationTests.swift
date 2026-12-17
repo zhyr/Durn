@@ -70,6 +70,59 @@ let voiceDictationIntegrationSuite = TestSuite(name: "Integration.VoiceDictation
         session.exitVoiceMode()
     },
 
+    TestCase(name: "continuous_speech_with_segment_final_inserts_once_as_full_text") {
+        let session = DurnVoiceInputSession.shared
+        session.exitVoiceMode()
+        let root = NSTemporaryDirectory() + "/durn-voice-int-cont-" + UUID().uuidString
+        let store = DurnRecorderStore(rootURL: URL(fileURLWithPath: root))
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        defer {
+            session.exitVoiceMode()
+            session.capabilityOverride = nil
+            session.resolutionOverride = nil
+            session.backendFactory = nil
+            session.recorderStore = DurnRecorderStore()
+            try? FileManager.default.removeItem(atPath: root)
+        }
+
+        let audio = URL(fileURLWithPath: root).appendingPathComponent("voice-cont.wav")
+        FileManager.default.createFile(atPath: audio.path, contents: Data())
+        let backend = DictationTestBackend(audioURL: audio)
+        session.capabilityOverride = DictationTestCapability.authorized()
+        session.resolutionOverride = DictationTestCapability.resolution()
+        session.recorderStore = store
+        session.backendFactory = { _ in backend }
+
+        let host = DictationHostSimulator()
+        let observers = DictationHostSimulator.wire(host: host)
+        defer { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+        session.enter()
+        session.startRecording()
+        // 第一段说完，识别器给了一次 final；用户停了一下继续说第二段。
+        backend.emitPartial("我们先去公园")
+        backend.emitFinal("我们先去公园")
+        backend.emitPartial("然后买点水果")
+        try expect(host.marked.contains("我们先去公园然后买点水果"),
+                   "跨段预览必须保留前面已经确认的内容，实际 \(host.marked)")
+
+        backend.stopTranscript = "我们先去公园然后买点水果"
+        var done = false
+        Task { @MainActor in
+            await session.finish()
+            done = true
+        }
+        try expect(waitForIntegration { done }, "一次手动启停必须在 3 秒内收尾")
+        try expectEqual(host.inserted.count, 1, "一次手动启停只能上屏一次，不能按停顿切段")
+        try expect(host.text.contains("我们先去公园然后买点水果"),
+                   "上屏文本必须是这一段连续说话的全文，实际 \(host.text)")
+        let saved = store.load()
+        try expectEqual(saved.count, 1, "一次手动启停只留一条录音笔记")
+        try expect(saved.first?.transcript.contains("然后买点水果") == true,
+                   "笔记必须保存完整全文，不能只有最后一段")
+        session.exitVoiceMode()
+    },
+
     TestCase(name: "dictation_failure_finishes_fast_without_writing_anything") {
         let session = DurnVoiceInputSession.shared
         session.exitVoiceMode()
@@ -174,6 +227,7 @@ final class DictationTestBackend: DurnASRBackend {
     func cancel() {}
 
     func emitPartial(_ text: String) { onPartial?(text) }
+    func emitFinal(_ text: String) { onFinal?(text) }
 }
 
 enum DictationTestCapability {

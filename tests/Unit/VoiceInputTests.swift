@@ -111,6 +111,188 @@ let voiceInputSuite = TestSuite(name: "VoiceInput", cases: [
         try expectEqual(buffer.sentences, 0)
     },
 
+    TestCase(name: "continuous_speech_merges_across_finals_into_one_text") {
+        // 一次手动启停里说了多句：系统识别每段都会给一次 final。
+        // 正确口径是 final 并入 committed、当前句 partial 只覆盖 live，全文单调增长。
+        let accumulator = DurnASRUtteranceAccumulator()
+        try expectEqual(accumulator.consume("我们今天下午", isFinal: false), "我们今天下午")
+        _ = accumulator.consume("我们今天下午三点", isFinal: false)
+        try expectEqual(accumulator.consume("我们今天下午三点", isFinal: true), "我们今天下午三点")
+        // 停顿后继续说：新的一段识别任务从空 partial 开始，不能覆盖前面已经 final 的内容。
+        try expectEqual(accumulator.consume("开会讨论方案", isFinal: false),
+                        "我们今天下午三点开会讨论方案")
+        _ = accumulator.consume("开会讨论方案和排期", isFinal: false)
+        try expectEqual(accumulator.consume("开会讨论方案和排期", isFinal: true),
+                        "我们今天下午三点开会讨论方案和排期")
+        try expectEqual(accumulator.committedText, "我们今天下午三点开会讨论方案和排期")
+        try expectEqual(accumulator.liveText, "")
+
+        // 两段 final 的边界有重叠时只保留一份，不能叠成「讨论排期讨论排期」。
+        let overlap = DurnASRUtteranceAccumulator()
+        _ = overlap.consume("我们先讨论排期", isFinal: true)
+        try expectEqual(overlap.consume("讨论排期然后分工", isFinal: true), "我们先讨论排期然后分工")
+        try expect(!overlap.text.contains("讨论排期讨论排期"), "跨段重叠不能重复：\(overlap.text)")
+        accumulator.reset()
+        try expectEqual(accumulator.text, "", "reset 后必须真的清空，不跨会话残留")
+    },
+
+    TestCase(name: "dictation_stop_timeout_ends_with_explicit_failure") {
+        let session = DurnVoiceInputSession.shared
+        session.exitVoiceMode()
+        let root = NSTemporaryDirectory() + "/durn-voice-timeout-" + UUID().uuidString
+        let store = DurnRecorderStore(rootURL: URL(fileURLWithPath: root))
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        defer {
+            session.exitVoiceMode()
+            session.capabilityOverride = nil
+            session.resolutionOverride = nil
+            session.backendFactory = nil
+            session.recorderStore = DurnRecorderStore()
+            session.stopTimeout = 8
+            try? FileManager.default.removeItem(atPath: root)
+        }
+        let audio = URL(fileURLWithPath: root).appendingPathComponent("voice-timeout.wav")
+        FileManager.default.createFile(atPath: audio.path, contents: Data())
+        let backend = HangingStopBackend(audioURL: audio)
+        session.capabilityOverride = voiceTestCapability()
+        session.resolutionOverride = voiceTestResolution()
+        session.recorderStore = store
+        session.backendFactory = { _ in backend }
+        session.stopTimeout = 0.4
+
+        var inserts: [String] = []
+        var finished = 0
+        let observers = [
+            NotificationCenter.default.addObserver(
+                forName: DurnVoiceInputActions.insertNotification, object: nil, queue: nil) { note in
+                if let text = note.userInfo?[DurnVoiceInputActions.textKey] as? String {
+                    inserts.append(text)
+                }
+            },
+            NotificationCenter.default.addObserver(
+                forName: DurnVoiceInputActions.finishedNotification, object: nil, queue: nil) { _ in
+                finished += 1
+            }
+        ]
+        defer { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+        session.enter()
+        session.startRecording()
+        let started = Date()
+        var done = false
+        Task { @MainActor in
+            await session.finish()
+            done = true
+        }
+        try expect(waitUntil { done }, "后端 stop 永不返回时，会话也必须在超时内收尾")
+        let elapsed = Date().timeIntervalSince(started)
+        try expect(elapsed < 3, "收尾必须由硬超时终结，实际 \(elapsed)s")
+        try expectEqual(finished, 1, "超时也要且只能收尾一次")
+        try expect(inserts.isEmpty, "没拿到最终文本时绝不能上屏半截内容")
+        try expectEqual(session.failure?.title, DurnVoiceCopy.recognitionTimeoutTitle)
+        try expect(!session.isStopping, "超时后不能停留在等待态，否则悬浮条会一直转")
+        try expectEqual(session.hudState.phase, .failed)
+        try expectEqual(store.load().count, 0, "没有文本就不该留下空的历史记录")
+    },
+
+    TestCase(name: "dictation_stop_timeout_keeps_visible_preview_instead_of_dropping_speech") {
+        let session = DurnVoiceInputSession.shared
+        session.exitVoiceMode()
+        let root = NSTemporaryDirectory() + "/durn-voice-timeout-preview-" + UUID().uuidString
+        let store = DurnRecorderStore(rootURL: URL(fileURLWithPath: root))
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        defer {
+            session.exitVoiceMode()
+            session.capabilityOverride = nil
+            session.resolutionOverride = nil
+            session.backendFactory = nil
+            session.recorderStore = DurnRecorderStore()
+            session.stopTimeout = 8
+            try? FileManager.default.removeItem(atPath: root)
+        }
+        let audio = URL(fileURLWithPath: root).appendingPathComponent("voice-timeout-preview.wav")
+        FileManager.default.createFile(atPath: audio.path, contents: Data())
+        let backend = HangingStopBackend(audioURL: audio)
+        session.capabilityOverride = voiceTestCapability()
+        session.resolutionOverride = voiceTestResolution()
+        session.recorderStore = store
+        session.backendFactory = { _ in backend }
+        session.stopTimeout = 0.4
+
+        var inserts: [String] = []
+        var finished = 0
+        let observers = [
+            NotificationCenter.default.addObserver(
+                forName: DurnVoiceInputActions.insertNotification, object: nil, queue: nil) { note in
+                if let text = note.userInfo?[DurnVoiceInputActions.textKey] as? String {
+                    inserts.append(text)
+                }
+            },
+            NotificationCenter.default.addObserver(
+                forName: DurnVoiceInputActions.finishedNotification, object: nil, queue: nil) { _ in
+                finished += 1
+            }
+        ]
+        defer { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+        session.enter()
+        session.startRecording()
+        backend.emitPartial("这句话已经出现在预览里")
+        var done = false
+        Task { @MainActor in
+            await session.finish()
+            done = true
+        }
+        try expect(waitUntil { done }, "超时也必须收尾")
+        try expectEqual(finished, 1)
+        try expectEqual(inserts.count, 1, "用户已经看见的预览不能因为收尾超时被丢掉")
+        try expect(inserts.first?.contains("这句话已经出现在预览里") == true,
+                   "上屏的必须就是刚才预览里的真实识别结果")
+        try expectEqual(store.load().count, 1, "上屏过的内容必须留一条可回查记录")
+    },
+
+    TestCase(name: "note_audio_names_unique_within_same_second") {
+        let session = DurnVoiceInputSession.shared
+        session.exitVoiceMode()
+        let root = NSTemporaryDirectory() + "/durn-voice-noteid-" + UUID().uuidString
+        let store = DurnRecorderStore(rootURL: URL(fileURLWithPath: root))
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        defer {
+            session.exitVoiceMode()
+            session.capabilityOverride = nil
+            session.resolutionOverride = nil
+            session.backendFactory = nil
+            session.recorderStore = DurnRecorderStore()
+            try? FileManager.default.removeItem(atPath: root)
+        }
+        let audio = URL(fileURLWithPath: root).appendingPathComponent("voice-noteid.wav")
+        FileManager.default.createFile(atPath: audio.path, contents: Data())
+        let box = NoteIDBox()
+        session.capabilityOverride = voiceTestCapability()
+        session.resolutionOverride = voiceTestResolution()
+        session.recorderStore = store
+        session.backendFactory = { _ in
+            let backend = VoiceTestBackend(audioURL: audio)
+            backend.stopTranscript = "测试文本"
+            backend.onStart = { noteID in box.append(noteID) }
+            return backend
+        }
+
+        session.enter()
+        session.startRecording()
+        var done = false
+        Task { @MainActor in await session.finish(); done = true }
+        try expect(waitUntil { done }, "第一次听写必须收尾")
+        session.startRecording()
+        done = false
+        Task { @MainActor in await session.finish(); done = true }
+        try expect(waitUntil { done }, "第二次听写必须收尾")
+        let ids = box.values
+        try expectEqual(ids.count, 2, "两次手动听写应各自开始一次")
+        try expect(Set(ids).count == 2, "同一秒内的两次听写不能共用音频文件名：\(ids)")
+        try expectEqual(store.load().count, 2, "两次听写各留一条记录，不能合并也不能丢失")
+    },
+
     TestCase(name: "backend_router_is_honest_about_system_first_and_local_fallback") {
         let resolution = DurnASRRouter.resolve()
         try expect(resolution.route == "system"
@@ -408,6 +590,7 @@ final class VoiceTestBackend: DurnASRBackend {
     var onFinal: ((String) -> Void)?
     var onError: ((String) -> Void)?
     var onLevel: ((Float) -> Void)?
+    var onStart: ((String) -> Void)?
     var stopTranscript = ""
     var stopStatus = "onDevice"
     private(set) var cancelled = false
@@ -426,6 +609,7 @@ final class VoiceTestBackend: DurnASRBackend {
         self.onFinal = onFinal
         self.onError = onError
         self.onLevel = onLevel
+        onStart?(noteID)
         return audioURL
     }
 
@@ -440,6 +624,48 @@ final class VoiceTestBackend: DurnASRBackend {
     func emitPartial(_ text: String) { onPartial?(text) }
     func emitFinal(_ text: String) { onFinal?(text) }
     func emitError(_ message: String) { onError?(message) }
+}
+
+/// `stop()` 永不返回的后端：验证会话不会无限停在「正在把刚才的话变成文字」。
+final class HangingStopBackend: DurnASRBackend {
+    let identifier = "hanging"
+    var status = DurnASRBackendStatus(
+        identifier: "hanging", displayName: "超时测试", available: true,
+        detail: "用于验证停止超时终结", binaryPath: nil, modelPath: nil)
+    var onPartial: ((String) -> Void)?
+    private let audioURL: URL
+
+    init(audioURL: URL) { self.audioURL = audioURL }
+
+    func start(
+        noteID: String,
+        onPartial: @escaping (String) -> Void,
+        onFinal: @escaping (String) -> Void,
+        onError: @escaping (String) -> Void,
+        onLevel: @escaping (Float) -> Void
+    ) throws -> URL {
+        self.onPartial = onPartial
+        return audioURL
+    }
+
+    @MainActor
+    func stop() async -> (transcript: String, asrStatus: String) {
+        // 远超会话的停止上限：模拟 helper 卡死、识别服务没有任何回调。
+        try? await Task.sleep(nanoseconds: 60_000_000_000)
+        return ("", "error")
+    }
+
+    @MainActor
+    func cancel() {}
+
+    func emitPartial(_ text: String) { onPartial?(text) }
+}
+
+private final class NoteIDBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func append(_ value: String) { lock.lock(); items.append(value); lock.unlock() }
+    var values: [String] { lock.lock(); defer { lock.unlock() }; return items }
 }
 
 func voiceTestCapability() -> DurnRecorderCapability {

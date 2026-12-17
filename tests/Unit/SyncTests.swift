@@ -212,7 +212,7 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
         try expect(!transport.isListeningHealthy, "停止后不得再报告健康")
     },
 
-    // 自愈成功只是后台状态：留在设置页状态栏与审计里，不再周期性弹提示。
+    // 自愈只是后台状态：留在设置页状态栏与审计里，任何同步结果都不弹桌面提示。
     TestCase(name: "sync_recovery_is_silent_unless_still_broken") {
         let recovered = LocalSyncCoordinator.recoveryOutcome(
             reason: "局域网监听已失效，已自动重建", recovered: true)
@@ -224,25 +224,22 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
         let broken = LocalSyncCoordinator.recoveryOutcome(
             reason: "局域网监听已失效，已自动重建", recovered: false)
         try expectEqual(broken, "局域网监听已失效，已自动重建，但通道仍不可用")
-        try expectEqual(DurnSyncNoticePolicy.outcomeNotice(
-            SyncOutcome(kind: .failure, message: broken))?.kind, .error,
-                        "重建后仍不可用必须升级为可见失败")
+        try expect(DurnSyncNoticePolicy.outcomeNotice(
+            SyncOutcome(kind: .failure, message: broken)) == nil,
+                   "重建后仍不可用也只进状态栏与审计，不再弹桌面提示")
     },
 
-    // 同步结果映射：失败必须 error，纯状态信息不能变成一次性通知。
-    TestCase(name: "sync_notice_policy_maps_failure_to_error") {
+    // 口径：任何同步结果（info / success / warning / failure）都不进桌面一次性提示队列，
+    // 状态与最近原因只在「设备与同步」页展示。只有「通道意外断开」这一边沿提示保留。
+    TestCase(name: "sync_outcomes_never_enter_desktop_notice_queue") {
+        for kind in [SyncOutcome.Kind.info, .success, .warning, .failure] {
+            try expect(DurnSyncNoticePolicy.outcomeNotice(
+                SyncOutcome(kind: kind, message: "同步结果")) == nil,
+                       "\(kind) 结果不得产生桌面提示")
+        }
         try expect(DurnSyncNoticePolicy.outcomeNotice(
-            SyncOutcome(kind: .info, message: "收到配对请求")) == nil,
-                   "纯状态信息不应走一次性提示")
-
-        let failure = DurnSyncNoticePolicy.outcomeNotice(
-            SyncOutcome(kind: .failure, message: "设备不在线"))
-        try expectEqual(failure?.kind, .error)
-        try expectEqual(failure?.title, "同步失败")
-        try expectEqual(failure?.detail, "设备不在线")
-
-        try expectEqual(DurnSyncNoticePolicy.outcomeNotice(
-            SyncOutcome(kind: .success, message: "已合并 3 条记录"))?.kind, .success)
+            SyncOutcome(kind: .failure, message: "samsung SM-F926U1 的剪贴板内容未送达")) == nil,
+                   "手动发送失败同样不弹桌面提示，改在「设备与同步」页展示")
 
         let disconnected = DurnSyncNoticePolicy.disconnectedNotice(["局域网"])
         try expectEqual(disconnected?.kind, .warning)
@@ -537,5 +534,86 @@ let syncSuite = TestSuite(name: "LocalSync", cases: [
         try expect(record != nil, "内容必须入库")
         try expectEqual(record?.deviceID, "peer-1",
                         "记录必须归属来源设备，否则会被当成新数据回传对端")
+    },
+
+    // 口径：同步失败（无论自动还是手动发送）都不进桌面提示队列，只更新状态栏与审计。
+    TestCase(name: "sync_failure_is_status_only_not_a_desktop_notice") {
+        try expect(DurnSyncNoticePolicy.outcomeNotice(SyncOutcome(
+            kind: .failure,
+            message: "手机 的剪贴板内容未送达：超过 15 分钟未送达")) == nil,
+                   "设备离线 / 内容过期的失败不得弹桌面提示")
+
+        try expect(DurnSyncNoticePolicy.outcomeNotice(SyncOutcome(
+            kind: .failure, message: "目标设备不在线或未配对，未发送")) == nil,
+                   "手动发送失败同样不走桌面提示，改在「设备与同步」页展示")
+    },
+
+    // 队列收敛：过期条目只判失败一次，失败原因进状态栏与审计，不产生桌面通知。
+    TestCase(name: "expired_outbox_entry_fails_once_and_stays_silent") {
+        let root = tempRoot()
+        let store = SyncStore(root: root)
+        store.updateState { state in
+            state.enabled = true
+            state.clipboardHistoryAutoSync = true
+            state.pairedDevices = [PairedDevice(
+                deviceID: "peer-1", name: "samsung SM-F926U1", pairDigest: "digest",
+                lastSeen: 0, trusted: true, model: "Phone",
+                securityKey: Data("shared-key".utf8).base64EncodedString())]
+        }
+        let now = Date().timeIntervalSince1970
+        store.saveOutbox([SyncOutboxEntry(
+            deviceID: "peer-1", deviceName: "samsung SM-F926U1", kind: .text,
+            text: "过期内容", createdAt: now - 1000, expiresAt: now - 1,
+            nextAttemptAt: now - 1000)])
+        let coordinator = LocalSyncCoordinator(
+            identityStore: identity(root), store: store,
+            airTransferCodes: DurnAirTransferCodeStore(url: root.appendingPathComponent("air.json")))
+
+        coordinator.flushClipboardOutboxNow()
+        let failedEntry = store.outbox().first
+        try expectEqual(failedEntry?.state, .failed, "过期未送达必须明确判失败")
+        try expect(failedEntry?.lastError.contains("未送达") == true,
+                   "失败原因必须写清楚：\(failedEntry?.lastError ?? "nil")")
+        try expectEqual(failedEntry?.attempts, 0, "设备不在线不能计入真实重试次数")
+
+        try expectEqual(coordinator.lastOutcome.kind, .failure, "失败必须写进真实 outcome 供状态栏展示")
+        try expect(DurnSyncNoticePolicy.outcomeNotice(coordinator.lastOutcome) == nil,
+                   "同步失败不得产生桌面提示")
+        try expect(coordinator.lastMessage.contains("未送达"),
+                   "状态栏必须如实反映失败原因：\(coordinator.lastMessage)")
+        try expectEqual(coordinator.clipboardSyncStatus().failed, 1, "状态栏必须显示当前失败条数")
+
+        let auditAfterFirst = store.audit(limit: 50).filter { $0.peerName == "samsung SM-F926U1" }
+        try expectEqual(auditAfterFirst.count, 1, "失败必须写一条审计")
+        try expectEqual(auditAfterFirst.first?.confirmed, false)
+
+        // 再推进两次：同一条不能再被判失败、不能重复写审计、不能重复提示。
+        let revision = coordinator.outcomeRevision
+        coordinator.flushClipboardOutboxNow()
+        coordinator.flushClipboardOutboxNow()
+        try expectEqual(coordinator.outcomeRevision, revision, "同一条失败不得再次上报")
+        try expectEqual(store.audit(limit: 50).filter { $0.peerName == "samsung SM-F926U1" }.count, 1,
+                        "同一条失败不得重复写审计")
+        try expectEqual(store.outbox().first?.state, .failed)
+    },
+
+    // 所有条目都结束后（只剩失败/已送达），清理仍必须发生，outbox.json 不能无限堆积。
+    TestCase(name: "finished_outbox_entries_are_pruned_without_new_copy") {
+        let root = tempRoot()
+        let store = SyncStore(root: root)
+        store.updateState { $0.enabled = true }
+        var failed = SyncOutboxEntry(deviceID: "peer-1", deviceName: "手机", kind: .text, text: "旧内容")
+        failed.state = .failed
+        failed.lastError = "超过 15 分钟未送达"
+        failed.lastSentAt = Date().timeIntervalSince1970 - SyncOutboxPolicy.keepFinishedFor - 10
+        store.saveOutbox([failed])
+        let coordinator = LocalSyncCoordinator(
+            identityStore: identity(root), store: store,
+            airTransferCodes: DurnAirTransferCodeStore(url: root.appendingPathComponent("air.json")))
+
+        coordinator.flushClipboardOutboxNow()
+        try expect(store.outbox().isEmpty,
+                   "没有新内容入队时，过期失败条目也必须被清理，否则队列只增不减")
+        try expectEqual(coordinator.clipboardSyncStatus().failed, 0, "清理后失败条数必须收敛为 0")
     }
 ])

@@ -1,5 +1,7 @@
 import AppKit
+import AVFoundation
 import Foundation
+import Speech
 import DurnCore
 import DurnProtocol
 
@@ -42,6 +44,177 @@ public struct DurnVoiceAlgorithmReport: Codable, Equatable {
     public var hasPunctuation: Bool
     public var flushAt15: String
     public var flushAt20: String
+}
+
+// MARK: - 真实麦克风 / 识别端到端探针
+
+/// 真机听写证据：真实麦克风 + 真实识别 + 真实 helper，不注入任何假后端。
+///
+/// 用途：在没有图形宿主可自动输入时，仍能证明「采集到音频 → 出字 → 一次会话一份全文」，
+/// 同时把 TCC 状态、执行位置、音频帧数与停止耗时一并落进报告，避免口头结论。
+public struct DurnVoiceLiveReport: Codable, Equatable {
+    public var route: String
+    /// "helper" | "in-process" | "starting"：这次实际在哪执行。
+    public var recordingPath: String
+    public var requestedSeconds: Double
+    public var recordMilliseconds: Int
+    public var stopMilliseconds: Int
+    public var transcript: String
+    public var insertedCharacters: Int
+    public var asrStatus: String
+    public var failureTitle: String
+    public var failureDetail: String
+    public var audioFileName: String
+    public var audioPath: String
+    public var audioBytes: Int64
+    public var audioFrames: Int64
+    public var audioSeconds: Double
+    public var historyCount: Int
+    public var microphoneStatus: String
+    public var speechStatus: String
+    public var onDeviceModelAvailable: Bool
+    /// 真实采到音频且真的出了字，才算通过。
+    public var ok: Bool
+}
+
+public enum DurnVoiceLiveProbe {
+    /// 跑一次真实的「开始 → 说话 → 结束」，把整条链路的证据写进报告。
+    ///
+    /// - Parameter phrase: 非空时用系统 `say` 朗读这句话做声学回环；nil 时靠现场环境声。
+    @MainActor
+    public static func run(store: DurnRecorderStore,
+                           seconds: TimeInterval,
+                           phrase: String?,
+                           voice: String = "Tingting") async -> DurnVoiceLiveReport {
+        let session = DurnVoiceInputSession.shared
+        session.exitVoiceMode()
+        try? store.ensureDirectory()
+        // 没有授权就不启动麦克风，也不弹系统授权框：报告里如实写缺什么。
+        // 自动化验证必须用 Durn 这个责任进程的身份运行，CLI 代跑不算真实证据。
+        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        let speechStatus = SFSpeechRecognizer.authorizationStatus()
+        guard micStatus == .authorized, speechStatus == .authorized else {
+            return DurnVoiceLiveReport(
+                route: DurnASRRouter.resolve().route, recordingPath: "none",
+                requestedSeconds: seconds, recordMilliseconds: 0, stopMilliseconds: 0,
+                transcript: "", insertedCharacters: 0, asrStatus: "unauthorized",
+                failureTitle: "麦克风或语音识别未授权", failureDetail:
+                    "microphone=\(describe(micStatus)) speech=\(describe(speechStatus))",
+                audioFileName: "", audioPath: "", audioBytes: 0, audioFrames: 0,
+                audioSeconds: 0, historyCount: 0,
+                microphoneStatus: describe(micStatus),
+                speechStatus: describe(speechStatus),
+                onDeviceModelAvailable: {
+                    if #available(macOS 13.0, *) {
+                        return SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))?
+                            .supportsOnDeviceRecognition == true
+                    }
+                    return false
+                }(),
+                ok: false)
+        }
+        session.recorderStore = store
+        session.stopTimeout = 8
+        session.enter()
+        let recordStarted = Date()
+        session.startRecording()
+        let route = session.resolution.route
+        DurnEventLog.record(
+            "voice live probe recording start route=\(route) "
+            + "isRecording=\(session.isRecording) asrStatus=\(session.asrStatus)")
+
+        var sayProcess: Process?
+        if let phrase, !phrase.isEmpty {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            process.arguments = ["-v", voice, phrase]
+            sayProcess = process
+            // 朗读失败不伪造音频：报告里音频帧数会如实为 0。
+            try? process.run()
+        }
+
+        // 用 await sleep 让主 run loop 正常跑：识别回调与 helper 的流式事件都要它，
+        // 同步 RunLoop 轮询会让 MainActor 任务在 AppKit 进程里得不到调度。
+        try? await Task.sleep(nanoseconds: UInt64(max(1, seconds) * 1_000_000_000))
+        let recordMilliseconds = Int(Date().timeIntervalSince(recordStarted) * 1000)
+        DurnEventLog.record(
+            "voice live probe recording end ms=\(recordMilliseconds) "
+            + "level=\(session.level) preview=\(session.previewText.count)chars")
+
+        let stopStarted = Date()
+        await session.finish()
+        let stopMilliseconds = Int(Date().timeIntervalSince(stopStarted) * 1000)
+        DurnEventLog.record(
+            "voice live probe finish ms=\(stopMilliseconds) chars=\(session.lastInsertedCount) "
+            + "path=\(session.recordingPath) asr=\(session.asrStatus) "
+            + "failure=\(session.failure?.title ?? "-")")
+        sayProcess?.terminate()
+
+        let audioURL = (try? FileManager.default.contentsOfDirectory(
+            at: store.rootURL, includingPropertiesForKeys: [.fileSizeKey]))?
+            .filter { ["caf", "wav"].contains($0.pathExtension) }
+            .sorted { $0.path < $1.path }
+            .last
+        let bytes = (try? audioURL?.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 } ?? 0
+        let frames = audioURL.flatMap { try? AVAudioFile(forReading: $0).length } ?? 0
+        let audioSeconds = audioURL.flatMap { url -> Double in
+            guard let file = try? AVAudioFile(forReading: url), file.processingFormat.sampleRate > 0 else {
+                return 0
+            }
+            return Double(file.length) / file.processingFormat.sampleRate
+        } ?? 0
+        let failure = session.failure
+        let report = DurnVoiceLiveReport(
+            route: route,
+            recordingPath: session.recordingPath,
+            requestedSeconds: seconds,
+            recordMilliseconds: recordMilliseconds,
+            stopMilliseconds: stopMilliseconds,
+            transcript: session.lastInsertedCount > 0 ? session.lastInsertedText : "",
+            insertedCharacters: session.lastInsertedCount,
+            asrStatus: session.asrStatus,
+            failureTitle: failure?.title ?? "",
+            failureDetail: failure?.detail ?? "",
+            audioFileName: audioURL?.lastPathComponent ?? "",
+            audioPath: audioURL?.path ?? "",
+            audioBytes: Int64(bytes),
+            audioFrames: Int64(frames),
+            audioSeconds: audioSeconds,
+            historyCount: store.load().count,
+            microphoneStatus: describe(AVCaptureDevice.authorizationStatus(for: .audio)),
+            speechStatus: describe(SFSpeechRecognizer.authorizationStatus()),
+            onDeviceModelAvailable: {
+                if #available(macOS 13.0, *) {
+                    return SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))?
+                        .supportsOnDeviceRecognition == true
+                }
+                return false
+            }(),
+            ok: session.lastInsertedCount > 0 && frames > 0)
+        session.exitVoiceMode()
+        session.recorderStore = DurnRecorderStore()
+        return report
+    }
+
+    private static func describe(_ status: AVAuthorizationStatus) -> String {
+        switch status {
+        case .authorized: return "authorized"
+        case .notDetermined: return "notDetermined"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private static func describe(_ status: SFSpeechRecognizerAuthorizationStatus) -> String {
+        switch status {
+        case .authorized: return "authorized"
+        case .notDetermined: return "notDetermined"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        @unknown default: return "unknown"
+        }
+    }
 }
 
 public enum DurnVoiceDiagnostics {

@@ -90,8 +90,21 @@ public enum DurnWindowCapture {
 
     @discardableResult
     public static func writePNG(_ image: CGImage?, to path: String) -> Bool {
-        guard let image,
-              let data = NSBitmapImageRep(cgImage: image)
+        guard let image else { return false }
+        // WindowServer 返回的 CGImage 可能带非常规像素格式；直接交给 ImageIO 编码
+        // 在部分系统上会在 PNGWritePlugin 里触发 SIGBUS（实测 macOS 27.3）。
+        // 先重绘到标准 8bit RGBA 位图再编码：内容仍是真实窗口像素，只是换了安全的容器。
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0,
+              let context = CGContext(
+                data: nil, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let converted = context.makeImage(),
+              let data = NSBitmapImageRep(cgImage: converted)
                 .representation(using: .png, properties: [:]) else { return false }
         return (try? data.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil
     }

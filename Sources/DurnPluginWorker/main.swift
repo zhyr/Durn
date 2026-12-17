@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import Darwin
+import Foundation
 import ImageIO
 import Vision
 import DurnProtocol
@@ -487,6 +488,19 @@ if CommandLine.arguments.contains("--voice-selftest") {
         print(text)
     }
     exit(0)
+}
+// 仅诊断：`--voice-file-selftest=<path>` 用真实录好的音频文件走设备端识别，
+// 不启动麦克风；用来把「模型 / 权限不可用」与「采不到音频」明确分开。
+if let argument = CommandLine.arguments.first(where: {
+    $0.hasPrefix("--voice-file-selftest=")
+}) {
+    let path = String(argument.dropFirst("--voice-file-selftest=".count))
+    let report = WorkerVoiceSession.fileSelftestReport(path: path)
+    if let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]),
+       let text = String(data: data, encoding: .utf8) {
+        print(text)
+    }
+    exit((report["ok"] as? Bool) == true ? 0 : 1)
 }
 write(DurnPluginWorkerResponse(type: .ready))
 

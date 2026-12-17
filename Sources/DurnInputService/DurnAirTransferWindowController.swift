@@ -658,7 +658,6 @@ public final class DurnAirTransferWindowController: NSObject {
         guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
             refresh()
             statusLabel.stringValue = "剪贴板没有文本内容，未发送"
-            notify(.warning, "隔空传送未发送", "剪贴板没有文本内容")
             return
         }
         coordinator.sendText(text, note: "隔空传送")
@@ -667,16 +666,10 @@ public final class DurnAirTransferWindowController: NSObject {
         refresh()
     }
 
+    /// 手动发送的结果只写窗口内状态栏：隔空传送 / 剪贴板同步的结果不进桌面提示队列，
+    /// 避免打断正在进行的输入。失败原因同时由 coordinator 写进审计与「设备与同步」页。
     private func notifySyncOutcome(_ title: String) {
-        let outcome = coordinator.lastOutcome
-        let kind: DurnNotice.Kind
-        switch outcome.kind {
-        case .info: kind = .info
-        case .success: kind = .success
-        case .warning: kind = .warning
-        case .failure: kind = .error
-        }
-        notify(kind, title, outcome.message)
+        statusLabel.stringValue = "\(title)：\(coordinator.lastMessage)"
     }
 
     @objc private func sendToDevice(_ sender: NSButton) {
@@ -685,7 +678,6 @@ public final class DurnAirTransferWindowController: NSObject {
         guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
             refresh()
             statusLabel.stringValue = "剪贴板没有文本内容，未发送"
-            notify(.warning, "隔空传送未发送", "剪贴板没有文本内容")
             return
         }
         let target = paired[sender.tag]
@@ -714,8 +706,7 @@ public final class DurnAirTransferWindowController: NSObject {
 
     private func sendFileToDevice(url: URL, to deviceID: String, name targetName: String) {
         guard let data = try? Data(contentsOf: url) else {
-            statusLabel.stringValue = "无法读取文件 \(url.lastPathComponent)"
-            notify(.error, "文件未发送", "无法读取 \(url.lastPathComponent)")
+            statusLabel.stringValue = "无法读取文件 \(url.lastPathComponent)，未发送"
             refresh()
             return
         }

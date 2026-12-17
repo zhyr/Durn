@@ -26,6 +26,27 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
     private var inProcess: DurnSystemASRBackend?
     private var cancelled = false
     private var stopped = false
+    /// 本次会话真正收到的音频证据：没有电平 = 隔离进程没采到帧。
+    private var levelCount = 0
+    private var didReceivePartial = false
+    private var firstPartialAt: Date?
+    private var startedAt: Date?
+    /// 采音看门狗：helper 报告 started 之后一段时间仍没有任何电平，就退回进程内继续本次听写。
+    private var noAudioWatchdog: DispatchWorkItem?
+    /// 正在等待 helper 的停止请求；取消时用它把 await 真正打断。
+    private var stopTask: Task<(transcript: String, asrStatus: String), Never>?
+
+    /// helper 起麦克风后多久没有任何电平就判定「隔离进程没采到音频」。
+    /// 真机 tap 在 48kHz/1024 帧下约 20ms 一帧，正常 100ms 内就有第一帧；
+    /// 1.5s 仍为零只能是采集真的没起来（设备被占用 / 进程拿不到音频）。
+    static let noAudioTimeout: TimeInterval = 1.5
+    /// 停止请求上限。helper 自己 2.5s 内必回 final；6s 还没回就是 helper 侧卡住，
+    /// 主进程不再陪着等 12s。
+    static let stopTimeout: TimeInterval = 6
+    /// helper 起步上限。正常设备端识别器 + 引擎在 1s 内就报 started；
+    /// `AVAudioEngine.inputNode` 在 CoreAudio 设备绑定卡住时会一直不返回，
+    /// 这里不陪着等，超时就杀 helper 并退回进程内（进程内搭建同样有 3s 看门狗）。
+    static let startTimeout: TimeInterval = 4
 
     /// 诊断注入点：观测 helper 的原始语音事件，不改变生产行为。
     public var onDiagnosticEvent: ((DurnPluginWorkerVoiceEvent) -> Void)?
@@ -88,15 +109,19 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
 
     private func startInHelper(audioPath: String) async {
         let host = DurnPluginWorkerHost.shared(.voiceInput)
+        DurnEventLog.record("voice dictation helper start requested path=\(audioPath)")
         do {
             let event = try await host.startVoice(
                 DurnPluginWorkerVoiceStartPayload(audioPath: audioPath),
                 sessionID: sessionID,
                 onEvent: { [weak self] event in self?.handle(event) },
-                timeout: 8)
+                timeout: Self.startTimeout)
             stateLock.lock()
-            let aborted = cancelled
-            if !aborted { helperStarted = true }
+            let aborted = cancelled || stopped
+            if !aborted {
+                helperStarted = true
+                startedAt = Date()
+            }
             stateLock.unlock()
             if aborted {
                 host.cancelVoice(sessionID: sessionID)
@@ -104,17 +129,58 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
             }
             DurnEventLog.record(
                 "voice dictation in helper onDevice=\(event.onDevice) "
-                + "firstPartial=\(event.firstPartialMilliseconds)ms")
+                + "micTCC=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue) "
+                + "speechTCC=\(SFSpeechRecognizer.authorizationStatus().rawValue)")
+            armNoAudioWatchdog()
         } catch {
             await fallBackToInProcess(error)
         }
+    }
+
+    /// helper 说麦克风起来了，但一串电平都没有：这就是「隔离进程采不到音频」的可观测信号。
+    /// 不猜测原因、不假装成功：取消 helper 会话，立刻用进程内实现继续这次听写。
+    private func armNoAudioWatchdog() {
+        noAudioWatchdog?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let shouldFallback = self.helperStarted && self.levelCount == 0
+                && !self.didReceivePartial && !self.stopped && !self.cancelled
+            if shouldFallback { self.helperStarted = false }
+            let levels = self.levelCount
+            self.stateLock.unlock()
+            guard shouldFallback else { return }
+            DurnEventLog.record(
+                "voice dictation helper no audio levels=\(levels) "
+                + "within \(Int(Self.noAudioTimeout * 1000))ms; falling back to in-process")
+            Task { [weak self] in
+                await self?.fallBackToInProcess(DurnPluginWorkerError.voiceUnavailable(
+                    code: "noAudioFrames", message: "隔离进程没有采到音频帧"))
+            }
+        }
+        noAudioWatchdog = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.noAudioTimeout, execute: item)
     }
 
     private func handle(_ event: DurnPluginWorkerVoiceEvent) {
         onDiagnosticEvent?(event)
         stateLock.lock()
         let ignore = stopped || cancelled
+        if event.kind == .level {
+            levelCount += 1
+        }
+        let firstPartial = event.kind == .partial && !didReceivePartial
+        if firstPartial {
+            didReceivePartial = true
+            firstPartialAt = Date()
+        }
+        let startedAt = self.startedAt
         stateLock.unlock()
+        if firstPartial, let startedAt {
+            DurnEventLog.record(
+                "voice dictation first partial after "
+                + "\(Int(Date().timeIntervalSince(startedAt) * 1000))ms")
+        }
         switch event.kind {
         case .partial:
             guard let text = event.text, !ignore else { return }
@@ -190,26 +256,57 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
         if let fallback = takeInProcess() {
             return await fallback.stop()
         }
-        stateLock.lock(); stopped = true; stateLock.unlock()
-        do {
-            let event = try await DurnPluginWorkerHost.shared(.voiceInput)
-                .stopVoice(sessionID: sessionID)
-            if event.kind == .error {
-                onError?(event.message ?? "语音识别失败")
+        stateLock.lock()
+        stopped = true
+        let levels = levelCount
+        let gotPartial = didReceivePartial
+        stateLock.unlock()
+        noAudioWatchdog?.cancel()
+        noAudioWatchdog = nil
+        // 停止请求放在独立 Task 里持有引用：用户 Esc 取消时能真正打断 await，
+        // 而不是让界面陪着等满一个超时。
+        let task = Task { @MainActor [weak self] () -> (transcript: String, asrStatus: String) in
+            guard let self else { return ("", "error") }
+            do {
+                let event = try await DurnPluginWorkerHost.shared(.voiceInput)
+                    .stopVoice(sessionID: self.sessionID, timeout: Self.stopTimeout)
+                if Task.isCancelled { return ("", "cancelled") }
+                DurnEventLog.record(
+                    "voice dictation stop result kind=\(event.kind.rawValue) "
+                    + "chars=\(event.text?.count ?? 0) code=\(event.code ?? "-") "
+                    + "levels=\(levels) partial=\(gotPartial) "
+                    + "detail=\(event.message ?? "-")")
+                if event.kind == .error {
+                    self.onError?(event.message ?? "语音识别失败")
+                    return ("", "error")
+                }
+                if let code = event.code, code == "noAudioFrames" {
+                    self.onError?("这次没有采到声音，录音已保存")
+                    return ("", "error")
+                }
+                return (event.text ?? "", "onDevice")
+            } catch {
+                if Task.isCancelled { return ("", "cancelled") }
+                DurnEventLog.record(
+                    "voice dictation stop failed: \(error.localizedDescription)")
+                self.onError?("语音识别提前中断：录音已保存，可手动编辑")
                 return ("", "error")
             }
-            return (event.text ?? "", "onDevice")
-        } catch {
-            DurnEventLog.record(
-                "voice dictation stop failed: \(error.localizedDescription)")
-            onError?("语音识别提前中断：录音已保存，可手动编辑")
-            return ("", "error")
         }
+        stopTask = task
+        let result = await task.value
+        stopTask = nil
+        return result
     }
 
     @MainActor
     public func cancel() {
         stateLock.lock(); cancelled = true; stateLock.unlock()
+        noAudioWatchdog?.cancel()
+        noAudioWatchdog = nil
+        // 正在等 helper 回 final 时取消：直接打断请求，helper 会话随请求终止。
+        stopTask?.cancel()
+        stopTask = nil
         if let fallback = takeInProcess() {
             fallback.cancel()
             return

@@ -135,6 +135,11 @@ public enum DurnVoiceCopy {
     public static let emptyResultTitle = "没有听到内容"
     public static let emptyResultDetail = "再说一次，声音大一点"
 
+    /// 停止后迟迟拿不到结果：必须有确定终点，不能让悬浮条一直停在「正在把刚才的话变成文字」。
+    public static let recognitionTimeoutTitle = "这次没有拿到文字"
+    public static let recognitionTimeoutDetail =
+        "识别没有按时返回，录音已保存；再按 ⌃⌥V 说一次"
+
     public static let cancelledTitle = "已取消听写"
     public static let cancelledDetail = "刚才说的话没有上屏"
 
@@ -158,6 +163,7 @@ public enum DurnVoiceCopy {
             noEngineTitle, noEngineDetail, engineStartFailedTitle,
             unrecognizedTitle, unrecognizedDetail,
             emptyResultTitle, emptyResultDetail,
+            recognitionTimeoutTitle, recognitionTimeoutDetail,
             cancelledTitle, cancelledDetail,
             insertedTitle(12), insertedDetail
         ]
@@ -190,6 +196,10 @@ public final class DurnVoiceInputSession {
     public private(set) var failure: DurnVoiceFailure?
     /// 这一次听写实际上屏了多少字。
     public private(set) var lastInsertedCount = 0
+    /// 这一次实际上屏的文本；只在内存里留到下一次听写，供诊断核对。
+    public private(set) var lastInsertedText = ""
+    /// 这一次录音 / 识别实际在哪执行："helper" / "in-process" / "starting"；诊断读取。
+    public private(set) var recordingPath = ""
     public private(set) var resolution: DurnASRRouter.Resolution
 
     /// 诊断 / 集成测试注入点：为 nil 时使用真实设备、真实权限与真实识别后端。
@@ -198,6 +208,9 @@ public final class DurnVoiceInputSession {
     public var backendFactory: ((DurnASRRouter.Resolution) -> DurnASRBackend)?
     /// 听写记录写入哪个录音笔目录；测试注入临时目录，避免污染用户数据。
     public var recorderStore = DurnRecorderStore()
+    /// 停止后等待识别结果的上限。超时必须有确定终点，不能无限停留在等待态；
+    /// 诊断与集成测试可注入更短的值，生产默认 8s（helper 自己 2.5s 内必回 final）。
+    public var stopTimeout: TimeInterval = 8
 
     private var backend: DurnASRBackend?
     private var timer: Timer?
@@ -212,6 +225,8 @@ public final class DurnVoiceInputSession {
     private var audioFileName = ""
     private var lastDuration: TimeInterval = 0
     private var lastPostedPreview = ""
+    /// 一次听写只写一条历史：收尾路径可能因为超时 / 错误各走一遍，靠它去重。
+    private var didSaveHistory = false
 
     private init() {
         resolution = DurnASRRouter.resolve()
@@ -227,8 +242,11 @@ public final class DurnVoiceInputSession {
         asrStatus = ""
         failure = nil
         lastInsertedCount = 0
+        lastInsertedText = ""
+        recordingPath = ""
         isFinishing = false
         lastPostedPreview = ""
+        didSaveHistory = false
         refreshResolution()
         notify()
     }
@@ -273,10 +291,13 @@ public final class DurnVoiceInputSession {
         fullHypothesis = ""
         previewText = ""
         lastInsertedCount = 0
+        lastInsertedText = ""
+        recordingPath = ""
         asrStatus = "starting"
         recordingStartedAt = Date()
         elapsed = 0
         audioFileName = ""
+        didSaveHistory = false
 
         let caps = capabilityOverride ?? DurnRecorderEnvironment.probe(store: recorderStore)
         // ① 没有任何识别能力时不做「只录音但什么也不上屏」的假动作。
@@ -330,7 +351,7 @@ public final class DurnVoiceInputSession {
         engineKind = resolution.route == "system" ? .streamingIncremental : .localOfflineLine
         backend = selected
 
-        let noteID = "voice-\(Int(Date().timeIntervalSince1970))"
+        let noteID = "voice-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8))"
         do {
             let url = try selected.start(
                 noteID: noteID,
@@ -365,9 +386,10 @@ public final class DurnVoiceInputSession {
     public func finish() async {
         guard isActive, !isFinishing else { return }
         isFinishing = true
+        defer { isFinishing = false }
         if isRecording { await stopRecording() }
         // 等待识别期间用户可能已取消 / 宿主切走。
-        guard isActive else { isFinishing = false; return }
+        guard isActive else { return }
         let count = lastInsertedCount
         let empty = count == 0
         if empty, failure == nil {
@@ -378,7 +400,6 @@ public final class DurnVoiceInputSession {
             DurnVoiceCopyInstaller.copyInstallCommand()
         }
         postFinished(count: count, empty: empty)
-        isFinishing = false
         notify()
     }
 
@@ -395,12 +416,26 @@ public final class DurnVoiceInputSession {
         asrStatus = "stopping"
         DurnPluginRuntimeCenter.shared.report(.voiceInput, .stopping, "正在把刚才的话变成文字")
         notify()
-        let result = await backend.stop()
+        let outcome = await stopWithDeadline(backend)
         // 等待期间用户可能取消；旧任务不得再污染新会话状态。
         guard generation == sessionGeneration else { return }
         isStopping = false
+        if let helper = backend as? DurnVoiceHelperBackend {
+            recordingPath = helper.recognitionPath
+        } else {
+            recordingPath = backend is DurnSystemASRBackend ? "in-process" : backend.identifier
+        }
         self.backend = nil
         guard isActive else { notify(); return }
+        let timedOut = outcome == nil
+        if timedOut {
+            // 到点仍没有结果：取消后端，给确定的失败与提示，绝不停在「正在把刚才的话变成文字」。
+            backend.cancel()
+            DurnEventLog.record(
+                "voice dictation stop timed out after \(Int(stopTimeout))s; cancelled backend")
+            errorMessage = DurnVoiceCopy.recognitionTimeoutDetail
+        }
+        let result = outcome ?? ("", "error")
         DurnPluginRuntimeCenter.shared.report(
             .voiceInput,
             result.asrStatus.hasPrefix("localFailed") || result.asrStatus == "error"
@@ -408,25 +443,55 @@ public final class DurnVoiceInputSession {
             result.asrStatus)
         asrStatus = result.asrStatus
 
-        // 整段确认一次：系统听写用单调合并后的全文，离线识别用整段结果。
-        let raw = engineKind == .localOfflineLine
-            ? result.transcript
-            : (fullHypothesis.isEmpty ? result.transcript : fullHypothesis)
+        // 整段确认一次：系统听写取「预览里最完整的全文」与停止返回文本的单调合并，
+        // 离线识别用整段结果。两段都保留，绝不因为一段更短而丢掉已经说过的字。
+        let raw: String
+        if engineKind == .localOfflineLine {
+            raw = result.transcript
+        } else {
+            raw = DurnASRStreamMerger.pickMonotonicPartial(fullHypothesis, result.transcript)
+        }
         let cleaned = DurnASRTextSanitizer.sanitize(raw, engine: engineKind)
         previewText = ""
         postPreview("")
 
         guard !cleaned.text.isEmpty else {
-            failure = resultFailure(result.asrStatus)
+            failure = timedOut
+                ? DurnVoiceFailure(title: DurnVoiceCopy.recognitionTimeoutTitle,
+                                   detail: DurnVoiceCopy.recognitionTimeoutDetail)
+                : resultFailure(result.asrStatus)
             lastInsertedCount = 0
             notify()
             return
         }
         lastInsertedCount = cleaned.text.count
+        lastInsertedText = cleaned.text
         insertCleanedText(cleaned.text)
         saveHistory(cleaned.text, status: result.asrStatus)
         DurnPluginRuntimeCenter.shared.report(.voiceInput, .idle, "听写完成")
         notify()
+    }
+
+    /// 用「后端 stop」与「硬超时」竞速：谁先到谁决定结果。
+    /// 后端一直不返回时也必须在 `stopTimeout` 内回到调用方，HUD 才能收尾。
+    @MainActor
+    private func stopWithDeadline(_ backend: DurnASRBackend)
+        async -> (transcript: String, asrStatus: String)? {
+        let race = DurnVoiceStopRace()
+        let deadline = stopTimeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + deadline) {
+            if race.finish(nil) {
+                DurnEventLog.record(
+                    "voice dictation stop deadline reached after \(Int(deadline))s")
+            }
+        }
+        return await withCheckedContinuation { continuation in
+            race.install(continuation)
+            Task { @MainActor in
+                let result = await backend.stop()
+                race.finish(result)
+            }
+        }
     }
 
     // MARK: - 宿主上屏 / 历史
@@ -439,6 +504,8 @@ public final class DurnVoiceInputSession {
     }
 
     private func saveHistory(_ text: String, status: String) {
+        guard !didSaveHistory else { return }
+        didSaveHistory = true
         let noteStatus: String
         switch status {
         case "onDevice": noteStatus = "onDevice"
@@ -556,6 +623,24 @@ public final class DurnVoiceInputSession {
     private func handleEngineError(_ message: String) {
         errorMessage = message
         asrStatus = "error"
+        // 采集搭建失败（设备不响应 / 引擎起不来）：不能再挂着一个没有音频的「录音中」，
+        // 否则用户看不到任何结果，只能看到悬浮条一直停在等待态。
+        let stalledAtStart = isRecording && previewText.isEmpty && level <= 0.001
+        if stalledAtStart {
+            isRecording = false
+            isStopping = false
+            timer?.invalidate()
+            timer = nil
+            let backend = self.backend
+            self.backend = nil
+            Task { @MainActor in backend?.cancel() }
+            DurnPluginRuntimeCenter.shared.report(.voiceInput, .failed, message)
+            fail(DurnVoiceFailure(title: DurnVoiceCopy.engineStartFailedTitle, detail: message))
+            notify()
+            // 悬浮条不能停在「正在听写」：走一次正常收尾，让控制器收起并给提示。
+            Task { @MainActor [weak self] in await self?.finish() }
+            return
+        }
         notify()
     }
 
@@ -610,6 +695,39 @@ public final class DurnVoiceInputSession {
     private func notify() {
         NotificationCenter.default.post(name: DurnVoiceInputActions.stateDidChangeNotification,
                                         object: nil)
+    }
+}
+
+// MARK: - 停止竞速
+
+/// 「后端收尾」与「硬超时」只允许一个结果生效。
+private final class DurnVoiceStopRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(transcript: String, asrStatus: String)?, Never>?
+    private var finished = false
+
+    func install(_ continuation: CheckedContinuation<(transcript: String, asrStatus: String)?, Never>) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            continuation.resume(returning: nil)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    /// 首个结果生效；返回 true 表示这次调用真的交付了结果。
+    @discardableResult
+    func finish(_ value: (transcript: String, asrStatus: String)?) -> Bool {
+        lock.lock()
+        guard !finished else { lock.unlock(); return false }
+        finished = true
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(returning: value)
+        return true
     }
 }
 

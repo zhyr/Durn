@@ -444,7 +444,8 @@ public final class DurnClipboardHistoryWindowController: NSObject, NSSearchField
     @objc private func sendRow(_ sender: NSButton) {
         _ = center.sendToPeers(rowAt: sender.tag)
         render()
-        notifyLastAction()
+        // 同步结果（含失败）只留在本窗口状态栏与「设备与同步」页，不弹桌面提示，
+        // 避免打断正在进行的输入。render() 已把 center.lastActionMessage 写进状态栏。
     }
 
     // MARK: - 诊断接口（全部驱动与按钮相同的 center 真源）

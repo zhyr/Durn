@@ -254,8 +254,6 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     private var syncScopeButtons: [SyncScope: NSButton] = [:]
     /// 上一次观察到的同步通道健康快照：只在「运行 → 停止」的边沿提示一次。
     private var lastSyncHealth: SyncHealthSnapshot?
-    /// 上一次已消费的结果版本号，避免同一失败随界面刷新反复弹提示。
-    private var lastSyncOutcomeRevision = -1
     // 插件页按行重建后保留复选框引用：授权成功后立即把对应开关置为已启用。
     private var pluginCheckboxes: [String: NSButton] = [:]
 
@@ -569,7 +567,6 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         syncPeersTable = nil
         syncAuditTable = nil
         lastSyncHealth = nil
-        lastSyncOutcomeRevision = coordinator?.outcomeRevision ?? -1
         updateStatusLabel = nil
         updateOpenButton = nil
         pendingUpdateURL = nil
@@ -1885,10 +1882,12 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         syncAuditRows = coordinator.syncStore.audit(limit: 20).map { entry in
             "\(formatter.string(from: Date(timeIntervalSince1970: entry.timestamp))) · \(entry.channel == .lan ? "局域网" : "蓝牙") · \(entry.peerName) · \(entry.result)"
         }
-        // 剪贴板队列状态只在有积压/失败时追加：让「没送达」在设置页一眼可见，
-        // 而不是只留一句看似成功的「已静默同步」。
+        // 剪贴板队列状态：积压 / 失败 / 最近失败原因都在状态栏可见。
+        // 失败的可观测性落在这里（而不是一次性弹窗），条目清理后最近原因仍保留，
+        // 直到下一次成功送达才清空。
         let clipboardStatus = coordinator.clipboardSyncStatus()
-        let clipboardSuffix = clipboardStatus.queued + clipboardStatus.awaitingAck + clipboardStatus.failed > 0
+        let clipboardSuffix = (clipboardStatus.queued + clipboardStatus.awaitingAck
+            + clipboardStatus.failed > 0 || !clipboardStatus.lastError.isEmpty)
             ? " · 剪贴板 \(clipboardStatus.summary)"
             : ""
         syncStatusLabel?.stringValue = "\(coordinator.lastMessage)\(clipboardSuffix) · 发现 \(status.discoveredCount) 台 · 配对 \(status.pairedCount) 台 · 本地 \(status.localRecordCount) 条 · 上次 \(status.lastSyncDescription)"
@@ -1897,8 +1896,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         notifySyncEdges(coordinator, status: status)
     }
 
-    /// 同步提示只走两个边沿：通道意外断开、结果版本变化且结果为失败/警告/成功。
-    /// 持续状态与周期刷新保持内联，不重复弹窗。
+    /// 同步页只保留「通道意外断开」这一个边沿提示；同步结果（成功 / 失败）一律
+    /// 只更新本页状态栏与审计，不进桌面提示队列。
     private func notifySyncEdges(_ coordinator: LocalSyncCoordinator, status: SyncStatus) {
         let state = coordinator.syncStore.state()
         let current = SyncHealthSnapshot(
@@ -1913,8 +1912,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         if let notice = DurnSyncNoticePolicy.disconnectedNotice(channels) {
             DurnNoticeCenter.shared.show(notice)
         }
-        guard coordinator.outcomeRevision != lastSyncOutcomeRevision else { return }
-        lastSyncOutcomeRevision = coordinator.outcomeRevision
+        // 同步结果不进桌面提示队列（口径集中在 DurnSyncNoticePolicy.outcomeNotice）：
+        // 状态、积压、失败条数与最近原因由 refreshSyncViews 写进本页状态栏，失败原因同时进审计。
         if let notice = DurnSyncNoticePolicy.outcomeNotice(coordinator.lastOutcome) {
             DurnNoticeCenter.shared.show(notice)
         }
@@ -2038,8 +2037,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     @objc private func sendClipboard() {
         guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
-            statusLabel.stringValue = "剪贴板里没有文本内容"
-            notify(.warning, "剪贴板同步未发送", "剪贴板里没有文本内容")
+            // 发送结果（含失败）只在同步页状态栏展示，不弹桌面提示。
+            statusLabel.stringValue = "剪贴板里没有文本内容，未发送"
             return
         }
         syncCoordinator().sendText(text, note: "剪贴板同步")
@@ -2730,22 +2729,18 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     }
 }
 
-/// 同步提示的级别与文案映射。纯函数，供单测直接验证：
-/// 失败必须是 error，状态类信息不当作一次性通知。
+/// 同步提示策略。纯函数，供单测锁定口径。
+///
+/// 现行口径：**任何同步结果都不产生桌面一次性提示**——自动同步、手动发送、
+/// 配对、隔空传送一律只更新「偏好设置 → 设备与同步」的状态栏（积压 / 失败条数 /
+/// 最近原因）与审计日志，避免打断正在进行的输入。
 public enum DurnSyncNoticePolicy {
+    /// 同步结果 → 桌面提示：恒为 nil。保留这个判定入口，让「不弹」成为
+    /// 可测的规则而不是散落在调用点的隐式约定；新增结果级别时必须显式回到这里表态。
     public static func outcomeNotice(_ outcome: SyncOutcome) -> DurnNotice? {
         switch outcome.kind {
-        case .info:
+        case .info, .success, .warning, .failure:
             return nil
-        case .success:
-            return DurnNotice(kind: .success, title: "同步完成",
-                              detail: outcome.message, source: "sync")
-        case .warning:
-            return DurnNotice(kind: .warning, title: "同步提示",
-                              detail: outcome.message, source: "sync")
-        case .failure:
-            return DurnNotice(kind: .error, title: "同步失败",
-                              detail: outcome.message, source: "sync")
         }
     }
 

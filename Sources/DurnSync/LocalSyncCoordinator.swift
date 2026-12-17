@@ -174,7 +174,6 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     /// 旧实现只在「新连接出现」时同步一次，失败后同一条连接永不重试。
     private var autoSyncTimer: Timer?
     private var clipboardDeliveredCount = 0
-    private var clipboardFailedCount = 0
     private var lastClipboardDeliveredAt: Double?
     private var lastClipboardError = ""
     /// 上一次主动重启 Bonjour 浏览的时间：发现不到对端时最多每分钟踢一次。
@@ -755,6 +754,9 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
     }
 
     /// 当前剪贴板同步状态：待发 / 等回执 / 已送达 / 失败 + 最近失败原因。
+    ///
+    /// `failed` 是**当前**积压条数（已完成条目清理后归零），不是累计失败次数：
+    /// 累计值只会一路变大，状态栏会永远显示「失败 137 条」，看不出现在到底还坏不坏。
     public func clipboardSyncStatus() -> ClipboardSyncStatus {
         let entries = outboxSnapshot()
         let queued = entries.filter { $0.state == .pending }.count
@@ -766,7 +768,7 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             queued: queued,
             awaitingAck: awaiting,
             delivered: clipboardDeliveredCount,
-            failed: max(clipboardFailedCount, failedEntries.count),
+            failed: failedEntries.count,
             lastError: recentError,
             lastDeliveredAt: lastClipboardDeliveredAt)
     }
@@ -866,22 +868,30 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
             }
         }
         flushClipboardOutbox()
+        // 连续复制不再逐条弹「剪贴板发送失败」：队列积压与最近原因只进状态栏
+        // （`clipboardSyncStatus`）与审计，设备离线 / 内容过期都不产生可见通知。
         let status = clipboardSyncStatus()
-        if status.failed > 0 && status.queued + status.awaitingAck == 0 {
-            publishOutcome("剪贴板发送失败：\(status.lastError)", kind: .failure)
-        } else if status.queued + status.awaitingAck > 0 {
+        if status.queued + status.awaitingAck > 0 {
             publishOutcome("剪贴板已加入发送队列（\(status.summary)）", kind: .info)
         }
         onChange?()
     }
 
-    /// 推进队列：过期判失败、到点重发、等回执超时重发。只在有未完成条目时写盘。
+    /// 推进队列：过期判失败、到点重发、等回执超时重发。
+    ///
+    /// 已完成条目到期必须在这里清掉：一旦队列里只剩失败/已送达条目，下面的
+    /// 早退会让清理永不发生，outbox.json 会无限堆积过期剪贴板内容（旧实现即如此）。
     private func flushClipboardOutbox() {
         let snapshot = outboxSnapshot()
+        let now = Date().timeIntervalSince1970
+        let staleFinished = snapshot.contains {
+            ($0.state == .delivered || $0.state == .failed)
+                && now - $0.lastSentAt > SyncOutboxPolicy.keepFinishedFor
+        }
+        if staleFinished { persistOutbox(SyncOutboxPolicy.prune(snapshot, now: now)) }
         guard snapshot.contains(where: { $0.state == .pending || $0.state == .awaitingAck }) else {
             return
         }
-        let now = Date().timeIntervalSince1970
         var entries = snapshot
         var toSend: [SyncOutboxEntry] = []
         var finished: [SyncOutboxEntry] = []
@@ -1122,9 +1132,10 @@ public final class LocalSyncCoordinator: NSObject, LANTransportDelegate, Bluetoo
         if let rejected { reportOutboxFailure(rejected) }
     }
 
-    /// 失败必须可见：状态文本 + 审计都要有明确原因，不能静默丢。
+    /// 失败必须可见：写进状态栏（`clipboardSyncStatus`）与审计，但绝不弹桌面提示。
+    /// 设备离线 / 内容过期是剪贴板自动同步的常态，逐条弹「同步失败」会打断正在进行的输入；
+    /// 自动同步与手动发送的结果一律只在「设备与同步」页展示。
     private func reportOutboxFailure(_ entry: SyncOutboxEntry) {
-        clipboardFailedCount += 1
         lastClipboardError = entry.lastError
         let message = "\(entry.deviceName) 的剪贴板内容未送达：\(entry.lastError)"
         publishOutcome(message, kind: .failure)

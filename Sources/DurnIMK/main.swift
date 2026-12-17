@@ -442,6 +442,65 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         }
         application.run()
         exit(1)
+    case let live where live.hasPrefix("--diagnose-voice-live"):
+        // 真实麦克风 / 识别端到端自检：真跑一次「开始 → 说话 → 结束」，
+        // 报告 TCC、执行位置、音频帧数、停止耗时与真实转写；不做任何 mock。
+        // 用法：open -a Durn --args --diagnose-voice-live=/tmp/voice-live.json
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        AppearanceManager.shared.refresh()
+        let parts = live.split(separator: "=", maxSplits: 1)
+        let outPath = parts.count > 1
+            ? String(parts[1])
+            : (ProcessInfo.processInfo.environment["DURN_VOICE_LIVE_OUT"]
+                ?? "/tmp/durn-voice-live.json")
+        let seconds = Double(ProcessInfo.processInfo.environment["DURN_VOICE_LIVE_SECONDS"] ?? "")
+            ?? 8
+        let phrase = ProcessInfo.processInfo.environment["DURN_VOICE_LIVE_PHRASE"]
+            ?? "今天我们测试语音输入，先连续说一句话。中间停一下，再继续说第二句。"
+        let root = NSTemporaryDirectory() + "/durn-voice-live-" + UUID().uuidString
+        let store = DurnRecorderStore(rootURL: URL(fileURLWithPath: root))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Task { @MainActor in
+                let report = await DurnVoiceLiveProbe.run(
+                    store: store, seconds: seconds, phrase: phrase)
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(report) {
+                    try? data.write(to: URL(fileURLWithPath: outPath))
+                    if let text = String(data: data, encoding: .utf8) { print(text) }
+                }
+                exit(report.ok ? 0 : 1)
+            }
+        }
+        application.run()
+        exit(1)
+    case let helperAsr where helperAsr.hasPrefix("--diagnose-helper-asr="):
+        // 真实音频文件 → 隔离进程 → 设备端识别：在麦克风不可用时仍可证明识别器能出字。
+        let audio = String(helperAsr.dropFirst("--diagnose-helper-asr=".count))
+        let process = Process()
+        process.executableURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/MacOS/durn-plugin-worker")
+        process.arguments = ["--voice-file-selftest=\(audio)"]
+        let out = Pipe()
+        let err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        do {
+            try process.run()
+        } catch {
+            print("{\"ok\":false,\"error\":\"helperSpawnFailed\"}")
+            exit(2)
+        }
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        let errData = err.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        if let text = String(data: outData, encoding: .utf8) { print(text) }
+        if let text = String(data: errData, encoding: .utf8), !text.isEmpty {
+            print("[helper stderr]")
+            print(text)
+        }
+        exit(process.terminationStatus)
     case "--diagnose-voice":
         // 听写自检：悬浮条 / 会话真源都在 DurnInputService 模块内，
         // 探针与打印分离，避免入口模块越过模块边界伪造一份「看起来能跑」的报告。
