@@ -567,6 +567,11 @@ final class WorkerVoiceSession: @unchecked Sendable {
             report["error"] = "recognizerUnavailable"
             return report
         }
+        // 识别回调绝不能排到 main：这里 main 正在同步等结果，排 main 会永远等不到。
+        let callbackQueue = OperationQueue()
+        callbackQueue.name = "com.durn.worker.voice.fileselftest"
+        callbackQueue.maxConcurrentOperationCount = 1
+        recognizer.queue = callbackQueue
         if #available(macOS 13.0, *) {
             report["supportsOnDevice"] = recognizer.supportsOnDeviceRecognition
         }

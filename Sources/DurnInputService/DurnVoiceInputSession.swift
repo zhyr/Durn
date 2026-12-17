@@ -632,6 +632,12 @@ public final class DurnVoiceInputSession {
             timer?.invalidate()
             timer = nil
             let backend = self.backend
+            if let helper = backend as? DurnVoiceHelperBackend {
+                recordingPath = helper.recognitionPath
+            } else if let backend {
+                recordingPath = backend is DurnSystemASRBackend
+                    ? "in-process" : backend.identifier
+            }
             self.backend = nil
             Task { @MainActor in backend?.cancel() }
             DurnPluginRuntimeCenter.shared.report(.voiceInput, .failed, message)

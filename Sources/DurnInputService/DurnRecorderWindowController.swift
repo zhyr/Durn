@@ -528,8 +528,19 @@ public final class DurnRecorderWindowController: NSObject {
             self.lastTranscript = text
         }
         session.onError = { [weak self] message in
-            self?.stageStatus.stringValue = message
-            self?.notifyRecorder("录音出错", kind: .error, detail: message)
+            guard let self else { return }
+            self.stageStatus.stringValue = message
+            self.notifyRecorder("录音出错", kind: .error, detail: message)
+            // 采集根本没起来（设备不响应 / 引擎启动失败）：结束「录音中」状态，
+            // 给出确定的失败与重试入口，而不是留一个永远不会有结果的录音界面。
+            if !self.session.isRunning {
+                self.timer?.invalidate()
+                self.timer = nil
+                self.recordingStartedAt = nil
+                self.prepareStatus.stringValue = message
+                self.notifyRecorder("录音启动失败", kind: .error, detail: message)
+                self.showPrepare()
+            }
         }
 
         do {

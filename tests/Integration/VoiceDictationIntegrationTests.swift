@@ -106,7 +106,8 @@ let voiceDictationIntegrationSuite = TestSuite(name: "Integration.VoiceDictation
         try expect(host.marked.contains("我们先去公园然后买点水果"),
                    "跨段预览必须保留前面已经确认的内容，实际 \(host.marked)")
 
-        backend.stopTranscript = "我们先去公园然后买点水果"
+        // 停止时后端只回最后一段：前面已经 final 的内容不能被这段更短的文本顶掉。
+        backend.stopTranscript = "然后买点水果"
         var done = false
         Task { @MainActor in
             await session.finish()

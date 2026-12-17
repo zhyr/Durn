@@ -24,6 +24,8 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
     private let stateLock = NSLock()
     private var helperStarted = false
     private var inProcess: DurnSystemASRBackend?
+    /// 最终结论："helper" / "in-process" / "starting"；回退取走 inProcess 后仍可如实报告。
+    private var lastPath = "starting"
     private var cancelled = false
     private var stopped = false
     /// 本次会话真正收到的音频证据：没有电平 = 隔离进程没采到帧。
@@ -61,12 +63,12 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
     }
 
     /// 诊断读取：本次实际走的是隔离进程还是进程内回退。
-    /// 启动中的短暂窗口报 "starting"，不把「还没开始」伪装成任一结论。
+    /// 回退后 `inProcess` 会被 stop 取走，因此额外记住最终结论，避免报告成 "starting"。
     public var recognitionPath: String {
         stateLock.lock(); defer { stateLock.unlock() }
         if helperStarted { return "helper" }
         if inProcess != nil { return "in-process" }
-        return "starting"
+        return lastPath
     }
 
     public var status: DurnASRBackendStatus {
@@ -96,7 +98,7 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
             // 授权 / 设备端模型 / helper 文件任一缺失：直接进程内，绝不让功能消失。
             DurnEventLog.record("voice dictation in-process reason=\(reason)")
             let backend = DurnSystemASRBackend(store: store)
-            stateLock.lock(); inProcess = backend; stateLock.unlock()
+            stateLock.lock(); inProcess = backend; lastPath = "in-process"; stateLock.unlock()
             return try backend.start(noteID: noteID, onPartial: onPartial,
                                      onFinal: onFinal, onError: onError, onLevel: onLevel)
         }
@@ -120,6 +122,7 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
             let aborted = cancelled || stopped
             if !aborted {
                 helperStarted = true
+                lastPath = "helper"
                 startedAt = Date()
             }
             stateLock.unlock()
@@ -229,7 +232,10 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
             self.stateLock.unlock()
             guard !background else { return }
             let backend = DurnSystemASRBackend(store: self.store)
-            self.stateLock.lock(); self.inProcess = backend; self.stateLock.unlock()
+            self.stateLock.lock()
+            self.inProcess = backend
+            self.lastPath = "in-process"
+            self.stateLock.unlock()
             do {
                 _ = try backend.start(
                     noteID: self.noteID,

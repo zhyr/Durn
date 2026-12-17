@@ -59,3 +59,24 @@ class AutoSyncGate {
         inFlight.clear()
     }
 }
+
+/**
+ * 停止同步的原因。决定「是否清掉用户开启过同步的持久化意图」。
+ *
+ * 旧实现把两件事混成一个 `stop()`：页面 unmount 与用户主动关闭都调它，
+ * 于是 App 一退到后台就把持久化开关写成 false，输入法服务（常驻）再也
+ * 不会恢复广播——桌面端表现为「设备一直不在线」，而手机界面上同步看起来仍是开的。
+ *
+ * 纯 Kotlin、无 Android 依赖，便于 JVM 单测锁定语义。
+ */
+enum class SyncStopReason {
+    /** 页面 / 进程释放运行时资源：用户意图不变，进程重建后仍应自动恢复。 */
+    RuntimeReleased,
+
+    /** 用户在界面上明确关闭同步：清掉持久化意图，重启后也不再自动拉起。 */
+    UserDisabled;
+
+    /** 只有用户主动关闭才清除持久化意图。 */
+    val clearsPersistedIntent: Boolean
+        get() = this == UserDisabled
+}

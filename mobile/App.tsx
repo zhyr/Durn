@@ -289,10 +289,11 @@ export default function App() {
   const [stack, setStack] = useState<ScreenId[]>(['home']);
   const current = stack[stack.length - 1];
 
-  // 协调器随 App 生命周期运行：切页不停发现/同步，同步页可随时触发。
+  // 协调器由进程（输入法服务 DurnSyncHost）托管，页面只负责确保它已启动。
+  // 之前这里在 unmount 时调 DurnSync.stop()，页面关闭就把广播 / 监听一起拆掉，
+  // 还顺手清掉「用户开启过同步」的持久化意图——手机回到后台后桌面端再也发现不到它。
   useEffect(() => {
     DurnSync.start();
-    return () => DurnSync.stop();
   }, []);
 
   const navigate = useCallback((s: ScreenId) => setStack(st => [...st, s]), []);

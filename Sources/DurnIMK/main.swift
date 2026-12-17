@@ -495,6 +495,8 @@ if let command = CommandLine.arguments.dropFirst().first, command.hasPrefix("--"
         let outData = out.fileHandleForReading.readDataToEndOfFile()
         let errData = err.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        // 经 `open` 启动时 stdout 不可见：同时落一份文件，作为可核对证据。
+        try? outData.write(to: URL(fileURLWithPath: "/tmp/durn-helper-asr.json"))
         if let text = String(data: outData, encoding: .utf8) { print(text) }
         if let text = String(data: errData, encoding: .utf8), !text.isEmpty {
             print("[helper stderr]")

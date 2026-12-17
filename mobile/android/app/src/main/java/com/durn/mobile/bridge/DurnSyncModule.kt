@@ -16,6 +16,7 @@ import com.durn.mobile.sync.DurnSyncListener
 import com.durn.mobile.sync.PairedDevice
 import com.durn.mobile.sync.SyncStatus
 import com.durn.sync.SyncPeer
+import com.durn.sync.SyncStopReason
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -177,9 +178,13 @@ class DurnSyncModule(reactContext: ReactApplicationContext) :
         coordinator.start()
     }
 
+    /**
+     * 释放运行时资源（TCP 监听 / 广播 / 发现）。**不清除**「用户开启过同步」的持久化意图，
+     * 进程重建后由常驻输入法服务自动恢复。页面卸载不要再调用它：协调器由进程托管。
+     */
     @ReactMethod
     fun stop() {
-        coordinator.stop()
+        coordinator.stop(SyncStopReason.RuntimeReleased)
     }
 
     /** 兼容旧调用：startDiscovery ≡ start。 */

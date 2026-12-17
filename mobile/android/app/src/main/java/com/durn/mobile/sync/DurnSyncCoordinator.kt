@@ -33,6 +33,7 @@ import com.durn.sync.SyncLogSummary
 import com.durn.sync.SyncPeer
 import com.durn.sync.SyncRecord
 import com.durn.sync.SyncScopes
+import com.durn.sync.SyncStopReason
 import com.durn.sync.TcpSyncClient
 import com.durn.sync.TcpSyncServer
 import java.util.UUID
@@ -246,7 +247,15 @@ class DurnSyncCoordinator(private val context: Context) {
         }
     }
 
-    fun stop() {
+    /**
+     * 停止同步。
+     *
+     * 默认按「运行时释放」处理：只拆掉 TCP 监听 / Bonjour 广播 / 发现 / 剪贴板监听，
+     * **不改** 用户开启过同步的持久化意图。之前这里无条件 setEnabled(false)，
+     * 页面 unmount 就把意图清掉，常驻输入法服务再也不会恢复广播（桌面端永远发现不到手机）。
+     * 只有用户主动关闭才用 [SyncStopReason.UserDisabled]。
+     */
+    fun stop(reason: SyncStopReason = SyncStopReason.RuntimeReleased) {
         main.post {
             cancelPendingRetry()
             cancelAutoSync()
@@ -266,8 +275,9 @@ class DurnSyncCoordinator(private val context: Context) {
             server = null
             autoSyncGate.reset()
             lastOnlinePairedIDs.clear()
-            // 用户主动停止：进程重建后不再自动恢复同步。
-            SyncEnabledStore.setEnabled(context, false)
+            if (reason.clearsPersistedIntent) {
+                SyncEnabledStore.setEnabled(context, false)
+            }
         }
     }
 

@@ -779,11 +779,32 @@ fn parse_source(
 fn normalize_source(entries: &mut [Entry]) -> u64 {
     let max = entries.iter().map(|entry| entry.raw_freq).max().unwrap_or(1);
     let denominator = ((max.max(1) as f64) + 1.0).ln();
+    // 单字多音字：上游字频表给的是「这个字」的总频，不是每个读音各自的频次；
+    // 8105 对次要读音常用 0/1 占位（如 `绿 lu 1` 与 `绿 lv 245485` 并存）。
+    // 若直接做 ln 压缩，占位值会被抬到 tier1 中段，让「绿」在 lu 的完全匹配里
+    // 拿到远高于真实读音的权重；再叠加按「词」而非按读音的个人学习加成，
+    // 甚至会挤进首屏。这里把低于同字最高读音千分之一的读音降到 tier3 并标记
+    // 低置信：读音仍保留召回（排在候选末尾），但不再冒充常用读音参与首屏竞争。
+    let mut best_single: HashMap<String, u64> = HashMap::new();
+    for entry in entries.iter() {
+        if entry.explicit_freq && entry.word.chars().count() == 1 && has_hanzi(&entry.word) {
+            let slot = best_single.entry(entry.word.clone()).or_insert(0);
+            *slot = (*slot).max(entry.raw_freq);
+        }
+    }
     for entry in entries {
         // 文学源内所有原始权重相同，不能让 ln 归一化把它们统一抬到 tier2 顶格。
         if entry.exact_only {
             entry.freq = 10_000;
             continue;
+        }
+        if entry.explicit_freq && entry.word.chars().count() == 1 {
+            if let Some(best) = best_single.get(&entry.word) {
+                if *best >= 1000 && entry.raw_freq.saturating_mul(1000) < *best {
+                    entry.tier = 3;
+                    entry.low_confidence = true;
+                }
+            }
         }
         let mut ratio = if denominator > 0.0 {
             (((entry.raw_freq as f64) + 1.0).ln() / denominator)
