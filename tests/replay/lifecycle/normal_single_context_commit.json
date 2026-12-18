@@ -1,0 +1,10 @@
+{
+  "case_id": "normal_single_context_commit",
+  "description": "基线：单一输入上下文连续输入 + 空格上屏，行为不变",
+  "steps": [
+    {"op": "activate", "controller": "A", "field": "cursor-main", "host": "com.todesktop.230313mzl4w4u92", "expect": {"panel": false}},
+    {"op": "type", "controller": "A", "field": "cursor-main", "text": "ni", "expect": {"handled": true, "composition": "ni", "panel": true}},
+    {"op": "space", "controller": "A", "field": "cursor-main", "expect": {"handled": true, "committed_non_empty": true, "composition": "", "host_marked": "", "panel": false}},
+    {"op": "type", "controller": "A", "field": "cursor-main", "text": "git", "expect": {"handled": true, "composition": "git", "panel": true}}
+  ]
+}

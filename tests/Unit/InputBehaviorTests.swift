@@ -132,6 +132,64 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(url.handle(KeyInput(key: ".")).committedText, "www.")
     },
 
+    // 符号键按下即上屏：有候选时「当前候选 + 符号」，无候选时「原始组合串 + 符号」，
+    // 不再把符号追加进拼音串等空格确认。中文 / 英文 × 全角 / 半角都走同一条路径。
+    TestCase(name: "symbol_keys_commit_current_segment_immediately") {
+        // 用户原话示例：中文输入 zhuangtai 再按 . 直接上屏「状态。」。
+        // 固定候选引擎保证「有候选」这一前提不受测试词库排序波动影响。
+        let chineseDot = InputSession(chineseEngine: FixedEngine(["状态"]))
+        _ = type(chineseDot, "zhuangtai")
+        try expectEqual(chineseDot.handle(KeyInput(key: ".")).committedText, "状态。",
+                        "中文全角下 . 必须直接上屏候选 + 句号")
+        try expectEqual(chineseDot.composition, "", "上屏后不需要再按空格")
+
+        // 技术符号与普通标点同源：中文全角 @ → 候选 + ＠。
+        let chineseAt = InputSession(chineseEngine: FixedEngine(["状态"]))
+        _ = type(chineseAt, "zhuangtai")
+        try expectEqual(chineseAt.handle(KeyInput(key: "@")).committedText, "状态＠",
+                        "技术符号也必须直接上屏，不能留在组合串里")
+
+        // 显式半角：同一路径只换符号宽度。
+        let half = InputSession(configuration: SessionConfiguration(punctuationWidth: .halfWidth),
+                                chineseEngine: FixedEngine(["状态"]))
+        _ = type(half, "zhuangtai")
+        try expectEqual(half.handle(KeyInput(key: "@")).committedText, "状态@")
+
+        // 英文组合中：原串 + 半角符号，组合一次清空。
+        let english = InputSession(
+            configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
+        _ = type(english, "hello")
+        try expectEqual(english.handle(KeyInput(key: "+")).committedText, "hello+")
+        try expectEqual(english.composition, "")
+
+        // 英文显式全角：符号跟随宽度设置，前缀保持原串。
+        let englishFull = InputSession(
+            configuration: SessionConfiguration(mode: .english, punctuationWidth: .fullWidth),
+            englishEngine: EnglishEngine())
+        _ = type(englishFull, "hello")
+        try expectEqual(englishFull.handle(KeyInput(key: "+")).committedText, "hello＋")
+
+        // 无候选（非法拼音）：原始组合串 + 半角符号，不丢字也不需要空格确认。
+        let raw = InputSession()
+        _ = type(raw, "qzqz")
+        try expectEqual(raw.handle(KeyInput(key: "#")).committedText, "qzqz#",
+                        "非拼音组合串按原始串 + 半角符号上屏")
+
+        // 选中项不是第一条时，符号必须跟随「当前候选」，而不是永远取第一条。
+        let moved = InputSession(chineseEngine: FixedEngine(["甲词", "乙词"]))
+        _ = type(moved, "ceshi")
+        _ = moved.handle(KeyInput(key: "down"))
+        try expectEqual(moved.handle(KeyInput(key: ".")).committedText, "乙词。")
+
+        // 空组合：中文全角直接上屏全角符号；英文 / 中文半角交还宿主（宿主直接插入）。
+        let idleChinese = InputSession()
+        try expectEqual(idleChinese.handle(KeyInput(key: "@")).committedText, "＠")
+        let idleEnglish = InputSession(configuration: SessionConfiguration(mode: .english))
+        try expectEqual(idleEnglish.handle(KeyInput(key: "@")).handled, false)
+        let idleHalf = InputSession(configuration: SessionConfiguration(punctuationWidth: .halfWidth))
+        try expectEqual(idleHalf.handle(KeyInput(key: "@")).handled, false)
+    },
+
     TestCase(name: "chinese_literal_digits_are_full_width_and_keep_numeric_dot") {
         let session = InputSession()
         var committed = ""
@@ -548,7 +606,7 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
 
     TestCase(name: "english_symbol_input_skips_dictionary_correction") {
         // 英文 + 符号不应进入编辑距离纠错：词表里没有可匹配项，纠错只会遍历全词表，
-        // 表现为「空格上屏很卡」。引擎应直接返回空，由会话原样上屏。
+        // 表现为「符号上屏很卡」。引擎应直接返回空，由会话原样上屏。
         let engine = EnglishEngine()
         let request = MatchRequest(sessionID: "test", input: "hello@", mode: .english)
         try expect(engine.candidates(for: request).isEmpty,
@@ -556,10 +614,19 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
 
         let session = InputSession(
             configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
-        _ = type(session, "hello@")
-        try expect(session.candidates.isEmpty, "含符号的英文串不应有候选")
-        try expectEqual(session.handle(KeyInput(key: "space")).committedText, "hello@ ",
-                        "无候选时空格原样上屏，且必须真的留下一个空格（不能吞空格）")
+        _ = type(session, "hello")
+        try expectEqual(session.handle(KeyInput(key: "@")).committedText, "hello@",
+                        "符号键按下即上屏原串 + 符号，不再等空格确认")
+        try expect(session.composition.isEmpty, "符号上屏后组合串必须清空")
+        try expect(session.candidates.isEmpty, "上屏后不应残留符号串候选")
+
+        // 字母 + 数字这类同样没有候选的组合串，空格仍必须留下一个空格（不能吞空格）。
+        let digits = InputSession(
+            configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
+        _ = type(digits, "hello9")
+        try expect(digits.candidates.isEmpty, "含数字的英文串不应有候选")
+        try expectEqual(digits.handle(KeyInput(key: "space")).committedText, "hello9 ",
+                        "无候选时空格原样上屏，且必须真的留下一个空格")
     },
 
     // 全角标点对表：键盘每个符号键的 Shift / 非 Shift 形态都必须出对应中文标点。
@@ -612,16 +679,14 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         let englishTyping = InputSession(
             configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
         _ = type(englishTyping, "hello")
-        _ = englishTyping.handle(KeyInput(key: "\\"))
-        try expectEqual(englishTyping.handle(KeyInput(key: "return")).committedText, "hello\\",
-                        "英文组合串里的反斜杠保持 ASCII")
+        try expectEqual(englishTyping.handle(KeyInput(key: "\\")).committedText, "hello\\",
+                        "英文组合串里的反斜杠保持 ASCII 并直接上屏")
 
         let halfWidth = InputSession()
         _ = halfWidth.togglePunctuationWidth()
         _ = type(halfWidth, "phase")
-        _ = halfWidth.handle(KeyInput(key: "\\"))
-        try expectEqual(halfWidth.handle(KeyInput(key: "return")).committedText, "phase\\",
-                        "关闭中文标点后反斜杠保持 ASCII")
+        try expectEqual(halfWidth.handle(KeyInput(key: "\\")).committedText, "phase\\",
+                        "关闭中文标点后反斜杠保持 ASCII 并直接上屏")
     },
 
     // 相邻符号键核对：合法拼音组合串下都走中文全角；网址 / 文件上下文仍半角。

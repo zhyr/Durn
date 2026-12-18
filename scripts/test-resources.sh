@@ -5,8 +5,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 require_toolchain
 build_all_modules
-build_executable DurnReplayCLI durn-replay \
-  DurnRuntime DurnSession DurnStorage DurnCore DurnEngines DurnProtocol
+build_replay_cli
 
 mkdir -p "$ROOT_DIR/dist"
 DURN_PROJECT_ROOT="$ROOT_DIR" exec "$BIN_DIR/durn-replay" \

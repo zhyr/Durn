@@ -11,8 +11,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 require_toolchain
 build_all_modules
-build_executable DurnReplayCLI durn-replay \
-  DurnRuntime DurnSession DurnStorage DurnCore DurnEngines DurnProtocol
+build_replay_cli
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG_DIR="$ROOT_DIR/.workbuddy"

@@ -46,6 +46,19 @@ public final class DurnInputController: IMKInputController {
     private var workspaceObservers: [NSObjectProtocol] = []
     /// 当前输入上下文是否处于激活态。异步回填（AI 第三列）只能在这里为 true 时重画面板。
     private var isInputContextActive = false
+    /// 进程内所有控制器：IMK 按输入上下文实例化，Electron / WebView 又常漏发
+    /// deactivateServer。只有全局视角才能判断「未上屏的组合串属于谁」并收起孤儿候选窗。
+    private struct WeakController { weak var value: DurnInputController? }
+    private static var liveControllers: [WeakController] = []
+    /// 最近一次激活的输入上下文。用弱引用保存，宿主销毁上下文时不延长它的生命周期。
+    private weak var lastClientObject: AnyObject?
+    private var lastClientID: String?
+    private var lastHostBundle: String?
+    /// 最近一次组合串变化的时间：多个控制器都持有组合串时，接管最新鲜的那一轮。
+    private var lastCompositionAt: CFAbsoluteTime = 0
+    /// 会话上屏回调的基础层（AI 命中学习）。接管会话时要连同控制器层一起重新绑定，
+    /// 避免把旧控制器的回调带进新上下文或重复计数。
+    private var commitHandlerBase: ((Candidate) -> Void)?
     private var lastFlags: NSEvent.ModifierFlags = []
     private var lastModeSwitchAt: TimeInterval = 0
     /// Shift+字母 / Shift+Command 等组合不算「单击 Shift」，松手时不得切标点宽度。
@@ -115,11 +128,9 @@ public final class DurnInputController: IMKInputController {
         super.init(server: server, delegate: delegate, client: inputClient)
         // 个人词频学习挂在会话的唯一上屏出口：空格/数字/回车、面板点击与详情动作
         // 都经 commit(_:signal:) 触发，避免只有鼠标路径被计数。
-        let existingCommitHandler = session.onCandidateCommitted
-        session.onCandidateCommitted = { [weak self] candidate in
-            existingCommitHandler?(candidate)
-            self?.handleCommittedCandidate(candidate)
-        }
+        commitHandlerBase = session.onCandidateCommitted
+        bindCommitHandler()
+        Self.register(self)
         wirePanel()
         wireNotifications()
         let totalMs = (CFAbsoluteTimeGetCurrent() - initStart) * 1000
@@ -133,7 +144,11 @@ public final class DurnInputController: IMKInputController {
     /// 诊断专用：候选窗当前是否可见（不参与生产逻辑）。
     public var isPanelVisibleForDiagnostics: Bool { panel.isVisible }
 
+    /// 诊断专用：当前未上屏的组合串（不参与生产逻辑）。
+    public var compositionForDiagnostics: String { session.composition }
+
     deinit {
+        Self.liveControllers.removeAll { $0.value == nil || $0.value === self }
         nativeEngine?.deactivate()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
@@ -407,11 +422,11 @@ public final class DurnInputController: IMKInputController {
             if self.panel.isVisible {
                 DurnEventLog.record("input source switched; composer dismissed")
             }
-            self.isInputContextActive = false
-            self.session.reset()
+            // 切到别的输入法 = 这段组合不再归属 Durn，必须连同宿主 marked text 一起收干净；
+            // 不能只 reset session 把残影留在输入框里（下一个输入法的空格会插进残影）。
+            self.releaseComposer()
             self.caretAnchor.reset()
             self.lastCaretAnchorOutcome = nil
-            self.dismissComposer()
         })
     }
 
@@ -711,6 +726,9 @@ public final class DurnInputController: IMKInputController {
         let built = DurnInputController.makeSession(settings: settings, runtime: runtime, plugins: pluginRegistry)
         session = built.session
         nativeEngine = built.native
+        // 重建会话必须重新包上控制器层上屏回调，否则个人词频学习会随设置热重载丢失。
+        commitHandlerBase = session.onCandidateCommitted
+        bindCommitHandler()
         if runtimeMode != session.configuration.mode {
             _ = session.switchToFreshMode(runtimeMode, chineseOutputScript: settings.outputScript)
         }
@@ -829,14 +847,16 @@ public final class DurnInputController: IMKInputController {
             settingsToken = token
             applySettings(settingsStore.load(), hidePanel: false)
         }
-        // 切入的下一个输入状态必须从空开始，绝不带着上一个上下文的组合串。
-        session.reset()
+        let textClient = sender as? IMKTextInput
+        // 激活不等于「从空开始」：同一宿主重新聚焦 / 宿主重建输入上下文时，
+        // 组合串和 marked text 可能都还在。能接续就接续，接不了才收干净重来。
+        let restored = prepareActivation(client: textClient)
         resetAIState()
         passwordPassthrough = false
         cliPassthroughActive = false
         // 切换宿主时不能沿用上一个应用的光标；同一宿主重新聚焦则保留上一次可信位置，
         // 等第一次按键拿到新矩形后自然覆盖。
-        caretAnchor.beginContext(hostKey: caretHostKey(for: sender as? IMKTextInput))
+        caretAnchor.beginContext(hostKey: caretHostKey(for: textClient))
         lastCaretAnchorOutcome = nil
         // Durn 激活时 Caps Lock 可能已经是亮的；把它作为电平基线记下来，
         // 否则系统紧接着投递的一次 flagsChanged 会被误判成「刚按下」而切错模式。
@@ -847,22 +867,28 @@ public final class DurnInputController: IMKInputController {
             shift: currentFlags.contains(.shift),
             otherFunctionalModifiers: !currentFlags.subtracting(
                 [.shift, .capsLock, .function, .numericPad]).isEmpty)
-        hidePanelUnlessVoice()
+        lastClientObject = textClient
+        lastClientID = textClient?.uniqueClientIdentifierString()
+        lastHostBundle = textClient?.bundleIdentifier()
+        if let restored, let textClient {
+            // 把组合串与候选窗重新贴回宿主：否则会话有组合、界面没有，
+            // 用户按空格时宿主会把它当普通空格插进文本框。
+            apply(restored, to: textClient)
+        } else {
+            hidePanelUnlessVoice()
+        }
         super.activateServer(sender)
     }
 
     public override func deactivateServer(_ sender: Any!) {
-        // 先标记失活，再清宿主 marked text：AI 回填等异步路径随后会看到 false，
-        // 不会在 deactivate 之后再 showPanel。
+        // 先标记失活：AI 回填等异步路径随后会看到 false，不会在 deactivate 之后再 showPanel。
         isInputContextActive = false
-        if let textClient = sender as? IMKTextInput, !session.composition.isEmpty {
-            textClient.setMarkedText(
-                "",
-                selectionRange: NSRange(location: 0, length: 0),
-                replacementRange: NSRange(location: NSNotFound, length: 0)
-            )
-        }
-        session.reset()
+        // 不再在这里 session.reset() / 清宿主 marked text。
+        // deactivate → activate 可能发生在同一输入框（窗口重新聚焦、WebView 重建），
+        // 真正的取舍交给下一次 activate 的 prepareActivation：
+        // 同宿主同上下文接续，不同宿主 / 不同输入框再统一收干净。
+        // 跨应用切换时旧应用里的 marked text 保留，是系统输入法的常规表现。
+        lastClientObject = sender as? IMKTextInput
         passwordPassthrough = false
         // CLI 直通是逐键状态，失活后必须归零，避免下次激活的第一个键被误放行。
         cliPassthroughActive = false
@@ -896,6 +922,100 @@ public final class DurnInputController: IMKInputController {
                 }
         }
         super.deactivateServer(sender)
+    }
+
+    // MARK: - Composer ownership（跨 controller 的单一组合串所有权）
+
+    private static func register(_ controller: DurnInputController) {
+        liveControllers.removeAll { $0.value == nil }
+        liveControllers.append(WeakController(value: controller))
+    }
+
+    private func bindCommitHandler() {
+        let base = commitHandlerBase
+        session.onCandidateCommitted = { [weak self] candidate in
+            base?(candidate)
+            self?.handleCommittedCandidate(candidate)
+        }
+    }
+
+    /// 宿主里是否还有我们写进去、尚未上屏的 marked text。
+    private func hostPendingMarkedText(_ client: IMKTextInput) -> String? {
+        let range = client.markedRange()
+        guard range.location != NSNotFound, range.length > 0 else { return nil }
+        return client.attributedSubstring(from: range)?.string
+    }
+
+    /// 这次激活能否接续已有组合串。不依赖应用白名单，用两条宿主事实判定：
+    /// 同一个宿主 bundle，并且（宿主里仍是这段 marked text 或输入上下文标识相同）。
+    private func prepareActivation(client: IMKTextInput?) -> SessionOutput? {
+        let clientID = client?.uniqueClientIdentifierString()
+        let hostBundle = client?.bundleIdentifier()
+        let hostMarked = client.flatMap(hostPendingMarkedText)
+
+        // Electron / WebView 漏发 deactivateServer 时，组合串在别的 controller 里。
+        let pending = Self.liveControllers.compactMap(\.value)
+            .filter { $0 !== self && !$0.session.composition.isEmpty }
+        let owner = pending.max { $0.lastCompositionAt < $1.lastCompositionAt }
+        if let owner {
+            let sameHost = !(owner.lastHostBundle ?? "").isEmpty
+                && owner.lastHostBundle == hostBundle
+            let sameContext = hostMarked == owner.session.composition
+                || (owner.lastClientID != nil && owner.lastClientID == clientID)
+            if sameHost, sameContext {
+                adoptComposer(from: owner)
+                return session.refreshedOutput()
+            }
+            // 不同宿主 / 不同输入框：半个词不能搬过去，但旧候选窗与旧 marked text
+            // 必须在这里收干净，否则就是「候选窗还在、空格却落到新上下文」的孤儿状态。
+            owner.releaseComposer()
+        }
+
+        // 同一 controller 被重新激活（窗口重新聚焦 / 宿主重建上下文但没走 deactivate）。
+        if !session.composition.isEmpty, !voiceSession.isActive {
+            let sameContext = hostMarked == session.composition
+                || (lastClientID != nil && lastClientID == clientID)
+            if sameContext { return session.refreshedOutput() }
+        }
+
+        // 接不上：把本 controller 可能残留的 marked text 一并清掉再回到空状态。
+        releaseComposer(deactivate: false)
+        return nil
+    }
+
+    /// 把旧 controller 的组合串连同会话一起接管过来，实现「同一编辑状态跨上下文续写」。
+    /// 会话与上屏回调成对交换，旧 controller 拿到干净会话继续服务它自己的输入框。
+    private func adoptComposer(from owner: DurnInputController) {
+        let baseSelf = commitHandlerBase
+        let baseOwner = owner.commitHandlerBase
+        let inherited = owner.session
+        owner.session = session
+        session = inherited
+        commitHandlerBase = baseOwner
+        owner.commitHandlerBase = baseSelf
+        owner.releaseComposer(clearHostMarkedText: false)
+        bindCommitHandler()
+        owner.bindCommitHandler()
+        lastCompositionAt = owner.lastCompositionAt
+    }
+
+    /// 收干净一轮组合：清宿主 marked text、清会话、收候选窗与异步资源。
+    /// `deactivate` 只在组合串被别的上下文接走 / 丢弃时置 true，避免旧 controller 再抢焦点。
+    private func releaseComposer(clearHostMarkedText: Bool = true, deactivate: Bool = true) {
+        let hadComposition = !session.composition.isEmpty
+        if clearHostMarkedText, hadComposition,
+           let client: IMKTextInput = (lastClientObject as? IMKTextInput) ?? (self.client() as? IMKTextInput) {
+            client.setMarkedText(
+                "",
+                selectionRange: NSRange(location: 0, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+        }
+        session.reset()
+        resetAIState()
+        lastShownOutput = nil
+        panel.hidePanel()
+        if deactivate { isInputContextActive = false }
     }
 
     /// 清空所有与本轮组合串绑定的异步资源；纯内存操作，不触碰词库与磁盘。
@@ -1515,6 +1635,11 @@ public final class DurnInputController: IMKInputController {
     // MARK: - Rendering
 
     private func apply(_ output: SessionOutput, to textClient: IMKTextInput) {
+        // 组合串新鲜度与最近输入上下文：激活接管时据此判断接哪一轮、清哪个宿主。
+        if !output.composition.isEmpty {
+            lastCompositionAt = CFAbsoluteTimeGetCurrent()
+        }
+        lastClientObject = textClient
         // K-038：只把用户真正上屏的文本计入个性化特征（邮箱域名 / 网址 / 命令）。
         // 组合串、预览、候选列表都不写；文件 0600 且只在本机，不进事件日志、不联网。
         if let committed = output.committedText, !committed.isEmpty {

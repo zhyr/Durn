@@ -1,0 +1,10 @@
+{
+  "case_id": "same_controller_reactivate_keeps_composition",
+  "description": "同一 controller 被宿主重新 activate（没有 deactivate）：组合串与候选窗必须接续，空格由输入法上屏",
+  "steps": [
+    {"op": "activate", "controller": "A", "field": "cursor-main", "host": "com.todesktop.230313mzl4w4u92", "expect": {"panel": false}},
+    {"op": "type", "controller": "A", "field": "cursor-main", "text": "du", "expect": {"handled": true, "composition": "du", "host_marked": "du", "panel": true}},
+    {"op": "activate", "controller": "A", "field": "cursor-main", "expect": {"composition": "du", "host_marked": "du", "panel": true}},
+    {"op": "space", "controller": "A", "field": "cursor-main", "expect": {"handled": true, "committed_non_empty": true, "composition": "", "host_marked": "", "panel": false}}
+  ]
+}

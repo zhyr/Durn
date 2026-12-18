@@ -11,6 +11,11 @@ import DurnStorage
 ///   durn-replay [--cases <dir>] [--filter <substr>] [--json <path>]
 ///   durn-replay --bench <iterations> [--json <path>]
 ///   durn-replay --context-eval [--continuous <path> | --timeline <path>] [--knowledge-db <path>] [--limit <n>] [--json <path>]
+///   durn-replay --lifecycle-cases <dir> [--filter <substr>] [--json <path>]（需 CFFIXED_USER_HOME 隔离）
+
+if CommandLine.arguments.contains("--lifecycle-cases") {
+    exit(runLifecycleReplay(arguments: CommandLine.arguments))
+}
 
 struct ContextTimelineExport: Decodable {
     struct Commit: Decodable {

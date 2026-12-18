@@ -18,7 +18,7 @@ build_executable DurnCoreService durn-core-service DurnRuntime DurnIPC DurnStora
 build_executable DurnPluginWorker durn-plugin-worker DurnProtocol \
   -- -framework AppKit -framework Vision -framework CoreGraphics -framework ImageIO \
      -framework AVFoundation -framework Speech
-build_executable DurnReplayCLI durn-replay DurnRuntime DurnSession DurnStorage DurnCore DurnEngines DurnProtocol
+build_replay_cli
 build_executable DurnDataCLI durn-data DurnStorage DurnProtocol
 
 log "build complete: $BIN_DIR"

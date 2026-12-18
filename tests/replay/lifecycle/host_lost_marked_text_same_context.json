@@ -1,0 +1,11 @@
+{
+  "case_id": "host_lost_marked_text_same_context",
+  "description": "宿主重建上下文时丢了 marked text，但输入上下文标识相同：仍接续并补回 marked text",
+  "steps": [
+    {"op": "activate", "controller": "A", "field": "cursor-main", "host": "com.todesktop.230313mzl4w4u92", "expect": {"panel": false}},
+    {"op": "type", "controller": "A", "field": "cursor-main", "text": "du", "expect": {"handled": true, "composition": "du", "panel": true}},
+    {"op": "clear_host_marked_text", "field": "cursor-main", "expect": {"host_marked": ""}},
+    {"op": "activate", "controller": "A", "field": "cursor-main", "expect": {"composition": "du", "host_marked": "du", "panel": true}},
+    {"op": "space", "controller": "A", "field": "cursor-main", "expect": {"handled": true, "committed_non_empty": true, "composition": "", "panel": false}}
+  ]
+}

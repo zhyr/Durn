@@ -1,0 +1,16 @@
+{
+  "case_id": "chinese_command_root_pinyin_space",
+  "description": "du 既是命令根也是合法拼音：中文态空格必须选词，不能把字面空格写进 marked text",
+  "mode": "chinese",
+  "enabled_providers": [],
+  "text_assist": true,
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "d", "modifiers": [], "input_mode": "chinese", "composition_after": "d"},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 60, "event_type": "key_down", "key": "u", "modifiers": [], "input_mode": "chinese", "composition_after": "du"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 120, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_handled": true, "note": "命令根命中不能覆盖选词：空格必须上屏候选，而不是把组合串变成 'du '"},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 180, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "g"},
+    {"event_id": "e5", "sequence": 5, "timestamp_ms": 240, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "gi"},
+    {"event_id": "e6", "sequence": 6, "timestamp_ms": 300, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese", "composition_after": "git"},
+    {"event_id": "e7", "sequence": 7, "timestamp_ms": 360, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "git ", "expected_handled": true, "note": "git 不是合法拼音，命令空格语义保持不变"}
+  ]
+}

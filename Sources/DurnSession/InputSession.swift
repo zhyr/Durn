@@ -927,7 +927,8 @@ public final class InputSession {
             // （git → git status），不能当作选词键把 `git` 提前上屏。
             // 其它场景（含中文拼音）完全保持原语义。
             if configuration.textAssistEnabled,
-               DurnTextAssistPolicy.shouldKeepSpaceAsLiteral(composition: composition) {
+               DurnTextAssistPolicy.shouldKeepSpaceAsLiteral(
+                   composition: composition, mode: configuration.mode) {
                 return appendCharacter(" ")
             }
             return handleSpace()
@@ -961,38 +962,25 @@ public final class InputSession {
             // K-038：邮箱 / 网址 / 命令上下文里的 @ . : / 必须留在组合串里。
             // 否则 handlePunctuation 会把当前段连符号一起提交，补全链路根本无法工作。
             if configuration.textAssistEnabled,
-               DurnTextAssistPolicy.shouldKeepLiteral(symbol: key.key, composition: composition) {
+               DurnTextAssistPolicy.shouldKeepLiteral(
+                   symbol: key.key, composition: composition, mode: configuration.mode) {
                 return appendCharacter(key.key)
             }
             // 已进入 email / url / command 形态时，数字是域名、端口、参数的组成部分
             // （163.com / localhost:3000 / -n 10），不能再被当成选词数字键。
+            // 中文态下合法拼音（du / la）不算命令形态，数字仍然是选词键。
             if configuration.textAssistEnabled,
-               DurnTextAssistPolicy.classify(composition: composition) != .none,
+               DurnTextAssistPolicy.classify(
+                   composition: composition, mode: configuration.mode) != .none,
                key.isDigit {
                 return appendCharacter(key.key)
             }
-            // 全角标点优先于字面符号串：全角状态下每个符号键都必须出对应的
-            // 中文标点（\ → 、），不能被组合串吞成原样半角字符。
-            let chineseOnlySymbol = key.key.count == 1
-                && Self.chineseOnlyPunctuationKeys.contains(Character(key.key))
-            let fullWidthSymbols = configuration.punctuationWidth == .fullWidth
-                || (configuration.punctuationWidth == .followInputState
-                    && configuration.mode == .chinese
-                    && (chineseOnlySymbol || !lastCommitNeedsHalfWidthPunctuation))
-            // 已经进入字面符号串（user@163.com:8080、a/b_c-d）后，后续符号与数字
-            // 都属于这串本身；这是 K041 的既有契约，全角状态下也不能打断。
+            // 编程优化（插件启用）已经把符号留进组合串时，后续符号与数字都属于
+            // 这一串本身（user@163.com:8080、a/b_c-d?id=1），不能被标点分段提交打断。
+            // 普通输入不会再进入字面符号串：符号键一律交给 handlePunctuation，
+            // 上屏「当前候选 + 符号」，不再把符号追加进拼音串等空格确认。
             if Self.containsLiteralSymbol(composition),
                key.isPunctuation || key.isDigit {
-                return appendCharacter(key.key)
-            }
-            // 中文标点键在全角状态下优先出中文标点（\ → 、），不能再被
-            // 字面符号串的起点逻辑吞成半角原字符。
-            let mapsToChinesePunctuation = !fullWidthSymbols
-                || !Self.chinesePunctuationKeys.contains(Character(key.key))
-            // 技术符号（@ # + …）：组合串里已有内容时直接追加，开启字面符号串；
-            // 空组合时仅中文态允许以此开头，英文态仍把 @ 交还宿主输入框。
-            if mapsToChinesePunctuation, key.isPunctuation, Self.isLiteralSymbolStart(key.key),
-               !composition.isEmpty || configuration.mode == .chinese {
                 return appendCharacter(key.key)
             }
             // 隔音符优先于中文引号：xi'an 是音节分隔，不是左引号。
@@ -1354,11 +1342,10 @@ public final class InputSession {
         return output(handled: true)
     }
 
-    /// - typed: 用户真实敲出的字符（可带大小写）；nil 时按输入模式推导。
-    /// 可开启「字面符号串」的符号：邮箱、路径、代码里的高频字符。
-    /// 故意不含 , . ? ! : ; 等中文句读，也不含 - / =（选词态是 ↑ / ↓）；
-    /// 一旦组合串里出现其中任意一个，后续所有单字符标点都保留在组合串里，
-    /// 由回车整串原样上屏，不再触发「候选 + 标点」的分段提交。
+    /// 可留在「字面符号串」里的符号：邮箱、路径、代码里的高频字符。
+    /// 只有编程优化把符号保留进组合串时才会出现；一旦组合串里含有其中任意一个，
+    /// 后续单字符标点与数字都保留在组合串里，由回车整串原样上屏。
+    /// 普通输入下符号键不再进入组合串，而是走「候选 + 符号」的分段提交。
     public static let literalSymbols: Set<Character> = [
         "@", "#", "$", "%", "^", "&", "*", "+", "/", "\\", "|", "~", "_"
     ]
@@ -1367,23 +1354,13 @@ public final class InputSession {
         text.contains { literalSymbols.contains($0) }
     }
 
-    private static func isLiteralSymbolStart(_ symbol: String) -> Bool {
-        symbol.count == 1 && literalSymbols.contains(Character(symbol))
-    }
-
-    /// 全角下必须映射成中文标点的键。技术符号（@ # $ % ^ & * +）不在其中：
-    /// 它们仍走字面符号串 composer，保持 K041 的整串输入契约。
-    private static let chinesePunctuationKeys: Set<Character> = [
-        ",", ".", "?", "!", ":", ";", "(", ")", "[", "]", "{", "}", "<", ">",
-        "\\", "|", "`", "~", "_", "-", "/", "'", "\""
-    ]
-
     /// 中文模式下必须出全角、且不参与网址 / 文件名 / 端口语法的标点键。
     /// 反斜杠（顿号）是唯一这样的键：`www.` / `a/b` / `1.2.3` / `localhost:3000`
     /// 这些半角保护都不该把它留在 ASCII。其余 , . / ; ' [ ] 等仍按网址友好策略，
     /// 在混合 ASCII 组合串里保持半角，避免常见的代码 / 路径输入被全角化。
     private static let chineseOnlyPunctuationKeys: Set<Character> = ["\\"]
 
+    /// - typed: 用户真实敲出的字符（可带大小写）；nil 时按输入模式推导。
     private func appendCharacter(_ character: String, typed: String? = nil) -> SessionOutput {
         if composition.count >= max(16, configuration.maxCompositionLength) {
             return .ignored
@@ -1417,8 +1394,10 @@ public final class InputSession {
         return output(handled: true)
     }
 
-    /// 组合串中间输入标点：把当前段提交（候选或原串）+ 标点，一次 insertText 完成，
+    /// 组合串中间输入标点 / 符号：把当前段提交（候选或原串）+ 标点，一次 insertText 完成，
     /// 然后本轮组合结束，用户可以继续输入下一段（www → . → baidu → . → com）。
+    /// 技术符号（@ # + …）走同一条路径：按下即上屏「当前候选 + 符号」，
+    /// 不再把符号追加进拼音串等空格确认。
     /// 组合为空时不拦截标点，保持宿主应用原本的标点输入行为。
     private func handlePunctuation(_ symbol: String) -> SessionOutput {
         if composition.isEmpty {

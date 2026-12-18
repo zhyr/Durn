@@ -1,0 +1,12 @@
+{
+  "case_id": "same_host_deactivate_activate_restores",
+  "description": "同宿主 deactivate → activate（窗口重新聚焦）：组合串接续，空格上屏",
+  "steps": [
+    {"op": "activate", "controller": "A", "field": "cursor-main", "host": "com.todesktop.230313mzl4w4u92", "expect": {"panel": false}},
+    {"op": "type", "controller": "A", "field": "cursor-main", "text": "du", "expect": {"handled": true, "composition": "du", "panel": true}},
+    {"op": "deactivate", "controller": "A", "field": "cursor-main", "expect": {"panel": false}},
+    {"op": "assert", "field": "cursor-main", "expect": {"host_marked": "du"}},
+    {"op": "activate", "controller": "A", "field": "cursor-main", "expect": {"composition": "du", "host_marked": "du", "panel": true}},
+    {"op": "space", "controller": "A", "field": "cursor-main", "expect": {"handled": true, "committed_non_empty": true, "composition": "", "panel": false}}
+  ]
+}

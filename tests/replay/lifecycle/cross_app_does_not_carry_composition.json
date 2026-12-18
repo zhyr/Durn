@@ -1,0 +1,12 @@
+{
+  "case_id": "cross_app_does_not_carry_composition",
+  "description": "跨应用激活不得搬运组合串，但旧候选窗与旧 marked text 必须收干净",
+  "steps": [
+    {"op": "activate", "controller": "A", "field": "cursor-main", "host": "com.todesktop.230313mzl4w4u92", "expect": {"panel": false}},
+    {"op": "type", "controller": "A", "field": "cursor-main", "text": "du", "expect": {"handled": true, "composition": "du", "panel": true}},
+    {"op": "activate", "controller": "B", "field": "notes-main", "host": "com.apple.Notes", "expect": {"composition": "", "host_marked": "", "panel": false}},
+    {"op": "assert", "controller": "A", "expect": {"composition": "", "panel": false}},
+    {"op": "assert", "field": "cursor-main", "expect": {"host_marked": ""}},
+    {"op": "space", "controller": "B", "field": "notes-main", "expect": {"handled": false, "host_inserted": " ", "panel": false}}
+  ]
+}

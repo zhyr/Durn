@@ -205,50 +205,43 @@ let k041Suite = TestSuite(name: "K041", cases: [
         try expect(!center.isShowing, "hide 必须真正收起共享提示窗")
     },
 
-    TestCase(name: "composer_literal_symbol_run_commits_whole_string_on_return") {
+    TestCase(name: "technical_symbol_commits_candidate_immediately") {
         let session = InputSession()
-        k041Type(session, "shuruaf")
+        k041Type(session, "nihao")
         let at = session.handle(KeyInput(key: "@"))
-        try expect(at.handled, "技术符号必须由会话接住并留在 composer")
-        try expectEqual(session.rawComposition, "shuruaf@")
-        try expectEqual(at.composition, "shuruaf@", "composer 必须显示包含符号的整串")
-        try expectEqual(at.candidates.count, 1, "字面符号串只保留原样上屏位")
-        try expectEqual(at.candidates.first?.content.primary, "shuruaf@")
-        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "shuruaf@",
-                        "回车必须整串原样上屏")
+        try expect(at.handled, "技术符号必须由会话接住并直接上屏")
+        try expectEqual(at.committedText, "你好＠",
+                        "组合中按 @ 必须是「当前候选 + 符号」，不需要再按空格确认")
+        try expectEqual(at.composition, "", "符号上屏后组合串必须清空")
+        try expectEqual(session.rawComposition, "")
+    },
+
+    TestCase(name: "consecutive_symbols_split_segments_instead_of_joining_composer") {
+        let session = InputSession()
+        var text = ""
+        for character in "rye@qq.com:8080" {
+            text += session.handle(KeyInput(key: String(character))).committedText ?? ""
+        }
+        text += session.handle(KeyInput(key: "return")).committedText ?? ""
+        try expectEqual(text, "rye@qq.com:8080",
+                        "每个符号都当场上屏当前段，拼起来与一次整串上屏等价")
+        try expectEqual(session.composition, "", "上屏结束后不得残留组合串")
+    },
+
+    TestCase(name: "symbol_commit_ignores_first_candidate_return_policy") {
+        let session = InputSession(configuration: SessionConfiguration(returnPolicy: .firstCandidate))
+        k041Type(session, "abc")
+        try expectEqual(session.handle(KeyInput(key: "#")).committedText, "abc#",
+                        "符号键当场上屏，不依赖回车策略")
         try expectEqual(session.composition, "")
     },
 
-    TestCase(name: "composer_literal_run_keeps_following_symbols_and_digits") {
-        let session = InputSession()
-        k041Type(session, "rye")
-        _ = session.handle(KeyInput(key: "@"))
-        k041Type(session, "qq")
-        _ = session.handle(KeyInput(key: "."))
-        k041Type(session, "com")
-        _ = session.handle(KeyInput(key: ":"))
-        k041Type(session, "8080")
-        try expectEqual(session.rawComposition, "rye@qq.com:8080")
-        try expectEqual(session.composition, "rye@qq.com:8080")
-        try expectEqual(session.handle(KeyInput(key: "return")).committedText,
-                        "rye@qq.com:8080")
-    },
-
-    TestCase(name: "composer_literal_run_beats_first_candidate_return_policy") {
-        let session = InputSession(configuration: SessionConfiguration(returnPolicy: .firstCandidate))
-        k041Type(session, "abc")
-        _ = session.handle(KeyInput(key: "#"))
-        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "abc#",
-                        "即使设置成首选上屏，符号串回车也必须整串原样上屏")
-    },
-
-    TestCase(name: "technical_symbol_starts_composer_only_in_chinese_mode") {
+    TestCase(name: "technical_symbol_with_empty_composition_commits_directly") {
         let chinese = InputSession()
         let start = chinese.handle(KeyInput(key: "@"))
-        try expect(start.handled, "中文态空组合输入 @ 应进入 composer，而不是直接全角上屏")
-        try expectEqual(chinese.rawComposition, "@")
-        try expectEqual(start.candidates.first?.content.primary, "@")
-        try expectEqual(chinese.handle(KeyInput(key: "return")).committedText, "@")
+        try expect(start.handled, "中文态空组合输入 @ 必须由上屏路径接住")
+        try expectEqual(start.committedText, "＠", "中文全角状态下空组合直接上屏全角符号")
+        try expectEqual(chinese.composition, "", "不得把符号追加进组合串等空格确认")
 
         let english = InputSession(configuration: SessionConfiguration(mode: .english))
         let passthrough = english.handle(KeyInput(key: "@"))

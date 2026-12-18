@@ -261,6 +261,16 @@ build_executable() {
   use_arch "$DURN_HOST_ARCH"
 }
 
+# DurnReplayCLI 同时承载会话回放、生命周期回放与 bench，生命周期回放直接驱动
+# DurnInputController，因此必须链接输入服务模块与 IMK/AppKit 等系统框架。
+# 统一收口，避免 bench / resources / 门禁脚本各自维护依赖列表而漂移。
+build_replay_cli() {
+  build_executable DurnReplayCLI durn-replay \
+    DurnInputService DurnSync DurnPlugins DurnRuntime DurnStorage DurnSession DurnCore DurnEngines DurnProtocol DurnIPC \
+    -- -framework AppKit -framework InputMethodKit -framework Carbon -framework MultipeerConnectivity \
+       -framework CoreBluetooth -framework CoreWLAN -framework CoreLocation
+}
+
 # build_test_binary <name> <dep...> -- <test source dirs...>
 # 测试二进制只在本机架构运行，固定链接本机静态库。
 build_test_binary() {

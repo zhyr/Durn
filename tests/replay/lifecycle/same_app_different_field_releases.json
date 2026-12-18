@@ -1,0 +1,13 @@
+{
+  "case_id": "same_app_different_field_releases",
+  "description": "同应用换输入框：旧组合串不搬运，旧候选窗与 marked text 收干净，空格回到宿主",
+  "steps": [
+    {"op": "activate", "controller": "A", "field": "cursor-main", "host": "com.todesktop.230313mzl4w4u92", "expect": {"panel": false}},
+    {"op": "type", "controller": "A", "field": "cursor-main", "text": "du", "expect": {"handled": true, "composition": "du", "panel": true}},
+    {"op": "deactivate", "controller": "A", "field": "cursor-main"},
+    {"op": "activate", "controller": "B", "field": "cursor-secondary", "host": "com.todesktop.230313mzl4w4u92", "expect": {"composition": "", "host_marked": "", "panel": false}},
+    {"op": "assert", "controller": "A", "expect": {"composition": "", "panel": false}},
+    {"op": "assert", "field": "cursor-main", "expect": {"host_marked": ""}},
+    {"op": "space", "controller": "B", "field": "cursor-secondary", "expect": {"handled": false, "host_inserted": " "}}
+  ]
+}

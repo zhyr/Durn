@@ -1,0 +1,11 @@
+{
+  "case_id": "electron_missing_deactivate_handoff",
+  "description": "Electron 漏发 deactivate：新 controller 接管同一输入框的组合串，空格不再落到新上下文",
+  "steps": [
+    {"op": "activate", "controller": "A", "field": "cursor-main", "host": "com.todesktop.230313mzl4w4u92", "expect": {"panel": false}},
+    {"op": "type", "controller": "A", "field": "cursor-main", "text": "du", "expect": {"handled": true, "composition": "du", "host_marked": "du", "panel": true}},
+    {"op": "activate", "controller": "B", "field": "cursor-main", "new_client": true, "carry_marked": true, "expect": {"composition": "du", "host_marked": "du", "panel": true}},
+    {"op": "assert", "controller": "A", "expect": {"composition": "", "panel": false}},
+    {"op": "space", "controller": "B", "field": "cursor-main", "expect": {"handled": true, "committed_non_empty": true, "composition": "", "host_marked": "", "panel": false}}
+  ]
+}

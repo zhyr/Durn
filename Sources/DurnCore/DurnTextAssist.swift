@@ -121,8 +121,14 @@ public enum DurnTextAssistPolicy {
 
     /// 分类只用于「哪些字符必须保留在组合串里」，候选召回由三个 Provider 独立判定。
     /// 优先级：email > url > command > none。
+    ///
+    /// `mode` 只影响 command 判定：中文态下「整串是合法拼音」的组合串永远是选词输入，
+    /// 不能因为拼写恰好等于命令根（du / la / make）就套用命令语义。
+    /// 否则空格会被写成字面字符，用户看到的是「有候选但空格不上屏，只插入一个空格」。
+    /// 英文态保持命令行原文语义（终端里 `du ` 仍是命令）。
     public static func classify(composition: String,
-                                host: DurnHostContextSnapshot = DurnTextAssistEnvironment.hostContext) -> DurnTextAssistContext {
+                                host: DurnHostContextSnapshot = DurnTextAssistEnvironment.hostContext,
+                                mode: InputMode = .chinese) -> DurnTextAssistContext {
         let text = composition.lowercased()
         guard !text.isEmpty, ScriptNormalizer.isASCII(text) else { return .none }
 
@@ -149,7 +155,13 @@ public enum DurnTextAssistPolicy {
         if allowsCommandContext(host) {
             let firstToken = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
                 .first.map(String.init) ?? ""
-            if commandRoots.contains(firstToken) { return .command }
+            if commandRoots.contains(firstToken) {
+                // 命令根也可能是合法拼音（du / la / make）：中文态下先按拼音判定，
+                // 整串能切分成标准音节就说明用户正在输入中文，命令语义必须让位给选词。
+                // 英文态不做这个让位，终端里的 `du ` / `make ` 仍是命令。
+                if mode == .chinese, PinyinSyllables.isValidSequence(text) { return .none }
+                return .command
+            }
         }
         return .none
     }
@@ -157,9 +169,10 @@ public enum DurnTextAssistPolicy {
     /// 这些符号在对应上下文里必须进入组合串，而不是走「标点分段提交」。
     /// 明确排除 `-` / `=`：它们在选词态是 ↑ / ↓（K-031），不能被吞掉。
     public static func shouldKeepLiteral(symbol: String, composition: String,
-                                         host: DurnHostContextSnapshot = DurnTextAssistEnvironment.hostContext) -> Bool {
+                                         host: DurnHostContextSnapshot = DurnTextAssistEnvironment.hostContext,
+                                         mode: InputMode = .chinese) -> Bool {
         guard symbol.count == 1 else { return false }
-        let context = classify(composition: composition, host: host)
+        let context = classify(composition: composition, host: host, mode: mode)
         switch context {
         case .email:
             return "@._+".contains(symbol)
@@ -181,10 +194,12 @@ public enum DurnTextAssistPolicy {
     }
 
     /// 命令上下文里空格作为字面字符继续输入（git → git status）。
-    /// 只在插件启用 + 命中已知命令根时生效，普通中文输入空格仍是选词键。
+    /// 只在插件启用 + 命中已知命令根 + 组合串**不是**合法拼音时生效；
+    /// `du` / `la` / `make` 这类既是命令根又是合法拼音的串，中文态下空格仍是选词键。
     public static func shouldKeepSpaceAsLiteral(composition: String,
-                                                host: DurnHostContextSnapshot = DurnTextAssistEnvironment.hostContext) -> Bool {
-        classify(composition: composition, host: host) == .command
+                                                host: DurnHostContextSnapshot = DurnTextAssistEnvironment.hostContext,
+                                                mode: InputMode = .chinese) -> Bool {
+        classify(composition: composition, host: host, mode: mode) == .command
     }
 
     public static func emailParts(_ input: String) -> (local: String, domainPrefix: String)? {
