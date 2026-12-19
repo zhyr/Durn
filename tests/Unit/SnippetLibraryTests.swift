@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import DurnCore
+import DurnEngines
 import DurnInputService
 import DurnProtocol
 import DurnRuntime
@@ -190,6 +191,57 @@ let snippetLibrarySuite = TestSuite(name: "SnippetLibrary", cases: [
         let builtinHits = library.recall(input: builtinTitle)
         try expect(builtinHits.contains { $0.commitText.contains("请审查以下代码") },
                    "内置项也要支持标题召回")
+    },
+
+    TestCase(name: "single_letter_input_does_not_default_to_builtin_brand_phrase") {
+        // 默认配置下打开过「提示词 / 常用语」后，内置品牌短语已经播种进 SQLite；
+        // 单字母不能因为「标题里恰好有这个字符」整条命中并借个人层抢首位。
+        let root = snippetTempRoot()
+        let runtime = try DurnRuntime(paths: DurnPaths(root: root.path))
+        let library = DurnSnippetLibrary(runtime: runtime)
+        try expectEqual(try library.seedBuiltinsIfNeeded(), 14, "内置常用语已播种到 SQLite")
+        let engine = DurnNativeEngine(userFrequencyURL: root.appendingPathComponent("user-freq.tsv"))
+        try expect(engine.isAvailable, "单字母回归需要真实 DDB")
+
+        func makeSession() -> InputSession {
+            InputSession(
+                configuration: SessionConfiguration(sessionID: "brand-phrase", mode: .chinese),
+                chineseEngine: engine,
+                candidateManager: runtime.candidateManager)
+        }
+        func type(_ text: String, into session: InputSession) -> [Candidate] {
+            var output: SessionOutput?
+            for character in text {
+                output = session.handle(KeyInput(key: String(character)))
+            }
+            return output?.candidates ?? session.candidates
+        }
+
+        for letter in ["t", "l", "r", "c", "o", "i", "u", "n", "d"] {
+            let candidates = type(letter, into: makeSession())
+            try expect(!candidates.isEmpty, "单字母 \(letter) 必须有拼音候选")
+            try expect(candidates.first?.metadata.source != "phrase_library",
+                       "单字母 \(letter) 不能把品牌短语顶到首位：\(candidates.first?.content.primary ?? "nil")")
+            try expect(candidates.allSatisfy { $0.metadata.source != "phrase_library" },
+                       "单字母 \(letter) 不应召回标题片段：\(candidates.map(\.content.primary))")
+        }
+
+        // 合理语境不受影响：完整快捷码仍能召回品牌短语。
+        try expectEqual(type("localfirst", into: makeSession()).first?.content.primary,
+                        "Local-first 本地优先", "完整快捷码 localfirst 仍置顶品牌短语")
+        try expectEqual(type("durn", into: makeSession()).first?.content.primary,
+                        "启椟 Durn 输入法", "完整快捷码 durn 仍置顶品牌短语")
+        try expectEqual(try library.recall(input: "Local-first").first?.content.primary,
+                        "Local-first 本地优先", "完整标题仍是个人置顶")
+
+        // 标题片段保留弱召回：还能选到，但只能落在扩展层。
+        let fragment = try library.recall(input: "ca")
+            .first { $0.content.primary == "Local-first 本地优先" }
+        try expect(fragment != nil, "标题片段 ca 仍保留弱召回")
+        if let fragment {
+            try expectEqual(CandidatePolicy.tier(for: fragment, input: "ca"), .extended,
+                            "标题片段只能落在扩展层")
+        }
     },
 
     TestCase(name: "search_filters_code_title_and_body") {

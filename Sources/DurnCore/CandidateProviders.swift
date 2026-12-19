@@ -46,19 +46,30 @@ public final class PhraseCandidateProvider: CandidateProvider {
 
     public func match(_ request: MatchRequest) -> [Candidate] {
         guard !request.input.isEmpty else { return [] }
+        let text = request.input.lowercased()
         return lookup.lookupPhrases(input: request.input, limit: 10).map { record in
             let trigger = record.triggerCode ?? request.input
-            let exact = trigger.lowercased() == request.input.lowercased()
+            let triggerText = trigger.lowercased()
+            let exactCode = triggerText == text
+            let exactTitle = record.title.lowercased() == text
+            // 只有编码精确 / 前缀，或完整标题才是「完整触发」。标题片段
+            // （例如 Local-first 里的 l、ca）属于弱匹配：保留召回，但不能
+            // 借 phrase_library 的个人层抢默认位。
+            let completeTrigger = exactCode
+                || (!triggerText.isEmpty && triggerText.hasPrefix(text))
+                || exactTitle
+            var tags = record.tags
+            if !completeTrigger { tags.append("phrase-title-fragment") }
             return Candidate(
                 candidateID: "cand_phrase_\(record.id)",
                 sessionID: request.sessionID,
                 type: record.content.count > 20 ? .sentence : .phrase,
                 content: CandidateContent(primary: record.content, secondary: record.title, raw: record.content),
-                metadata: CandidateMetadata(title: record.title, description: "快捷码 \(trigger)", source: "phrase_library", tags: record.tags),
+                metadata: CandidateMetadata(title: record.title, description: "快捷码 \(trigger)", source: "phrase_library", tags: tags),
                 match: CandidateMatch(
-                    strategy: exact ? .exact : .prefix,
+                    strategy: exactCode || exactTitle ? .exact : .prefix,
                     trigger: request.input,
-                    score: exact ? 1.0 : 0.8,
+                    score: exactCode || exactTitle ? 1.0 : 0.8,
                     confidence: "high"
                 ),
                 actions: [

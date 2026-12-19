@@ -21,12 +21,33 @@ public struct KeyInput: Codable, Equatable {
         self.eventType = eventType
     }
 
+    /// 全角 ASCII（U+FF01...U+FF5E）与全角空格归一为半角字符。
+    /// 只改字符宽度，不做中文标点语义转换；`。` 等中文标点原样保留。
+    /// 事件层与会话层共用这一个入口，避免「全角数字被当成标点交还宿主」
+    /// 或「全角字母绕过字母分支直接上屏」两类宽度泄漏。
+    public static func halfWidthCharacter(_ text: String) -> String {
+        guard text.unicodeScalars.count == 1,
+              let scalar = text.unicodeScalars.first else { return text }
+        if scalar.value == 0x3000 { return " " }
+        guard 0xFF01...0xFF5E ~= scalar.value,
+              let half = Unicode.Scalar(scalar.value - 0xFEE0) else { return text }
+        return String(Character(half))
+    }
+
+    /// 判定前先归一宽度：全角数字 / 字母与半角形式同类，
+    /// 不能因为落在 U+FF01...U+FF65 就被 isPunctuation 抢先命中。
+    private var normalizedKey: String {
+        Self.halfWidthCharacter(key)
+    }
+
     public var isCharacter: Bool {
-        key.count == 1 && key.rangeOfCharacter(from: .letters) != nil
+        let value = normalizedKey
+        return value.count == 1 && value.rangeOfCharacter(from: .letters) != nil
     }
 
     public var isDigit: Bool {
-        key.count == 1 && key.rangeOfCharacter(from: .decimalDigits) != nil
+        let value = normalizedKey
+        return value.count == 1 && value.rangeOfCharacter(from: .decimalDigits) != nil
     }
 
     /// 组合串中按下标点的判定：ASCII 可见标点 / 符号（URL、文件名、后缀必需）
@@ -34,14 +55,14 @@ public struct KeyInput: Codable, Equatable {
     /// 注意 - / = 在事件层有两套语义：候选窗选词态等价于 ↑ / ↓；其余场景
     /// 控制器会在组合串非空时优先按标点处理，保证 my-file.md 这类输入不丢符号。
     public var isPunctuation: Bool {
-        guard key.count == 1, let scalar = key.unicodeScalars.first else { return false }
-        let value = scalar.value
+        let value = normalizedKey
+        guard value.count == 1, let scalar = value.unicodeScalars.first else { return false }
+        let code = scalar.value
         let asciiRanges: [ClosedRange<UInt32>] = [
             0x21...0x2F, 0x3A...0x40, 0x5B...0x60, 0x7B...0x7E
         ]
-        if asciiRanges.contains(where: { $0.contains(value) }) { return true }
-        if 0x3000...0x303F ~= value { return true }
-        if 0xFF01...0xFF65 ~= value { return true }
+        if asciiRanges.contains(where: { $0.contains(code) }) { return true }
+        if 0x3000...0x303F ~= code { return true }
         return false
     }
 }
@@ -58,6 +79,8 @@ public struct ReplayEvent: Codable, Equatable {
     public var compositionBefore: String?
     public var compositionAfter: String?
     public var expectedCandidates: [String]?
+    /// 断言这些候选**不得出现**在候选列表里（用于「不能被品牌短语顶掉」这类负向回归）。
+    public var forbiddenCandidates: [String]?
     public var expectedCommit: String?
     public var expectedHandled: Bool?
     public var note: String?
@@ -73,6 +96,7 @@ public struct ReplayEvent: Codable, Equatable {
         compositionBefore: String? = nil,
         compositionAfter: String? = nil,
         expectedCandidates: [String]? = nil,
+        forbiddenCandidates: [String]? = nil,
         expectedCommit: String? = nil,
         expectedHandled: Bool? = nil,
         note: String? = nil
@@ -87,6 +111,7 @@ public struct ReplayEvent: Codable, Equatable {
         self.compositionBefore = compositionBefore
         self.compositionAfter = compositionAfter
         self.expectedCandidates = expectedCandidates
+        self.forbiddenCandidates = forbiddenCandidates
         self.expectedCommit = expectedCommit
         self.expectedHandled = expectedHandled
         self.note = note
@@ -107,6 +132,7 @@ public struct ReplayEvent: Codable, Equatable {
         case compositionBefore = "composition_before"
         case compositionAfter = "composition_after"
         case expectedCandidates = "expected_candidates"
+        case forbiddenCandidates = "forbidden_candidates"
         case expectedCommit = "expected_commit"
         case expectedHandled = "expected_handled"
         case note
@@ -118,6 +144,9 @@ public struct ReplayCase: Codable, Equatable {
     public var description: String
     public var mode: InputMode
     public var dictionary: [ReplayDictionaryEntry]?
+    /// 可选：预置常用语（与生产打开「提示词 / 常用语」后播种到 SQLite 的行一致），
+    /// 用来回放标题 / 快捷码召回路径。
+    public var phrases: [ReplayPhraseEntry]?
     /// 可选：只允许这些 Provider 参与召回，用来隔离被测路径（生产中由插件开关下发）。
     public var enabledProviders: [String]?
     /// 可选：是否启用编程优化语义（命令空格保持字面量等）。
@@ -128,6 +157,8 @@ public struct ReplayCase: Codable, Equatable {
     public var hostIsCLI: Bool?
     /// 可选：覆盖每页候选数，用来回放翻页 / 长列表路径（生产由设置下发）。
     public var pageSize: Int?
+    /// 可选：覆盖字符宽度；缺省为半角（与出厂默认一致）。
+    public var punctuationWidth: DurnPunctuationWidth?
     public var events: [ReplayEvent]
 
     public init(
@@ -135,33 +166,38 @@ public struct ReplayCase: Codable, Equatable {
         description: String,
         mode: InputMode = .chinese,
         dictionary: [ReplayDictionaryEntry]? = nil,
+        phrases: [ReplayPhraseEntry]? = nil,
         enabledProviders: [String]? = nil,
         textAssist: Bool? = nil,
         hostBundle: String? = nil,
         hostIsCLI: Bool? = nil,
         pageSize: Int? = nil,
+        punctuationWidth: DurnPunctuationWidth? = nil,
         events: [ReplayEvent]
     ) {
         self.caseID = caseID
         self.description = description
         self.mode = mode
         self.dictionary = dictionary
+        self.phrases = phrases
         self.enabledProviders = enabledProviders
         self.textAssist = textAssist
         self.hostBundle = hostBundle
         self.hostIsCLI = hostIsCLI
         self.pageSize = pageSize
+        self.punctuationWidth = punctuationWidth
         self.events = events
     }
 
     enum CodingKeys: String, CodingKey {
         case caseID = "case_id"
-        case description, mode, dictionary, events
+        case description, mode, dictionary, events, phrases
         case enabledProviders = "enabled_providers"
         case textAssist = "text_assist"
         case hostBundle = "host_bundle"
         case hostIsCLI = "host_is_cli"
         case pageSize = "page_size"
+        case punctuationWidth = "punctuation_width"
     }
 }
 
@@ -176,5 +212,22 @@ public struct ReplayDictionaryEntry: Codable, Equatable {
         self.reading = reading
         self.abbreviation = abbreviation
         self.weight = weight
+    }
+}
+
+public struct ReplayPhraseEntry: Codable, Equatable {
+    public var title: String
+    public var content: String
+    public var triggerCode: String?
+
+    public init(title: String, content: String, triggerCode: String? = nil) {
+        self.title = title
+        self.content = content
+        self.triggerCode = triggerCode
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case title, content
+        case triggerCode = "trigger_code"
     }
 }

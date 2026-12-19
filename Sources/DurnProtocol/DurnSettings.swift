@@ -195,21 +195,22 @@ public enum DurnPunctuationPolicy: String, Codable, CaseIterable, Equatable {
     }
 }
 
-/// 标点宽度：中英共用的**单一全局状态**，写入 settings.json。
-/// `.followInputState` 是出厂默认（中文全角、英文半角），不在设置页暴露；
-/// 用户按 `Shift+Ctrl+.` 显式选过全 / 半角后固定为所选宽度，中英切换不再改变它。
-public enum DurnPunctuationWidth: String, Codable, Equatable {
-    case followInputState
-    case fullWidth
+/// 字符宽度：中文态字母 / 数字 / 符号共用的**单一全局状态**，写入 settings.json。
+/// 出厂默认 `.halfWidth`（与英文输入一致的 ASCII 半角）；用户切到 `.fullWidth`
+/// 后才使用中文全角形态。偏好设置与 `Shift+Ctrl+.` 读写同一个字段，不存在第二套状态。
+public enum DurnPunctuationWidth: String, Codable, Equatable, CaseIterable {
     case halfWidth
+    case fullWidth
 
-    /// 显式选择时的宽度；`.followInputState` 返回 nil。
-    public var explicitFullWidth: Bool? {
+    public var displayName: String {
         switch self {
-        case .followInputState: return nil
-        case .fullWidth: return true
-        case .halfWidth: return false
+        case .halfWidth: return "半角（默认）"
+        case .fullWidth: return "全角"
         }
+    }
+
+    public var isFullWidth: Bool {
+        self == .fullWidth
     }
 }
 
@@ -309,7 +310,7 @@ public struct DurnSettings: Codable, Equatable {
     // 输出脚本与标点
     public var outputScript: DurnOutputScript
     public var punctuationPolicy: DurnPunctuationPolicy
-    /// 标点宽度（中英共用、持久化）。默认 `.followInputState`：中文全角、英文半角。
+    /// 字符宽度（中文态字母 / 数字 / 符号共用、持久化）。默认 `.halfWidth`。
     public var punctuationWidth: DurnPunctuationWidth
 
     // 候选内容与扩展
@@ -402,7 +403,7 @@ public struct DurnSettings: Codable, Equatable {
         defaultMode: DurnDefaultMode = .chinese,
         outputScript: DurnOutputScript = .simplified,
         punctuationPolicy: DurnPunctuationPolicy = .followInputState,
-        punctuationWidth: DurnPunctuationWidth = .followInputState,
+        punctuationWidth: DurnPunctuationWidth = .halfWidth,
         showTypeBadge: Bool = true,
         showEnglishGloss: Bool = true,
         glossStyle: DurnGlossStyle = .parentheses,

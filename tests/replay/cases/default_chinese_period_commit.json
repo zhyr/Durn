@@ -1,6 +1,6 @@
 {
   "case_id": "default_chinese_period_commit",
-  "description": "默认配置：普通中文句读仍一下即出，zhuangtai. → 状态。，不得进入字面串",
+  "description": "默认配置：普通中文句读一下即出，zhuangtai. → 状态.（默认半角）",
   "mode": "chinese",
   "text_assist": false,
   "enabled_providers": [],
@@ -14,6 +14,6 @@
     {"event_id": "e7", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese"},
     {"event_id": "e8", "sequence": 8, "timestamp_ms": 160, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
     {"event_id": "e9", "sequence": 9, "timestamp_ms": 180, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese"},
-    {"event_id": "e10", "sequence": 10, "timestamp_ms": 200, "event_type": "key_down", "key": ".", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "状态。"}
+    {"event_id": "e10", "sequence": 10, "timestamp_ms": 200, "event_type": "key_down", "key": ".", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "状态."}
   ]
 }

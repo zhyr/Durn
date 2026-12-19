@@ -241,23 +241,30 @@ let k041Suite = TestSuite(name: "K041", cases: [
     },
 
     TestCase(name: "technical_symbol_with_empty_composition_commits_directly") {
-        let chinese = InputSession()
+        // 默认半角：空组合的 @ 交还宿主；显式全角才由会话直接上屏全角符号。
+        let defaultSession = InputSession()
+        let passthrough = defaultSession.handle(KeyInput(key: "@"))
+        try expect(!passthrough.handled, "默认半角：空组合 @ 交还宿主")
+        try expectEqual(passthrough.committedText, nil)
+
+        let chinese = InputSession(
+            configuration: SessionConfiguration(punctuationWidth: .fullWidth))
         let start = chinese.handle(KeyInput(key: "@"))
         try expect(start.handled, "中文态空组合输入 @ 必须由上屏路径接住")
         try expectEqual(start.committedText, "＠", "中文全角状态下空组合直接上屏全角符号")
         try expectEqual(chinese.composition, "", "不得把符号追加进组合串等空格确认")
 
         let english = InputSession(configuration: SessionConfiguration(mode: .english))
-        let passthrough = english.handle(KeyInput(key: "@"))
-        try expect(!passthrough.handled, "英文模式空组合的 @ 仍交还宿主，不强制走 composer")
+        let englishPassthrough = english.handle(KeyInput(key: "@"))
+        try expect(!englishPassthrough.handled, "英文模式空组合的 @ 仍交还宿主，不强制走 composer")
         try expectEqual(english.composition, "")
     },
 
     TestCase(name: "composer_literal_run_does_not_change_chinese_punctuation") {
         let session = InputSession()
         k041Type(session, "nihao")
-        try expectEqual(session.handle(KeyInput(key: ",")).committedText, "你好，",
-                        "普通中文句读仍应按原语义分段提交")
+        try expectEqual(session.handle(KeyInput(key: ",")).committedText, "你好,",
+                        "默认半角下普通中文句读仍按原语义分段提交")
     },
 
     TestCase(name: "zhehang_reaches_zhe_character_with_generous_page") {

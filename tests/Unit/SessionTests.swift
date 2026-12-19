@@ -335,13 +335,13 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         try expect(plain.candidates.map(\.content.primary).contains("西安"),
                    "xian 仍应召回西安：\(plain.candidates.map(\.content.primary))")
 
-        // 标点键沿用「选中候选 + 中文标点」语义，不把扁平拼音原串带出去。
+        // 标点键沿用「选中候选 + 半角标点」语义，不把扁平拼音原串带出去。
         let punctuation = InputSession(chineseEngine: engine)
         _ = typeText(punctuation, "xi")
         _ = punctuation.handle(KeyInput(key: "'"))
         _ = typeText(punctuation, "an")
         let comma = punctuation.handle(KeyInput(key: ","))
-        try expectEqual(comma.committedText, "西安，")
+        try expectEqual(comma.committedText, "西安,")
     },
 
     TestCase(name: "apostrophe_backspace_and_non_pinyin_guard") {
@@ -364,12 +364,15 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         try expectEqual(erased.composition, "xi")
         try expectEqual(session.composition, "xi")
 
-        // 空组合上的 ' 仍是中文左引号，不是隔音符。
-        let punctuation = InputSession(chineseEngine: engine)
+        // 空组合上的 ' 在显式全角下仍是中文左引号，不是隔音符。
+        let punctuation = InputSession(
+            configuration: SessionConfiguration(punctuationWidth: .fullWidth),
+            chineseEngine: engine)
         try expectEqual(punctuation.handle(KeyInput(key: "'")).committedText, "‘")
-        // 非拼音串（im）上的 ' 也保持标点语义：提交原串 + 半角引号。
-        _ = typeText(punctuation, "im")
-        try expectEqual(punctuation.handle(KeyInput(key: "'")).committedText, "im'")
+        // 非拼音串（im）上的 ' 也保持标点语义：默认半角下提交原串 + 半角引号。
+        let half = InputSession(chineseEngine: engine)
+        _ = typeText(half, "im")
+        try expectEqual(half.handle(KeyInput(key: "'")).committedText, "im'")
     },
 
     TestCase(name: "short_reading_click_boosts_never_outrank_full_match") {

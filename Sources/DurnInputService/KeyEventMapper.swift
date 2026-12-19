@@ -164,11 +164,13 @@ public enum KeyEventMapper {
         } else {
             raw = literal ?? ignoring
         }
-        guard let candidate = raw,
-              candidate.count == 1,
-              candidate.rangeOfCharacter(from: CharacterSet.letters.union(.decimalDigits)) != nil else {
+        guard let candidate = raw, candidate.count == 1 else {
             return nil
         }
+        // KeyInput 内部按半角形态判定，全角字母 / 数字同样能进入字母 / 数字分支；
+        // 保留原始字符交给会话统一归一，宿主才不会拿到全角原字符。
+        let probe = KeyInput(key: candidate)
+        guard probe.isCharacter || probe.isDigit else { return nil }
         return KeyInput(key: candidate, modifiers: mapped)
     }
 }

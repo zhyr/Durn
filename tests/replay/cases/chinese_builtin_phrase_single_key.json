@@ -1,0 +1,432 @@
+{
+  "case_id": "chinese_builtin_phrase_single_key",
+  "description": "默认 Provider 全开 + 已播种内置常用语（打开「提示词 / 常用语」后的真实状态）：单字母 t/l/r/c/o/i/u/n/d 不能把「Local-first 本地优先」「启椟 Durn 输入法」顶到首位；标题片段 ca 只保留弱召回；完整快捷码 localfirst / durn 仍能上屏品牌短语",
+  "mode": "chinese",
+  "phrases": [
+    {
+      "title": "Local-first",
+      "content": "Local-first 本地优先",
+      "trigger_code": "builtin.localfirst"
+    },
+    {
+      "title": "启椟 Durn",
+      "content": "启椟 Durn 输入法",
+      "trigger_code": "builtin.durn"
+    }
+  ],
+  "events": [
+    {
+      "event_id": "k01",
+      "sequence": 1,
+      "timestamp_ms": 10,
+      "event_type": "key_down",
+      "key": "t",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "t",
+      "note": "单字母 t 是 Local-first 里的字符，但不得整串命中品牌短语",
+      "forbidden_candidates": [
+        "Local-first 本地优先",
+        "启椟 Durn 输入法"
+      ]
+    },
+    {
+      "event_id": "k02",
+      "sequence": 2,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": ""
+    },
+    {
+      "event_id": "k03",
+      "sequence": 3,
+      "timestamp_ms": 110,
+      "event_type": "key_down",
+      "key": "l",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "l",
+      "note": "l 同时是 Local-first 的标题首字母，单键仍按拼音候选",
+      "forbidden_candidates": [
+        "Local-first 本地优先",
+        "启椟 Durn 输入法"
+      ]
+    },
+    {
+      "event_id": "k04",
+      "sequence": 4,
+      "timestamp_ms": 160,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": ""
+    },
+    {
+      "event_id": "k05",
+      "sequence": 5,
+      "timestamp_ms": 210,
+      "event_type": "key_down",
+      "key": "r",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "r",
+      "note": "r 只出现在两个品牌标题的中间，单键不得召回",
+      "forbidden_candidates": [
+        "Local-first 本地优先",
+        "启椟 Durn 输入法"
+      ]
+    },
+    {
+      "event_id": "k06",
+      "sequence": 6,
+      "timestamp_ms": 260,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": ""
+    },
+    {
+      "event_id": "k07",
+      "sequence": 7,
+      "timestamp_ms": 310,
+      "event_type": "key_down",
+      "key": "c",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "c",
+      "forbidden_candidates": [
+        "Local-first 本地优先",
+        "启椟 Durn 输入法"
+      ]
+    },
+    {
+      "event_id": "k08",
+      "sequence": 8,
+      "timestamp_ms": 360,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": ""
+    },
+    {
+      "event_id": "k09",
+      "sequence": 9,
+      "timestamp_ms": 410,
+      "event_type": "key_down",
+      "key": "o",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "o",
+      "forbidden_candidates": [
+        "Local-first 本地优先",
+        "启椟 Durn 输入法"
+      ]
+    },
+    {
+      "event_id": "k10",
+      "sequence": 10,
+      "timestamp_ms": 460,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": ""
+    },
+    {
+      "event_id": "k11",
+      "sequence": 11,
+      "timestamp_ms": 510,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "i",
+      "note": "i 同时命中 Local-first 与「企业 AI 转型」标题，单键都不得召回",
+      "forbidden_candidates": [
+        "Local-first 本地优先",
+        "启椟 Durn 输入法"
+      ]
+    },
+    {
+      "event_id": "k12",
+      "sequence": 12,
+      "timestamp_ms": 560,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": ""
+    },
+    {
+      "event_id": "k13",
+      "sequence": 13,
+      "timestamp_ms": 610,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "u",
+      "forbidden_candidates": [
+        "Local-first 本地优先",
+        "启椟 Durn 输入法"
+      ]
+    },
+    {
+      "event_id": "k14",
+      "sequence": 14,
+      "timestamp_ms": 660,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": ""
+    },
+    {
+      "event_id": "k15",
+      "sequence": 15,
+      "timestamp_ms": 710,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "n",
+      "forbidden_candidates": [
+        "Local-first 本地优先",
+        "启椟 Durn 输入法"
+      ]
+    },
+    {
+      "event_id": "k16",
+      "sequence": 16,
+      "timestamp_ms": 760,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": ""
+    },
+    {
+      "event_id": "k17",
+      "sequence": 17,
+      "timestamp_ms": 810,
+      "event_type": "key_down",
+      "key": "d",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "d",
+      "forbidden_candidates": [
+        "Local-first 本地优先",
+        "启椟 Durn 输入法"
+      ]
+    },
+    {
+      "event_id": "k18",
+      "sequence": 18,
+      "timestamp_ms": 860,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": ""
+    },
+    {
+      "event_id": "k19",
+      "sequence": 19,
+      "timestamp_ms": 910,
+      "event_type": "key_down",
+      "key": "c",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "c",
+      "forbidden_candidates": [
+        "Local-first 本地优先",
+        "启椟 Durn 输入法"
+      ]
+    },
+    {
+      "event_id": "k20",
+      "sequence": 20,
+      "timestamp_ms": 960,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ca",
+      "note": "标题片段 ca 仍保留召回但只能在扩展层，不能抢首位"
+    },
+    {
+      "event_id": "k21",
+      "sequence": 21,
+      "timestamp_ms": 1010,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": ""
+    },
+    {
+      "event_id": "k22",
+      "sequence": 22,
+      "timestamp_ms": 1060,
+      "event_type": "key_down",
+      "key": "l",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "l"
+    },
+    {
+      "event_id": "k23",
+      "sequence": 23,
+      "timestamp_ms": 1110,
+      "event_type": "key_down",
+      "key": "o",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "lo"
+    },
+    {
+      "event_id": "k24",
+      "sequence": 24,
+      "timestamp_ms": 1160,
+      "event_type": "key_down",
+      "key": "c",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "loc"
+    },
+    {
+      "event_id": "k25",
+      "sequence": 25,
+      "timestamp_ms": 1210,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "loca"
+    },
+    {
+      "event_id": "k26",
+      "sequence": 26,
+      "timestamp_ms": 1260,
+      "event_type": "key_down",
+      "key": "l",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "local"
+    },
+    {
+      "event_id": "k27",
+      "sequence": 27,
+      "timestamp_ms": 1310,
+      "event_type": "key_down",
+      "key": "f",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "localf"
+    },
+    {
+      "event_id": "k28",
+      "sequence": 28,
+      "timestamp_ms": 1360,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "localfi"
+    },
+    {
+      "event_id": "k29",
+      "sequence": 29,
+      "timestamp_ms": 1410,
+      "event_type": "key_down",
+      "key": "r",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "localfir"
+    },
+    {
+      "event_id": "k30",
+      "sequence": 30,
+      "timestamp_ms": 1460,
+      "event_type": "key_down",
+      "key": "s",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "localfirs"
+    },
+    {
+      "event_id": "k31",
+      "sequence": 31,
+      "timestamp_ms": 1510,
+      "event_type": "key_down",
+      "key": "t",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "localfirst",
+      "expected_candidates": [
+        "Local-first 本地优先"
+      ],
+      "note": "完整快捷码必须仍能召回品牌短语"
+    },
+    {
+      "event_id": "k32",
+      "sequence": 32,
+      "timestamp_ms": 1560,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": ""
+    },
+    {
+      "event_id": "k33",
+      "sequence": 33,
+      "timestamp_ms": 1610,
+      "event_type": "key_down",
+      "key": "d",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "d"
+    },
+    {
+      "event_id": "k34",
+      "sequence": 34,
+      "timestamp_ms": 1660,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "du"
+    },
+    {
+      "event_id": "k35",
+      "sequence": 35,
+      "timestamp_ms": 1710,
+      "event_type": "key_down",
+      "key": "r",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "dur"
+    },
+    {
+      "event_id": "k36",
+      "sequence": 36,
+      "timestamp_ms": 1760,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "durn",
+      "expected_candidates": [
+        "启椟 Durn 输入法"
+      ],
+      "note": "完整快捷码 durn 仍能召回品牌短语"
+    }
+  ]
+}

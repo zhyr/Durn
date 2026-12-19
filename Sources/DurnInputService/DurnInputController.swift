@@ -708,7 +708,7 @@ public final class DurnInputController: IMKInputController {
     }
 
     /// Shift+Ctrl+. 的宽度选择写回 settings（与设置页 / 菜单同一个字段）。
-    /// 不落盘时，换中文引擎重建会话或重启输入法会静默回到 `.followInputState`。
+    /// 不落盘时，换中文引擎重建会话或重启输入法会静默回到默认半角。
     private func persistPunctuationWidth(_ width: DurnPunctuationWidth) {
         var updated = settingsStore.load()
         guard updated.punctuationWidth != width else { return }
@@ -1477,12 +1477,12 @@ public final class DurnInputController: IMKInputController {
             // 全/半角只改变后续标点的宽度，本轮组合串与候选必须原样保留；
             // 这里只把当前会话状态同步给宿主与候选窗，不作废任何输入。
             apply(session.refreshedOutput(), to: client)
-            let fullWidth = width == .fullWidth
+            let fullWidth = width.isFullWidth
             DurnNoticeCenter.shared.show(
                 DurnNotice(kind: .info,
                            title: fullWidth ? "全角符号" : "半角符号",
-                           detail: fullWidth ? "中文与英文标点使用全角 · 数字保持半角"
-                                             : "中文与英文标点使用半角",
+                           detail: fullWidth ? "中文态字母、数字与标点使用全角"
+                                             : "中文态字母、数字与标点使用半角",
                            source: "punctuation",
                            duration: DurnInputHintPanel.visibleDuration),
                 anchor: settings.panelAnchor,

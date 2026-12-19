@@ -1,0 +1,28 @@
+{
+  "case_id": "chinese_fullwidth_characters",
+  "description": "显式全角：中文态数字、Shift+字母、完整英文单词与句读都使用全角形态（状态。）",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "punctuation_width": "fullWidth",
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "１", "expected_handled": true},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "H", "modifiers": ["shift"], "input_mode": "chinese", "composition_after": "", "expected_commit": "Ｈ", "expected_handled": true},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "h"},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "he"},
+    {"event_id": "e5", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "chinese", "composition_after": "hel"},
+    {"event_id": "e6", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "chinese", "composition_after": "hell"},
+    {"event_id": "e7", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese", "composition_after": "hello"},
+    {"event_id": "e8", "sequence": 8, "timestamp_ms": 160, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "ｈｅｌｌｏ", "expected_handled": true, "note": "显式全角下完整英文单词转全角"},
+    {"event_id": "e9", "sequence": 9, "timestamp_ms": 180, "event_type": "key_down", "key": "z", "modifiers": [], "input_mode": "chinese", "composition_after": "z"},
+    {"event_id": "e10", "sequence": 10, "timestamp_ms": 200, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "zh"},
+    {"event_id": "e11", "sequence": 11, "timestamp_ms": 220, "event_type": "key_down", "key": "u", "modifiers": [], "input_mode": "chinese", "composition_after": "zhu"},
+    {"event_id": "e12", "sequence": 12, "timestamp_ms": 240, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "zhua"},
+    {"event_id": "e13", "sequence": 13, "timestamp_ms": 260, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "zhuan"},
+    {"event_id": "e14", "sequence": 14, "timestamp_ms": 280, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "zhuang"},
+    {"event_id": "e15", "sequence": 15, "timestamp_ms": 300, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese", "composition_after": "zhuangt"},
+    {"event_id": "e16", "sequence": 16, "timestamp_ms": 320, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "zhuangta"},
+    {"event_id": "e17", "sequence": 17, "timestamp_ms": 340, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "zhuangtai"},
+    {"event_id": "e18", "sequence": 18, "timestamp_ms": 360, "event_type": "key_down", "key": ".", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "状态。", "expected_handled": true, "note": "显式全角下中文句读恢复全角"}
+  ]
+}

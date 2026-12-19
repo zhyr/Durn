@@ -1086,6 +1086,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     private func buildCommit(_ page: SettingsPage) {
         page.section("按键与上屏策略")
+        popup(page, "中文态字母与符号",
+              options: DurnPunctuationWidth.allCases.map { ($0.displayName, $0.rawValue) },
+              get: { $0.punctuationWidth.rawValue },
+              set: { $0.punctuationWidth = DurnPunctuationWidth(rawValue: $1) ?? .halfWidth },
+              note: "默认半角：字母与数字按 ASCII 上屏；切到全角后中文态使用全角形态。可与 Shift+Ctrl+. 随时切换，两处始终是同一状态。")
         popup(page, "空格键", options: DurnSpacePolicy.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.spacePolicy.rawValue }, set: { $0.spacePolicy = DurnSpacePolicy(rawValue: $1) ?? .selectedCandidate })
         popup(page, "回车键", options: DurnReturnPolicy.allCases.map { ($0.displayName, $0.rawValue) },

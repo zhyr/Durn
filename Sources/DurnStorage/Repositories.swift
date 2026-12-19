@@ -196,16 +196,19 @@ public final class PhraseRepository {
 
     public func lookup(input: String, limit: Int = 20) throws -> [PhraseEntry] {
         let lowered = input.lowercased()
+        // 单字符查询不参与标题匹配：`title LIKE '%l%'` 会让「Local-first」
+        // 「启椟 Durn」这类标题在只敲一个字母时整条命中。编码仍按精确 / 前缀召回。
+        let matchesTitle = input.count > 1
         let statement = try database.statement("""
         SELECT id, title, content, trigger_code, category, tags, usage_count, enabled, updated_at
         FROM phrases
-        WHERE enabled = 1 AND (trigger_code = ?1 OR trigger_code LIKE ?2 OR title LIKE ?3)
+        WHERE enabled = 1 AND (trigger_code = ?1 OR trigger_code LIKE ?2\(matchesTitle ? " OR title LIKE ?3" : ""))
         ORDER BY CASE WHEN trigger_code = ?1 THEN 0 ELSE 1 END, usage_count DESC
         LIMIT ?4;
         """)
         statement.bind(1, lowered)
         statement.bind(2, lowered + "%")
-        statement.bind(3, "%" + input + "%")
+        if matchesTitle { statement.bind(3, "%" + input + "%") }
         statement.bind(4, limit)
         var entries: [PhraseEntry] = []
         while try statement.step() {

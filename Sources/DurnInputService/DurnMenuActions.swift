@@ -92,7 +92,7 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
         case "script":
             return value == settings.outputScript.rawValue ? .on : .off
         case "punct":
-            // 宽度是持久化的全局单一状态；`.followInputState`（默认）两个菜单项都不勾选。
+            // 宽度是持久化的全局单一状态；默认半角，只有显式全角时勾选「全角」。
             let width: DurnPunctuationWidth = value == "full" ? .fullWidth : .halfWidth
             return settings.punctuationWidth == width ? .on : .off
         case "toggle":

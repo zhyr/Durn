@@ -839,6 +839,17 @@ for file in caseFiles {
                 try runtime.searchIndex.upsert(kind: .dictionary, docID: record.id, title: record.word, body: record.word + " " + record.reading)
             }
         }
+        if let phrases = replayCase.phrases {
+            for (index, entry) in phrases.enumerated() {
+                try runtime.phraseRepository.upsert(PhraseEntry(
+                    id: "replay_\(replayCase.caseID)_phrase_\(index)",
+                    title: entry.title,
+                    content: entry.content,
+                    triggerCode: entry.triggerCode,
+                    tags: ["builtin"]
+                ))
+            }
+        }
     } catch {
         fail("cannot seed dictionary for \(replayCase.caseID): \(error)")
     }
@@ -858,6 +869,9 @@ for file in caseFiles {
     }
     if let pageSize = replayCase.pageSize {
         configuration.pageSize = pageSize
+    }
+    if let width = replayCase.punctuationWidth {
+        configuration.punctuationWidth = width
     }
     session.apply(configuration)
     var eventResults: [EventResult] = []
@@ -882,6 +896,12 @@ for file in caseFiles {
             let actual = output.candidates.prefix(expectedCandidates.count).map { $0.content.primary }
             if Array(actual) != expectedCandidates {
                 failures.append("candidates expected \(expectedCandidates) got \(actual)")
+            }
+        }
+        if let forbidden = event.forbiddenCandidates {
+            let actual = output.candidates.map { $0.content.primary }
+            for item in forbidden where actual.contains(item) {
+                failures.append("forbidden candidate present: \"\(item)\" in \(actual)")
             }
         }
         if let expectedCommit = event.expectedCommit {

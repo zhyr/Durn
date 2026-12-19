@@ -119,7 +119,11 @@ public enum CandidatePolicy {
             return normalizedReading(candidate) == input.lowercased()
                 || candidate.match.strategy == .abbreviation
         }
-        if source == "phrase_library" { return true }
+        if source == "phrase_library" {
+            // 标题片段（非编码精确/前缀、非完整标题）只是弱匹配：
+            // 例如 Local-first 里的 l / ca，保留召回但不进个人层抢默认位。
+            return !candidate.metadata.tags.contains("phrase-title-fragment")
+        }
         // Prompt 只有精确 trigger / trigger 前缀命中才算个人置顶；
         // keyword 子串与 fuzzy 属于「名称里恰好包含这几个字母」的弱匹配，
         // 不能借 personal 层压住真正的词（产品口径 2026-12）。
