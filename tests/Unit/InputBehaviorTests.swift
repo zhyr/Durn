@@ -55,13 +55,14 @@ private func fixedCandidate(_ word: String, id: String, score: Double, reading: 
 let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
     // MARK: 组合串中间标点
 
-    TestCase(name: "punctuation_commits_raw_composition_for_url") {
+    TestCase(name: "url_seed_dot_enters_literal_run") {
         let session = InputSession()
         _ = type(session, "www")
         let dot = session.handle(KeyInput(key: "."))
-        try expectEqual(dot.committedText, "www.")
-        try expectEqual(dot.composition, "")
+        try expectEqual(dot.committedText, nil, "网址种子后的点号不得提前上屏")
+        try expectEqual(dot.composition, "www.")
         try expectEqual(dot.handled, true)
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "www.")
     },
 
     TestCase(name: "punctuation_splits_segments_into_full_url") {
@@ -126,56 +127,75 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         let englishIdle = InputSession(configuration: SessionConfiguration(mode: .english))
         try expectEqual(englishIdle.handle(KeyInput(key: ".")).handled, false)
 
-        // 网址 / 文件名不是合法拼音，仍按半角分段。
+        // 网址 / 文件名不是合法拼音，点号进入字面串，由回车整串上屏。
         let url = InputSession()
         _ = type(url, "www")
-        try expectEqual(url.handle(KeyInput(key: ".")).committedText, "www.")
+        try expectEqual(url.handle(KeyInput(key: ".")).committedText, nil)
+        try expectEqual(url.composition, "www.")
     },
 
-    // 符号键按下即上屏：有候选时「当前候选 + 符号」，无候选时「原始组合串 + 符号」，
-    // 不再把符号追加进拼音串等空格确认。中文 / 英文 × 全角 / 半角都走同一条路径。
-    TestCase(name: "symbol_keys_commit_current_segment_immediately") {
-        // 用户原话示例：中文输入 zhuangtai 再按 . 直接上屏「状态。」。
-        // 固定候选引擎保证「有候选」这一前提不受测试词库排序波动影响。
+    // 符号键分语境：中文句读一下即出；邮箱 / 网址 / 编程语境进入字面串，整串上屏。
+    TestCase(name: "symbol_keys_enter_literal_run_in_tech_contexts") {
+        // 普通中文句读：zhuangtai 再按 . 直接上屏「状态。」。
         let chineseDot = InputSession(chineseEngine: FixedEngine(["状态"]))
         _ = type(chineseDot, "zhuangtai")
         try expectEqual(chineseDot.handle(KeyInput(key: ".")).committedText, "状态。",
                         "中文全角下 . 必须直接上屏候选 + 句号")
         try expectEqual(chineseDot.composition, "", "上屏后不需要再按空格")
 
-        // 技术符号与普通标点同源：中文全角 @ → 候选 + ＠。
-        let chineseAt = InputSession(chineseEngine: FixedEngine(["状态"]))
-        _ = type(chineseAt, "zhuangtai")
-        try expectEqual(chineseAt.handle(KeyInput(key: "@")).committedText, "状态＠",
-                        "技术符号也必须直接上屏，不能留在组合串里")
+        // 邮箱：@ 进入字面串，不得把拼音候选上屏；回车整串上屏。
+        let email = InputSession(chineseEngine: FixedEngine([]))
+        _ = type(email, "zhuangtai")
+        let at = email.handle(KeyInput(key: "@"))
+        try expectEqual(at.committedText, nil, "@ 不得提前上屏拼音候选")
+        try expectEqual(email.composition, "zhuangtai@")
+        _ = type(email, "163.com")
+        try expectEqual(email.composition, "zhuangtai@163.com")
+        try expectEqual(email.handle(KeyInput(key: "return")).committedText, "zhuangtai@163.com")
 
-        // 显式半角：同一路径只换符号宽度。
+        // 显式半角：只影响中文句读，不影响字面串。
         let half = InputSession(configuration: SessionConfiguration(punctuationWidth: .halfWidth),
                                 chineseEngine: FixedEngine(["状态"]))
         _ = type(half, "zhuangtai")
-        try expectEqual(half.handle(KeyInput(key: "@")).committedText, "状态@")
+        try expectEqual(half.handle(KeyInput(key: ".")).committedText, "状态.")
 
-        // 英文组合中：原串 + 半角符号，组合一次清空。
+        // 编程：C++ 输出半角 C++（Shift+C 直通后 ++ 继续直通，不得变全角）。
+        let cpp = InputSession(chineseEngine: FixedEngine([]))
+        try expectEqual(cpp.handle(KeyInput(key: "C", modifiers: [.shift])).committedText, "C")
+        try expectEqual(cpp.handle(KeyInput(key: "+")).committedText, "+")
+        try expectEqual(cpp.handle(KeyInput(key: "+")).committedText, "+")
+        try expectEqual(cpp.composition, "")
+        // 小写输入同样进入字面串。
+        let lower = InputSession(chineseEngine: FixedEngine([]))
+        _ = lower.handle(KeyInput(key: "c"))
+        _ = lower.handle(KeyInput(key: "+"))
+        _ = lower.handle(KeyInput(key: "+"))
+        try expectEqual(lower.composition, "c++")
+        try expectEqual(lower.handle(KeyInput(key: "return")).committedText, "c++")
+
+        // 英文模式同样进入字面串，符号不跟随全角标点。
         let english = InputSession(
             configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
         _ = type(english, "hello")
-        try expectEqual(english.handle(KeyInput(key: "+")).committedText, "hello+")
-        try expectEqual(english.composition, "")
+        try expectEqual(english.handle(KeyInput(key: "+")).committedText, nil)
+        try expectEqual(english.composition, "hello+")
+        try expectEqual(english.handle(KeyInput(key: "return")).committedText, "hello+")
 
-        // 英文显式全角：符号跟随宽度设置，前缀保持原串。
         let englishFull = InputSession(
             configuration: SessionConfiguration(mode: .english, punctuationWidth: .fullWidth),
             englishEngine: EnglishEngine())
         _ = type(englishFull, "hello")
-        try expectEqual(englishFull.handle(KeyInput(key: "+")).committedText, "hello＋")
+        _ = englishFull.handle(KeyInput(key: "+"))
+        try expectEqual(englishFull.composition, "hello+", "字面串里的符号保持 ASCII")
 
-        // 无候选（非法拼音）：原始组合串 + 半角符号，不丢字也不需要空格确认。
-        let raw = InputSession()
+        // 无候选（非法拼音）：符号进入字面串，回车整串上屏。
+        let raw = InputSession(chineseEngine: FixedEngine([]))
         _ = type(raw, "qzqz")
-        try expectEqual(raw.handle(KeyInput(key: "#")).committedText, "qzqz#",
-                        "非拼音组合串按原始串 + 半角符号上屏")
+        try expectEqual(raw.handle(KeyInput(key: "#")).committedText, nil)
+        try expectEqual(raw.composition, "qzqz#")
+        try expectEqual(raw.handle(KeyInput(key: "return")).committedText, "qzqz#")
 
-        // 选中项不是第一条时，符号必须跟随「当前候选」，而不是永远取第一条。
+        // 选中项不是第一条时，句读必须跟随「当前候选」，而不是永远取第一条。
         let moved = InputSession(chineseEngine: FixedEngine(["甲词", "乙词"]))
         _ = type(moved, "ceshi")
         _ = moved.handle(KeyInput(key: "down"))
@@ -615,10 +635,12 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         let session = InputSession(
             configuration: SessionConfiguration(mode: .english), englishEngine: EnglishEngine())
         _ = type(session, "hello")
-        try expectEqual(session.handle(KeyInput(key: "@")).committedText, "hello@",
-                        "符号键按下即上屏原串 + 符号，不再等空格确认")
-        try expect(session.composition.isEmpty, "符号上屏后组合串必须清空")
-        try expect(session.candidates.isEmpty, "上屏后不应残留符号串候选")
+        try expectEqual(session.handle(KeyInput(key: "@")).committedText, nil,
+                        "符号进入字面串，不中途上屏")
+        try expectEqual(session.composition, "hello@")
+        try expect(session.candidates.isEmpty, "含符号的英文串不应残留词表候选")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "hello@",
+                        "回车整串原样上屏")
 
         // 字母 + 数字这类同样没有候选的组合串，空格仍必须留下一个空格（不能吞空格）。
         let digits = InputSession(
@@ -709,13 +731,15 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(boundary.committedText, nil, "隔音符不应提交任何文本")
         try expectEqual(boundary.composition, "nihao'", "隔音符应留作音节边界")
         try expectEqual(boundary.candidates.first?.content.primary, "你好")
-        // 混合 ASCII（网址 / 文件名）上下文：这些键保持半角，不能被顿号修复带偏。
+        // 混合 ASCII（网址 / 文件名）上下文：这些键进入字面串，不能被顿号修复带偏。
         let url = InputSession()
         _ = type(url, "www")
-        try expectEqual(url.handle(KeyInput(key: ".")).committedText, "www.")
+        try expectEqual(url.handle(KeyInput(key: ".")).committedText, nil)
+        try expectEqual(url.composition, "www.")
         let path = InputSession()
         _ = type(path, "www")
-        try expectEqual(path.handle(KeyInput(key: "/")).committedText, "www/")
+        try expectEqual(path.handle(KeyInput(key: "/")).committedText, nil)
+        try expectEqual(path.composition, "www/")
     },
 
     // 密码 / 端口 / 版本号：英文态数字必须按字面输入，不能被当成候选序号。

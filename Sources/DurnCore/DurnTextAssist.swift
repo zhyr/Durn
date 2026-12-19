@@ -17,11 +17,15 @@ public struct DurnHostContextSnapshot: Codable, Equatable {
     public var detection: String
     public var focusedRole: String
     public var focusedDescription: String
+    /// 焦点是否在终端类输入面（原生终端整窗、编辑器/浏览器里经 AX 确认的集成终端）。
+    /// 命令根（du / la / make）在这里必须保持命令语义，不能因为拼写恰好是合法拼音而让位选词。
+    public var isCLIHost: Bool
 
     public init(bundleIdentifier: String = "", applicationName: String = "",
                 isBrowser: Bool = false, isAddressBar: Bool = false,
                 axTrusted: Bool = false, detection: String = "none",
-                focusedRole: String = "", focusedDescription: String = "") {
+                focusedRole: String = "", focusedDescription: String = "",
+                isCLIHost: Bool = false) {
         self.bundleIdentifier = bundleIdentifier
         self.applicationName = applicationName
         self.isBrowser = isBrowser
@@ -30,6 +34,7 @@ public struct DurnHostContextSnapshot: Codable, Equatable {
         self.detection = detection
         self.focusedRole = focusedRole
         self.focusedDescription = focusedDescription
+        self.isCLIHost = isCLIHost
     }
 
     public static let unknown = DurnHostContextSnapshot()
@@ -87,6 +92,22 @@ public enum DurnTextAssistPolicy {
     /// JetBrains 系 IDE 的 bundle id 不固定，按前缀匹配。
     public static let commandCapableBundlePrefixes = ["com.jetbrains."]
 
+    /// 原生终端：整窗都是 TTY，bundle id 就足以判定，不需要再看焦点控件。
+    /// 编辑器 / 浏览器里的集成终端由 InputService 经辅助功能写入 `isCLIHost`。
+    public static let terminalBundleIdentifiers: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable",
+        "dev.warp.Warp", "net.kovidgoyal.kitty", "net.kovidgoyal.kit",
+        "com.mitchellh.ghostty", "com.github.wez.wezterm", "co.zeit.hyper",
+        "io.alacritty", "org.alacritty", "org.tabby", "com.termius.mac"
+    ]
+
+    /// 是否处于终端类输入面。
+    /// 原生终端直接按 bundle id 判定；VS Code / Cursor / WebTerminal 这类
+    /// 同 app 内混合编辑器与终端的宿主，由 `isCLIHost`（AX 确认）决定。
+    public static func isTerminalHost(_ host: DurnHostContextSnapshot = DurnTextAssistEnvironment.hostContext) -> Bool {
+        host.isCLIHost || terminalBundleIdentifiers.contains(host.bundleIdentifier)
+    }
+
     /// 未注入宿主（诊断 / 单测）时保持既有判定；真实应用只在终端 / 编辑器里启用命令语义。
     public static func allowsCommandContext(_ host: DurnHostContextSnapshot) -> Bool {
         let id = host.bundleIdentifier
@@ -119,13 +140,20 @@ public enum DurnTextAssistPolicy {
         "www", "http", "https", "ftp", "localhost", "127", "192", "10"
     ]
 
+    /// 编程 / 路径 / 邮箱语义里必须留在字面串里的符号。
+    /// 不含 `/`：拼音组合后的 `/` 仍按中文全角标点上屏（既有语义），
+    /// 网址里的 `/` 由 url 上下文与字面串续接规则接管。
+    public static let programmingLiteralSymbols: Set<Character> = [
+        "@", "#", "$", "%", "^", "&", "*", "+", "|", "~", "_"
+    ]
+
     /// 分类只用于「哪些字符必须保留在组合串里」，候选召回由三个 Provider 独立判定。
     /// 优先级：email > url > command > none。
     ///
-    /// `mode` 只影响 command 判定：中文态下「整串是合法拼音」的组合串永远是选词输入，
-    /// 不能因为拼写恰好等于命令根（du / la / make）就套用命令语义。
-    /// 否则空格会被写成字面字符，用户看到的是「有候选但空格不上屏，只插入一个空格」。
-    /// 英文态保持命令行原文语义（终端里 `du ` 仍是命令）。
+    /// `mode` 只影响 command 判定：中文态下「整串是合法拼音」的组合串默认是选词输入，
+    /// 但终端类宿主（Terminal / iTerm / VS Code 集成终端 / WebTerminal）例外：
+    /// 命令根（du / la / make）在终端里就是命令，不得让位选词，
+    /// 否则空格会把命令补全片段或中文候选上屏。非终端宿主维持选词语义。
     public static func classify(composition: String,
                                 host: DurnHostContextSnapshot = DurnTextAssistEnvironment.hostContext,
                                 mode: InputMode = .chinese) -> DurnTextAssistContext {
@@ -156,10 +184,10 @@ public enum DurnTextAssistPolicy {
             let firstToken = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
                 .first.map(String.init) ?? ""
             if commandRoots.contains(firstToken) {
-                // 命令根也可能是合法拼音（du / la / make）：中文态下先按拼音判定，
-                // 整串能切分成标准音节就说明用户正在输入中文，命令语义必须让位给选词。
-                // 英文态不做这个让位，终端里的 `du ` / `make ` 仍是命令。
-                if mode == .chinese, PinyinSyllables.isValidSequence(text) { return .none }
+                // 命令根也可能是合法拼音（du / la / make）。非终端宿主里按拼音让位选词；
+                // 终端类宿主里保持命令语义，空格 / 数字都是命令的一部分，不能选词上屏。
+                if mode == .chinese, !isTerminalHost(host),
+                   PinyinSyllables.isValidSequence(text) { return .none }
                 return .command
             }
         }
@@ -185,6 +213,12 @@ public enum DurnTextAssistPolicy {
             // 否则用户永远打不出 rye@ 这一段。
             let asciiComposition = !composition.isEmpty && ScriptNormalizer.isASCII(composition)
             if symbol == "@" { return asciiComposition }
+            // 编程语义：ASCII 串后的 @ # $ % ^ & * + | ~ _ 直接进入字面串，
+            // 这样 C++ / C# 不会被 handlePunctuation 拆成「候选 + 全角符号」。
+            if let character = symbol.first, programmingLiteralSymbols.contains(character),
+               asciiComposition {
+                return true
+            }
             // www / http / https 这类 URL 种子还没带点号时，点号必须字面进入，
             // 否则 `www` 会被 handlePunctuation 提前提交成 `www.` 一段。
             let seed = urlHostSeeds.contains { composition.lowercased().hasPrefix($0) }
@@ -194,8 +228,8 @@ public enum DurnTextAssistPolicy {
     }
 
     /// 命令上下文里空格作为字面字符继续输入（git → git status）。
-    /// 只在插件启用 + 命中已知命令根 + 组合串**不是**合法拼音时生效；
-    /// `du` / `la` / `make` 这类既是命令根又是合法拼音的串，中文态下空格仍是选词键。
+    /// 终端类宿主里 du / la / make 这类命令根也按命令处理；
+    /// 非终端宿主仍让位选词，普通拼音空格保持选词键。
     public static func shouldKeepSpaceAsLiteral(composition: String,
                                                 host: DurnHostContextSnapshot = DurnTextAssistEnvironment.hostContext,
                                                 mode: InputMode = .chinese) -> Bool {

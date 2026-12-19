@@ -1,0 +1,13 @@
+{
+  "case_id": "chrome_address_bar_switch_clears_composition",
+  "description": "Chrome 页面框 → 地址栏：失活必须清掉宿主 marked text（Chrome 会把残留当普通文本提交），地址栏从空开始",
+  "steps": [
+    {"op": "activate", "controller": "A", "field": "page-input", "host": "com.google.Chrome", "expect": {"panel": false}},
+    {"op": "type", "controller": "A", "field": "page-input", "text": "ni", "expect": {"handled": true, "composition": "ni", "host_marked": "ni", "panel": true}},
+    {"op": "deactivate", "controller": "A", "field": "page-input", "expect": {"panel": false}},
+    {"op": "assert", "field": "page-input", "expect": {"host_marked": ""}},
+    {"op": "activate", "controller": "B", "field": "omnibox", "host": "com.google.Chrome", "expect": {"composition": "", "host_marked": "", "panel": false}},
+    {"op": "type", "controller": "B", "field": "omnibox", "text": "hao", "expect": {"handled": true, "composition": "hao", "panel": true}},
+    {"op": "space", "controller": "B", "field": "omnibox", "expect": {"handled": true, "committed_non_empty": true, "composition": "", "host_marked": "", "panel": false}}
+  ]
+}

@@ -122,6 +122,10 @@ public struct ReplayCase: Codable, Equatable {
     public var enabledProviders: [String]?
     /// 可选：是否启用编程优化语义（命令空格保持字面量等）。
     public var textAssist: Bool?
+    /// 可选：覆盖回放宿主 bundle id（例如 com.apple.Terminal），默认是不注入宿主的诊断环境。
+    public var hostBundle: String?
+    /// 可选：宿主焦点是否在终端输入面（编辑器 / 浏览器集成终端需要显式声明）。
+    public var hostIsCLI: Bool?
     /// 可选：覆盖每页候选数，用来回放翻页 / 长列表路径（生产由设置下发）。
     public var pageSize: Int?
     public var events: [ReplayEvent]
@@ -133,6 +137,8 @@ public struct ReplayCase: Codable, Equatable {
         dictionary: [ReplayDictionaryEntry]? = nil,
         enabledProviders: [String]? = nil,
         textAssist: Bool? = nil,
+        hostBundle: String? = nil,
+        hostIsCLI: Bool? = nil,
         pageSize: Int? = nil,
         events: [ReplayEvent]
     ) {
@@ -142,6 +148,8 @@ public struct ReplayCase: Codable, Equatable {
         self.dictionary = dictionary
         self.enabledProviders = enabledProviders
         self.textAssist = textAssist
+        self.hostBundle = hostBundle
+        self.hostIsCLI = hostIsCLI
         self.pageSize = pageSize
         self.events = events
     }
@@ -151,6 +159,8 @@ public struct ReplayCase: Codable, Equatable {
         case description, mode, dictionary, events
         case enabledProviders = "enabled_providers"
         case textAssist = "text_assist"
+        case hostBundle = "host_bundle"
+        case hostIsCLI = "host_is_cli"
         case pageSize = "page_size"
     }
 }

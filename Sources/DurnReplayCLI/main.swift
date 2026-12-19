@@ -790,6 +790,8 @@ defer { try? FileManager.default.removeItem(at: replayUserFrequencyURL) }
 let replayNativeEngine = DurnNativeEngine(userFrequencyURL: replayUserFrequencyURL)
 let replayChineseEngine: InputEngine = replayNativeEngine.isAvailable ? replayNativeEngine : PinyinEngine()
 print("REPLAY_ENGINE \(replayChineseEngine.identifier)")
+// 每个用例结束后恢复默认宿主，避免上一个用例的 host_bundle 泄漏到下一个。
+let defaultHostProvider = DurnTextAssistEnvironment.hostContextProvider
 
 for file in caseFiles {
     guard let data = fileManager.contents(atPath: casesDirectory + "/" + file) else {
@@ -811,6 +813,16 @@ for file in caseFiles {
     // ~/Library/Application Support/Durn 的用户特征，否则开发者日常用过的域名
     // 会把 email 补全用例的预期结果改掉（门禁随本机数据漂移）。
     DurnTextAssistEnvironment.isolatedRoot = root
+    DurnTextAssistEnvironment.hostContextProvider = defaultHostProvider
+    if let hostBundle = replayCase.hostBundle {
+        let hostIsCLI = replayCase.hostIsCLI ?? false
+        DurnTextAssistEnvironment.hostContextProvider = {
+            DurnHostContextSnapshot(
+                bundleIdentifier: hostBundle, applicationName: hostBundle,
+                isBrowser: DurnTextAssistPolicy.isBrowser(bundleIdentifier: hostBundle),
+                axTrusted: true, detection: "replay", isCLIHost: hostIsCLI)
+        }
+    }
 
     do {
         if let dictionary = replayCase.dictionary {

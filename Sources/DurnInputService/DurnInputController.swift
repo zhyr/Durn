@@ -883,12 +883,20 @@ public final class DurnInputController: IMKInputController {
     public override func deactivateServer(_ sender: Any!) {
         // 先标记失活：AI 回填等异步路径随后会看到 false，不会在 deactivate 之后再 showPanel。
         isInputContextActive = false
-        // 不再在这里 session.reset() / 清宿主 marked text。
-        // deactivate → activate 可能发生在同一输入框（窗口重新聚焦、WebView 重建），
-        // 真正的取舍交给下一次 activate 的 prepareActivation：
-        // 同宿主同上下文接续，不同宿主 / 不同输入框再统一收干净。
-        // 跨应用切换时旧应用里的 marked text 保留，是系统输入法的常规表现。
+        // 宿主失活后不会再替我们保留 marked text：Chromium（Chrome 地址栏 / 页面输入框）
+        // 会在输入上下文失活时把 marked text 当普通文本提交，留下未上屏的拼音；
+        // 地址栏因此被写入半截拼音，下一次输入又接在脏文本后面。
+        // 所以失活时必须清掉宿主里的 marked text；会话里的组合串仍可挂起，
+        // 交给下一次 activate 的 prepareActivation 判断接续（同上下文）还是收干净。
+        // 不在这里 session.reset()：Electron 漏发 deactivate 的场景仍靠会话接管兜底。
         lastClientObject = sender as? IMKTextInput
+        if let textClient = sender as? IMKTextInput, !session.composition.isEmpty {
+            textClient.setMarkedText(
+                "",
+                selectionRange: NSRange(location: 0, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+        }
         passwordPassthrough = false
         // CLI 直通是逐键状态，失活后必须归零，避免下次激活的第一个键被误放行。
         cliPassthroughActive = false

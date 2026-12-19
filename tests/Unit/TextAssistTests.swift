@@ -120,50 +120,51 @@ let textAssistSuite = TestSuite(name: "TextAssist", cases: [
                    "连字符仍是选词态方向键，不能被吞")
     },
 
-    TestCase(name: "command_root_that_is_also_pinyin_keeps_selection_semantics") {
+    TestCase(name: "command_root_that_is_also_pinyin_keeps_command_semantics_in_terminal") {
         // du 既是命令根（disk usage）也是合法拼音（读/度/都）。
-        // 中文态下命令语义不得覆盖选词：否则空格只会把 "du " 写进 marked text，
-        // 用户看到「有候选、按空格不上屏、只插入一个空格」。
+        // 终端类宿主里必须保持命令语义：命令根不得让位选词，
+        // 否则空格会把命令补全片段或中文候选上屏，CLI 无法正常输入。
         let terminal = DurnHostContextSnapshot(
             bundleIdentifier: "com.apple.Terminal", applicationName: "Terminal")
         try expectEqual(DurnTextAssistPolicy.classify(composition: "du", host: terminal),
-                        .none, "中文态 du 是合法拼音，不是命令上下文")
+                        .command, "终端里中文态 du 是命令上下文")
         try expectEqual(DurnTextAssistPolicy.classify(composition: "la", host: terminal),
-                        .none, "中文态 la 是合法拼音，不是命令上下文")
+                        .command, "终端里中文态 la 是命令上下文")
+        try expectEqual(DurnTextAssistPolicy.classify(composition: "make", host: terminal),
+                        .command, "终端里中文态 make 是命令上下文")
         try expectEqual(DurnTextAssistPolicy.classify(composition: "git", host: terminal),
-                        .command, "git 不能切分成标准音节，命令语义保持")
+                        .command, "git 命令语义保持")
         try expectEqual(DurnTextAssistPolicy.classify(composition: "ls", host: terminal),
-                        .command, "ls 不是合法拼音，命令语义保持")
+                        .command, "ls 命令语义保持")
         try expectEqual(DurnTextAssistPolicy.classify(composition: "du", host: terminal,
                                                       mode: .english),
                         .command, "英文态终端里的 du 仍是命令")
-        try expect(!DurnTextAssistPolicy.shouldKeepSpaceAsLiteral(
-            composition: "du", host: terminal), "中文态 du + 空格必须选词")
         try expect(DurnTextAssistPolicy.shouldKeepSpaceAsLiteral(
-            composition: "git", host: terminal), "中文态 git + 空格仍是命令字面量")
+            composition: "du", host: terminal), "终端里 du + 空格必须是命令字面空格")
         try expect(DurnTextAssistPolicy.shouldKeepSpaceAsLiteral(
-            composition: "du", host: terminal, mode: .english), "英文态 du + 空格仍是命令字面量")
+            composition: "git", host: terminal), "终端里 git + 空格仍是命令字面量")
 
         let previous = DurnTextAssistEnvironment.hostContextProvider
         DurnTextAssistEnvironment.hostContextProvider = { terminal }
         defer { DurnTextAssistEnvironment.hostContextProvider = previous }
 
-        // 空格：必须上屏候选，不能把字面空格写进组合串。
-        let session = makeSession(true)
-        _ = type(session, ["d", "u"])
-        let output = session.handle(KeyInput(key: "space"))
-        try expect(output.committedText?.isEmpty == false, "du + 空格必须上屏候选")
-        try expect(session.composition.isEmpty, "空格选词后组合串必须清空（不得变成 'du '）")
+        // 默认配置（插件关闭）也必须生效：空格留在组合串，不选词、不上屏补全片段。
+        for enabled in [false, true] {
+            let session = makeSession(enabled)
+            _ = type(session, ["d", "u"])
+            let output = session.handle(KeyInput(key: "space"))
+            try expectEqual(output.committedText, nil, "du + 空格不得上屏候选（插件 \(enabled)）")
+            try expectEqual(session.composition, "du ", "du + 空格必须留在组合串（插件 \(enabled)）")
 
-        // 数字：同一规则必须一致，du + 1 是选第一候选，不是把 1 拼进命令。
-        let digitSession = makeSession(true)
-        _ = type(digitSession, ["d", "u"])
-        let digitOutput = digitSession.handle(KeyInput(key: "1"))
-        try expect(digitOutput.committedText?.isEmpty == false, "du + 1 必须选择候选")
-        try expect(digitSession.composition.isEmpty, "数字选词后组合串必须清空")
+            // 数字同理：du + 1 是命令参数，不是选第一候选。
+            let digitSession = makeSession(enabled)
+            _ = type(digitSession, ["d", "u"])
+            _ = digitSession.handle(KeyInput(key: "1"))
+            try expectEqual(digitSession.composition, "du1", "du + 1 必须留在组合串（插件 \(enabled)）")
+        }
 
-        // 非拼音命令根仍保持原有字面语义（git status）。
-        let commandSession = makeSession(true)
+        // 非拼音命令根语义不变（git status）。
+        let commandSession = makeSession(false)
         _ = type(commandSession, ["g", "i", "t"])
         let commandOutput = commandSession.handle(KeyInput(key: "space"))
         try expectEqual(commandSession.composition, "git ", "git + 空格仍留在组合串里")
@@ -219,13 +220,14 @@ let textAssistSuite = TestSuite(name: "TextAssist", cases: [
         _ = type(on, ["r", "y", "e", "@", "g", "m", "a", "i", "l", ".", "c"])
         try expect(on.composition.hasPrefix("rye@gmail."), "@ 与域名点必须留在组合串：\(on.composition)")
         let off = makeSession(false)
-        var text = ""
+        var mid = ""
         for character in "rye@gmail.com" {
-            text += off.handle(KeyInput(key: String(character))).committedText ?? ""
+            mid += off.handle(KeyInput(key: String(character))).committedText ?? ""
         }
-        text += off.handle(KeyInput(key: "return")).committedText ?? ""
-        try expectEqual(text, "rye@gmail.com",
-                        "插件关闭时符号键分段上屏，拼起来仍是同一个邮箱")
+        let tail = off.handle(KeyInput(key: "return")).committedText ?? ""
+        try expectEqual(mid, "", "插件关闭时符号也必须留在组合串")
+        try expectEqual(mid + tail, "rye@gmail.com",
+                        "回车一次上屏整串邮箱")
     },
 
     TestCase(name: "session_command_space_is_literal_only_when_enabled") {

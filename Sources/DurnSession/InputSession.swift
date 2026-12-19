@@ -320,6 +320,9 @@ public final class InputSession {
     /// 中文引号成对交替：同一个键先出左引号，下一次出右引号。
     private var singleQuoteClosed = false
     private var doubleQuoteClosed = false
+    /// Shift+字母刚直通上屏（组合串为空）后置位：紧跟的编程符号 / 数字继续直通，
+    /// 保证中文态下 `C++` / `C#` / `C20` 不会被 handlePunctuation 转成全角符号。
+    private var lastDirectASCII = false
     /// 本轮组合周期内用户是否用上下键 / 数字键 / 鼠标显式选过词。
     /// 决定标点键该上屏「选中候选」还是「原始组合串」。
     private var userExplicitlySelected = false
@@ -894,6 +897,18 @@ public final class InputSession {
             return handleShiftLetter(key.key)
         }
 
+        // Shift+大写字母刚直通上屏时，紧跟的编程符号 / 数字继续直通：
+        // `C` 已由 handleShiftLetter 写进宿主，这里再把 `++` 半角直通，
+        // 避免组合串为空时走 handlePunctuation 变成全角 `＋＋`。
+        if lastDirectASCII {
+            let isProgrammingSymbol = key.key.count == 1
+                && DurnTextAssistPolicy.programmingLiteralSymbols.contains(Character(key.key))
+            if composition.isEmpty, isProgrammingSymbol || key.isDigit {
+                return output(handled: true, committedText: key.key)
+            }
+            lastDirectASCII = false
+        }
+
         // 焦点停在右侧列但该列已无候选（组合变化 / 候选收缩）时先退回左侧：
         // 否则数字键与空格会被「第二列没有第 N 项」静默吞掉，表现为按 1 没反应。
         if focus == .detail, relatedCandidates.isEmpty, englishTranslations.isEmpty {
@@ -923,10 +938,12 @@ public final class InputSession {
 
         switch key.key {
         case "space":
-            // K-038：插件启用后，命中已知命令根的组合串里空格是命令的真实组成部分
+            // K-038：命中已知命令根的组合串里空格是命令的真实组成部分
             // （git → git status），不能当作选词键把 `git` 提前上屏。
+            // 终端类宿主（Terminal / 集成终端 / WebTerminal）即使插件关闭也保持命令语义；
             // 其它场景（含中文拼音）完全保持原语义。
-            if configuration.textAssistEnabled,
+            if !composition.isEmpty,
+               configuration.textAssistEnabled || DurnTextAssistPolicy.isTerminalHost(),
                DurnTextAssistPolicy.shouldKeepSpaceAsLiteral(
                    composition: composition, mode: configuration.mode) {
                 return appendCharacter(" ")
@@ -959,20 +976,20 @@ public final class InputSession {
         case "pagedown", "nextpage":
             return changePage(by: 1)
         default:
-            // K-038：邮箱 / 网址 / 命令上下文里的 @ . : / 必须留在组合串里。
-            // 否则 handlePunctuation 会把当前段连符号一起提交，补全链路根本无法工作。
-            if configuration.textAssistEnabled,
-               DurnTextAssistPolicy.shouldKeepLiteral(
-                   symbol: key.key, composition: composition, mode: configuration.mode) {
+            // K-038：邮箱 / 网址 / 命令 / 编程语境里的 @ . : / + # 必须留在组合串里，
+            // 由回车整串上屏；否则 handlePunctuation 会把当前段连符号一起提交，
+            // 补全链路和字面串都无法工作。默认配置（插件关闭）同样生效。
+            if DurnTextAssistPolicy.shouldKeepLiteral(
+                symbol: key.key, composition: composition, mode: configuration.mode) {
                 return appendCharacter(key.key)
             }
             // 已进入 email / url / command 形态时，数字是域名、端口、参数的组成部分
             // （163.com / localhost:3000 / -n 10），不能再被当成选词数字键。
-            // 中文态下合法拼音（du / la）不算命令形态，数字仍然是选词键。
-            if configuration.textAssistEnabled,
+            // 中文态下合法拼音（du / la）在非终端宿主里不算命令形态，数字仍是选词键；
+            // 终端类宿主即使插件关闭也保持命令语义。
+            if key.isDigit,
                DurnTextAssistPolicy.classify(
-                   composition: composition, mode: configuration.mode) != .none,
-               key.isDigit {
+                   composition: composition, mode: configuration.mode) != .none {
                 return appendCharacter(key.key)
             }
             // 编程优化（插件启用）已经把符号留进组合串时，后续符号与数字都属于
@@ -1292,6 +1309,7 @@ public final class InputSession {
         let uppercased = letter.uppercased()
         if composition.isEmpty {
             state = .idle
+            lastDirectASCII = true
             return output(handled: true, committedText: uppercased)
         }
         return appendCharacter(letter, typed: uppercased)
@@ -1343,9 +1361,9 @@ public final class InputSession {
     }
 
     /// 可留在「字面符号串」里的符号：邮箱、路径、代码里的高频字符。
-    /// 只有编程优化把符号保留进组合串时才会出现；一旦组合串里含有其中任意一个，
-    /// 后续单字符标点与数字都保留在组合串里，由回车整串原样上屏。
-    /// 普通输入下符号键不再进入组合串，而是走「候选 + 符号」的分段提交。
+    /// 邮箱 / 网址 / 命令 / 编程语境下符号会进入组合串（默认配置也生效）；
+    /// 一旦组合串里含有其中任意一个，后续单字符标点与数字都保留在组合串里，
+    /// 由回车整串原样上屏。普通中文句读仍走「候选 + 符号」的分段提交。
     public static let literalSymbols: Set<Character> = [
         "@", "#", "$", "%", "^", "&", "*", "+", "/", "\\", "|", "~", "_"
     ]
@@ -2867,6 +2885,7 @@ public final class InputSession {
     private func resetComposition() {
         composition = ""
         rawComposition = ""
+        lastDirectASCII = false
         syllableBreaks.removeAll()
         engineQueryCache.removeAll(keepingCapacity: true)
         // 跨组合保留 Provider 缓存（键含输入，不会串词），只清理过期项。

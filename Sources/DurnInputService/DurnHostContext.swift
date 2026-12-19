@@ -49,11 +49,24 @@ public enum DurnHostContextProvider {
         else if browser { detection = "browser-bundle" }
         else { detection = "shape-only" }
 
+        // 终端类输入面：原生终端整窗都是 TTY；编辑器 / 浏览器里的集成终端
+        // 必须由 AX 焦点标签确认，避免把编辑器正文当成终端。
+        let isCLIHost: Bool
+        switch DurnPasswordInputGuard.cliHostKind(bundleID: bundleID) {
+        case .nativeTerminal:
+            isCLIHost = true
+        case .editorTerminal, .browserTerminal:
+            isCLIHost = terminalProbe(bundleID: bundleID, trusted: trusted)
+        case .unknown:
+            isCLIHost = false
+        }
+
         return DurnHostContextSnapshot(
             bundleIdentifier: bundleID, applicationName: name,
             isBrowser: browser, isAddressBar: addressBar,
             axTrusted: trusted, detection: detection,
-            focusedRole: role, focusedDescription: description)
+            focusedRole: role, focusedDescription: description,
+            isCLIHost: isCLIHost)
     }
 
     /// 把真实实现装进 Core 的注入点。诊断可在调用后覆盖成固定快照。
@@ -90,6 +103,22 @@ public enum DurnHostContextProvider {
             focused as! AXUIElement, kAXWindowAttribute as CFString, &window) == .success,
               let window else { return "" }
         return axString(window as! AXUIElement, kAXTitleAttribute) ?? ""
+    }
+
+    /// AX 焦点探测有成本，按键间隔通常 < 250ms；短缓存避免每键都走一遍父级链。
+    /// 焦点真正切到 / 切离集成终端时最多延迟 250ms 生效。
+    private static var cachedTerminalProbe: (bundleID: String, at: TimeInterval, value: Bool)?
+
+    private static func terminalProbe(bundleID: String, trusted: Bool) -> Bool {
+        guard trusted else { return false }
+        let now = Date().timeIntervalSince1970
+        if let cached = cachedTerminalProbe, cached.bundleID == bundleID,
+           now - cached.at < 0.25 {
+            return cached.value
+        }
+        let value = DurnPasswordInputGuard.focusedElementLooksLikeTerminal()
+        cachedTerminalProbe = (bundleID, now, value)
+        return value
     }
 
     private static func axString(_ element: AXUIElement, _ attribute: String) -> String? {

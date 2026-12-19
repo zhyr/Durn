@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import DurnCore
 
 /// 密码输入保护：在系统「安全键盘输入」之外，补两类真实存在的密码场景。
 /// 1. 终端（Terminal / iTerm2 / Warp / kitty …）的 TTY 密码提示：
@@ -11,18 +12,8 @@ import Foundation
 ///    识别，覆盖 Web 登录框这类不一定触发 Secure Event Input 的场景。
 public enum DurnPasswordInputGuard {
     /// 已知会直接读 TTY 密码的终端。只认 bundle id，避免误伤普通文本框。
-    public static let terminalBundleIDs: Set<String> = [
-        "com.apple.Terminal",
-        "com.googlecode.iterm2",
-        "dev.warp.Warp-Stable",
-        "net.kovidgoyal.kitty",
-        "io.alacritty",
-        "com.mitchellh.ghostty",
-        "com.github.wez.wezterm",
-        "co.zeit.hyper",
-        "org.tabby",
-        "com.termius.mac"
-    ]
+    /// 与 Core 的终端判定共用同一份清单，避免两处漂移。
+    public static let terminalBundleIDs: Set<String> = DurnTextAssistPolicy.terminalBundleIdentifiers
 
     public static func isTerminal(bundleID: String?) -> Bool {
         guard let bundleID = bundleID else { return false }

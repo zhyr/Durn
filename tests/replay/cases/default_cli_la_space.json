@@ -1,0 +1,14 @@
+{
+  "case_id": "default_cli_la_space",
+  "description": "默认配置 + 终端宿主：la 是命令根，空格必须是字面空格（不得让位选词）",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "host_bundle": "com.apple.Terminal",
+  "host_is_cli": true,
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "l", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "la ", "expected_commit": ""}
+  ]
+}

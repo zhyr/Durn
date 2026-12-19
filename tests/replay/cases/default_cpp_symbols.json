@@ -1,0 +1,12 @@
+{
+  "case_id": "default_cpp_symbols",
+  "description": "默认配置：中文态 Shift+C 直通后，++ 继续半角直通，输出 C++（不得变全角 ＋＋）",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "C", "modifiers": ["shift"], "input_mode": "chinese", "expected_commit": "C"},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "+", "modifiers": [], "input_mode": "chinese", "expected_commit": "+"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "+", "modifiers": [], "input_mode": "chinese", "expected_commit": "+"}
+  ]
+}

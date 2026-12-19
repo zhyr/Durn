@@ -205,35 +205,39 @@ let k041Suite = TestSuite(name: "K041", cases: [
         try expect(!center.isShowing, "hide 必须真正收起共享提示窗")
     },
 
-    TestCase(name: "technical_symbol_commits_candidate_immediately") {
+    TestCase(name: "technical_symbol_enters_literal_run") {
         let session = InputSession()
         k041Type(session, "nihao")
         let at = session.handle(KeyInput(key: "@"))
-        try expect(at.handled, "技术符号必须由会话接住并直接上屏")
-        try expectEqual(at.committedText, "你好＠",
-                        "组合中按 @ 必须是「当前候选 + 符号」，不需要再按空格确认")
-        try expectEqual(at.composition, "", "符号上屏后组合串必须清空")
-        try expectEqual(session.rawComposition, "")
+        try expect(at.handled, "技术符号必须由会话接住")
+        try expectEqual(at.committedText, nil, "邮箱 @ 不得提前上屏拼音候选")
+        try expectEqual(at.composition, "nihao@", "@ 必须留在组合串里")
+        try expectEqual(session.rawComposition, "nihao@")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "nihao@",
+                        "回车整串原样上屏")
     },
 
-    TestCase(name: "consecutive_symbols_split_segments_instead_of_joining_composer") {
+    TestCase(name: "consecutive_symbols_stay_in_one_literal_run") {
         let session = InputSession()
         var text = ""
+        var mid = ""
         for character in "rye@qq.com:8080" {
-            text += session.handle(KeyInput(key: String(character))).committedText ?? ""
+            mid += session.handle(KeyInput(key: String(character))).committedText ?? ""
         }
-        text += session.handle(KeyInput(key: "return")).committedText ?? ""
+        text = mid + (session.handle(KeyInput(key: "return")).committedText ?? "")
+        try expectEqual(mid, "", "邮箱 / 端口整串不得中途上屏")
         try expectEqual(text, "rye@qq.com:8080",
-                        "每个符号都当场上屏当前段，拼起来与一次整串上屏等价")
+                        "回车一次上屏整串，与逐段拼接等价")
         try expectEqual(session.composition, "", "上屏结束后不得残留组合串")
     },
 
-    TestCase(name: "symbol_commit_ignores_first_candidate_return_policy") {
+    TestCase(name: "symbol_literal_run_is_committed_by_return") {
         let session = InputSession(configuration: SessionConfiguration(returnPolicy: .firstCandidate))
         k041Type(session, "abc")
-        try expectEqual(session.handle(KeyInput(key: "#")).committedText, "abc#",
-                        "符号键当场上屏，不依赖回车策略")
-        try expectEqual(session.composition, "")
+        let hash = session.handle(KeyInput(key: "#"))
+        try expectEqual(hash.committedText, nil, "符号进入字面串，不依赖回车策略")
+        try expectEqual(session.composition, "abc#")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "abc#")
     },
 
     TestCase(name: "technical_symbol_with_empty_composition_commits_directly") {

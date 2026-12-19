@@ -1,0 +1,13 @@
+{
+  "case_id": "default_cpp_lowercase_literal",
+  "description": "默认配置：小写 c++ 累积成字面串，回车整串上屏 c++",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "c", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "+", "modifiers": [], "input_mode": "chinese", "composition_after": "c+", "expected_commit": ""},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "+", "modifiers": [], "input_mode": "chinese", "composition_after": "c++", "expected_commit": ""},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "c++"}
+  ]
+}
