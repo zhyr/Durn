@@ -98,6 +98,15 @@
 - 校验：`spctl -a -vv dist/Durn.app` → `accepted / Notarized Developer ID`；`spctl -a -vv -t install` pkg → `accepted / Notarized Developer ID`；`shasum -c SHA256SUMS-0.1.37.txt` → 两项 OK。
 - 包内版本 0.1.37，`DurnGitCommit` = `854a408` = `git rev-parse HEAD`。
 
+### 桌面端重打（提交后，2026-12-20 12:42）
+
+本轮改动提交为 `58fbd82` 后按同一套签名 / 公证脚本重打（**未跑** `test-all.sh`，其余阶段完整）：
+
+- 版本 0.1.37，build `20261220124212`，`DurnGitCommit = 58fbd82`，`DurnVersionHashCode = 2466ee9b`。
+- 三处逐一对齐（版本 / build / commit 完全相同）：`dist/Durn.app`、zip 内 `Durn-0.1.37/Durn.app`、pkg payload `Durn-component.pkg/Payload/Durn.app`。
+- `spctl -a -vv` app 与 pkg 均 `accepted / Notarized Developer ID`；`xcrun stapler validate` app 与 pkg 均 `worked`；`shasum -c SHA256SUMS-0.1.37.txt` 两项 OK。
+- 产物：`Durn-0.1.37-notarized.pkg` 35,779,797 B / sha256 `130d5730f1e54f1c2c602ad94750121d5906b1c6785c15f5590b037c51a942d1`；`Durn-0.1.37-macos-universal.zip` 47,850,457 B / sha256 `cc9302d1d451b7f9093f0ff7639acd7cf02b30135ec7f555414f3ba1839f2708`。
+
 ### Android
 
 - `./gradlew :app:testDebugUnitTest --tests "com.durn.mobile.ime.*"`：**68 个单测全部通过**（含本轮新增断言）。
@@ -105,6 +114,7 @@
 - 产物：`dist/android/Durn-0.1.37-arm64-release.apk`（188,110,141 B，SHA-256 `26fd2491…ecf1b`）。
 - **签名状态（如实）**：`apksigner verify --print-certs` 显示 `CN=Android Debug`——release 构建仍用 `signingConfigs.debug`（`mobile/android/app/build.gradle` 现状），不是生产发布密钥，可安装自用，不适合对外分发。
 - **真机推送未完成（环境阻断）**：会话开始时 `adb devices` 能识别 `RFCRB0EG8XV`，12:00 之后设备从 USB 掉线（`adb devices` 为空，`system_profiler SPUSBDataType` 也查不到三星设备，`adb kill-server` 重连无效）。因此 **APK 未安装、未做真机浅色 / 深色 / 中文态的视觉截图**；键态与对比度证据来自单测与 token 复算，不是实机截图。
+  - 12:45 折叠屏重新插上后复核：`adb devices -l` 仍为空，USB 层也查不到设备；`adb install -r -d dist/android/Durn-0.1.37-arm64-release.apk` 原文报错 `adb: no devices/emulators found`。
 
 ### RN 配套 App
 
@@ -114,7 +124,7 @@
 
 ## 6. 未完成 / 风险 / 待确认
 
-1. **未提交**：本轮改动都在工作区（桌面 4 个 Swift 文件、移动 6 个文件、`scripts/VERSION` + 同步生成的 plist / Swift 常量）。因此「包内 `DurnGitCommit` = HEAD」成立，但 HEAD 对应的树不含本轮改动，该字段不能唯一标识本次构建内容。是否提交、提交信息如何写，需你确认后我再执行。
+1. **已提交**：本轮改动提交为 `58fbd82`（15 个文件），提交后重打的桌面包 `DurnGitCommit` = `58fbd82`，与包内代码一致；`.workbuddy/perf-gate.log`（跑门禁产生的环境噪声日志）未纳入提交。
 2. **真机验证缺口**：设备掉线导致 PR 前应有的实机核对缺失；设备重新连上后建议依次核对：中文 26 键（中/英键与回车键亮蓝）、按英文键（两键回落普通键色）、点 123（退回普通键色）、长按退格（按下底色保持）、深色与浅色各一遍。
 3. **Android 签名**：如要正式分发，需要新建 release keystore 并改 `signingConfigs`（或走 Play App Signing）；本轮沿用现状并如实标注。
 4. **历史包与缓存已清理**：`dist` 1.0G → 414M（删 0.1.36 全部包与日志、`Durn-component.pkg`、0.1.37 的 unsigned/signed 中间包、zip 暂存目录、过期 `SHA256SUMS-0.1.36.txt`）；`.build` 506M → 185M（删 `obj` / `module-cache` / lipo `slices`）；`mobile/android/app/build` 与 `mobile/android/build` 已 `clean`（1.8G → 0），APK 已另存到 `dist/android/`。
