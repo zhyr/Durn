@@ -112,8 +112,9 @@ let wubiSingleKeySuite = TestSuite(name: "WubiSingleKey", cases: [
         try expect(ge < gong, "点击过的五笔编码必须参与调权并排到同键其它字之前")
     },
 
-    TestCase(name: "single_letter_digit_is_literal_in_pinyin_mode") {
-        // 拼音态下 a1 / v5 的数字是字面字符，不能因为列表里有五笔简码就被吃掉。
+    TestCase(name: "single_letter_pinyin_digit_selects_but_v_stays_literal") {
+        // a / o / e 本身就是合法单音节：数字必须选词，不能因为列表里有五笔简码就变字面。
+        // v 不在普通话音节表里，v1 仍是标识串。
         let manager = CandidateManager(providers: [DurnWubiSingleKeyProvider()])
         let session = InputSession(
             configuration: SessionConfiguration(
@@ -122,14 +123,18 @@ let wubiSingleKeySuite = TestSuite(name: "WubiSingleKey", cases: [
             chineseEngine: PinyinEngine(), englishEngine: EnglishEngine(),
             candidateManager: manager)
         _ = session.handle(KeyInput(key: "a"))
-        try expect(!session.candidates.isEmpty, "a 仍应有五笔候选可点选")
+        try expect(!session.candidates.isEmpty, "a 仍应有候选可点选")
+        let first = session.candidates.first?.content.primary
         let output = session.handle(KeyInput(key: "1"))
-        try expectEqual(output.committedText, nil, "拼音态数字不能上屏五笔候选")
-        try expectEqual(session.composition, "a1")
-        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "a1")
+        try expectEqual(output.committedText, first, "a 是合法单字母拼音，数字必须选词")
+        _ = session.handle(KeyInput(key: "v"))
+        let literal = session.handle(KeyInput(key: "1"))
+        try expectEqual(literal.committedText, nil, "v1 不能选词")
+        try expectEqual(session.composition, "v1")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "v1")
     },
 
-    TestCase(name: "single_letter_digit_selects_only_in_wubi_mode") {
+    TestCase(name: "single_letter_digit_still_selects_in_wubi_mode") {
         let manager = CandidateManager(providers: [DurnWubiSingleKeyProvider()])
         let session = InputSession(
             configuration: SessionConfiguration(
@@ -142,7 +147,7 @@ let wubiSingleKeySuite = TestSuite(name: "WubiSingleKey", cases: [
         let first = session.candidates.first?.content.primary
         try expect(first != nil, "a 必须产生候选")
         let output = session.handle(KeyInput(key: "1"))
-        try expectEqual(output.committedText, first, "五笔编码态恢复数字选码")
+        try expectEqual(output.committedText, first, "五笔编码态仍然数字选码")
     },
 
     TestCase(name: "plugin_is_enabled_by_default_and_owns_the_provider") {

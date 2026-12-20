@@ -1266,5 +1266,25 @@ let sessionSuite = TestSuite(name: "Session", cases: [
             try expectEqual(session.handle(KeyInput(key: "space")).committedText, expected,
                             "\(typed) 必须上屏 \(expected)")
         }
+    },
+
+    TestCase(name: "single_letter_pinyin_digit_selection_and_identifier_literals") {
+        let session = InputSession()
+        _ = session.handle(KeyInput(key: "a"))
+        let first = session.candidates.first?.content.primary
+        try expect(first != nil, "a 必须是合法单音节候选")
+        try expectEqual(session.handle(KeyInput(key: "1")).committedText, first,
+                        "a 是合法单音节，数字必须选词")
+        _ = session.handle(KeyInput(key: "v"))
+        _ = session.handle(KeyInput(key: "1"))
+        try expectEqual(session.composition, "v1", "v1 仍是标识串")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "v1")
+
+        for key in "fe80" { _ = session.handle(KeyInput(key: String(key))) }
+        try expectEqual(session.composition, "fe80", "fe 不是合法音节，fe80 必须整串字面")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "fe80")
+
+        for key in "v2ex" { _ = session.handle(KeyInput(key: String(key))) }
+        try expectEqual(session.composition, "v2ex", "v2ex 必须整串字面")
     }
 ])

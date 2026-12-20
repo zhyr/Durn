@@ -2619,7 +2619,11 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     }
 
     @objc private func addRecord() {
-        guard let runtime = runtime else { return }
+        guard let runtime = runtime else {
+            statusLabel.stringValue = "添加失败：本机数据目录不可用"
+            notify(.error, "添加失败", "本机数据目录不可用")
+            return
+        }
         let alert = NSAlert()
         alert.messageText = "添加记录"
         alert.informativeText = dataKind == "dictionary" ? "词 / 读音 / 缩写" : (dataKind == "phrase" ? "标题 / 内容 / 快捷码" : "名称 / 模板 / 触发词(逗号分隔)")
@@ -2639,7 +2643,13 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self = self else { return }
             let values = fields.map { $0.stringValue }
-            guard !values[0].isEmpty, !values[1].isEmpty else { return }
+            guard !values[0].isEmpty, !values[1].isEmpty else {
+                // 旧实现静默 return：用户填了半截表单点「添加」看不到任何反馈，
+                // 很容易误以为已经落库。这里必须明确告知缺哪一项。
+                self.statusLabel.stringValue = "添加失败：词与读音不能为空"
+                self.notify(.error, "添加失败", "词与读音不能为空")
+                return
+            }
             do {
                 switch self.dataKind {
                 case "phrase":
@@ -2647,13 +2657,34 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
                 case "prompt":
                     try runtime.promptRepository.upsert(PromptEntry(name: values[0], triggerTerms: values[2].split(separator: ",").map(String.init), template: values[1]))
                 default:
-                    try runtime.dictionaryRepository.upsert(DictionaryEntry(word: values[0], reading: values[1], abbreviation: values[2].isEmpty ? nil : values[2]))
+                    let entry = DictionaryEntry(
+                        word: values[0], reading: values[1],
+                        abbreviation: values[2].isEmpty ? nil : values[2])
+                    try runtime.dictionaryRepository.upsert(entry)
+                    // 落库校验：状态文案不能只信 upsert 没抛错，必须回读确认行真的存在。
+                    let persisted = try runtime.dictionaryRepository.all()
+                        .contains { $0.id == entry.id }
+                    guard persisted else {
+                        throw NSError(
+                            domain: "DurnPersonalData", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "词条未写入本机数据库"])
+                    }
+                    // 立即注入共享原生引擎：下一次按键即可召回，不必等设置热重载。
+                    DurnNativeEngine.shared.addUserEntries([(
+                        word: entry.word, reading: entry.reading,
+                        abbrev: entry.abbreviation, frequency: 500, type: 1)])
+                    DurnEventLog.record(
+                        "personal dictionary added id=\(entry.id) "
+                        + "wordLen=\(entry.word.count) readingLen=\(entry.reading.count)")
                 }
                 self.loadDataRows()
                 self.tableView.reloadData()
                 self.statusLabel.stringValue = "已添加：\(values[0])"
                 self.notify(.success, "已添加", values[0])
                 NotificationCenter.default.post(name: DurnMenuActions.reloadDataNotification, object: nil)
+                // 偏好设置若运行在独立进程，进程内通知到不了 IMK 进程。
+                DistributedNotificationCenter.default().post(
+                    name: DurnMenuActions.dataDidChangeDistributedNotification, object: nil)
             } catch {
                 self.statusLabel.stringValue = "添加失败：\(error)"
                 self.notify(.error, "添加失败", String(describing: error))

@@ -1,6 +1,6 @@
 {
   "case_id": "wubi_mode_single_key_digit",
-  "description": "显式切到五笔编码态后恢复单字母 + 数字选码：g + 1 直接上屏当前首候选（数字不再累积成 g1）；拼音态同一按键见 literal_policy_short_ascii（a + 1 = a1）。",
+  "description": "显式切到五笔编码态后恢复单字母 + 数字选码：g + 1 直接上屏当前首候选（数字不再累积成 g1）；拼音态单字母 a 也按合法拼音选词，v1 等非拼音串仍字面（见 single_letter_pinyin_digit / literal_policy_short_ascii）。",
   "mode": "chinese",
   "text_assist": false,
   "enabled_providers": ["wubi.singleKey"],

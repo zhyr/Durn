@@ -35,6 +35,9 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
 
     static let toggleModeNotification = Notification.Name("com.durn.menu.toggleMode")
     static let reloadDataNotification = Notification.Name("com.durn.menu.reloadData")
+    /// 跨进程数据变更：偏好设置里的独立进程写完个人词库 / 短语后，
+    /// IMK 进程收不到 NotificationCenter.default，必须用分布式通知触发重建。
+    static let dataDidChangeDistributedNotification = Notification.Name("com.durn.data.didChange")
     static let showAboutNotification = Notification.Name("com.durn.menu.showAbout")
 
     private var store = DurnSettingsStore()
@@ -396,6 +399,8 @@ public final class DurnMenuActions: NSObject, NSMenuDelegate {
     @objc func reloadData(_ sender: Any? = nil) {
         DurnEventLog.record("reload user data")
         NotificationCenter.default.post(name: DurnMenuActions.reloadDataNotification, object: nil)
+        DistributedNotificationCenter.default().post(
+            name: DurnMenuActions.dataDidChangeDistributedNotification, object: nil)
     }
 
     @objc func openDataFolder(_ sender: Any? = nil) {

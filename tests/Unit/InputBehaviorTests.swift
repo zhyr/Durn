@@ -1296,9 +1296,10 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
     TestCase(name: "shift_symbol_is_literal_and_keeps_literal_case") {
         let session = InputSession()
         // 字面串里的数字是字符本身，大写不能被中文态归一成小写。
-        _ = type(session, "a1B")
+        // v 不是普通话单音节，v1B 保持标识串；a1 现在会按单字母拼音选词。
+        _ = type(session, "v1B")
         let at = session.handle(KeyInput(key: "@", modifiers: [.shift]))
-        try expectEqual(at.committedText, "a1B@", "组合串先按当前语义上屏，再拼接真实符号")
+        try expectEqual(at.committedText, "v1B@", "组合串先按当前语义上屏，再拼接真实符号")
         try expectEqual(session.composition, "")
         let bar = session.handle(KeyInput(key: "|", modifiers: [.shift]))
         try expectEqual(bar.committedText, "|", "组合串为空时 Shift 符号直接插入")

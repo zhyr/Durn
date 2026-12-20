@@ -1185,7 +1185,7 @@ public final class InputSession {
             if key.isDigit, configuration.mode == .chinese, !composition.isEmpty {
                 // 多字母合法拼音：数字是候选序号；越界序号仍由会话吞掉，
                 // 避免漏给宿主污染 marked text。
-                if isPinyinKeyContext { return selectCandidate(number: Int(key.key) ?? 0) }
+                if isPinyinDigitContext { return selectCandidate(number: Int(key.key) ?? 0) }
                 // 单字母 + 普通文本框：五笔 86/98 单键简码依赖数字选词（a → 戈），
                 // 但只在会话显式切到五笔编码态时生效；拼音态下 a1 / v5 的 1 / 5
                 // 是字面数字，不能再被候选序号吃掉。候选仍保留在列表里可点击。
@@ -1620,9 +1620,23 @@ public final class InputSession {
     /// 整串是「多字母的合法拼音序列」：只有这种组合串里数字 / 标点才服务中文候选。
     /// 单字母（a / v）、含数字或符号（v1 / fe80 / fn( / user@host）、
     /// 非拼音标识串（www / npm / usr / data-id）一律字面优先。
+    /// 数字选词另见 `isPinyinDigitContext`：a / o / e 这类单音节必须能用数字选词，
+    /// 但标点仍走字面，避免 a.b / {"a":1} 被拆成候选 + 中文标点。
     private var isPinyinKeyContext: Bool {
         guard configuration.mode == .chinese,
               composition.count >= 2,
+              ScriptNormalizer.isASCII(composition),
+              composition.unicodeScalars.allSatisfy({ 97...122 ~= $0.value })
+        else { return false }
+        return PinyinSyllables.isValidSequence(composition)
+    }
+
+    /// 数字选词的拼音语境：在多字母合法拼音之外，额外允许 a / o / e 这类
+    /// 本身就是完整普通话音节的单字母。v / f / z 不在音节表里，v1 仍是字面。
+    private var isPinyinDigitContext: Bool {
+        if isPinyinKeyContext { return true }
+        guard configuration.mode == .chinese,
+              composition.count == 1,
               ScriptNormalizer.isASCII(composition),
               composition.unicodeScalars.allSatisfy({ 97...122 ~= $0.value })
         else { return false }

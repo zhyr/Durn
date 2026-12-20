@@ -1,0 +1,81 @@
+{
+  "case_id": "personal_dictionary_wenshu",
+  "description": "个人词库「文枢 / wenshu / wenshu」在默认配置下必须被召回并可上屏；验证 SQLite 行、Provider 召回与候选分层",
+  "mode": "chinese",
+  "text_assist": false,
+  "dictionary": [
+    {
+      "word": "文枢",
+      "reading": "wenshu",
+      "abbreviation": "wenshu"
+    }
+  ],
+  "events": [
+    {
+      "event_id": "e01",
+      "sequence": 1,
+      "timestamp_ms": 20,
+      "event_type": "key_down",
+      "key": "w",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "e02",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "e",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "e03",
+      "sequence": 3,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "e04",
+      "sequence": 4,
+      "timestamp_ms": 80,
+      "event_type": "key_down",
+      "key": "s",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "e05",
+      "sequence": 5,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "e06",
+      "sequence": 6,
+      "timestamp_ms": 120,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "wenshu",
+      "expected_candidates": ["文枢"]
+    },
+    {
+      "event_id": "e07",
+      "sequence": 7,
+      "timestamp_ms": 140,
+      "event_type": "key_down",
+      "key": "1",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "expected_commit": "文枢"
+    }
+  ]
+}

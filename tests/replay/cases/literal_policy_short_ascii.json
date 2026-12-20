@@ -1,6 +1,6 @@
 {
   "case_id": "literal_policy_short_ascii",
-  "description": "默认配置（无宿主）：v5 / v2ex / a1 在拼音态下是字面短串，数字不再被当候选序号；合法拼音的数字选词与翻页不受影响（见 chinese_digit_selection / page_navigation）。",
+  "description": "默认配置（无宿主）：v5 / v2ex / z1 在拼音态下是字面短串，数字不再被当候选序号；合法拼音（含单字母 a / o / e）的数字选词见 single_letter_pinyin_digit。",
   "mode": "chinese",
   "text_assist": false,
   "enabled_providers": [],
@@ -13,8 +13,8 @@
     {"event_id": "e06", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "v2e"},
     {"event_id": "e07", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "x", "modifiers": [], "input_mode": "chinese", "composition_after": "v2ex"},
     {"event_id": "e08", "sequence": 8, "timestamp_ms": 160, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "v2ex"},
-    {"event_id": "e09", "sequence": 9, "timestamp_ms": 180, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "a"},
-    {"event_id": "e10", "sequence": 10, "timestamp_ms": 200, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "a1", "expected_commit": ""},
-    {"event_id": "e11", "sequence": 11, "timestamp_ms": 220, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "a1"}
+    {"event_id": "e09", "sequence": 9, "timestamp_ms": 180, "event_type": "key_down", "key": "z", "modifiers": [], "input_mode": "chinese", "composition_after": "z"},
+    {"event_id": "e10", "sequence": 10, "timestamp_ms": 200, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "z1", "expected_commit": ""},
+    {"event_id": "e11", "sequence": 11, "timestamp_ms": 220, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "z1"}
   ]
 }

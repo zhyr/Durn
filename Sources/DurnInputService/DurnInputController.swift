@@ -355,6 +355,14 @@ public final class DurnInputController: IMKInputController {
         observers.append(center.addObserver(forName: DurnMenuActions.reloadDataNotification, object: nil, queue: .main) { [weak self] _ in
             self?.reloadRuntime()
         })
+        // 偏好设置可能运行在独立进程：个人词库 / 短语写盘后只有分布式通知能到这里。
+        // 收到后重建会话，makeSession 会把新词条重新注入共享原生引擎。
+        distributedObservers.append(DistributedNotificationCenter.default().addObserver(
+            forName: DurnMenuActions.dataDidChangeDistributedNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.reloadRuntime()
+        })
         observers.append(center.addObserver(forName: DurnMenuActions.showAboutNotification, object: nil, queue: .main) { _ in
             DurnSettingsWindowController.shared.show(tab: .about)
         })
