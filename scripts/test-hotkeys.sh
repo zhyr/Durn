@@ -64,8 +64,10 @@ check '"settingsCount"[[:space:]]*:[[:space:]]*8' "四个动作的八个配置�
 check '"carbonHandlerInstalled"[[:space:]]*:[[:space:]]*true' "Carbon 全局热键处理器没有安装"
 check '"carbonConflictsNotGlobal"[[:space:]]*:[[:space:]]*true' "默认全局接管了 Ctrl+A / Command+S"
 check '"carbonCallbackVerified"[[:space:]]*:[[:space:]]*false' "诊断不得谎称 Carbon 回调已验证"
-check_literal '"Ctrl+1:screenshot"' "Ctrl+1 截图没有全局注册"
-check_literal '"Ctrl+Command+S:screenRecording"' "Ctrl+Command+S 录屏没有全局注册"
+# 注册项按用户实际绑定的键位输出：默认是 Ctrl+1 / Ctrl+Command+S，
+# 用户改键后仍应看到截图与录屏各注册成功，不能把默认键位写死。
+check '"[^"]*:screenshot"' "截图热键没有全局注册"
+check '"[^"]*:screenRecording"' "录屏热键没有全局注册"
 
 check '"saveSettingsPersisted"[[:space:]]*:[[:space:]]*true' "保存目录配置没有真写盘 / 读回"
 check '"saveDirectoryCreated"[[:space:]]*:[[:space:]]*true' "用户选择的保存目录没有真创建"

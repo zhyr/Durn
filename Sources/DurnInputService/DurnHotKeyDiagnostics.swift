@@ -134,13 +134,23 @@ public enum DurnHotKeyDiagnostics {
                                          settings: .default) == .screenshot
 
         // ② Carbon：默认只全局注册截图与录屏，回调验证如实为 false。
+        // 覆盖检查必须按当前 settings 里的真实绑定走：用户可以把截图热键改成
+        // Ctrl+2 等非默认组合，只要截图与录屏都真的注册成功就算覆盖，不能硬编码 Ctrl+1。
+        let hotKeySettings = DurnSettingsStore().load()
         let carbon = quick.registerGlobalHotKeys()
         let carbonConflictsNotGlobal = !carbon.registeredActions.contains {
             $0.hasPrefix("Ctrl+A") || $0.hasPrefix("Command+S")
         }
-        let carbonCoversCapture = carbon.registeredActions.contains {
-            $0.hasPrefix("Ctrl+1")
-        } && carbon.registeredActions.contains { $0.hasPrefix("Ctrl+Command+S") }
+        let screenshotLabel = DurnHotKeyCatalog.optionalBinding(
+            .screenshot, settings: hotKeySettings)?.label
+        let recordingLabel = DurnHotKeyCatalog.optionalBinding(
+            .screenRecording, settings: hotKeySettings)?.label
+        let carbonCoversCapture = screenshotLabel.map {
+            carbon.registeredActions.contains("\($0):\(DurnHotKeyID.screenshot.rawValue)")
+        } ?? false
+        let carbonCoversRecording = recordingLabel.map {
+            carbon.registeredActions.contains("\($0):\(DurnHotKeyID.screenRecording.rawValue)")
+        } ?? false
 
         // ③ 保存目录配置：真写隔离 JSON、真建目录、真回到 Center 路径。
         let chosenRoot = root + "/My Local Shots"
@@ -262,7 +272,7 @@ public enum DurnHotKeyDiagnostics {
         let healthy = allResolved && oldBindingsRetired && strict && capsLockIgnored
             && switchesEffective
             && carbon.healthy && !carbon.callbackVerified && carbonConflictsNotGlobal
-            && carbonCoversCapture
+            && carbonCoversCapture && carbonCoversRecording
             && saveSettingsPersisted && saveDirectoryCreated
             && screenshotSavedBytes > 1_000 && screenshotOutputRecordOK
             && screenshotExportMatches
