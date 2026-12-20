@@ -238,8 +238,9 @@ let textAssistSuite = TestSuite(name: "TextAssist", cases: [
         let off = makeSession(false)
         _ = type(off, ["g", "i", "t"])
         let output = type(off, ["space"])
-        try expect(off.composition.isEmpty, "插件关闭时空格提交本轮组合")
-        try expect(!(output.committedText ?? "").isEmpty, "插件关闭时空格必须产生上屏文本")
+        // 统一口径：git 不是多字母合法拼音，空格是真实空格，与插件开关无关。
+        try expectEqual(off.composition, "git ", "非拼音标识串的空格按字面累积")
+        try expect(output.committedText == nil, "非拼音标识串不能被空格提前选词上屏")
     },
 
     TestCase(name: "command_provider_recalls_curated_base_command_first") {

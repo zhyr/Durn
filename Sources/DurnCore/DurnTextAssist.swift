@@ -116,6 +116,17 @@ public enum DurnTextAssistPolicy {
         return commandCapableBundlePrefixes.contains { id.hasPrefix($0) }
     }
 
+    /// 是否属于「ASCII 优先」宿主：终端、代码编辑器、浏览器地址栏。
+    /// 这些宿主里非拼音 ASCII 串（www / npm / usr / data-id / fn( ）必须按字面累积，
+    /// 不能让简称 / 找词候选把空格、标点、数字吃掉。
+    /// 普通文本框（备忘录 / 聊天 / 网页正文）仍保留简称与近键纠错：
+    /// 用户在那里需要 aif → 人工智能转型、zhonggup → 中国 这类候选。
+    /// 未注入宿主（诊断 / 单测）按普通文本框处理，保持既有中文回放语义。
+    public static func prefersLiteralSymbols(_ host: DurnHostContextSnapshot = DurnTextAssistEnvironment.hostContext) -> Bool {
+        guard !host.bundleIdentifier.isEmpty else { return false }
+        return isTerminalHost(host) || allowsCommandContext(host) || host.isAddressBar
+    }
+
     /// 已知浏览器 bundle id（含国内常用浏览器）。扩列不影响其它应用。
     public static let browserBundleIdentifiers: Set<String> = [
         "com.apple.Safari", "com.apple.SafariTechnologyPreview",

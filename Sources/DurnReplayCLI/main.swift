@@ -873,6 +873,9 @@ for file in caseFiles {
     if let width = replayCase.punctuationWidth {
         configuration.punctuationWidth = width
     }
+    if let wubiMode = replayCase.wubiModeEnabled {
+        configuration.wubiModeEnabled = wubiMode
+    }
     session.apply(configuration)
     var eventResults: [EventResult] = []
     var caseFailures: [String] = []
@@ -880,6 +883,19 @@ for file in caseFiles {
     for event in replayCase.events.sorted(by: { $0.sequence < $1.sequence }) {
         if session.configuration.mode != event.inputMode {
             session.setMode(event.inputMode)
+        }
+        // 组合串起点前文由用例声明：控制器在真实环境用光标前一个字符探测，
+        // 回放用同一语义的显式开关隔离「标识符前文不展开简称」这条路径。
+        if session.composition.isEmpty {
+            session.setPrecededByIdentifier(replayCase.precededByIdentifier ?? false)
+        }
+        // 字面锁：控制器语义的解除（失焦 / 切换输入法 / 点菜单）与空闲时钟推进，
+        // 回放用显式事件字段驱动，保证同一套会话逻辑被完整覆盖。
+        if let advance = event.clockAdvanceMs, advance > 0 {
+            session.advanceLiteralLockClock(by: Double(advance) / 1000)
+        }
+        if event.literalLock == "exit" {
+            _ = session.exitLiteralLock()
         }
 
         let start = DispatchTime.now().uptimeNanoseconds

@@ -20,6 +20,13 @@ private final class DisabledEngine: InputEngine {
 /// 第二列英文翻译的异步状态见 DurnEnglishTranslation.swift：
 /// 面板只读同一份状态，系统翻译优先、AI 仅补充，且每一级都有硬超时。
 
+/// 中英切换按键的真实判定结果。控制器路由与单测共用这一份，
+/// 避免「设置项文案」与「实际 modifierFlags / keyCode 匹配」各说一套。
+public enum DurnModeSwitchTrigger: String, Equatable {
+    case optionSpace
+    case controlSpace
+}
+
 /// InputMethodKit 控制器。
 /// 所有输入语义来自 InputSession，候选面板只负责渲染，保证与 Replay 重放共用同一链路。
 /// 设置、数据层与右侧英文扩展在这里接线，UI 不自行保存状态。
@@ -60,8 +67,7 @@ public final class DurnInputController: IMKInputController {
     /// 避免把旧控制器的回调带进新上下文或重复计数。
     private var commitHandlerBase: ((Candidate) -> Void)?
     private var lastFlags: NSEvent.ModifierFlags = []
-    private var lastModeSwitchAt: TimeInterval = 0
-    /// Shift+字母 / Shift+Command 等组合不算「单击 Shift」，松手时不得切标点宽度。
+    /// Shift+字母 / Shift+Command 等组合不算「左 Shift 轻点」，不参与字面锁手势。
     private var shiftChordUsed = false
     /// 密码输入保护：终端 TTY 提示 / 辅助功能密码框识别到后，本轮按键全部放行。
     private var passwordPassthrough = false
@@ -74,6 +80,12 @@ public final class DurnInputController: IMKInputController {
     /// K-037：Caps Lock 是电平开关，单独记状态才能同时识别开→关与关→开两个边沿，
     /// 并避免系统重复投递同一状态的 flagsChanged 造成误切。
     private var lastCapsLockState: DurnCapsLockFlagState = .idle
+    /// 组合串起点前一个字符是否是 ASCII 标识符延续。只在组合串为空时探测一次，
+    /// 组合期间沿用，用于判断 `-` / `=` 该翻页还是该字面。
+    private var compositionPrecededByIdentifier = false
+    /// 字面锁状态镜像：只在状态切换时更新提示窗与空闲计时器。
+    private var lastLiteralLockActive = false
+    private var literalLockIdleTimer: DispatchWorkItem?
     private var lastSavedSelectionPolicy: SelectionRankingPolicy?
     private var lastSavedContinuousModel: ContinuousInputModel?
     /// 上下文预测模型快照：内容变化才落盘，避免每个键都 encode。
@@ -750,6 +762,12 @@ public final class DurnInputController: IMKInputController {
         // P1-1：这里只刷新菜单展示用的 settings，绝不顺手消费 changeToken；
         // 菜单弹出不是设置生效，token 必须留给 activateServer / syncSettingsIfNeeded。
         settings = settingsStore.load()
+        // 点菜单属于「用户主动离开当前输入流程」：字面锁在这里直接解除，
+        // 避免用户以为已经回到中文、下次打字却仍是字面直通。
+        if session.isLiteralLockActive { _ = session.exitLiteralLock() }
+        lastLiteralLockActive = false
+        literalLockIdleTimer?.cancel()
+        literalLockIdleTimer = nil
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
         // 系统输入法菜单由 TextInputMenuAgent 跨进程托管，只可靠回投一级项；
         // 因此交给系统的菜单必须保持单层，一级项就是偏好设置的正式页面导航入口。
@@ -883,6 +901,12 @@ public final class DurnInputController: IMKInputController {
     public override func deactivateServer(_ sender: Any!) {
         // 先标记失活：AI 回填等异步路径随后会看到 false，不会在 deactivate 之后再 showPanel。
         isInputContextActive = false
+        // 失焦 / 切换输入框 / 切换输入法都解除字面锁：不能把用户留在锁里，
+        // 否则下一次聚焦后打字不出中文。已上屏的字面不回滚。
+        if session.isLiteralLockActive { _ = session.exitLiteralLock() }
+        lastLiteralLockActive = false
+        literalLockIdleTimer?.cancel()
+        literalLockIdleTimer = nil
         // 宿主失活后不会再替我们保留 marked text：Chromium（Chrome 地址栏 / 页面输入框）
         // 会在输入上下文失活时把 marked text 当普通文本提交，留下未上屏的拼音；
         // 地址栏因此被写入半截拼音，下一次输入又接在脏文本后面。
@@ -1078,6 +1102,8 @@ public final class DurnInputController: IMKInputController {
     /// 这里显式补上 flagsChanged，并保留 keyDown；不声明 keyUp / 鼠标事件。
     /// 判定与诊断共用这一个常量，避免「诊断测的是策略、生产根本没收到事件」的假绿。
     public static let recognizedEventMask: NSEvent.EventTypeMask = [.keyDown, .flagsChanged]
+    /// 左 Shift 的物理键码：字面锁手势只认左 Shift，右 Shift 保持原语义。
+    static let leftShiftKeyCode: UInt16 = 56
 
     public override func recognizedEvents(_ sender: Any!) -> Int {
         Int(DurnInputController.recognizedEventMask.rawValue)
@@ -1108,7 +1134,8 @@ public final class DurnInputController: IMKInputController {
             return false
         }
         // 统一宿主放行判定：密码提示与 CLI 英文直通合并在一处，避免两套规则互相抢按键。
-        if shouldPassThroughToHost(event, client: sender) {
+        // 字面锁期间不做 CLI 直通：按键必须经过会话，空闲计时才会被真实活动刷新。
+        if !session.isLiteralLockActive, shouldPassThroughToHost(event, client: sender) {
             DurnInputLatencyTrace.annotate("early", "passthrough")
             return false
         }
@@ -1146,6 +1173,13 @@ public final class DurnInputController: IMKInputController {
         guard let textClient = sender as? IMKTextInput else {
             DurnInputLatencyTrace.annotate("early", "noTextClient")
             return false
+        }
+        // 组合串起点前一个字符是中文还是 ASCII：只在组合串为空时探测一次。
+        // 这是「上下文」而非「应用身份」——同一个 Vim / VS Code 里，
+        // 前面是 `let ` / 缩进 / 行首时靠翻页后回滚兜底，前面是 ASCII 标识符时直接字面。
+        if session.composition.isEmpty, !session.isLiteralLockActive {
+            compositionPrecededByIdentifier = DurnInputController.precededByIdentifier(sender)
+            session.setPrecededByIdentifier(compositionPrecededByIdentifier)
         }
         // 跨进程 / 通知丢失 / 用户直接改 JSON 的兜底：每次按键一次 stat，令牌变了才读盘。
         syncSettingsIfNeeded()
@@ -1192,23 +1226,19 @@ public final class DurnInputController: IMKInputController {
                !input.modifiers.contains(.command) { return true }
         }
 
-        // Control+Space 通常被系统输入源切换截获；若用户明确选择它，尽力映射为会话的切换键。
-        if settings.modeSwitchShortcut == .controlSpace,
-           input.key == "space", input.modifiers.contains(.control) {
-            input = KeyInput(key: "space", modifiers: [.option])
+        // 中英切换：Shift+Option+Space（严格三键）或用户显式设置的 Control+Space。
+        // 只按 Option+Space 不再是切换组合，避免与符号 / 大写输入争抢。
+        if let trigger = Self.modeSwitchTrigger(
+            for: input, shortcut: settings.modeSwitchShortcut) {
+            switchToFreshMode(
+                client: sender,
+                source: trigger == .controlSpace ? "control space" : "shift option space")
+            return true
         }
         if input.modifiers.contains(.command) || input.modifiers.contains(.control) {
             return false
         }
         DurnInputLatencyTrace.mark("route")
-
-        // 中英切换（Option+Space）与 Caps Lock 必须走同一条「全新会话」收尾：
-        // 清组合 / 候选、取消 AI 回填、退出语音 composer、收起候选窗并给出状态提示。
-        // 旧实现只在会话层切模式，语音与 AI 状态会残留到下一种输入状态。
-        if input.key == "space", input.modifiers == [.option] {
-            switchToFreshMode(client: sender, source: "option space")
-            return true
-        }
 
         // 隐式负反馈：组合串为空时的退格才会落到宿主，才是「删除刚上屏的词」。
         // 只观察，不改变按键路由：事件仍原样交给宿主处理。
@@ -1249,7 +1279,11 @@ public final class DurnInputController: IMKInputController {
             && isCLIHost(client: textClient, now: Date().timeIntervalSinceReferenceDate)
         let output = session.handle(input)
         DurnInputLatencyTrace.mark("session")
-        guard output.handled else { return false }
+        guard output.handled else {
+            // 锁内回车 / 退格 / Tab 会交还宿主，但锁状态可能已经变化，提示要同步。
+            syncLiteralLockState(output)
+            return false
+        }
         var rendered = output
         if DurnInputController.shouldAppendSpaceAfterCLICommit(
             key: input.key,
@@ -1372,6 +1406,20 @@ public final class DurnInputController: IMKInputController {
         return composition.unicodeScalars.allSatisfy { $0.isASCII }
     }
 
+    /// 中英切换的唯一按键判定：真实事件路由与单测都走这里。
+    /// 实际生效的是「恰好 Shift+Option+Space」：Command/Option+Space、
+    /// 仅 Option+Space、仅 Shift+Space 都不触发。
+    /// Control+Space 只在用户把设置显式改成该选项时成立。
+    public static func modeSwitchTrigger(
+        for key: KeyInput,
+        shortcut: DurnModeSwitchShortcut
+    ) -> DurnModeSwitchTrigger? {
+        guard key.key == "space" else { return nil }
+        if key.modifiers == [.option, .shift] { return .optionSpace }
+        if shortcut == .controlSpace, key.modifiers.contains(.control) { return .controlSpace }
+        return nil
+    }
+
     /// 与安全输入同一条硬收起路径：清组合、隐藏候选与全局提示。
     private func hardResetForPassword() {
         if !session.composition.isEmpty { session.reset() }
@@ -1396,11 +1444,12 @@ public final class DurnInputController: IMKInputController {
     }
 
     /// K-037：Caps Lock 中英互切。三个旧缺陷在这里一次性收口：
-    ///  ① 不再依赖 modeSwitchShortcut 设置，默认就生效；
+    ///  ① 不依赖 modeSwitchShortcut 设置，始终生效；
     ///  ② Caps Lock 是电平开关，开→关、关→开两个边沿都算一次切换（旧实现只认上升沿，
     ///     用户按两下只切一次）；同一状态被系统重复投递 flagsChanged 时不会误切；
     ///  ③ 切换走 switchToFreshMode → apply，宿主输入框里的 marked text 真的被清空。
-    /// 旧的「单击 Shift 切中英」与 Shift+Ctrl+. 全/半角互不干扰；Caps Lock 边沿始终优先。
+    /// 历史「单击 Shift 切中英」已移除：切中英由 Caps Lock / Shift+Option+Space 承担，
+    /// Shift 轻点专用于字面锁三击手势，两者不再争抢同一个键。
     private func handleFlagsChanged(_ event: NSEvent, client sender: Any?) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let capsNow = flags.contains(.capsLock)
@@ -1409,25 +1458,30 @@ public final class DurnInputController: IMKInputController {
             shift: flags.contains(.shift),
             otherFunctionalModifiers: !flags.subtracting(
                 [.shift, .capsLock, .function, .numericPad]).isEmpty)
-        if !lastCapsLockState.shift, currentState.shift, !currentState.otherFunctionalModifiers {
+        let wasShiftDown = lastCapsLockState.shift
+        if !wasShiftDown, currentState.shift, !currentState.otherFunctionalModifiers {
             shiftChordUsed = false
         }
         if currentState.shift, currentState.otherFunctionalModifiers {
             shiftChordUsed = true
         }
+        // 字面锁手势：干净松开左 Shift（没有参与 Shift+字母 / 快捷键）记一次轻点，
+        // 连续三次开关字面锁。单击 Shift 不再承担中英切换，因此该手势无条件可用。
+        let leftShiftReleased = event.keyCode == Self.leftShiftKeyCode
+            && wasShiftDown && !currentState.shift
+            && !shiftChordUsed && !currentState.otherFunctionalModifiers
+        if leftShiftReleased {
+            let output = session.registerLeftShiftTap()
+            if output.handled, let textClient = sender as? IMKTextInput {
+                apply(output, to: textClient)
+            }
+        }
         let reason = DurnCapsLockPolicy.decide(
-            previous: lastCapsLockState, current: currentState,
-            shiftShortcutEnabled: settings.modeSwitchShortcut == .shift)
+            previous: lastCapsLockState, current: currentState)
         lastCapsLockState = currentState
         lastFlags = flags
         guard reason != .none else { return false }
 
-        // 旧的「单击 Shift 切中英」保留 0.35s 去抖。
-        if reason == .shiftShortcut {
-            let now = Date().timeIntervalSinceReferenceDate
-            guard now - lastModeSwitchAt > 0.35 else { return false }
-            lastModeSwitchAt = now
-        }
         switchToFreshMode(client: sender)
         return true
     }
@@ -1578,9 +1632,30 @@ public final class DurnInputController: IMKInputController {
             modifiers: modifiers,
             composition: session.composition,
             candidateCount: session.candidates.count,
+            candidatePageCount: session.pageCount,
             panelVisible: panel.isVisible,
-            mode: session.configuration.mode
+            mode: session.configuration.mode,
+            precededByIdentifier: compositionPrecededByIdentifier
         )
+    }
+
+    /// 读光标前一个字符，判断是否处在 ASCII 标识符中间。
+    /// 读不到（宿主不支持 attributedSubstring / 插入点在 0）时返回 false，
+    /// 由「翻页后下一个键回滚」兜底，绝不因为探测失败就牺牲翻页。
+    static func precededByIdentifier(_ sender: Any?) -> Bool {
+        guard let client = sender as? IMKTextInput else { return false }
+        let selection = client.selectedRange()
+        guard selection.location != NSNotFound, selection.location > 0 else { return false }
+        let range = NSRange(location: selection.location - 1, length: 1)
+        guard let text = client.attributedSubstring(from: range)?.string,
+              let character = text.last else { return false }
+        return isIdentifierContinuation(character)
+    }
+
+    static func isIdentifierContinuation(_ character: Character) -> Bool {
+        guard character.isASCII else { return false }
+        if character.isLetter || character.isNumber { return true }
+        return "_-.\\/@#$%^&*+={}[]|~`".contains(character)
     }
 
     private func keyInput(for event: NSEvent) -> KeyInput? {
@@ -1605,18 +1680,25 @@ public final class DurnInputController: IMKInputController {
         if normalized.modifiers.contains(.capsLock) { mapped.insert(.capsLock) }
 
         // composer 选词态：`-` ≡ PageUp、`=` ≡ PageDown，按当前每页候选数整屏翻页。
-        // 判定只看真实的会话与面板状态：候选池为空 / 面板已隐藏时仍是普通输入，
-        // 所以 `my-file.md` 里的连字符照旧按标点分段提交，不会被吞掉。
-        // composer 里的字面符号串（邮箱 / 路径 / 代码）优先保留符号：
-        // 此时 - / = 不能再被当成翻页键，否则 my-file、a=b 这类串永远打不全。
+        // 口径（2026-12）：看组合串形态 + 前后文，不看应用身份。
+        //   1) 中文态；
+        //   2) 组合串是多字母合法拼音（单字母 / 已含字面成分 / 已进入字面串 → 非翻页）；
+        //   3) 候选真的多到需要翻页（总页数 > 1）且候选窗可见；
+        //   4) 组合串前一个字符不是 ASCII 标识符延续（`foo|`、`let|`、`a=|` 直接字面）；
+        // 前一条不满足时，仍可能先翻页；下一个按键若是字母 / 数字 / 标识符符号，
+        // 会话会把这次别名回滚成字面（data-id / page-size 不丢符号），
+        // 而空格 / 数字选词 / 中文标点则保持翻页结果。翻页能力因此不依赖 Vim / VS Code 身份。
         let literalRunActive = InputSession.containsLiteralSymbol(snapshot.composition)
-        // `-` / `=` 的分页别名只属于中文选词。英文态里它们是连字符 / 等号本身：
-        // 候选窗可见时把 `foo-bar`、`a=b` 的符号劫持成翻页，会直接丢字。
-        let selectionActive = snapshot.mode == .chinese
+        let normalizedComposition = snapshot.composition.lowercased()
+        let pagingEligible = snapshot.mode == .chinese
             && !literalRunActive
+            && !snapshot.precededByIdentifier
+            && normalizedComposition.count >= 2
+            && PinyinSyllables.isValidSequence(normalizedComposition)
+            && snapshot.candidatePageCount > 1
             && candidateSelectionActive(
                 candidateCount: snapshot.candidateCount, panelVisible: snapshot.panelVisible)
-        let directional = selectionActive
+        let directional = pagingEligible
             ? KeyEventMapper.directionalKey(for: snapshot.keyCode,
                                             characters: normalized.characters,
                                             modifiers: normalized.modifiers)
@@ -1636,13 +1718,14 @@ public final class DurnInputController: IMKInputController {
             characters: normalized.characters,
             modifiers: normalized.modifiers,
             preserveCase: snapshot.mode == .english,
-            candidateSelectionActive: selectionActive
+            candidateSelectionActive: pagingEligible
         )
     }
 
     // MARK: - Rendering
 
     private func apply(_ output: SessionOutput, to textClient: IMKTextInput) {
+        syncLiteralLockState(output)
         // 组合串新鲜度与最近输入上下文：激活接管时据此判断接哪一轮、清哪个宿主。
         if !output.composition.isEmpty {
             lastCompositionAt = CFAbsoluteTimeGetCurrent()
@@ -1725,6 +1808,60 @@ public final class DurnInputController: IMKInputController {
         DurnInputLatencyTrace.annotate("page", "\(output.pageIndex + 1)/\(output.pageCount)")
         showPanel(for: output)
         DurnInputLatencyTrace.mark("panel.done")
+    }
+
+    /// 字面锁状态提示 + 空闲自动解除计时器。只在状态切换时弹提示；
+    /// 计时器到期先问会话「真的空闲了吗」，仍在打字就继续等下一轮。
+    private func syncLiteralLockState(_ output: SessionOutput) {
+        let active = output.literalLockActive
+        guard active != lastLiteralLockActive else { return }
+        lastLiteralLockActive = active
+        if active {
+            showLiteralLockNotice(
+                active: true,
+                detail: "按键按真实字符直通 · 回车 / Esc / 连按三次左 Shift 退出")
+            scheduleLiteralLockIdleTimer()
+        } else {
+            literalLockIdleTimer?.cancel()
+            literalLockIdleTimer = nil
+            showLiteralLockNotice(
+                active: false,
+                detail: "已恢复上锁前的输入状态，中文与全半角设置不变")
+        }
+    }
+
+    private func showLiteralLockNotice(active: Bool, detail: String) {
+        DurnNoticeCenter.shared.show(
+            DurnNotice(kind: .info,
+                       title: active ? "字面输入已开启" : "字面输入已关闭",
+                       detail: detail,
+                       source: "literal-lock",
+                       // 上锁提示覆盖整个空闲窗口：用户不按键时也能看到当前状态。
+                       duration: active ? session.literalLockIdleTimeout
+                                        : DurnInputHintPanel.visibleDuration),
+            anchor: settings.panelAnchor,
+            bottomInset: CGFloat(settings.panelBottomInset))
+    }
+
+    private func scheduleLiteralLockIdleTimer() {
+        literalLockIdleTimer?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.session.isLiteralLockActive else { return }
+            if self.session.exitLiteralLockIfIdle() != nil {
+                self.lastLiteralLockActive = false
+                self.literalLockIdleTimer = nil
+                self.hidePanelUnlessVoice()
+                self.showLiteralLockNotice(
+                    active: false,
+                    detail: "\(Int(self.session.literalLockIdleTimeout)) 秒无输入，已自动恢复中文输入")
+            } else {
+                // 用户还在锁里打字：重新等一个完整空闲窗口。
+                self.scheduleLiteralLockIdleTimer()
+            }
+        }
+        literalLockIdleTimer = item
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + session.literalLockIdleTimeout + 0.2, execute: item)
     }
 
     /// 候选项面板的唯一渲染入口：控制器状态变化（设置、AI 结果回填）都走这里，

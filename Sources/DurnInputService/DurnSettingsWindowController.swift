@@ -803,6 +803,10 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         popup(page, "中英切换快捷键", options: DurnModeSwitchShortcut.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.modeSwitchShortcut.rawValue }, set: { $0.modeSwitchShortcut = DurnModeSwitchShortcut(rawValue: $1) ?? .optionSpace },
               note: "Caps Lock 始终切换中英文。")
+        page.row("字面输入锁", NSTextField(labelWithString: "连按三次左 Shift 开启 / 关闭"),
+                 note: "上锁时按键按真实字符直通（| ~ @ ! # 与密码、命令原样输入），"
+                     + "候选窗显示状态标记；回车、Esc、失焦、点菜单或 8 秒无输入自动退出。"
+                     + "退出后恢复上锁前的中文与全半角设置。")
         popup(page, "默认输入模式", options: DurnDefaultMode.allCases.map { ($0.displayName, $0.rawValue) },
               get: { $0.defaultMode.rawValue }, set: { $0.defaultMode = DurnDefaultMode(rawValue: $1) ?? .chinese })
         checkbox(page, "拼音习惯纠错", get: { $0.pinyinCorrectionEnabled },

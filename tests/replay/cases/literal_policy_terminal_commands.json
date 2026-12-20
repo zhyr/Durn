@@ -1,0 +1,295 @@
+{
+  "case_id": "literal_policy_terminal_commands",
+  "description": "终端里连续敲命令：du -sh 与 docker run -it --rm 的每个空格、连字符都属于命令本身，整串回车一次上屏，任何一段都不能被候选或翻页截断。",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "host_bundle": "com.apple.Terminal",
+  "host_is_cli": true,
+  "events": [
+    {
+      "event_id": "e01",
+      "sequence": 1,
+      "timestamp_ms": 20,
+      "event_type": "key_down",
+      "key": "d",
+      "input_mode": "chinese",
+      "composition_after": "d",
+      "modifiers": []
+    },
+    {
+      "event_id": "e02",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "u",
+      "input_mode": "chinese",
+      "composition_after": "du",
+      "modifiers": []
+    },
+    {
+      "event_id": "e03",
+      "sequence": 3,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "space",
+      "input_mode": "chinese",
+      "composition_after": "du ",
+      "expected_commit": "",
+      "expected_handled": true,
+      "note": "du 是命令根也是合法拼音：终端里空格必须字面",
+      "modifiers": []
+    },
+    {
+      "event_id": "e04",
+      "sequence": 4,
+      "timestamp_ms": 80,
+      "event_type": "key_down",
+      "key": "-",
+      "input_mode": "chinese",
+      "composition_after": "du -",
+      "modifiers": []
+    },
+    {
+      "event_id": "e05",
+      "sequence": 5,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "s",
+      "input_mode": "chinese",
+      "composition_after": "du -s",
+      "modifiers": []
+    },
+    {
+      "event_id": "e06",
+      "sequence": 6,
+      "timestamp_ms": 120,
+      "event_type": "key_down",
+      "key": "h",
+      "input_mode": "chinese",
+      "composition_after": "du -sh",
+      "modifiers": []
+    },
+    {
+      "event_id": "e07",
+      "sequence": 7,
+      "timestamp_ms": 140,
+      "event_type": "key_down",
+      "key": "return",
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "du -sh",
+      "expected_handled": true,
+      "modifiers": []
+    },
+    {
+      "event_id": "e08",
+      "sequence": 8,
+      "timestamp_ms": 160,
+      "event_type": "key_down",
+      "key": "d",
+      "input_mode": "chinese",
+      "composition_after": "d",
+      "modifiers": []
+    },
+    {
+      "event_id": "e09",
+      "sequence": 9,
+      "timestamp_ms": 180,
+      "event_type": "key_down",
+      "key": "o",
+      "input_mode": "chinese",
+      "composition_after": "do",
+      "modifiers": []
+    },
+    {
+      "event_id": "e10",
+      "sequence": 10,
+      "timestamp_ms": 200,
+      "event_type": "key_down",
+      "key": "c",
+      "input_mode": "chinese",
+      "composition_after": "doc",
+      "modifiers": []
+    },
+    {
+      "event_id": "e11",
+      "sequence": 11,
+      "timestamp_ms": 220,
+      "event_type": "key_down",
+      "key": "k",
+      "input_mode": "chinese",
+      "composition_after": "dock",
+      "modifiers": []
+    },
+    {
+      "event_id": "e12",
+      "sequence": 12,
+      "timestamp_ms": 240,
+      "event_type": "key_down",
+      "key": "e",
+      "input_mode": "chinese",
+      "composition_after": "docke",
+      "modifiers": []
+    },
+    {
+      "event_id": "e13",
+      "sequence": 13,
+      "timestamp_ms": 260,
+      "event_type": "key_down",
+      "key": "r",
+      "input_mode": "chinese",
+      "composition_after": "docker",
+      "modifiers": []
+    },
+    {
+      "event_id": "e14",
+      "sequence": 14,
+      "timestamp_ms": 280,
+      "event_type": "key_down",
+      "key": "space",
+      "input_mode": "chinese",
+      "composition_after": "docker ",
+      "expected_commit": "",
+      "expected_handled": true,
+      "modifiers": []
+    },
+    {
+      "event_id": "e15",
+      "sequence": 15,
+      "timestamp_ms": 300,
+      "event_type": "key_down",
+      "key": "r",
+      "input_mode": "chinese",
+      "composition_after": "docker r",
+      "modifiers": []
+    },
+    {
+      "event_id": "e16",
+      "sequence": 16,
+      "timestamp_ms": 320,
+      "event_type": "key_down",
+      "key": "u",
+      "input_mode": "chinese",
+      "composition_after": "docker ru",
+      "modifiers": []
+    },
+    {
+      "event_id": "e17",
+      "sequence": 17,
+      "timestamp_ms": 340,
+      "event_type": "key_down",
+      "key": "n",
+      "input_mode": "chinese",
+      "composition_after": "docker run",
+      "modifiers": []
+    },
+    {
+      "event_id": "e18",
+      "sequence": 18,
+      "timestamp_ms": 360,
+      "event_type": "key_down",
+      "key": "space",
+      "input_mode": "chinese",
+      "composition_after": "docker run ",
+      "expected_commit": "",
+      "expected_handled": true,
+      "note": "run 也是合法拼音：多词命令里空格仍必须字面",
+      "modifiers": []
+    },
+    {
+      "event_id": "e19",
+      "sequence": 19,
+      "timestamp_ms": 380,
+      "event_type": "key_down",
+      "key": "-",
+      "input_mode": "chinese",
+      "composition_after": "docker run -",
+      "modifiers": []
+    },
+    {
+      "event_id": "e20",
+      "sequence": 20,
+      "timestamp_ms": 400,
+      "event_type": "key_down",
+      "key": "i",
+      "input_mode": "chinese",
+      "composition_after": "docker run -i",
+      "modifiers": []
+    },
+    {
+      "event_id": "e21",
+      "sequence": 21,
+      "timestamp_ms": 420,
+      "event_type": "key_down",
+      "key": "t",
+      "input_mode": "chinese",
+      "composition_after": "docker run -it",
+      "modifiers": []
+    },
+    {
+      "event_id": "e22",
+      "sequence": 22,
+      "timestamp_ms": 440,
+      "event_type": "key_down",
+      "key": "space",
+      "input_mode": "chinese",
+      "composition_after": "docker run -it ",
+      "expected_commit": "",
+      "expected_handled": true,
+      "modifiers": []
+    },
+    {
+      "event_id": "e23",
+      "sequence": 23,
+      "timestamp_ms": 460,
+      "event_type": "key_down",
+      "key": "-",
+      "input_mode": "chinese",
+      "composition_after": "docker run -it -",
+      "modifiers": []
+    },
+    {
+      "event_id": "e24",
+      "sequence": 24,
+      "timestamp_ms": 480,
+      "event_type": "key_down",
+      "key": "-",
+      "input_mode": "chinese",
+      "composition_after": "docker run -it --",
+      "modifiers": []
+    },
+    {
+      "event_id": "e25",
+      "sequence": 25,
+      "timestamp_ms": 500,
+      "event_type": "key_down",
+      "key": "r",
+      "input_mode": "chinese",
+      "composition_after": "docker run -it --r",
+      "modifiers": []
+    },
+    {
+      "event_id": "e26",
+      "sequence": 26,
+      "timestamp_ms": 520,
+      "event_type": "key_down",
+      "key": "m",
+      "input_mode": "chinese",
+      "composition_after": "docker run -it --rm",
+      "modifiers": []
+    },
+    {
+      "event_id": "e27",
+      "sequence": 27,
+      "timestamp_ms": 540,
+      "event_type": "key_down",
+      "key": "return",
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "docker run -it --rm",
+      "expected_handled": true,
+      "modifiers": []
+    }
+  ]
+}

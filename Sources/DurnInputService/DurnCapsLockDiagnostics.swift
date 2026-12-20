@@ -17,11 +17,12 @@ public struct DurnCapsLockDiagnosticsReport: Codable, Equatable {
     public var capsOnEdgeFires: Bool
     public var capsOffEdgeFires: Bool
     public var duplicateFlagsIgnored: Bool
-    public var shiftEdgeSwitchesWhenEnabled: Bool
-    public var shiftWithCapsOnStillWorks: Bool
+    /// 历史「单击 Shift 切中英」移除后的回归项：Shift 按下 / 松开 / 与 Caps Lock
+    /// 同按 / 与 Control 同按都不得再触发模式切换。
+    public var shiftPlainDoesNotSwitch: Bool
+    public var shiftWithCapsOnDoesNotSwitch: Bool
     public var shiftReleaseDoesNotSwitch: Bool
-    public var shiftDisabledByDefault: Bool
-    public var controlBlocksShiftShortcut: Bool
+    public var controlShiftDoesNotSwitch: Bool
     /// IMK 事件订阅是否真的包含 flagsChanged。父类默认只声明 keyDown，
     /// 没有这一项，Caps Lock 根本到不了 handleFlagsChanged（本次实机故障的根因）。
     public var flagsChangedEventsRecognized: Bool
@@ -100,9 +101,8 @@ public enum DurnCapsLockDiagnostics {
         var sequence: [String] = []
 
         func step(_ label: String, _ previous: DurnCapsLockFlagState,
-                  _ current: DurnCapsLockFlagState, enabled: Bool = true) -> DurnCapsLockSwitchReason {
-            let reason = DurnCapsLockPolicy.decide(previous: previous, current: current,
-                                                   shiftShortcutEnabled: enabled)
+                  _ current: DurnCapsLockFlagState) -> DurnCapsLockSwitchReason {
+            let reason = DurnCapsLockPolicy.decide(previous: previous, current: current)
             sequence.append("\(label)|\(reason.rawValue)")
             return reason
         }
@@ -113,18 +113,16 @@ public enum DurnCapsLockDiagnostics {
         let offEdge = step("caps on→off", capsOnShift, idle)
         let shiftPlain = step("shift down (caps off)", idle, shiftOnly)
         let shiftRelease = step("shift up", shiftOnly, idle)
-        let shiftDisabled = step("shift but shortcut disabled", idle, shiftOnly, enabled: false)
         let controlHeld = step("control+shift held", idle, shiftControl)
 
         let values: [String: Bool] = [
             "capsOnEdgeFires": onEdge == .capsLock,
             "capsOffEdgeFires": offEdge == .capsLock,
             "duplicateFlagsIgnored": duplicate == .none,
-            "shiftEdgeSwitchesWhenEnabled": shiftPlain == .shiftShortcut,
-            "shiftWithCapsOnStillWorks": shiftWithCaps == .shiftShortcut,
+            "shiftPlainDoesNotSwitch": shiftPlain == .none,
+            "shiftWithCapsOnDoesNotSwitch": shiftWithCaps == .none,
             "shiftReleaseDoesNotSwitch": shiftRelease == .none,
-            "shiftDisabledByDefault": shiftDisabled == .none,
-            "controlBlocksShiftShortcut": controlHeld == .none
+            "controlShiftDoesNotSwitch": controlHeld == .none
         ]
         return (sequence, values)
     }
@@ -191,12 +189,15 @@ public enum DurnCapsLockDiagnostics {
             && session.configuration.outputScript == .traditional
             && session.composition.isEmpty
 
-        // ⑤ 配置真源：旧 .capsLock 选项已移除，历史 JSON 安全回退不丢整套偏好。
-        let removed = !DurnModeSwitchShortcut.allCases.contains(where: { $0.rawValue == "capsLock" })
+        // ⑤ 配置真源：历史 .capsLock / .shift 选项都已移除，
+        // 旧 settings.json 的安全回退不能丢整套偏好。
+        let removed = !DurnModeSwitchShortcut.allCases.contains {
+            $0.rawValue == "capsLock" || $0.rawValue == "shift"
+        }
         var fallback = "decode-failed"
         if let data = try? JSONEncoder().encode(DurnSettings.default),
            var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            object["modeSwitchShortcut"] = "capsLock"
+            object["modeSwitchShortcut"] = "shift"
             if let legacy = try? JSONSerialization.data(withJSONObject: object),
                let decoded = try? JSONDecoder().decode(DurnSettings.self, from: legacy) {
                 fallback = decoded.modeSwitchShortcut.rawValue
@@ -224,11 +225,10 @@ public enum DurnCapsLockDiagnostics {
             capsOnEdgeFires: v["capsOnEdgeFires"] ?? false,
             capsOffEdgeFires: v["capsOffEdgeFires"] ?? false,
             duplicateFlagsIgnored: v["duplicateFlagsIgnored"] ?? false,
-            shiftEdgeSwitchesWhenEnabled: v["shiftEdgeSwitchesWhenEnabled"] ?? false,
-            shiftWithCapsOnStillWorks: v["shiftWithCapsOnStillWorks"] ?? false,
+            shiftPlainDoesNotSwitch: v["shiftPlainDoesNotSwitch"] ?? false,
+            shiftWithCapsOnDoesNotSwitch: v["shiftWithCapsOnDoesNotSwitch"] ?? false,
             shiftReleaseDoesNotSwitch: v["shiftReleaseDoesNotSwitch"] ?? false,
-            shiftDisabledByDefault: v["shiftDisabledByDefault"] ?? false,
-            controlBlocksShiftShortcut: v["controlBlocksShiftShortcut"] ?? false,
+            controlShiftDoesNotSwitch: v["controlShiftDoesNotSwitch"] ?? false,
             flagsChangedEventsRecognized: recognized,
             compositionBefore: compositionBefore,
             candidatesBefore: candidatesBefore,

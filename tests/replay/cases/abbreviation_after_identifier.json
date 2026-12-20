@@ -1,0 +1,15 @@
+{
+  "case_id": "abbreviation_after_identifier",
+  "description": "同一串 aif 在标识符前文（foo|）下不展开：空格是字面空格，整串 aif 由回车原样上屏；独立上下文的展开见 chinese_abbreviation。",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "preceded_by_identifier": true,
+  "events": [
+    {"event_id": "e01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "a"},
+    {"event_id": "e02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "ai"},
+    {"event_id": "e03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "f", "modifiers": [], "input_mode": "chinese", "composition_after": "aif"},
+    {"event_id": "e04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "aif ", "expected_commit": ""},
+    {"event_id": "e05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "aif "}
+  ]
+}

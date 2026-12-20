@@ -369,10 +369,13 @@ let sessionSuite = TestSuite(name: "Session", cases: [
             configuration: SessionConfiguration(punctuationWidth: .fullWidth),
             chineseEngine: engine)
         try expectEqual(punctuation.handle(KeyInput(key: "'")).committedText, "‘")
-        // 非拼音串（im）上的 ' 也保持标点语义：默认半角下提交原串 + 半角引号。
+        // 非拼音串（im）上的 ' 是字面字符：默认半角下和整串一起累积，由回车一次上屏。
         let half = InputSession(chineseEngine: engine)
         _ = typeText(half, "im")
-        try expectEqual(half.handle(KeyInput(key: "'")).committedText, "im'")
+        let apostrophe = half.handle(KeyInput(key: "'"))
+        try expectEqual(apostrophe.committedText, nil)
+        try expectEqual(apostrophe.composition, "im'")
+        try expectEqual(half.handle(KeyInput(key: "return")).committedText, "im'")
     },
 
     TestCase(name: "short_reading_click_boosts_never_outrank_full_match") {
@@ -895,19 +898,24 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         try expectEqual(dismissed.composition, "nihao", "escape from detail must keep the composition")
     },
 
-    TestCase(name: "option_space_toggles_chinese_english") {
+    TestCase(name: "shift_option_space_toggles_chinese_english") {
         let session = InputSession(configuration: SessionConfiguration(outputScript: .traditional))
         _ = typeText(session, "nihao")
-        let toggled = session.handle(KeyInput(key: "space", modifiers: [.option]))
-        try expect(toggled.handled, "option+space must be consumed by the input method")
+        // 只按 Option+Space 不再是切换组合，也不会被当成选词空格。
+        let plainOption = session.handle(KeyInput(key: "space", modifiers: [.option]))
+        try expect(!plainOption.handled, "仅 Option+Space 不能切换")
+        try expectEqual(session.configuration.mode, .chinese, "仅 Option+Space 不能切换")
+        try expectEqual(session.composition, "nihao", "非切换按键不能清掉组合串")
+        let toggled = session.handle(KeyInput(key: "space", modifiers: [.option, .shift]))
+        try expect(toggled.handled, "shift+option+space must be consumed by the input method")
         try expectEqual(session.configuration.mode, .english)
         try expectEqual(session.configuration.outputScript, .english,
-                        "Option+Space 必须启用英文 ASCII 硬约束")
+                        "Shift+Option+Space 必须启用英文 ASCII 硬约束")
         try expectEqual(toggled.composition, "", "mode switch must clear the previous composition")
         try expect(toggled.candidates.isEmpty, "mode switch must clear old candidates")
 
-        let back = session.handle(KeyInput(key: "space", modifiers: [.option]))
-        try expect(back.handled, "second option+space must be consumed")
+        let back = session.handle(KeyInput(key: "space", modifiers: [.option, .shift]))
+        try expect(back.handled, "second shift+option+space must be consumed")
         try expectEqual(session.configuration.mode, .chinese)
         try expectEqual(session.configuration.outputScript, .traditional,
                         "返回中文时必须恢复用户原本的繁体偏好")

@@ -51,6 +51,8 @@ public struct SessionOutput: Equatable {
     public var aiPromptSelectedIndex: Int
     /// 第三列选中提示词内部的行滚动偏移（PageUp / PageDown 调整，鼠标滚轮由面板自己处理）。
     public var aiPromptScrollLine: Int
+    /// 字面锁是否处于开启状态。控制器据此展示状态标记并安排空闲自动解除。
+    public var literalLockActive: Bool
 
     public init(
         handled: Bool,
@@ -75,7 +77,8 @@ public struct SessionOutput: Equatable {
         bannedCandidate: String? = nil,
         aiPrompts: [DurnGeneratedPrompt] = [],
         aiPromptSelectedIndex: Int = 0,
-        aiPromptScrollLine: Int = 0
+        aiPromptScrollLine: Int = 0,
+        literalLockActive: Bool = false
     ) {
         self.handled = handled
         self.state = state
@@ -100,6 +103,7 @@ public struct SessionOutput: Equatable {
         self.aiPrompts = aiPrompts
         self.aiPromptSelectedIndex = aiPromptSelectedIndex
         self.aiPromptScrollLine = aiPromptScrollLine
+        self.literalLockActive = literalLockActive
     }
 
     public static let ignored = SessionOutput(handled: false, state: .idle)
@@ -117,6 +121,10 @@ public struct SessionConfiguration {
     public var spacePolicy: DurnSpacePolicy
     public var returnPolicy: DurnReturnPolicy
     public var digitPolicy: DurnDigitPolicy
+    /// 会话是否切到五笔编码态。只有该状态允许「单字母 + 数字」选五笔简码；
+    /// 拼音态下单字母后的数字一律字面（a1 / v5 不能被当序号吃掉）。
+    /// 默认 false：产品约定不新增独立五笔输入方案，五笔仅作为候选来源存在。
+    public var wubiModeEnabled: Bool
     /// 精确快捷码命中唯一候选时直接上屏（PRD 4.3.2，默认关闭）。
     public var autoCommitExactShortcut: Bool
     /// 精确快捷码命中时自动展开右侧详情（默认关闭）。
@@ -176,6 +184,7 @@ public struct SessionConfiguration {
         spacePolicy: DurnSpacePolicy = .selectedCandidate,
         returnPolicy: DurnReturnPolicy = .rawComposition,
         digitPolicy: DurnDigitPolicy = .commit,
+        wubiModeEnabled: Bool = false,
         autoCommitExactShortcut: Bool = false,
         autoExpandOnExact: Bool = false,
         relatedCandidatesEnabled: Bool = true,
@@ -206,6 +215,7 @@ public struct SessionConfiguration {
         self.spacePolicy = spacePolicy
         self.returnPolicy = returnPolicy
         self.digitPolicy = digitPolicy
+        self.wubiModeEnabled = wubiModeEnabled
         self.autoCommitExactShortcut = autoCommitExactShortcut
         self.autoExpandOnExact = autoExpandOnExact
         self.relatedCandidatesEnabled = relatedCandidatesEnabled
@@ -323,6 +333,25 @@ public final class InputSession {
     /// Shift+字母刚直通上屏（组合串为空）后置位：紧跟的编程符号 / 数字继续直通，
     /// 保证中文态下 `C++` / `C#` / `C20` 不会被 handlePunctuation 转成全角符号。
     private var lastDirectASCII = false
+    /// `-` / `=` 刚被当成翻页别名用过时记录物理字符。
+    /// 下一个按键若是 ASCII 标识符延续（字母 / 数字 / `_` / `/` 等），
+    /// 说明用户其实在敲标识串：把这次别名回滚成字面字符，再继续本轮组合。
+    private var pendingPagingAlias: String?
+    /// 组合串起点前一个字符是否是 ASCII 标识符延续。
+    /// 由控制器 / 回放在组合串为空时注入；用于「标识符前文不展开简称」。
+    private var compositionPrecededByIdentifier = false
+    /// 字面锁：按键直通旁路，不是输入法状态。上锁期间单字符按键按真实字符直通上屏，
+    /// 不取词 / 不翻页 / 不纠错 / 不做全角转换；解锁后回到上锁前的模式与宽度。
+    public private(set) var isLiteralLockActive = false
+    /// 空闲自动解除的门槛：用户忘记在锁里时，下一次输入必须能恢复中文。
+    public var literalLockIdleTimeout: TimeInterval = 8
+    private var literalLockLastActivity: TimeInterval = 0
+    /// 回放 / 单测用的虚拟时钟偏移：模拟用户停顿，不改变生产计时。
+    private var literalLockClockOffset: TimeInterval = 0
+    /// 连续左 Shift 轻点计数：三次开关字面锁。间隔过长视为新的手势序列。
+    private var shiftTapCount = 0
+    private var lastShiftTapAt: TimeInterval = 0
+    private static let shiftTapInterval: TimeInterval = 0.6
     /// 本轮组合周期内用户是否用上下键 / 数字键 / 鼠标显式选过词。
     /// 决定标点键该上屏「选中候选」还是「原始组合串」。
     private var userExplicitlySelected = false
@@ -485,8 +514,15 @@ public final class InputSession {
 
     public func setMode(_ mode: InputMode) {
         guard configuration.mode != mode else { return }
-        // Option+Space 与 Caps Lock 共用同一条全新会话链路：清组合、清候选并同步输出脚本。
+        // Shift+Option+Space 与 Caps Lock 共用同一条全新会话链路：清组合、清候选并同步输出脚本。
         _ = switchToFreshMode(mode, chineseOutputScript: preferredChineseOutputScript)
+    }
+
+    /// 控制器 / 回放在组合串为空时注入「前一个字符是否 ASCII 标识符延续」。
+    /// 只影响非拼音组合串的空格展开：标识符中间打 aif / zhonggup
+    /// 不能被简称 / 纠错改写成中文词。合法拼音的中文选词不受影响。
+    public func setPrecededByIdentifier(_ value: Bool) {
+        compositionPrecededByIdentifier = value
     }
 
     /// 切换全角 / 半角字符（Shift+Ctrl+.），返回切换后的宽度。
@@ -856,6 +892,9 @@ public final class InputSession {
 
     public func reset() {
         resetComposition()
+        isLiteralLockActive = false
+        literalLockLastActivity = 0
+        shiftTapCount = 0
         continuousInput.markBoundary()
         committedCandidateIDs.removeAll()
         currentEngine.reset()
@@ -863,9 +902,72 @@ public final class InputSession {
         state = .idle
     }
 
+    // MARK: - 字面锁
+
+    /// 进入字面锁：当前组合串原样上屏，之后按键按真实字符直通。
+    /// 不修改输入模式与全/半角设置，解锁后自然回到上锁前的状态。
+    public func enterLiteralLock() -> SessionOutput {
+        let pending = composition.isEmpty ? nil : displayComposition
+        resetComposition()
+        state = .idle
+        isLiteralLockActive = true
+        literalLockLastActivity = literalLockNow()
+        var result = output(handled: true)
+        result.committedText = pending
+        return result
+    }
+
+    /// 主动退出字面锁（手势 / 失焦 / 菜单 / 切换输入法）。已上屏的字面不回滚。
+    public func exitLiteralLock() -> SessionOutput {
+        guard isLiteralLockActive else { return output(handled: false) }
+        isLiteralLockActive = false
+        shiftTapCount = 0
+        return output(handled: true)
+    }
+
+    /// 空闲超时解除：只有真的超时才退出，否则返回 nil（控制器计时器使用）。
+    public func exitLiteralLockIfIdle() -> SessionOutput? {
+        guard isLiteralLockActive, literalLockIdleExpired else { return nil }
+        return exitLiteralLock()
+    }
+
+    /// 回放 / 单测专用：推进字面锁的空闲时钟，模拟用户停顿。
+    public func advanceLiteralLockClock(by seconds: TimeInterval) {
+        literalLockClockOffset += seconds
+    }
+
+    /// 记录一次「干净的左 Shift 轻点」。连续三次（相邻间隔 ≤ 0.6s）开关字面锁。
+    /// 控制器在 flagsChanged 里调用；回放用 `lshift` 的 keyUp 事件走同一条路径。
+    public func registerLeftShiftTap() -> SessionOutput {
+        let now = literalLockNow()
+        if now - lastShiftTapAt <= Self.shiftTapInterval {
+            shiftTapCount += 1
+        } else {
+            shiftTapCount = 1
+        }
+        lastShiftTapAt = now
+        guard shiftTapCount >= 3 else { return output(handled: false) }
+        shiftTapCount = 0
+        return isLiteralLockActive ? exitLiteralLock() : enterLiteralLock()
+    }
+
+    private func literalLockNow() -> TimeInterval {
+        Date().timeIntervalSinceReferenceDate + literalLockClockOffset
+    }
+
+    private var literalLockIdleExpired: Bool {
+        literalLockNow() - literalLockLastActivity >= literalLockIdleTimeout
+    }
+
     /// 主按键入口。仅处理输入法语义内的按键，其余返回 handled=false 交给目标应用。
     public func handle(_ key: KeyInput) -> SessionOutput {
+        // 回放的左 Shift 轻点：一次 keyUp 代表一次「按下后干净松开」。
+        if key.key == "lshift", key.eventType == .keyUp {
+            return registerLeftShiftTap()
+        }
         guard key.eventType == .keyDown else { return .ignored }
+        // 任何真实按键都会中断三击手势链；只有连续轻点 Shift 才能触发。
+        if key.key != "lshift" { shiftTapCount = 0 }
         // 事件层可能送来全角字母 / 数字 / 符号（中文键盘布局、宿主注入）。
         // 在进入任何分支前统一归一为半角，避免全角数字被 isPunctuation 误判、
         // 全角字母绕过字母分支后原样上屏。中文全角输出由会话按宽度配置重新映射。
@@ -874,18 +976,48 @@ public final class InputSession {
         let keyWasFullWidth = normalizedKey != key.key
         key.key = normalizedKey
 
-        // 中英切换：Option+Space。避开 Control+Space（系统输入源切换）与 Command+Space（Spotlight）。
+        // 字面锁：按键直通旁路。回车 / Esc / 组合快捷键 / 空闲超时是解除条件，
+        // 其余单字符按键按真实字符上屏，不进入任何候选语义。
+        if isLiteralLockActive { return handleLiteralLockKey(key) }
+
+        // 中英切换：Shift+Option+Space。避开 Control+Space（系统输入源切换）与 Command+Space（Spotlight）。
+        // 只按 Option+Space 不再是切换组合。
         if key.key == "space",
            key.modifiers.contains(.option),
+           key.modifiers.contains(.shift),
            !key.modifiers.contains(.command),
-           !key.modifiers.contains(.control),
-           !key.modifiers.contains(.shift) {
+           !key.modifiers.contains(.control) {
             setMode(configuration.mode == .chinese ? .english : .chinese)
             return output(handled: true)
         }
 
         if key.modifiers.contains(.command) || key.modifiers.contains(.control) || key.modifiers.contains(.option) {
             return .ignored
+        }
+
+        // 翻页别名回滚：`-` / `=` 先按翻页处理，但如果下一个按键明确在继续
+        // ASCII 标识符（字母 / 数字 / `_` / @ / / 等），说明用户其实在敲
+        // data-id / page-size / data=1 这类字面串：把别名补回去，再继续本轮组合。
+        // 空格 / 数字选词 / 中文标点 / 方向键不会触发回滚，翻页结果保持。
+        if let alias = pendingPagingAlias {
+            if key.key == "prevpage" || key.key == "nextpage" {
+                pendingPagingAlias = key.pagingAlias
+            } else {
+                pendingPagingAlias = nil
+                if Self.isLiteralContinuationKey(key) {
+                    _ = appendCharacter(alias)
+                }
+            }
+        }
+
+        // Shift 加持的 ASCII 符号一律字面（| ` ~ @ ! # 等）：不取词、不翻页、不进候选。
+        // 组合串非空时先把组合串按当前语义上屏，再插入符号；组合串为空时直接插入。
+        // 这一层不依赖场景识别，密码 / 命令 / 路径里按 Shift 得到的符号永远不会被改写。
+        if key.modifiers.contains(.shift),
+           key.key.count == 1,
+           let character = key.key.first,
+           Self.shiftSymbols.contains(character) {
+            return handleShiftSymbol(key.key)
         }
 
         // Shift+字母：中文输入状态下直接插入对应大写 ASCII 字母。
@@ -955,6 +1087,11 @@ public final class InputSession {
                    composition: composition, mode: configuration.mode) {
                 return appendCharacter(" ")
             }
+            // 统一口径：非中文候选语境（单字母 / 非拼音 / 含数字符号 / ASCII 优先宿主）
+            // 的空格是真实空格，随整串一起上屏；也避免字面串被更短的补全改写。
+            if configuration.mode == .chinese, !composition.isEmpty, !isChineseSpaceContext {
+                return appendCharacter(" ")
+            }
             return handleSpace()
         case "return", "enter":
             return handleReturn()
@@ -979,9 +1116,9 @@ public final class InputSession {
             // 造成组合串与插入点错位；组合期间一律由输入法吞掉。
             return composition.isEmpty ? .ignored : output(handled: true)
         case "pageup", "prevpage":
-            return changePage(by: -1)
+            return changePage(by: -1, alias: key.pagingAlias)
         case "pagedown", "nextpage":
-            return changePage(by: 1)
+            return changePage(by: 1, alias: key.pagingAlias)
         default:
             // K-038：邮箱 / 网址 / 命令 / 编程语境里的 @ . : / + # 必须留在组合串里，
             // 由回车整串上屏；否则 handlePunctuation 会把当前段连符号一起提交，
@@ -1007,6 +1144,12 @@ public final class InputSession {
                key.isPunctuation || key.isDigit {
                 return appendCharacter(key.key)
             }
+            // 字面优先（2026-12）：- / = 是字符本身，会话层从不把它们当翻页键或
+            // 分段提交（haxitag-ai-cms、data-id、data=1、a=b）。事件层的翻页是
+            // 控制器在「合法拼音 + 多页 + 面板可见 + 非 ASCII 优先宿主」时另行映射的。
+            if key.key == "-" || key.key == "=", !composition.isEmpty {
+                return appendCharacter(key.key)
+            }
             // 隔音符优先于中文引号：xi'an 是音节分隔，不是左引号。
             if key.key == "'" || key.key == "’",
                let separated = handleSyllableSeparator() {
@@ -1026,6 +1169,12 @@ public final class InputSession {
                 return appendCharacter("'")
             }
             if key.isPunctuation {
+                // 统一口径：只有多字母合法拼音才「取词后再接标点」（zhang → 张。）； 
+                // 其它组合串里的标点是字面字符，和数字 / 空格一起累积到整串上屏，
+                // 避免 a.b、fn(a,b)、/usr/local/bin/ 被提前改写成汉字。
+                if configuration.mode == .chinese, !composition.isEmpty, !isPinyinKeyContext {
+                    return appendCharacter(key.key)
+                }
                 return handlePunctuation(key.key, commitHalfWidth: keyWasFullWidth)
             }
             // 数字选词只属于中文候选。英文态的数字必须按字面输入：
@@ -1034,7 +1183,16 @@ public final class InputSession {
             // 不能漏给宿主：宿主会在 marked text 里插入 ASCII 数字，表现为
             // 「拼音后面莫名多出一个 9」，本轮组合与插入点一起错位。
             if key.isDigit, configuration.mode == .chinese, !composition.isEmpty {
-                return selectCandidate(number: Int(key.key) ?? 0)
+                // 多字母合法拼音：数字是候选序号；越界序号仍由会话吞掉，
+                // 避免漏给宿主污染 marked text。
+                if isPinyinKeyContext { return selectCandidate(number: Int(key.key) ?? 0) }
+                // 单字母 + 普通文本框：五笔 86/98 单键简码依赖数字选词（a → 戈），
+                // 但只在会话显式切到五笔编码态时生效；拼音态下 a1 / v5 的 1 / 5
+                // 是字面数字，不能再被候选序号吃掉。候选仍保留在列表里可点击。
+                if configuration.wubiModeEnabled, composition.count == 1, !candidates.isEmpty {
+                    return selectCandidate(number: Int(key.key) ?? 0)
+                }
+                return appendCharacter(key.key)
             }
             // 英文态已有组合串时，数字直接补进串里，保证字符顺序，
             // 也让密码 / 端口 / 版本号原样上屏。
@@ -1311,6 +1469,55 @@ public final class InputSession {
 
     // MARK: - Key handling
 
+    /// 字面锁内的按键：单字符直通，其余键交还宿主（退格 / 方向键 / Tab 照常工作）。
+    /// 回车提交并结束锁，Esc 直接退出（已上屏的字面不回滚），组合快捷键解除锁后按原语义处理。
+    private func handleLiteralLockKey(_ key: KeyInput) -> SessionOutput {
+        // 空闲超时：先解锁，再按正常中文语义处理这一次按键。
+        if literalLockIdleExpired {
+            _ = exitLiteralLock()
+            return handle(key)
+        }
+        if key.key == "return" || key.key == "enter" {
+            _ = exitLiteralLock()
+            // 返回带锁状态的未处理事件：控制器据此同步提示，再把回车交还宿主。
+            return output(handled: false)
+        }
+        if key.key == "escape" {
+            _ = exitLiteralLock()
+            return output(handled: true)
+        }
+        if !key.modifiers.isDisjoint(with: [.command, .control, .option]) {
+            _ = exitLiteralLock()
+            return handle(key)
+        }
+        // 非字符键（退格 / 方向 / Tab / 分页）不取词、不翻页，原样交给宿主。
+        guard key.key.count == 1 else {
+            literalLockLastActivity = literalLockNow()
+            return output(handled: false)
+        }
+        literalLockLastActivity = literalLockNow()
+        state = .idle
+        return output(handled: true, committedText: key.key)
+    }
+
+    /// Shift+符号：先按当前语义上屏组合串，再拼接真实符号，一次提交。
+    /// 合法拼音取当前候选，字面串 / 非拼音串原样上屏；符号始终是 ASCII 半角。
+    private func handleShiftSymbol(_ symbol: String) -> SessionOutput {
+        var prefix = ""
+        if !composition.isEmpty {
+            let original = ScriptNormalizer.normalizedText(
+                displayComposition, script: configuration.outputScript)
+            if isPinyinKeyContext {
+                prefix = selectedCandidate?.content.primary ?? original
+            } else {
+                prefix = original
+            }
+        }
+        resetComposition()
+        state = .idle
+        return output(handled: true, committedText: prefix + symbol)
+    }
+
     /// Shift+字母：组合为空时直接上屏大写字母；组合非空时作为混输片段加入。
     private func handleShiftLetter(_ letter: String) -> SessionOutput {
         let uppercased = letter.uppercased()
@@ -1371,12 +1578,75 @@ public final class InputSession {
     /// 邮箱 / 网址 / 命令 / 编程语境下符号会进入组合串（默认配置也生效）；
     /// 一旦组合串里含有其中任意一个，后续单字符标点与数字都保留在组合串里，
     /// 由回车整串原样上屏。普通中文句读仍走「候选 + 符号」的分段提交。
+    /// `-` / `=` 也在此列：标识串里的连字符与等号（haxitag-ai-cms、a=b）
+    /// 一旦进入组合串，就必须整串保留，不能被后续标点分段。
     public static let literalSymbols: Set<Character> = [
-        "@", "#", "$", "%", "^", "&", "*", "+", "/", "\\", "|", "~", "_"
+        "@", "#", "$", "%", "^", "&", "*", "+", "/", "\\", "|", "~", "_", "-", "="
     ]
 
     public static func containsLiteralSymbol(_ text: String) -> Bool {
         text.contains { literalSymbols.contains($0) }
+    }
+
+    /// 需要 Shift 才能输入的 ASCII 符号。这一类键在任何输入阶段都按字面字符上屏：
+    /// 既不充当候选序号 / 翻页键，也不做全角转换（`P@ssw0rd-123`、`|grep root`）。
+    public static let shiftSymbols: Set<Character> = [
+        "!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "_", "+",
+        "{", "}", "|", ":", "\"", "<", ">", "?", "~"
+    ]
+
+    /// 空格是否应按「字面串原样上屏」处理。
+    /// 只覆盖已经确定的字面形态：组合串里已有字面符号，或分类器明确判成邮箱 / 网址。
+    /// 命令上下文不在此列：命令根后的空格是命令分隔符，由上面的字面空格分支负责，
+    /// 非终端宿主里 `du` / `make` 这类合法拼音命令仍让位选词。
+    static func isLiteralCommitContext(_ composition: String, mode: InputMode) -> Bool {
+        if containsLiteralSymbol(composition) { return true }
+        let context = DurnTextAssistPolicy.classify(
+            composition: composition, mode: mode)
+        return context == .email || context == .url
+    }
+
+    /// 翻页别名的下一个键是否明确在继续 ASCII 标识符。
+    /// 字母 / 数字 / `_` / `@` / `/` / `-` / `=` 等纯 ASCII 符号会触发回滚；
+    /// 空格、回车、数字选词以外的中文标点（`. , ? ! ; : ' " ( ) < >`）不触发，
+    /// 保证 `zhang` 翻页后按 `.` 仍然是「张.」而不是字面句点。
+    static func isLiteralContinuationKey(_ key: KeyInput) -> Bool {
+        guard key.eventType == .keyDown, key.key.count == 1 else { return false }
+        let character = key.key.first!
+        if character.isLetter || character.isNumber { return true }
+        return "_-\\/@#$%^&*+={}[]|~`".contains(character)
+    }
+
+    /// 整串是「多字母的合法拼音序列」：只有这种组合串里数字 / 标点才服务中文候选。
+    /// 单字母（a / v）、含数字或符号（v1 / fe80 / fn( / user@host）、
+    /// 非拼音标识串（www / npm / usr / data-id）一律字面优先。
+    private var isPinyinKeyContext: Bool {
+        guard configuration.mode == .chinese,
+              composition.count >= 2,
+              ScriptNormalizer.isASCII(composition),
+              composition.unicodeScalars.allSatisfy({ 97...122 ~= $0.value })
+        else { return false }
+        return PinyinSyllables.isValidSequence(composition)
+    }
+
+    /// 空格是否仍按「中文选词」处理。
+    /// 合法拼音在任何宿主里都可以选词（终端里正常打中文不受影响）；
+    /// 普通文本框额外保留简称 / 近键纠错候选（aif → 人工智能转型、zhonggup → 中国），
+    /// 终端 / 编辑器 / 地址栏里非拼音串必须是字面空格，否则 www / npm 会被简称吃掉。
+    private var isChineseSpaceContext: Bool {
+        if isPinyinKeyContext { return true }
+        guard configuration.mode == .chinese,
+              composition.count >= 2,
+              ScriptNormalizer.isASCII(composition),
+              composition.unicodeScalars.allSatisfy({ 97...122 ~= $0.value }),
+              // 前文是 ASCII 标识符时，aif / zhonggup 属于下一段代码或变量名，
+              // 简称与纠错都不能借空格改写它；合法拼音已在上面提前返回。
+              !compositionPrecededByIdentifier,
+              !DurnTextAssistPolicy.prefersLiteralSymbols(),
+              let first = candidates.first?.content.primary
+        else { return false }
+        // 首选仍是 ASCII 原串（usr / main / sudo）说明没有中文可上，保持字面。
+        return !ScriptNormalizer.isASCII(first)
     }
 
     /// - typed: 用户真实敲出的字符（可带大小写）；nil 时按输入模式推导。
@@ -1399,8 +1669,13 @@ public final class InputSession {
         keyTimestamps.append(Date().timeIntervalSinceReferenceDate)
         // 中文拼音必须归一为小写；英文模式保留 Shift / CapsLock 产生的大小写，
         // 否则「Hello」「NASA」永远只能以小写上屏。英文引擎自己会做不区分大小写的匹配。
+        // 已经进入字面串（含数字 / 符号）时同样保留真实大小写：
+        // a1B2c3# 这类口令不能因为中文态而丢掉大写 B。
+        let literalTyping = composition.unicodeScalars.contains { !(97...122 ~= $0.value) }
         let queryCharacter = configuration.mode == .chinese ? character.lowercased() : character
-        let typedCharacter = typed ?? (configuration.mode == .chinese ? character.lowercased() : character)
+        let typedCharacter = typed
+            ?? (configuration.mode == .chinese && !literalTyping
+                ? character.lowercased() : character)
         composition += queryCharacter
         rawComposition += typedCharacter
         // 显式音节边界只对纯字母拼音有效；混入数字 / 符号后语义不再成立。
@@ -1552,9 +1827,9 @@ public final class InputSession {
 
     private func handleReturn() -> SessionOutput {
         guard !composition.isEmpty else { return .ignored }
-        // composer 里已经是字面符号串时，回车必须整串原样上屏，
-        // 不跟随 returnPolicy 变成「选第一个候选」。
-        if InputSession.containsLiteralSymbol(composition) {
+        // composer 里已经是字面串（邮箱 / 网址 / 代码）时，回车必须整串原样上屏，
+        // 不跟随 returnPolicy 变成「选第一个候选」，否则 www. 会少一个点。
+        if Self.isLiteralCommitContext(composition, mode: configuration.mode) {
             return commitRaw(displayComposition)
         }
         switch configuration.returnPolicy {
@@ -1678,7 +1953,10 @@ public final class InputSession {
         return output(handled: true)
     }
 
-    private func changePage(by delta: Int) -> SessionOutput {
+    private func changePage(by delta: Int, alias: String? = nil) -> SessionOutput {
+        // 先记下别名：即使已经翻到边界（第 1 页按 `-` 是无效果空操作），
+        // 下一个键若继续标识符也要能回滚成字面。
+        pendingPagingAlias = alias
         guard allCandidates.count > 0 else {
             // 组合期间即使还没有候选，翻页键也不能漏给宿主去滚动文档。
             return composition.isEmpty ? .ignored : output(handled: true)
@@ -2882,6 +3160,7 @@ public final class InputSession {
         composition = ""
         rawComposition = ""
         lastDirectASCII = false
+        pendingPagingAlias = nil
         syllableBreaks.removeAll()
         engineQueryCache.removeAll(keepingCapacity: true)
         // 跨组合保留 Provider 缓存（键含输入，不会串词），只清理过期项。
@@ -2939,7 +3218,8 @@ public final class InputSession {
             bannedCandidate: lastBannedCandidate,
             aiPrompts: aiPrompts,
             aiPromptSelectedIndex: aiPromptSelectedIndex,
-            aiPromptScrollLine: aiPromptScrollLine
+            aiPromptScrollLine: aiPromptScrollLine,
+            literalLockActive: isLiteralLockActive
         )
         lastBannedCandidate = nil
         return result

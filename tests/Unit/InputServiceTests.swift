@@ -91,29 +91,38 @@ let keyEventSuite = TestSuite(name: "KeyEvents", cases: [
                    "中文候选上屏后不能再补分隔空格")
     },
 
-    TestCase(name: "terminal_space_commit_adds_separator_after_ascii_command") {
-        // 用户实测：中文态在终端敲 `git commit`，空格只上屏原串不补空格，
-        // 结果粘成 `gitcommit`。终端上屏纯 ASCII 命令片段后必须补回这个词间空格。
+    TestCase(name: "terminal_space_keeps_ascii_command_literal_until_commit") {
+        // 中文态在终端敲 `git commit`：非拼音串里的空格属于命令本身，
+        // 会话把整串累积成 `git commit`，由回车一次上屏；空格不再提前提交
+        // 半截命令（旧行为是提交 git 再由控制器补空格，多个词时仍会错位）。
         let session = InputSession()
         for character in "git" {
             _ = session.handle(KeyInput(key: String(character)))
         }
         let hadComposition = !session.composition.isEmpty
         let output = session.handle(KeyInput(key: "space"))
-        try expectEqual(output.committedText, "git")
+        try expectEqual(output.committedText, nil)
+        try expectEqual(session.composition, "git ")
+        for character in "commit" {
+            _ = session.handle(KeyInput(key: String(character)))
+        }
+        try expectEqual(session.composition, "git commit")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "git commit")
+        // 控制器补空格逻辑仍只服务「空格确实提交了 ASCII 片段」的路径
+        // （英文态补全、候选上屏）：这里用显式提交结果直接验证谓词本身。
         try expect(DurnInputController.shouldAppendSpaceAfterCLICommit(
             key: "space", modifiers: [], mode: .chinese,
             hadComposition: hadComposition,
-            committedText: output.committedText,
-            remainingComposition: output.composition,
+            committedText: "git",
+            remainingComposition: "",
             isCLIHost: true),
                    "终端命令片段空格上屏后必须补分隔空格")
         // 普通输入框空格仍是纯选词键，不能偷偷改字。
         try expect(!DurnInputController.shouldAppendSpaceAfterCLICommit(
             key: "space", modifiers: [], mode: .chinese,
             hadComposition: hadComposition,
-            committedText: output.committedText,
-            remainingComposition: output.composition,
+            committedText: "git",
+            remainingComposition: "",
             isCLIHost: false),
                    "非 CLI 宿主不补空格")
     },
@@ -136,7 +145,8 @@ let keyEventSuite = TestSuite(name: "KeyEvents", cases: [
         try expect(!should(committed: "你好"), "中文候选不补空格")
         try expect(!should(committed: "git "), "已有空格不重复补")
         try expect(!should(committed: nil), "没有上屏文本不补")
-        try expect(!should("space", [.option]), "Option+Space 是模式切换")
+        try expect(!should("space", [.option]), "Shift+Option+Space 是模式切换")
+        try expect(!should("space", [.option, .shift]), "Shift+Option+Space 是模式切换")
         try expect(should("space", [.capsLock]), "Caps Lock 电平不阻断终端分隔空格")
         try expect(!should("space", [], .english), "英文模式由 englishSpaced 负责")
         try expect(!should(cli: false), "非 CLI 宿主不补")
@@ -148,16 +158,21 @@ let keyEventSuite = TestSuite(name: "KeyEvents", cases: [
         try expectEqual(input?.modifiers, Set([.shift, .control, .option, .command, .capsLock]))
     },
 
-    TestCase(name: "option_space_maps_to_session_mode_toggle") {
-        let mapped = KeyEventMapper.keyInput(keyCode: 49, charactersIgnoringModifiers: " ", modifiers: [.option])
+    TestCase(name: "shift_option_space_maps_to_session_mode_toggle") {
+        let mapped = KeyEventMapper.keyInput(
+            keyCode: 49, charactersIgnoringModifiers: " ", modifiers: [.option, .shift])
         guard let input = mapped else {
-            throw AssertionFailure(message: "option+space did not map", file: #file, line: #line)
+            throw AssertionFailure(message: "shift+option+space did not map", file: #file, line: #line)
         }
         try expectEqual(input.key, "space")
         let session = InputSession()
         let output = session.handle(input)
-        try expect(output.handled, "session must consume option+space")
+        try expect(output.handled, "session must consume shift+option+space")
         try expectEqual(output.mode, .english)
+        // 仅 Option+Space 不再切换。
+        let plain = session.handle(KeyInput(key: "space", modifiers: [.option]))
+        try expect(!plain.handled, "plain option+space must not switch")
+        try expectEqual(session.configuration.mode, .english)
     },
 
     /// 用户 2026-11-28 反馈「he 按 1 没反应 / zi 按 1 没反应」。
@@ -186,5 +201,40 @@ let keyEventSuite = TestSuite(name: "KeyEvents", cases: [
         let committed = session.handle(KeyInput(key: "1"))
         try expectEqual(committed.committedText, first)
         try expectEqual(committed.composition, "")
+    },
+
+    TestCase(name: "mode_switch_matches_real_key_combinations") {
+        // 真实路由：中英切换必须恰好是 Shift+Option+Space。
+        let shiftOption = KeyInput(key: "space", modifiers: [.option, .shift])
+        try expectEqual(
+            DurnInputController.modeSwitchTrigger(for: shiftOption, shortcut: .optionSpace),
+            .optionSpace, "Shift+Option+Space 必须切换中英")
+        // 只按 Option+Space 不再切换。
+        let option = KeyInput(key: "space", modifiers: [.option])
+        try expectEqual(
+            DurnInputController.modeSwitchTrigger(for: option, shortcut: .optionSpace),
+            nil, "仅 Option+Space 不能切换")
+        try expectEqual(
+            DurnInputController.modeSwitchTrigger(
+                for: KeyInput(key: "space", modifiers: [.option, .shift, .command]),
+                shortcut: .optionSpace),
+            nil, "Command+Shift+Option+Space 不能切换")
+        try expectEqual(
+            DurnInputController.modeSwitchTrigger(
+                for: KeyInput(key: "space", modifiers: [.shift]),
+                shortcut: .optionSpace),
+            nil, "单独 Shift 不能切换")
+        // Control+Space 默认无效，只有显式设置后才生效。
+        let control = KeyInput(key: "space", modifiers: [.control])
+        try expectEqual(
+            DurnInputController.modeSwitchTrigger(for: control, shortcut: .optionSpace),
+            nil, "默认 Shift+Option+Space 配置下 Control+Space 不切换")
+        try expectEqual(
+            DurnInputController.modeSwitchTrigger(for: control, shortcut: .controlSpace),
+            .controlSpace, "显式选择 Control+Space 后才切换")
+        try expectEqual(
+            DurnInputController.modeSwitchTrigger(
+                for: KeyInput(key: "a", modifiers: [.option, .shift]), shortcut: .optionSpace),
+            nil, "只有空格才是切换键")
     }
 ])

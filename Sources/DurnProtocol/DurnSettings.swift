@@ -116,14 +116,16 @@ public enum DurnPanelAnchor: String, Codable, CaseIterable, Equatable {
 }
 
 public enum DurnModeSwitchShortcut: String, Codable, CaseIterable, Equatable {
+    // 历史选项 `.shift`（「单击 Shift」）与 `.capsLock` 已移除：
+    // Caps Lock 由 K-037 独立生效，Shift+Option+Space 是默认切换键，
+    // 再保留「单击 Shift」只会和字面锁的三击左 Shift 手势产生歧义。
+    // 旧 settings.json 里的这些值由 decode 的安全回退落到 .optionSpace。
     case optionSpace
-    case shift
     case controlSpace
 
     public var displayName: String {
         switch self {
-        case .optionSpace: return "Option + Space"
-        case .shift: return "单击 Shift"
+        case .optionSpace: return "Shift + Option + Space"
         case .controlSpace: return "Control + Space"
         }
     }

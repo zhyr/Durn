@@ -158,7 +158,9 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
             configuration: SessionConfiguration(maxCandidates: 20, pageSize: 5),
             chineseEngine: FixedCandidatesEngine(words)
         )
-        let first = session.handle(KeyInput(key: "a"))
+        // 数字选词只在「多字母合法拼音」里生效，因此用 shi 建立中文候选语境。
+        var first = SessionOutput.ignored
+        for character in "shi" { first = session.handle(KeyInput(key: String(character))) }
         try expectEqual(first.candidates.count, 5)
         try expectEqual(first.pageCount, 3)
         try expectEqual(first.totalCandidateCount, 12)
@@ -185,18 +187,23 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
                 charactersIgnoringModifiers: chars,
                 composition: session.composition,
                 candidateCount: session.candidates.count,
+                candidatePageCount: session.pageCount,
                 panelVisible: true)
             guard let input = DurnInputController.keyInput(for: snapshot) else {
                 return session.handle(KeyInput(key: chars))
             }
             return session.handle(input)
         }
+        // 翻页只对「合法拼音 + 多页候选」生效，因此先用 shi 建立选词态。
+        func typePinyin(_ session: InputSession) {
+            for character in "shi" { _ = session.handle(KeyInput(key: String(character))) }
+        }
 
         // 每屏 5 条：= 一次翻 5 条；最后一页不足整屏时停在末页。
         let five = InputSession(
             configuration: SessionConfiguration(maxCandidates: 20, pageSize: 5),
             chineseEngine: FixedCandidatesEngine((1...12).map { "词\($0)" }))
-        _ = five.handle(KeyInput(key: "a"))
+        typePinyin(five)
         try expectEqual(five.candidates.count, 5)
         var output = press(24, "=", five)
         try expectEqual(output.pageIndex, 1)
@@ -221,7 +228,7 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
         let seven = InputSession(
             configuration: SessionConfiguration(maxCandidates: 30, pageSize: 7),
             chineseEngine: FixedCandidatesEngine((1...20).map { "词\($0)" }))
-        _ = seven.handle(KeyInput(key: "a"))
+        typePinyin(seven)
         try expectEqual(seven.candidates.count, 7)
         output = press(24, "=", seven)
         try expectEqual(output.pageIndex, 1)
@@ -238,16 +245,21 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
     },
 
     TestCase(name: "commit_policies_change_space_return_and_digits") {
+        // 空格 / 数字只在多字母合法拼音里服务中文候选，因此统一用 shi。
+        func typePinyin(_ session: InputSession) {
+            for character in "shi" { _ = session.handle(KeyInput(key: String(character))) }
+        }
+
         var rawSpace = SessionConfiguration(maxCandidates: 20, pageSize: 5)
         rawSpace.spacePolicy = .rawComposition
         let sessionA = InputSession(configuration: rawSpace, chineseEngine: FixedCandidatesEngine(["甲", "乙"]))
-        _ = sessionA.handle(KeyInput(key: "p"))
-        try expectEqual(sessionA.handle(KeyInput(key: "space")).committedText, "p")
+        typePinyin(sessionA)
+        try expectEqual(sessionA.handle(KeyInput(key: "space")).committedText, "shi")
 
         var selectOnly = SessionConfiguration(maxCandidates: 20, pageSize: 5)
         selectOnly.digitPolicy = .selectOnly
         let sessionB = InputSession(configuration: selectOnly, chineseEngine: FixedCandidatesEngine(["甲", "乙"]))
-        _ = sessionB.handle(KeyInput(key: "p"))
+        typePinyin(sessionB)
         let selected = sessionB.handle(KeyInput(key: "2"))
         try expect(selected.committedText == nil, "selectOnly must not commit")
         try expectEqual(selected.selectedIndex, 1)
@@ -256,7 +268,7 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
         var cancelReturn = SessionConfiguration(maxCandidates: 20, pageSize: 5)
         cancelReturn.returnPolicy = .cancel
         let sessionC = InputSession(configuration: cancelReturn, chineseEngine: FixedCandidatesEngine(["甲", "乙"]))
-        _ = sessionC.handle(KeyInput(key: "p"))
+        typePinyin(sessionC)
         let cancelled = sessionC.handle(KeyInput(key: "return"))
         try expect(cancelled.committedText == nil, "cancel must not commit")
         try expectEqual(cancelled.composition, "")

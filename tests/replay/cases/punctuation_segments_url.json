@@ -1,6 +1,6 @@
 {
   "case_id": "punctuation_segments_url",
-  "description": "网址语境整串累积：www.baidu.com 回车一次上屏；普通文件名句读与右侧焦点行为不变",
+  "description": "网址 / 文件名语境整串累积：www.baidu.com、report.md 回车一次上屏；普通中文句读与右侧焦点行为不变",
   "mode": "chinese",
   "events": [
     {"event_id": "e1", "sequence": 1, "timestamp_ms": 10, "event_type": "key_down", "key": "w", "modifiers": [], "input_mode": "chinese", "composition_after": "w"},
@@ -23,10 +23,10 @@
     {"event_id": "e18", "sequence": 18, "timestamp_ms": 860, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese", "composition_after": "repo"},
     {"event_id": "e19", "sequence": 19, "timestamp_ms": 910, "event_type": "key_down", "key": "r", "modifiers": [], "input_mode": "chinese", "composition_after": "repor"},
     {"event_id": "e20", "sequence": 20, "timestamp_ms": 960, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese", "composition_after": "report"},
-    {"event_id": "e21", "sequence": 21, "timestamp_ms": 1010, "event_type": "key_down", "key": ".", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "report.", "note": "普通文件名句读仍一下即出"},
-    {"event_id": "e22", "sequence": 22, "timestamp_ms": 1060, "event_type": "key_down", "key": "m", "modifiers": [], "input_mode": "chinese", "composition_after": "m"},
-    {"event_id": "e23", "sequence": 23, "timestamp_ms": 1110, "event_type": "key_down", "key": "d", "modifiers": [], "input_mode": "chinese", "composition_after": "md"},
-    {"event_id": "e24", "sequence": 24, "timestamp_ms": 1160, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "md"},
+    {"event_id": "e21", "sequence": 21, "timestamp_ms": 1010, "event_type": "key_down", "key": ".", "modifiers": [], "input_mode": "chinese", "composition_after": "report.", "expected_commit": "", "note": "非拼音文件名里的点号是字面字符，随整串累积"},
+    {"event_id": "e22", "sequence": 22, "timestamp_ms": 1060, "event_type": "key_down", "key": "m", "modifiers": [], "input_mode": "chinese", "composition_after": "report.m"},
+    {"event_id": "e23", "sequence": 23, "timestamp_ms": 1110, "event_type": "key_down", "key": "d", "modifiers": [], "input_mode": "chinese", "composition_after": "report.md"},
+    {"event_id": "e24", "sequence": 24, "timestamp_ms": 1160, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "report.md"},
     {"event_id": "e25", "sequence": 25, "timestamp_ms": 1210, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "n"},
     {"event_id": "e26", "sequence": 26, "timestamp_ms": 1260, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "ni"},
     {"event_id": "e27", "sequence": 27, "timestamp_ms": 1310, "event_type": "key_down", "key": "right", "modifiers": [], "input_mode": "chinese", "composition_after": "ni", "expected_handled": true, "note": "→ 把焦点移到右侧相关性第一项，组合串不丢失"},

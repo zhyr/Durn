@@ -92,7 +92,8 @@ let wubiSingleKeySuite = TestSuite(name: "WubiSingleKey", cases: [
         let session = InputSession(
             configuration: SessionConfiguration(
                 sessionID: "wubi-click", mode: .chinese, maxCandidates: 30, pageSize: 9,
-                enabledProviderIDs: [DurnWubiProviderIDs.singleKey]),
+                enabledProviderIDs: [DurnWubiProviderIDs.singleKey],
+                wubiModeEnabled: true),
             chineseEngine: PinyinEngine(), englishEngine: EnglishEngine(),
             candidateManager: manager)
         _ = session.handle(KeyInput(key: "a"))
@@ -109,6 +110,39 @@ let wubiSingleKeySuite = TestSuite(name: "WubiSingleKey", cases: [
             return
         }
         try expect(ge < gong, "点击过的五笔编码必须参与调权并排到同键其它字之前")
+    },
+
+    TestCase(name: "single_letter_digit_is_literal_in_pinyin_mode") {
+        // 拼音态下 a1 / v5 的数字是字面字符，不能因为列表里有五笔简码就被吃掉。
+        let manager = CandidateManager(providers: [DurnWubiSingleKeyProvider()])
+        let session = InputSession(
+            configuration: SessionConfiguration(
+                sessionID: "wubi-pinyin", mode: .chinese, maxCandidates: 30, pageSize: 9,
+                enabledProviderIDs: [DurnWubiProviderIDs.singleKey]),
+            chineseEngine: PinyinEngine(), englishEngine: EnglishEngine(),
+            candidateManager: manager)
+        _ = session.handle(KeyInput(key: "a"))
+        try expect(!session.candidates.isEmpty, "a 仍应有五笔候选可点选")
+        let output = session.handle(KeyInput(key: "1"))
+        try expectEqual(output.committedText, nil, "拼音态数字不能上屏五笔候选")
+        try expectEqual(session.composition, "a1")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "a1")
+    },
+
+    TestCase(name: "single_letter_digit_selects_only_in_wubi_mode") {
+        let manager = CandidateManager(providers: [DurnWubiSingleKeyProvider()])
+        let session = InputSession(
+            configuration: SessionConfiguration(
+                sessionID: "wubi-mode", mode: .chinese, maxCandidates: 30, pageSize: 9,
+                enabledProviderIDs: [DurnWubiProviderIDs.singleKey],
+                wubiModeEnabled: true),
+            chineseEngine: PinyinEngine(), englishEngine: EnglishEngine(),
+            candidateManager: manager)
+        _ = session.handle(KeyInput(key: "a"))
+        let first = session.candidates.first?.content.primary
+        try expect(first != nil, "a 必须产生候选")
+        let output = session.handle(KeyInput(key: "1"))
+        try expectEqual(output.committedText, first, "五笔编码态恢复数字选码")
     },
 
     TestCase(name: "plugin_is_enabled_by_default_and_owns_the_provider") {

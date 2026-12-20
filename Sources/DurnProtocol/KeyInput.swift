@@ -14,11 +14,18 @@ public struct KeyInput: Codable, Equatable {
     public var key: String
     public var modifiers: Set<KeyModifier>
     public var eventType: KeyEventType
+    /// 本次 `prevpage` / `nextpage` 若来自 `-` / `=` 别名，记录物理字符。
+    /// 会话据此做「先翻页、下一个键若继续标识符则回滚成字面」的判定；
+    /// PageUp / PageDown 等真实翻页键为 nil。
+    public var pagingAlias: String?
 
-    public init(key: String, modifiers: Set<KeyModifier> = [], eventType: KeyEventType = .keyDown) {
+    public init(key: String, modifiers: Set<KeyModifier> = [],
+                eventType: KeyEventType = .keyDown,
+                pagingAlias: String? = nil) {
         self.key = key
         self.modifiers = modifiers
         self.eventType = eventType
+        self.pagingAlias = pagingAlias
     }
 
     /// 全角 ASCII（U+FF01...U+FF5E）与全角空格归一为半角字符。
@@ -84,6 +91,14 @@ public struct ReplayEvent: Codable, Equatable {
     public var expectedCommit: String?
     public var expectedHandled: Bool?
     public var note: String?
+    /// 可选：`prevpage` / `nextpage` 来自 `-` / `=` 别名时记录物理字符，
+    /// 用于回放「翻页后继续敲标识符 → 回滚成字面」的旅程。
+    public var pagingAlias: String?
+    /// 可选：处理该事件前推进字面锁的空闲时钟（毫秒），用于回放「空闲 8 秒自动解除」。
+    public var clockAdvanceMs: Int?
+    /// 可选：处理该事件前由控制器语义解除字面锁（失焦 / 切换输入法 / 点菜单）。
+    /// 取值 `exit` 时生效；手势与回车 / Esc 走正常按键路径。
+    public var literalLock: String?
 
     public init(
         eventID: String,
@@ -99,7 +114,10 @@ public struct ReplayEvent: Codable, Equatable {
         forbiddenCandidates: [String]? = nil,
         expectedCommit: String? = nil,
         expectedHandled: Bool? = nil,
-        note: String? = nil
+        note: String? = nil,
+        pagingAlias: String? = nil,
+        clockAdvanceMs: Int? = nil,
+        literalLock: String? = nil
     ) {
         self.eventID = eventID
         self.sequence = sequence
@@ -115,10 +133,14 @@ public struct ReplayEvent: Codable, Equatable {
         self.expectedCommit = expectedCommit
         self.expectedHandled = expectedHandled
         self.note = note
+        self.pagingAlias = pagingAlias
+        self.clockAdvanceMs = clockAdvanceMs
+        self.literalLock = literalLock
     }
 
     public var keyInput: KeyInput {
-        KeyInput(key: key, modifiers: Set(modifiers), eventType: eventType)
+        KeyInput(key: key, modifiers: Set(modifiers), eventType: eventType,
+                 pagingAlias: pagingAlias)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -136,6 +158,9 @@ public struct ReplayEvent: Codable, Equatable {
         case expectedCommit = "expected_commit"
         case expectedHandled = "expected_handled"
         case note
+        case pagingAlias = "paging_alias"
+        case clockAdvanceMs = "clock_advance_ms"
+        case literalLock = "literal_lock"
     }
 }
 
@@ -159,6 +184,10 @@ public struct ReplayCase: Codable, Equatable {
     public var pageSize: Int?
     /// 可选：覆盖字符宽度；缺省为半角（与出厂默认一致）。
     public var punctuationWidth: DurnPunctuationWidth?
+    /// 可选：组合串起点前一个字符是否 ASCII 标识符延续（回放上下文探针）。
+    public var precededByIdentifier: Bool?
+    /// 可选：回放会话是否处于五笔编码态（单字母 + 数字选码只在此时生效）。
+    public var wubiModeEnabled: Bool?
     public var events: [ReplayEvent]
 
     public init(
@@ -173,6 +202,8 @@ public struct ReplayCase: Codable, Equatable {
         hostIsCLI: Bool? = nil,
         pageSize: Int? = nil,
         punctuationWidth: DurnPunctuationWidth? = nil,
+        precededByIdentifier: Bool? = nil,
+        wubiModeEnabled: Bool? = nil,
         events: [ReplayEvent]
     ) {
         self.caseID = caseID
@@ -186,6 +217,8 @@ public struct ReplayCase: Codable, Equatable {
         self.hostIsCLI = hostIsCLI
         self.pageSize = pageSize
         self.punctuationWidth = punctuationWidth
+        self.precededByIdentifier = precededByIdentifier
+        self.wubiModeEnabled = wubiModeEnabled
         self.events = events
     }
 
@@ -198,6 +231,8 @@ public struct ReplayCase: Codable, Equatable {
         case hostIsCLI = "host_is_cli"
         case pageSize = "page_size"
         case punctuationWidth = "punctuation_width"
+        case precededByIdentifier = "preceded_by_identifier"
+        case wubiModeEnabled = "wubi_mode"
     }
 }
 

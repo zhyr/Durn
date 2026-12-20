@@ -214,6 +214,140 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(idleHalf.handle(KeyInput(key: "@")).handled, false)
     },
 
+    TestCase(name: "literal_run_space_accumulates_instead_of_completion") {
+        // 统一口径：网址 / 邮箱这类非拼音字面串里，空格是真实空格，
+        // 随整串一起累积，由回车一次上屏；不再有「空格选更短补全」的改写路径。
+        let url = InputSession()
+        _ = type(url, "www")
+        _ = url.handle(KeyInput(key: "."))
+        let spaced = url.handle(KeyInput(key: "space"))
+        try expectEqual(spaced.committedText, nil, "字面串里的空格不能触发选词或提前上屏")
+        try expectEqual(url.composition, "www. ")
+        try expectEqual(url.handle(KeyInput(key: "return")).committedText, "www. ")
+
+        let email = InputSession()
+        _ = type(email, "user@example.com")
+        try expectEqual(email.handle(KeyInput(key: "space")).committedText, nil)
+        try expectEqual(email.composition, "user@example.com ")
+
+        // 更长的补全仍由空格采纳（hello@ → hello@gmail.com），不能被字面提交抢走。
+        let completion = InputSession(
+            configuration: SessionConfiguration(mode: .english, textAssistEnabled: true),
+            englishEngine: FixedEngine(["hello@gmail.com"]))
+        _ = type(completion, "hello@")
+        try expectEqual(completion.handle(KeyInput(key: "space")).committedText, "hello@gmail.com ",
+                        "更长补全的空格采纳语义必须保留")
+
+        // 合法拼音命令在非终端宿主里仍让位选词（du → 读）。
+        let command = InputSession(chineseEngine: FixedEngine(["读", "度"]))
+        _ = type(command, "du")
+        try expectEqual(command.handle(KeyInput(key: "space")).committedText, "读",
+                        "非终端宿主里 du 的空格仍是选词，不能被字面提交抢走")
+
+        // 非默认回车策略下，网址种子的回车也必须整串原样上屏。
+        let seeded = InputSession(
+            configuration: SessionConfiguration(returnPolicy: .firstCandidate))
+        _ = type(seeded, "www.")
+        try expectEqual(seeded.handle(KeyInput(key: "return")).committedText, "www.",
+                        "回车策略不能让网址种子丢点号")
+    },
+
+    TestCase(name: "space_literal_policy_follows_host_and_pinyin") {
+        let previous = DurnTextAssistEnvironment.hostContextProvider
+        defer { DurnTextAssistEnvironment.hostContextProvider = previous }
+
+        // 普通文本框：非拼音串但有中文简称候选（www → 勿忘我）仍可选词。
+        DurnTextAssistEnvironment.hostContextProvider = {
+            DurnHostContextSnapshot(bundleIdentifier: "com.apple.Notes", isCLIHost: false)
+        }
+        let text = InputSession(chineseEngine: FixedEngine(["勿忘我"]))
+        _ = type(text, "www")
+        try expectEqual(text.handle(KeyInput(key: "space")).committedText, "勿忘我",
+                        "普通文本框里的简称候选不能被字面规则废掉")
+
+        // 终端：同一串必须是字面空格。
+        DurnTextAssistEnvironment.hostContextProvider = {
+            DurnHostContextSnapshot(bundleIdentifier: "com.apple.Terminal", isCLIHost: true)
+        }
+        let cli = InputSession(chineseEngine: FixedEngine(["勿忘我"]))
+        _ = type(cli, "www")
+        try expectEqual(cli.handle(KeyInput(key: "space")).committedText, nil)
+        try expectEqual(cli.composition, "www ")
+
+        // 终端里多字母合法拼音仍然选词：宿主规则不能把正常中文输入废掉。
+        let pinyin = InputSession(chineseEngine: FixedEngine(["张"]))
+        _ = type(pinyin, "zhang")
+        try expectEqual(pinyin.handle(KeyInput(key: "space")).committedText, "张")
+    },
+
+    TestCase(name: "non_pinyin_identifiers_accumulate_literally") {
+        // data-id / fn(a,b)：连字符、括号、逗号都是字符本身，整串由回车一次上屏。
+        let hyphen = InputSession(chineseEngine: FixedEngine(["打他"]))
+        _ = type(hyphen, "data-id")
+        try expectEqual(hyphen.composition, "data-id")
+        try expectEqual(hyphen.handle(KeyInput(key: "space")).committedText, nil,
+                        "标识串里的空格按字面累积，不能触发选词")
+        try expectEqual(hyphen.composition, "data-id ")
+        try expectEqual(hyphen.handle(KeyInput(key: "return")).committedText, "data-id ")
+
+        let call = InputSession(chineseEngine: FixedEngine(["啊"]))
+        _ = type(call, "fn(a,b)")
+        try expectEqual(call.composition, "fn(a,b)", "括号与逗号不能被提前分段成候选")
+        try expectEqual(call.handle(KeyInput(key: "return")).committedText, "fn(a,b)")
+    },
+
+    TestCase(name: "abbreviation_space_is_blocked_after_ascii_identifier") {
+        // 独立上下文（聊天 / 正文）：aif + 空格仍展开简称。
+        let chat = InputSession(chineseEngine: PinyinEngine())
+        _ = type(chat, "aif")
+        try expect(chat.candidates.contains { $0.content.primary == "人工智能转型" },
+                   "aif 必须保留简称候选")
+        try expectEqual(chat.handle(KeyInput(key: "space")).committedText, "人工智能转型")
+
+        // 前文是 ASCII 标识符（foo| 后接着打）：同一次输入是代码 / 变量名，不能展开。
+        let identifier = InputSession(chineseEngine: PinyinEngine())
+        identifier.setPrecededByIdentifier(true)
+        _ = type(identifier, "aif")
+        try expectEqual(identifier.handle(KeyInput(key: "space")).committedText, nil,
+                        "标识符前文不能展开简称")
+        try expectEqual(identifier.composition, "aif ")
+        try expectEqual(identifier.handle(KeyInput(key: "return")).committedText, "aif ")
+    },
+
+    TestCase(name: "paging_alias_rolls_back_when_identifier_continues") {
+        // 同一个编辑器里：- / = 先按翻页消费；下一个键若继续标识符，
+        // 说明用户其实在敲字面串，把别名回滚补回去（不看应用身份）。
+        let session = InputSession(chineseEngine: FixedEngine(["打他"]))
+        _ = type(session, "data")
+        let page = session.handle(KeyInput(key: "prevpage", pagingAlias: "-"))
+        try expect(page.handled, "别名先按翻页消费")
+        try expectEqual(session.composition, "data")
+        _ = session.handle(KeyInput(key: "i"))
+        try expectEqual(session.composition, "data-i", "下一个键继续标识符时把 - 回滚成字面")
+        _ = session.handle(KeyInput(key: "d"))
+        try expectEqual(session.composition, "data-id")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "data-id")
+
+        let equals = InputSession(chineseEngine: FixedEngine(["磨得"]))
+        _ = type(equals, "data")
+        _ = equals.handle(KeyInput(key: "nextpage", pagingAlias: "="))
+        _ = equals.handle(KeyInput(key: "1"))
+        try expectEqual(equals.composition, "data=1", "等号别名同样回滚")
+
+        // 中文标点 / 空格是选词动作，不触发回滚：翻页结果保留。
+        let dot = InputSession(chineseEngine: FixedEngine(["打他"]))
+        _ = type(dot, "data")
+        _ = dot.handle(KeyInput(key: "prevpage", pagingAlias: "-"))
+        try expectEqual(dot.handle(KeyInput(key: ".")).committedText, "打他.",
+                        "翻页后按中文标点不能被回滚成字面句点")
+
+        let space = InputSession(chineseEngine: FixedEngine(["甲", "乙"]))
+        _ = type(space, "data")
+        _ = space.handle(KeyInput(key: "nextpage", pagingAlias: "="))
+        try expectEqual(space.handle(KeyInput(key: "space")).committedText, "甲",
+                        "翻页后按空格仍是选词")
+    },
+
     TestCase(name: "chinese_literal_digits_stay_half_width_and_keep_numeric_dot") {
         let session = InputSession()
         var committed = ""
@@ -232,12 +366,14 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(session.composition, "", "数字逐段上屏，不留下组合串")
     },
 
-    TestCase(name: "out_of_range_digit_is_swallowed_while_composing") {
-        // 中文组合中按 0 或超出本页候选数的数字：主流输入法什么都不发生。
-        // 必须由输入法消费，不能漏给宿主——宿主会把 ASCII 数字插进 marked text，
+    TestCase(name: "out_of_range_digit_is_swallowed_only_in_pinyin_context") {
+        // 新口径（2026-12）：数字只在「多字母合法拼音」里当候选序号。
+        // 越界序号仍必须由输入法消费：漏给宿主会把 ASCII 数字插进 marked text，
         // 表现为「拼音后面莫名多出一个 3」，组合串与插入点一起错位。
+        // 非拼音字面串里的数字则原样累积，见 non_pinyin_digits_are_literal。
         let session = InputSession(chineseEngine: FixedEngine(["甲词", "乙词"]))
-        _ = type(session, "abc")
+        _ = type(session, "zhang")
+        try expect(PinyinSyllables.isValidSequence("zhang"), "本用例需要合法拼音组合串")
         let count = session.candidates.count
         try expect(count >= 1 && count < 9, "本用例需要一页装得下的候选，实际 \(count)")
         let zero = session.handle(KeyInput(key: "0"))
@@ -246,11 +382,31 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         let beyond = session.handle(KeyInput(key: String(count + 1)))
         try expect(beyond.handled, "超出候选数的数字同样不能漏给宿主")
         try expect(beyond.committedText == nil, "越界数字不能上屏")
-        try expectEqual(session.composition, "abc", "吞键不能改动正在输入的组合串")
+        try expectEqual(session.composition, "zhang", "吞键不能改动正在输入的组合串")
         try expectEqual(session.candidates.count, count, "吞键不能改动候选列表")
         // 有效序号仍然是选词。
         let valid = session.handle(KeyInput(key: "1"))
         try expect(valid.committedText != nil, "合法序号必须继续选词上屏")
+    },
+
+    TestCase(name: "non_pinyin_digits_are_literal") {
+        // 非拼音组合串里的数字按真实字符累积：fe80 / v1.2.3 / 端口 / 密码
+        // 不能被当成候选序号吞掉或改写成汉字。
+        let previous = DurnTextAssistEnvironment.hostContextProvider
+        defer { DurnTextAssistEnvironment.hostContextProvider = previous }
+        DurnTextAssistEnvironment.hostContextProvider = {
+            DurnHostContextSnapshot(bundleIdentifier: "com.apple.Terminal", isCLIHost: true)
+        }
+        let hex = InputSession(chineseEngine: FixedEngine(["反而"]))
+        _ = type(hex, "fe")
+        let digit = hex.handle(KeyInput(key: "8"))
+        try expectEqual(digit.committedText, nil, "fe8 的数字不能被选词吞掉")
+        try expectEqual(hex.composition, "fe8", "数字必须进入字面串")
+
+        let version = InputSession(chineseEngine: FixedEngine([]))
+        _ = type(version, "v1.2.3")
+        try expectEqual(version.composition, "v1.2.3")
+        try expectEqual(version.handle(KeyInput(key: "return")).committedText, "v1.2.3")
     },
 
 
@@ -476,7 +632,10 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(KeyEventMapper.keyInput(keyCode: 0, charactersIgnoringModifiers: "/")?.key, "/")
         let session = InputSession()
         _ = type(session, "my")
-        try expectEqual(session.handle(KeyInput(key: "-")).committedText, "my-")
+        // 2026-12 口径：ASCII 标识串里的 - 是字面字符，不能提前分段提交。
+        try expectEqual(session.handle(KeyInput(key: "-")).committedText, nil)
+        try expectEqual(session.composition, "my-")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "my-")
     },
 
     // MARK: 简体 / 繁体 / 英文输出模式
@@ -718,18 +877,27 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(single.handle(KeyInput(key: "'")).committedText, "’")
     },
 
-    // 反斜杠（顿号）不能被中英混输 / 网址友好策略提前拦成半角。
-    TestCase(name: "backslash_maps_to_chinese_dunhao_in_mixed_input") {
+    // 反斜杠（顿号）只在合法拼音语境里取词；非拼音字面串里是真实字符。
+    TestCase(name: "backslash_maps_to_chinese_dunhao_in_pinyin_context") {
         let idle = InputSession(
             configuration: SessionConfiguration(punctuationWidth: .fullWidth))
         try expectEqual(idle.handle(KeyInput(key: "\\")).committedText, "、")
 
-        // phase 不是合法拼音（走中英混输兜底位），但标点仍必须按中文全角。
-        let mixed = InputSession(
+        // 合法拼音：取词后再接全角顿号。
+        let pinyin = InputSession(
+            configuration: SessionConfiguration(punctuationWidth: .fullWidth),
+            chineseEngine: FixedEngine(["张"]))
+        _ = type(pinyin, "zhang")
+        try expectEqual(pinyin.handle(KeyInput(key: "\\")).committedText, "张、",
+                        "合法拼音之后按反斜杠仍是顿号")
+
+        // 非拼音：反斜杠按真实字符进入字面串，等回车整串上屏。
+        let literal = InputSession(
             configuration: SessionConfiguration(punctuationWidth: .fullWidth))
-        _ = type(mixed, "phase")
-        try expectEqual(mixed.handle(KeyInput(key: "\\")).committedText, "phase、",
-                        "混合 ASCII 组合串之后也必须上屏顿号")
+        _ = type(literal, "phase")
+        let output = literal.handle(KeyInput(key: "\\"))
+        try expectEqual(output.committedText, nil, "非拼音字面串里的反斜杠不能提前改写")
+        try expectEqual(literal.composition, "phase\\")
 
         // 显式全角下反斜杠始终是顿号。
         let afterDigit = InputSession(
@@ -754,8 +922,11 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
 
         let halfWidth = InputSession(configuration: SessionConfiguration(punctuationWidth: .halfWidth))
         _ = type(halfWidth, "phase")
-        try expectEqual(halfWidth.handle(KeyInput(key: "\\")).committedText, "phase\\",
-                        "默认半角下反斜杠保持 ASCII 并直接上屏")
+        let output = halfWidth.handle(KeyInput(key: "\\"))
+        try expectEqual(output.committedText, nil, "默认半角下非拼音串里的反斜杠按字面累积")
+        try expectEqual(halfWidth.composition, "phase\\")
+        try expectEqual(halfWidth.handle(KeyInput(key: "return")).committedText, "phase\\",
+                        "整串上屏时反斜杠保持 ASCII")
     },
 
     // 相邻符号键核对：合法拼音组合串下都走中文全角；网址 / 文件上下文仍半角。
@@ -815,7 +986,8 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
             try expect(ScriptNormalizer.isASCII(candidate.content.primary),
                        "CJK candidate leaked into english mode: \(candidate.content.primary)")
         }
-        let committed = session.handle(KeyInput(key: "space")).committedText ?? ""
+        // abc 不是合法拼音，空格按字面累积；这里用回车验证 CJK 过滤后的整串上屏。
+        let committed = session.handle(KeyInput(key: "return")).committedText ?? ""
         try expectEqual(committed, "abc")
     },
 
@@ -1117,5 +1289,78 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         selectOnly.record(.select, input: "shi", word: "石", rank: 12, now: later)
         try expect(selectOnly.isTierPromoted(input: "shi", word: "石", now: later),
                    "两次显式选择才允许提升层级")
+    },
+
+    // MARK: 字面 vs 功能键：Shift 符号与字面锁
+
+    TestCase(name: "shift_symbol_is_literal_and_keeps_literal_case") {
+        let session = InputSession()
+        // 字面串里的数字是字符本身，大写不能被中文态归一成小写。
+        _ = type(session, "a1B")
+        let at = session.handle(KeyInput(key: "@", modifiers: [.shift]))
+        try expectEqual(at.committedText, "a1B@", "组合串先按当前语义上屏，再拼接真实符号")
+        try expectEqual(session.composition, "")
+        let bar = session.handle(KeyInput(key: "|", modifiers: [.shift]))
+        try expectEqual(bar.committedText, "|", "组合串为空时 Shift 符号直接插入")
+    },
+
+    TestCase(name: "shift_symbol_commits_pinyin_candidate_first") {
+        let session = InputSession()
+        _ = type(session, "zhang")
+        let expected = session.candidates.first?.content.primary
+        let output = session.handle(KeyInput(key: "!", modifiers: [.shift]))
+        try expectEqual(output.committedText, (expected ?? "zhang") + "!")
+        try expect(!session.isLiteralLockActive, "Shift 符号不应触发字面锁")
+    },
+
+    TestCase(name: "literal_lock_passes_characters_and_restores_chinese") {
+        let session = InputSession()
+        _ = session.enterLiteralLock()
+        var text = ""
+        for character in "P@ssw0rd-123" {
+            text += session.handle(KeyInput(key: String(character))).committedText ?? ""
+        }
+        try expectEqual(text, "P@ssw0rd-123", "锁内整串按真实字符直通，0 不丢、@ 不变中文符号")
+        try expectEqual(session.configuration.mode, .chinese, "字面锁不改变输入模式")
+        try expectEqual(session.handle(KeyInput(key: "return")).handled, false,
+                       "回车交还宿主插入换行并结束锁")
+        try expect(!session.isLiteralLockActive, "回车必须解除字面锁")
+        _ = type(session, "zhongguo")
+        try expectEqual(session.handle(KeyInput(key: "space")).committedText, "中国",
+                       "解锁后恢复中文")
+    },
+
+    TestCase(name: "literal_lock_escape_exits_and_keeps_written_text") {
+        let session = InputSession()
+        _ = session.enterLiteralLock()
+        _ = session.handle(KeyInput(key: "a"))
+        let escaped = session.handle(KeyInput(key: "escape"))
+        try expectEqual(escaped.handled, true)
+        try expect(!session.isLiteralLockActive, "Esc 直接退出锁，已上屏的字面不回滚")
+    },
+
+    TestCase(name: "triple_left_shift_toggles_lock_but_slow_taps_do_not") {
+        let session = InputSession()
+        for _ in 0..<3 { _ = session.registerLeftShiftTap() }
+        try expect(session.isLiteralLockActive, "连续三次左 Shift 进入字面锁")
+        for _ in 0..<3 { _ = session.registerLeftShiftTap() }
+        try expect(!session.isLiteralLockActive, "再连按三次退出")
+
+        for _ in 0..<2 {
+            _ = session.registerLeftShiftTap()
+            session.advanceLiteralLockClock(by: 1.0)
+        }
+        _ = session.registerLeftShiftTap()
+        try expect(!session.isLiteralLockActive, "间隔过长的连按不能误触发")
+    },
+
+    TestCase(name: "literal_lock_idle_timeout_restores_chinese") {
+        let session = InputSession()
+        for _ in 0..<3 { _ = session.registerLeftShiftTap() }
+        _ = session.handle(KeyInput(key: "x"))
+        session.advanceLiteralLockClock(by: session.literalLockIdleTimeout + 1)
+        let output = session.handle(KeyInput(key: "z"))
+        try expect(!session.isLiteralLockActive, "空闲超时自动解除")
+        try expectEqual(output.composition, "z", "超时后的第一次输入直接按中文组词")
     }
 ])

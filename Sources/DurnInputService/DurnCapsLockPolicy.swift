@@ -39,7 +39,6 @@ public struct DurnCapsLockFlagState: Equatable, Codable {
 public enum DurnCapsLockSwitchReason: String, Codable, Equatable {
     case none
     case capsLock
-    case shiftShortcut
 }
 
 /// 与 AppKit / IMK 解耦的 Caps Lock 纯策略，单测与诊断都直接驱动这一份。
@@ -51,20 +50,15 @@ public enum DurnCapsLockPolicy {
     }
 
     /// flagsChanged 逐帧判定。一次物理按键只会切一次模式。
-    /// Shift 是上升沿且不能夹带功能修饰键；Caps Lock 灯亮时 Shift 快捷键仍然可用。
+    /// 只认 Caps Lock 边沿：历史「单击 Shift 切中英」已移除（它会与字面锁的
+    /// 三击左 Shift 手势争抢同一个修饰键），Shift 按下 / 松开不再产生任何切换。
     ///
     /// 注意：全/半角**不再**由「松开 Shift」触发（太容易误触），
     /// 唯一入口是 Shift+Ctrl+. 复合键，由控制器的事件路由单独处理；
     /// 宽度是持久化的中英共用状态，这里不参与判定。
     public static func decide(previous: DurnCapsLockFlagState,
-                              current: DurnCapsLockFlagState,
-                              shiftShortcutEnabled: Bool) -> DurnCapsLockSwitchReason {
+                              current: DurnCapsLockFlagState) -> DurnCapsLockSwitchReason {
         if isEdge(previous: previous.capsLock, current: current.capsLock) { return .capsLock }
-        if shiftShortcutEnabled {
-            guard !previous.shift, current.shift,
-                  !current.otherFunctionalModifiers else { return .none }
-            return .shiftShortcut
-        }
         return .none
     }
 

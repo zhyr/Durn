@@ -25,21 +25,31 @@ public struct DurnKeyEventSnapshot {
     public var modifiers: KeyEventModifiers
     public var composition: String
     public var candidateCount: Int
+    /// 当前候选总页数；`-` / `=` 只有在这一值 > 1 时才允许当翻页键。
+    public var candidatePageCount: Int
     public var panelVisible: Bool
     public var mode: InputMode
+    /// 组合串起点前一个字符是否属于 ASCII 标识符延续（字母 / 数字 / `_` / `-` / `.` 等）。
+    /// 只作为上下文信号：为真时 `-` / `=` 直接按字面处理，不进入翻页。
+    /// 未注入前后文（诊断 / 单测）为 false，交给「翻页后回滚」兜底。
+    public var precededByIdentifier: Bool
 
     public init(keyCode: UInt16, characters: String?, charactersIgnoringModifiers: String?,
                 modifiers: KeyEventModifiers = [], composition: String = "",
-                candidateCount: Int = 0, panelVisible: Bool = false,
-                mode: InputMode = .chinese) {
+                candidateCount: Int = 0, candidatePageCount: Int = 1,
+                panelVisible: Bool = false,
+                mode: InputMode = .chinese,
+                precededByIdentifier: Bool = false) {
         self.keyCode = keyCode
         self.characters = characters
         self.charactersIgnoringModifiers = charactersIgnoringModifiers
         self.modifiers = modifiers
         self.composition = composition
         self.candidateCount = candidateCount
+        self.candidatePageCount = candidatePageCount
         self.panelVisible = panelVisible
         self.mode = mode
+        self.precededByIdentifier = precededByIdentifier
     }
 }
 
@@ -140,7 +150,8 @@ public enum KeyEventMapper {
 
         if candidateSelectionActive,
            let direction = directionalKey(for: keyCode, characters: characters, modifiers: modifiers) {
-            return KeyInput(key: direction, modifiers: mapped)
+            // 记录物理字符，供会话在「翻页后继续敲标识符」时回滚为字面。
+            return KeyInput(key: direction, modifiers: mapped, pagingAlias: characters)
         }
 
         if let special = specialKeyNames[keyCode] {

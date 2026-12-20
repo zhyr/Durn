@@ -51,12 +51,10 @@ private func capsSnapshot(_ characters: String, _ ignoring: String,
 let capsLockSuite = TestSuite(name: "CapsLock", cases: [
     TestCase(name: "both_caps_lock_edges_trigger_a_switch") {
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false),
-                                                  current: capsState(true),
-                                                  shiftShortcutEnabled: false), .capsLock,
+                                                  current: capsState(true)), .capsLock,
                         "按第一下（灯亮）必须切")
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(true),
-                                                  current: capsState(false),
-                                                  shiftShortcutEnabled: false), .capsLock,
+                                                  current: capsState(false)), .capsLock,
                         "按第二下（灯灭）也必须切，旧实现只认上升沿")
         try expect(DurnCapsLockPolicy.isEdge(previous: true, current: true) == false,
                    "电平未变化不算边沿")
@@ -64,45 +62,36 @@ let capsLockSuite = TestSuite(name: "CapsLock", cases: [
 
     TestCase(name: "duplicate_flags_changed_delivery_is_ignored") {
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(true),
-                                                  current: capsState(true),
-                                                  shiftShortcutEnabled: true), .none,
+                                                  current: capsState(true)), .none,
                         "系统重复投递同一电平不能误切")
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false),
-                                                  current: capsState(false),
-                                                  shiftShortcutEnabled: false), .none,
+                                                  current: capsState(false)), .none,
                         "空闲帧不能触发")
     },
 
-    TestCase(name: "shift_shortcut_requires_explicit_setting_and_clean_modifiers") {
+    TestCase(name: "plain_shift_never_switches_mode") {
+        // 历史「单击 Shift 切中英」已移除：Caps Lock 与 Shift+Option+Space 已覆盖切换，
+        // Shift 轻点专用于字面锁三击手势，不能再产生模式切换。
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false),
-                                                  current: capsState(false, true),
-                                                  shiftShortcutEnabled: true), .shiftShortcut,
-                        "显式开启「单击 Shift」时才生效")
-        try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false),
-                                                  current: capsState(false, true),
-                                                  shiftShortcutEnabled: false), .none,
-                        "默认不能接管单击 Shift")
-        try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false),
-                                                  current: capsState(false, true, true),
-                                                  shiftShortcutEnabled: true), .none,
-                        "Control/Option/Command 同时按下不能算单击 Shift")
+                                                  current: capsState(false, true)), .none,
+                        "按下 Shift 不能切中英")
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false, true),
-                                                  current: capsState(false),
-                                                  shiftShortcutEnabled: true), .none,
-                        "松手不能再次切换")
+                                                  current: capsState(false)), .none,
+                        "松开 Shift 不能切中英")
+        try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false),
+                                                  current: capsState(false, true, true)), .none,
+                        "Control/Option/Command 同时按下同样不切")
     },
 
-    TestCase(name: "shift_shortcut_still_works_while_caps_lock_is_lit") {
+    TestCase(name: "shift_while_caps_lock_is_lit_does_not_switch") {
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(true),
-                                                  current: capsState(true, true),
-                                                  shiftShortcutEnabled: true), .shiftShortcut,
-                        "Caps Lock 灯亮不能让单击 Shift 失效（旧实现的真实 bug）")
+                                                  current: capsState(true, true)), .none,
+                        "Caps Lock 灯亮时按 Shift 只影响大小写，不切模式")
     },
 
     TestCase(name: "caps_lock_edge_wins_over_simultaneous_shift") {
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false),
-                                                  current: capsState(true, true),
-                                                  shiftShortcutEnabled: true), .capsLock,
+                                                  current: capsState(true, true)), .capsLock,
                         "一次物理按键只能切一次，不能 caps + shift 切两回")
     },
 
@@ -110,12 +99,10 @@ let capsLockSuite = TestSuite(name: "CapsLock", cases: [
         // 用户反馈：松开 Shift 切全/半角太容易误触，已改为 Shift+Ctrl+. 复合键。
         // flagsChanged 策略必须不再产生任何标点切换动作。
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false, true),
-                                                  current: capsState(false),
-                                                  shiftShortcutEnabled: false), .none,
+                                                  current: capsState(false)), .none,
                         "松开 Shift 不能再切全/半角")
         try expectEqual(DurnCapsLockPolicy.decide(previous: capsState(false),
-                                                  current: capsState(false, true),
-                                                  shiftShortcutEnabled: false), .none,
+                                                  current: capsState(false, true)), .none,
                         "按下 Shift 同样不能切全/半角")
     },
 
@@ -346,26 +333,28 @@ let capsLockSuite = TestSuite(name: "CapsLock", cases: [
                    "热重载后英文态不能漏出汉字候选")
     },
 
-    TestCase(name: "caps_lock_shortcut_option_removed_from_settings") {
+    TestCase(name: "legacy_shift_and_caps_lock_options_removed_from_settings") {
         try expect(!DurnModeSwitchShortcut.allCases.contains { $0.rawValue == "capsLock" },
-                   "旧设置项会与独立生效的 Caps Lock 形成重复且无效的开关")
+                   "Caps Lock 已独立生效，设置项会形成重复且无效的开关")
+        try expect(!DurnModeSwitchShortcut.allCases.contains { $0.rawValue == "shift" },
+                   "单击 Shift 会与字面锁三击手势争抢同一个修饰键，必须移除")
         try expectEqual(DurnSettings.default.modeSwitchShortcut, .optionSpace,
-                        "附加快捷键默认仍是 Option+Space")
+                        "附加快捷键默认仍是 Shift+Option+Space")
     },
 
-    TestCase(name: "legacy_settings_json_with_caps_lock_falls_back_safely") {
+    TestCase(name: "legacy_settings_json_with_removed_shortcut_falls_back_safely") {
         guard let data = try? JSONEncoder().encode(DurnSettings.default),
               var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw AssertionFailure(message: "无法构造历史 settings 快照", file: #file, line: #line)
         }
-        object["modeSwitchShortcut"] = "capsLock"
+        object["modeSwitchShortcut"] = "shift"
         object["pageSize"] = 7
         guard let legacy = try? JSONSerialization.data(withJSONObject: object),
               let decoded = try? JSONDecoder().decode(DurnSettings.self, from: legacy) else {
             throw AssertionFailure(message: "历史快照解码失败", file: #file, line: #line)
         }
         try expectEqual(decoded.modeSwitchShortcut, .optionSpace,
-                        "旧值安全回退，而 Caps Lock 本身依然独立生效")
+                        "旧「单击 Shift」值安全回退，Caps Lock 与 Shift+Option+Space 不受影响")
         try expectEqual(decoded.pageSize, 7, "不能因为一个非法枚举值把整套偏好清空")
     }
 ])

@@ -1,0 +1,12 @@
+{
+  "case_id": "wubi_mode_single_key_digit",
+  "description": "显式切到五笔编码态后恢复单字母 + 数字选码：g + 1 直接上屏当前首候选（数字不再累积成 g1）；拼音态同一按键见 literal_policy_short_ascii（a + 1 = a1）。",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": ["wubi.singleKey"],
+  "wubi_mode": true,
+  "events": [
+    {"event_id": "e01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "g"},
+    {"event_id": "e02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "个"}
+  ]
+}

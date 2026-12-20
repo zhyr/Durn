@@ -1,0 +1,23 @@
+{
+  "case_id": "chinese_composition_return_consumed",
+  "description": "默认配置：组合串非空时回车由会话上屏组合串，绝不透传宿主触发默认按钮",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "events": [
+    {"event_id": "e01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "h"},
+    {"event_id": "e02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "ha"},
+    {"event_id": "e03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "x", "modifiers": [], "input_mode": "chinese", "composition_after": "hax"},
+    {"event_id": "e04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "haxi"},
+    {"event_id": "e05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese", "composition_after": "haxit"},
+    {"event_id": "e06", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "haxita"},
+    {"event_id": "e07", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "haxitag"},
+    {"event_id": "e08", "sequence": 8, "timestamp_ms": 160, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "haxitag", "expected_handled": true, "note": "组合串非空：回车由上屏路径消费，不能落到网页表单"},
+    {"event_id": "e09", "sequence": 9, "timestamp_ms": 180, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "n"},
+    {"event_id": "e10", "sequence": 10, "timestamp_ms": 200, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "ni"},
+    {"event_id": "e11", "sequence": 11, "timestamp_ms": 220, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "nih"},
+    {"event_id": "e12", "sequence": 12, "timestamp_ms": 240, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "niha"},
+    {"event_id": "e13", "sequence": 13, "timestamp_ms": 260, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese", "composition_after": "nihao"},
+    {"event_id": "e14", "sequence": 14, "timestamp_ms": 280, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "nihao", "expected_handled": true, "note": "合法拼音的回车也保持原有 rawComposition 语义"}
+  ]
+}

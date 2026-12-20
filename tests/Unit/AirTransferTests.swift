@@ -73,39 +73,68 @@ let directionalKeySuite = TestSuite(name: "DirectionalKeys", cases: [
 
     TestCase(name: "full_controller_route_maps_minus_equals_without_swallowing_literal_punctuation") {
         func route(_ keyCode: UInt16, _ chars: String?, composition: String,
-                   candidates: Int, visible: Bool, mode: InputMode = .chinese) -> String? {
+                   candidates: Int, pages: Int = 1, visible: Bool,
+                   mode: InputMode = .chinese,
+                   precededByIdentifier: Bool = false) -> String? {
             DurnInputController.keyInput(for: DurnKeyEventSnapshot(
                 keyCode: keyCode, characters: chars,
                 charactersIgnoringModifiers: chars,
                 composition: composition, candidateCount: candidates,
-                panelVisible: visible, mode: mode))?.key
+                candidatePageCount: pages, panelVisible: visible, mode: mode,
+                precededByIdentifier: precededByIdentifier))?.key
         }
-        // 最容易被旧「标点优先」分支吃掉的场景：组合串非空 + 候选窗可见。
-        try expectEqual(route(27, "-", composition: "nihao", candidates: 7, visible: true), "prevpage",
-                        "选词态 - 必须真的走到上一屏，不能被当标点上屏")
-        try expectEqual(route(24, "=", composition: "nihao", candidates: 7, visible: true), "nextpage",
-                        "选词态 = 必须真的走到下一屏")
+        // 唯一允许翻页的场景：合法拼音 + 候选多页 + 面板可见。
+        try expectEqual(route(27, "-", composition: "nihao", candidates: 9, pages: 2, visible: true),
+                        "prevpage",
+                        "合法拼音多页时 - 才翻到上一屏")
+        try expectEqual(route(24, "=", composition: "nihao", candidates: 9, pages: 2, visible: true),
+                        "nextpage",
+                        "合法拼音多页时 = 才翻到下一屏")
+        // 字面优先：非拼音标识串、单字母、单页候选都必须是字符本身。
+        try expectEqual(route(27, "-", composition: "haxitag", candidates: 9, pages: 3, visible: true),
+                        "-", "haxitag-ai-cms 的连字符不能被吞成翻页")
+        try expectEqual(route(24, "=", composition: "haxitag", candidates: 9, pages: 3, visible: true),
+                        "=", "标识串里的等号不能被吞成翻页")
+        try expectEqual(route(27, "-", composition: "a", candidates: 9, pages: 3, visible: true),
+                        "-", "单字母后敲 - 必须是字符（a-b）")
+        try expectEqual(route(27, "-", composition: "nihao", candidates: 5, pages: 1, visible: true),
+                        "-", "候选只有一页时不能翻页")
         // 无候选 / 面板隐藏：连字符、等号必须仍是字面标点。
         try expectEqual(route(27, "-", composition: "my", candidates: 0, visible: false), "-",
                         "普通输入里的连字符不能被吞掉")
         try expectEqual(route(24, "=", composition: "a", candidates: 0, visible: false), "=",
                         "普通输入里的等号不能被吞掉")
-        try expectEqual(route(27, "-", composition: "nihao", candidates: 7, visible: false), "-",
+        try expectEqual(route(27, "-", composition: "nihao", candidates: 9, pages: 2, visible: false), "-",
                         "面板已隐藏时不能劫持翻页键")
         // Shift+- 产生的是下划线，不是翻页键。
-        try expectEqual(route(27, "_", composition: "nihao", candidates: 7, visible: true), "_",
+        try expectEqual(route(27, "_", composition: "nihao", candidates: 9, pages: 2, visible: true), "_",
                         "Shift+- 必须仍按真实字符处理")
         // 英文态从不把连字符 / 等号当翻页键：候选窗可见时也必须原样进入组合串，
         // 否则 foo-bar / a=b 在英文补全候选出现后会直接丢符号。
-        try expectEqual(route(27, "-", composition: "my", candidates: 7, visible: true,
+        try expectEqual(route(27, "-", composition: "my", candidates: 9, pages: 2, visible: true,
                               mode: .english), "-",
                         "英文态连字符不能被劫持成翻页")
-        try expectEqual(route(24, "=", composition: "a", candidates: 7, visible: true,
+        try expectEqual(route(24, "=", composition: "a", candidates: 9, pages: 2, visible: true,
                               mode: .english), "=",
                         "英文态等号不能被劫持成翻页")
         // PageUp / PageDown 继续承担真正的翻页，语义与 - / = 完全一致。
-        try expectEqual(route(116, nil, composition: "nihao", candidates: 7, visible: true), "pageup")
-        try expectEqual(route(121, nil, composition: "nihao", candidates: 7, visible: true), "pagedown")
+        try expectEqual(route(116, nil, composition: "nihao", candidates: 9, pages: 2, visible: true), "pageup")
+        try expectEqual(route(121, nil, composition: "nihao", candidates: 9, pages: 2, visible: true), "pagedown")
+        // 上下文是「前一个字符」而不是「应用是谁」：
+        // 前面紧挨 ASCII 标识符（foo| / a=|）时 - / = 直接字面；
+        // 前面是行首 / 空格 / 中文时仍保留翻页，交给「下一个键回滚」兜底。
+        try expectEqual(route(27, "-", composition: "data", candidates: 9, pages: 6, visible: true,
+                              precededByIdentifier: true),
+                        "-", "标识符中间（foo|）的 data- 连字符必须字面")
+        try expectEqual(route(24, "=", composition: "data", candidates: 9, pages: 6, visible: true,
+                              precededByIdentifier: true),
+                        "=", "标识符中间（a=|）的 data= 等号必须字面")
+        try expectEqual(route(27, "-", composition: "nihao", candidates: 9, pages: 2, visible: true,
+                              precededByIdentifier: false),
+                        "prevpage", "行首 / 空格后的合法拼音仍保留 - 翻页")
+        try expectEqual(route(24, "=", composition: "women", candidates: 9, pages: 2, visible: true,
+                              precededByIdentifier: false),
+                        "nextpage", "行首 / 空格后的合法拼音仍保留 = 翻页")
     },
 
     TestCase(name: "selection_predicate_requires_candidates_and_visible_panel") {
@@ -117,13 +146,17 @@ let directionalKeySuite = TestSuite(name: "DirectionalKeys", cases: [
                    "面板隐藏不能劫持 -/=")
     },
 
-    TestCase(name: "session_layer_keeps_hyphen_as_punctuation") {
-        // 关键回归：事件层改语义，绝不能把会话层的连字符改成上移。
-        try expect(KeyInput(key: "-").isPunctuation, "连字符在会话层仍是标点")
+    TestCase(name: "session_layer_keeps_hyphen_inside_identifier_run") {
+        // 会话层把 - / = 当字面字符保留在 ASCII 标识串里，整串由空格 / 回车上屏。
+        try expect(KeyInput(key: "-").isPunctuation, "连字符在会话层仍是标点字符")
         let session = InputSession()
         for character in "my" { _ = session.handle(KeyInput(key: String(character))) }
-        try expectEqual(session.handle(KeyInput(key: "-")).committedText, "my-",
-                        "my-file.md 这类输入必须继续按标点分段提交")
+        let hyphen = session.handle(KeyInput(key: "-"))
+        try expectEqual(hyphen.committedText, nil, "my- 不能在连字符处提前上屏")
+        try expectEqual(session.composition, "my-")
+        for character in "file.md" { _ = session.handle(KeyInput(key: String(character))) }
+        try expectEqual(session.composition, "my-file.md", "标识串必须整串累积")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "my-file.md")
         let up = InputSession().handle(KeyInput(key: "up"))
         try expectEqual(up.committedText, nil, "空闲态方向键绝不能上屏任何文字")
     },

@@ -1,0 +1,16 @@
+{
+  "case_id": "chinese_pinyin_paging_multiple_pages",
+  "description": "对照：纯拼音合法组合串、候选多页时 PageUp/PageDown（以及事件层的 -/= 别名）仍能正常整屏翻页",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "page_size": 3,
+  "events": [
+    {"event_id": "e01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "s", "modifiers": [], "input_mode": "chinese", "composition_after": "s"},
+    {"event_id": "e02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "sh"},
+    {"event_id": "e03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "expected_candidates": ["是", "世界", "四"]},
+    {"event_id": "e04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "pagedown", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "expected_candidates": ["时", "事", "使"], "expected_handled": true, "note": "下一页由会话消费，候选必须是第二页"},
+    {"event_id": "e05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "pageup", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "expected_candidates": ["是", "世界", "四"], "expected_handled": true, "note": "回到上一页"},
+    {"event_id": "e06", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "escape", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_handled": true}
+  ]
+}

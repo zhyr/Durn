@@ -1,0 +1,18 @@
+{
+  "case_id": "chinese_single_hyphen_after_letters",
+  "description": "默认配置：字母后单敲 - 只进入组合串，不翻页、不上屏、不丢字符",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "events": [
+    {"event_id": "e01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "h"},
+    {"event_id": "e02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "ha"},
+    {"event_id": "e03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "x", "modifiers": [], "input_mode": "chinese", "composition_after": "hax"},
+    {"event_id": "e04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "haxi"},
+    {"event_id": "e05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese", "composition_after": "haxit"},
+    {"event_id": "e06", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "haxita"},
+    {"event_id": "e07", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "haxitag"},
+    {"event_id": "e08", "sequence": 8, "timestamp_ms": 160, "event_type": "key_down", "key": "-", "modifiers": [], "input_mode": "chinese", "composition_after": "haxitag-", "expected_commit": "", "expected_handled": true, "note": "连字符必须原样留在组合串里"},
+    {"event_id": "e09", "sequence": 9, "timestamp_ms": 180, "event_type": "key_down", "key": "escape", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_handled": true}
+  ]
+}
