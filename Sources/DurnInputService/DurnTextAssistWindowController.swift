@@ -117,7 +117,7 @@ public final class DurnTextAssistWindowController: NSObject, NSTextFieldDelegate
         pluginSwitch = toggle
 
         hostLabel = label("", size: 11, frame: NSRect(x: 465, y: 42, width: 410, height: 26))
-        hostLabel?.textColor = .secondaryLabelColor
+        hostLabel?.textColor = DS.current.textSecondary
         container.addSubview(hostLabel!)
 
         let refresh = button("刷新宿主环境", #selector(refreshHost(_:)),
@@ -174,7 +174,7 @@ public final class DurnTextAssistWindowController: NSObject, NSTextFieldDelegate
 
         personalizationLabel = label("", size: 11,
                                      frame: NSRect(x: 540, y: 542, width: 420, height: 42))
-        personalizationLabel?.textColor = .secondaryLabelColor
+        personalizationLabel?.textColor = DS.current.textSecondary
         container.addSubview(personalizationLabel!)
 
         let clear = button("清空个性化特征", #selector(clearPersonalization(_:)),
@@ -184,7 +184,7 @@ public final class DurnTextAssistWindowController: NSObject, NSTextFieldDelegate
 
         statusLabel = label("提示：默认关闭。启用后输入 git / gst / rye@ / www. 即可看到补全候选；选中后整条上屏，上屏过的邮箱域名会自动优先。",
                             size: 11, frame: NSRect(x: 20, y: 578, width: 500, height: 60))
-        statusLabel?.textColor = .secondaryLabelColor
+        statusLabel?.textColor = DS.current.textSecondary
         container.addSubview(statusLabel!)
 
         let close = button("关闭", #selector(closeWindow(_:)),

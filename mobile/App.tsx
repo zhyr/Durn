@@ -23,7 +23,7 @@ import {
   useColorScheme,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { makeTheme, type DurnTheme } from './src/theme';
+import { makeTheme, resolveDark, type AppearanceMode, type DurnTheme } from './src/theme';
 import {
   eventKindLabel,
   formatLogTime,
@@ -123,6 +123,8 @@ const DurnIme = NativeModules.DurnIme as {
   setKeyHaptic(enabled: boolean): void;
   getInputPrefs(): Promise<InputPrefs>;
   setChinesePunctuation(enabled: boolean): void;
+  getAppearance(): Promise<{ mode: string }>;
+  setAppearance(mode: string): void;
   getAppInfo(): Promise<AppInfo>;
   openSettings(): void;
   showPicker(): void;
@@ -132,6 +134,11 @@ const DurnIme = NativeModules.DurnIme as {
  * 社区入口地址：正式社区地址，替换时只改这一处。
  */
 const COMMUNITY_URL = 'https://haxitag.com/community/durn';
+
+/** 外观偏好可能来自旧版本或被手动改坏：只接受三态，其余一律回落到「跟随系统」。 */
+function normalizeAppearance(mode: string | null | undefined): AppearanceMode {
+  return mode === 'light' || mode === 'dark' ? mode : 'system';
+}
 
 interface AsrStatus {
   modelReady: boolean;
@@ -272,6 +279,13 @@ const DurnSync = NativeModules.DurnSync as {
   pickFile(): Promise<AirPickedFile[] | null>;
 };
 
+/** 外观三态的展示顺序：跟随系统在最左，符合「默认项优先」的阅读习惯。 */
+const APPEARANCE_OPTIONS: { mode: AppearanceMode; label: string }[] = [
+  { mode: 'system', label: '跟随系统' },
+  { mode: 'light', label: '浅色' },
+  { mode: 'dark', label: '深色' },
+];
+
 const PAGES: { id: ScreenId; title: string; desc: string }[] = [
   { id: 'devices', title: '设备与配对', desc: 'Bonjour 发现 · 绑定 · 在线状态' },
   { id: 'corpus', title: '语料同步', desc: '词典 · 短语 · 个性化数据' },
@@ -285,9 +299,23 @@ const PAGES: { id: ScreenId; title: string; desc: string }[] = [
 
 export default function App() {
   const scheme = useColorScheme();
-  const theme = makeTheme(scheme === 'dark');
+  // 外观三态与键盘共用 durn_ime 偏好：读不到时按「跟随系统」，与出厂默认一致。
+  const [appearanceMode, setAppearanceMode] = useState<AppearanceMode>('system');
+  const dark = resolveDark(appearanceMode, scheme === 'dark');
+  const theme = makeTheme(dark);
   const [stack, setStack] = useState<ScreenId[]>(['home']);
   const current = stack[stack.length - 1];
+
+  useEffect(() => {
+    DurnIme.getAppearance()
+      .then(a => setAppearanceMode(normalizeAppearance(a.mode)))
+      .catch(() => {});
+  }, []);
+
+  const changeAppearance = useCallback((mode: AppearanceMode) => {
+    setAppearanceMode(mode);
+    DurnIme.setAppearance(mode);
+  }, []);
 
   // 协调器由进程（输入法服务 DurnSyncHost）托管，页面只负责确保它已启动。
   // 之前这里在 unmount 时调 DurnSync.stop()，页面关闭就把广播 / 监听一起拆掉，
@@ -318,7 +346,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <StatusBar
-        barStyle={scheme === 'dark' ? 'light-content' : 'dark-content'}
+        barStyle={dark ? 'light-content' : 'dark-content'}
         backgroundColor={theme.bg}
       />
       <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]}>
@@ -329,7 +357,12 @@ export default function App() {
         ) : current === 'corpus' ? (
           <CorpusScreen theme={theme} onBack={goBack} />
         ) : current === 'keyboard' ? (
-          <KeyboardScreen theme={theme} onBack={goBack} />
+          <KeyboardScreen
+            theme={theme}
+            appearanceMode={appearanceMode}
+            onChangeAppearance={changeAppearance}
+            onBack={goBack}
+          />
         ) : current === 'voice' ? (
           <VoiceScreen theme={theme} onBack={goBack} />
         ) : current === 'recorder' ? (
@@ -1953,7 +1986,17 @@ function AirTransferScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => 
   );
 }
 
-function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void }) {
+function KeyboardScreen({
+  theme,
+  appearanceMode,
+  onChangeAppearance,
+  onBack,
+}: {
+  theme: DurnTheme;
+  appearanceMode: AppearanceMode;
+  onChangeAppearance: (mode: AppearanceMode) => void;
+  onBack: () => void;
+}) {
   const [status, setStatus] = useState<ImeStatus | null>(null);
   const [prefs, setPrefs] = useState<KeyFeedbackPrefs>({ keySound: true, keyHaptic: true });
   const [inputPrefs, setInputPrefs] = useState<InputPrefs>({ chinesePunctuation: false });
@@ -2060,6 +2103,7 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
             · 连续输入：整句拼音优先整词；选择前缀候选后剩余拼音自动续拼。{'\n'}
             · 同步短语：输入短语触发码（如 duban），点击候选上屏。{'\n'}
             · 中英切换：底部「中 / EN」键；EN 模式即字面输入，字母、数字、符号原样上屏。{'\n'}
+            · 键态：中文输入态下「中」与回车键用专属配色，英文或数字符号页恢复普通键色；按下的键有独立按压底色。{'\n'}
             · 候选排序：完全匹配优先，并结合桌面词库频次/权重与本机使用次数。
           </Text>
         </View>
@@ -2077,6 +2121,37 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
           </View>
           <Text style={[styles.hint, { color: theme.subtext }]}>
             默认半角：网址、邮箱、验证码、版本号等字面串始终原样上屏。开启后中文选词后的标点输出全角（，。？！）；英文、数字与字面串始终半角。
+          </Text>
+        </View>
+
+        <Text style={[styles.sectionTitle, { color: theme.subtext }]}>外观</Text>
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <View style={styles.segRow}>
+            {APPEARANCE_OPTIONS.map(option => {
+              const active = appearanceMode === option.mode;
+              return (
+                <TouchableOpacity
+                  key={option.mode}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={`外观：${option.label}`}
+                  onPress={() => onChangeAppearance(option.mode)}
+                  style={[
+                    styles.segItem,
+                    {
+                      backgroundColor: active ? theme.primary : theme.surface,
+                      borderColor: active ? theme.primary : theme.border,
+                    },
+                  ]}>
+                  <Text style={[styles.segText, { color: active ? theme.onPrimary : theme.text }]}>
+                    {option.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <Text style={[styles.hint, { color: theme.subtext }]}>
+            与键盘共用同一份设置，切换立即生效。
           </Text>
         </View>
 
@@ -2560,6 +2635,19 @@ const styles = StyleSheet.create({
     marginTop: 6,
     marginBottom: 14,
   },
+  segRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  segItem: {
+    flex: 1,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  segText: { fontSize: 14, fontWeight: '600' },
   communityRow: {
     marginTop: 10,
     paddingTop: 10,

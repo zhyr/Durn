@@ -81,6 +81,23 @@ class DurnImeModule(reactContext: ReactApplicationContext) :
         prefs.edit().putBoolean("chinese_punctuation", enabled).apply()
     }
 
+    /**
+     * 外观三态（system / light / dark）：App 与键盘共用同一个值。
+     * 键盘侧由 DurnImeService 监听该键即时重建输入视图，不会出现「App 浅色、键盘深色」。
+     */
+    @ReactMethod
+    fun getAppearance(promise: Promise) {
+        promise.resolve(Arguments.createMap().apply {
+            putString("mode", prefs.getString("appearance_mode", "system"))
+        })
+    }
+
+    @ReactMethod
+    fun setAppearance(mode: String) {
+        val value = if (mode == "light" || mode == "dark") mode else "system"
+        prefs.edit().putString("appearance_mode", value).apply()
+    }
+
     /** 版本号来自 AndroidManifest 的 versionName / versionCode（构建时由 scripts/VERSION 注入）。 */
     @ReactMethod
     fun getAppInfo(promise: Promise) {

@@ -22,6 +22,19 @@ export interface DurnTheme {
   onPrimary: string;
 }
 
+/** 外观三态：跟随系统 / 浅色 / 深色。与键盘共用同一份偏好，双端不会一浅一深。 */
+export type AppearanceMode = 'system' | 'light' | 'dark';
+
+/**
+ * 把三态解析成实际明暗：只有 `system` 才跟随系统，显式浅 / 深不受系统切换影响。
+ * 深色不是浅色反转——两套色值都在 makeTheme 里，这里只做选择。
+ */
+export function resolveDark(mode: AppearanceMode, systemIsDark: boolean): boolean {
+  if (mode === 'dark') return true;
+  if (mode === 'light') return false;
+  return systemIsDark;
+}
+
 export function makeTheme(dark: boolean): DurnTheme {
   return dark
     ? {

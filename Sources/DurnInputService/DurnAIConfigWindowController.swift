@@ -188,7 +188,8 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         field.isEditable = false
         field.isBezeled = false
         field.drawsBackground = false
-        field.font = bold ? NSFont.boldSystemFont(ofSize: size) : NSFont.systemFont(ofSize: size)
+        // 走 DS 字号档：跟随系统首选字号缩放，且不低于 11pt 可读下限（此前有 10pt 直写）。
+        field.font = DS.Font.scaled(size, weight: bold ? .bold : .regular)
         field.textColor = secondary ? DS.current.textSecondary : DS.current.text
         field.identifier = secondary ? DS.Role.secondary : DS.Role.text
         field.lineBreakMode = .byWordWrapping
@@ -201,7 +202,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         field.isEditable = true
         field.isBezeled = true
         field.bezelStyle = .roundedBezel
-        field.font = NSFont.systemFont(ofSize: 12)
+        field.font = DS.Font.scaled(12)
         field.delegate = self
         page?.addSubview(field)
         return field
@@ -213,7 +214,7 @@ public final class DurnAIConfigWindowController: NSObject, NSTextFieldDelegate, 
         button.bezelStyle = .rounded
         button.target = self
         button.action = action
-        button.font = NSFont.systemFont(ofSize: 11)
+        button.font = DS.Font.scaled(11)
         page?.addSubview(button)
     }
 

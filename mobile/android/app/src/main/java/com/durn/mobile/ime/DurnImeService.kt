@@ -8,14 +8,13 @@ import android.text.SpannableString
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
 import android.view.MotionEvent
-import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
-import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
 import android.net.Uri
@@ -120,14 +119,35 @@ class DurnImeService : InputMethodService() {
     private var introGeneration = 0
 
     // 语义色只从 DurnColors 读取，键盘内不再出现原始色值。
-    // 深色不是把浅色反转：accent 取提亮变体，键帽 #232A38 上仍有 5.34:1。
+    // 深色不是把浅色反转：accent 取提亮变体，键帽 #232A38 上仍有 13.5:1。
     private val colors: DurnColors.Palette get() = DurnColors.forNight(dark)
     private val bg: Int get() = colors.window
     private val keyBg: Int get() = colors.key
-    private val funcKeyBg: Int get() = colors.funcKey
     private val keyText: Int get() = colors.text
     private val subText: Int get() = colors.textSecondary
     private val accent: Int get() = colors.brand
+
+    /**
+     * 中文输入态：中文 + 字母页 / 九宫格页。
+     *
+     * 数字符号页虽然仍属于中文键盘，但当前输入的是数字与符号，不属于「中文输入」，
+     * 因此中/英键与回车键在符号页回到普通键配色——用户一眼就能看出当前是拼音态
+     * 还是符号态，而不是永远亮着两个蓝键。
+     */
+    private val chineseInputActive: Boolean get() = !english && !numeric
+
+    /**
+     * 外观三态：跟随系统 / 浅色 / 深色。
+     * 与 App 的「外观」设置共用同一份偏好（`durn_ime` / `appearance_mode`），
+     * 键盘与 App 不会出现一个浅色一个深色；未设置时按系统夜间模式。
+     */
+    private fun resolveNightMode(): Boolean = when (prefs.getString("appearance_mode", "system")) {
+        "light" -> false
+        "dark" -> true
+        else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+    }
+
 
     /**
      * 全角标点只在「中文模式 + 用户主动开启中文标点」时生效；出厂默认半角。
@@ -150,10 +170,20 @@ class DurnImeService : InputMethodService() {
         english = prefs.getBoolean("input_english", false)
         // 「中文标点」开关在键盘展开时改动也要立刻生效，不能等下次弹键盘。
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == "chinese_punctuation" && ::keyboardHost.isInitialized && !micActive) {
-                main.post {
-                    buildKeyboard()
-                    refreshCandidates()
+            when (key) {
+                "chinese_punctuation" -> if (::keyboardHost.isInitialized && !micActive) {
+                    main.post {
+                        buildKeyboard()
+                        refreshCandidates()
+                    }
+                }
+                // 外观三态在任何页面切换后立刻生效：键盘颜色是构建期写进 View 的，
+                // 必须整体重建输入视图，不能只重绘某一块。
+                "appearance_mode" -> if (::keyboardHost.isInitialized) {
+                    main.post {
+                        dark = resolveNightMode()
+                        setInputView(onCreateInputView())
+                    }
                 }
             }
         }
@@ -166,8 +196,7 @@ class DurnImeService : InputMethodService() {
         DurnAsrBackend.warmUp(this)
         // 键盘弹出即后台预热词库（native 引擎 + 语料），避免首次按键 ~500ms 冷启动。
         ImeLexicon.warmUp(this)
-        dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        dark = resolveNightMode()
         measureKeyboardLayout()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -558,7 +587,7 @@ class DurnImeService : InputMethodService() {
                     t9KeyView("7", "pqrs") { onT9Digit('7') },
                     t9KeyView("8", "tuv") { onT9Digit('8') },
                     t9KeyView("9", "wxyz") { onT9Digit('9') },
-                    keyView("↵", 1f, 20f, sound = AudioManager.FX_KEYPRESS_RETURN) { onEnter() },
+                    keyView("↵", 1f, 20f, chineseActive = true, sound = AudioManager.FX_KEYPRESS_RETURN) { onEnter() },
                 ),
             ),
         )
@@ -796,7 +825,7 @@ class DurnImeService : InputMethodService() {
                 setTextColor(keyText)
                 isClickable = true
                 isFocusable = false
-                background = keyBackground(keyBg)
+                background = keyBackground(keyBg, colors.keyPressed)
                 contentDescription = symbol
                 setOnClickListener {
                     playKeyFeedback()
@@ -823,7 +852,15 @@ class DurnImeService : InputMethodService() {
         val t9Mode = isT9Mode()
         // 九宫格底行与 4 列网格同宽：4 个功能键各占 1/4。
         val modeWeight = if (t9Mode) KeyboardGeometry.T9_UNIT else KeyboardGeometry.BOTTOM_MODE
-        modeKey = keyView(if (english) "EN" else "中", modeWeight, 15f, isFunction = true) {
+        // 中/英键：中文输入态用专属键色（与回车键同色），英文 / 数字 / 符号态回到普通键色。
+        // 这样「两个蓝键都亮 = 正在中文输入」是一条可一眼验证的状态，而不是靠读键帽文字。
+        modeKey = keyView(
+            if (english) "EN" else "中",
+            modeWeight,
+            15f,
+            isFunction = false,
+            chineseActive = chineseInputActive,
+        ) {
             // 切模式前先把未上屏拼音原样落字；否则旧组合会留在输入框里，
             // 首次空格/英文输入会把它顶掉或拼进英文，表现为「切了模式还带着中文状态」。
             if (composing.isNotEmpty()) {
@@ -835,13 +872,14 @@ class DurnImeService : InputMethodService() {
             prefs.edit().putBoolean("input_english", english).apply()
             shiftOn = false
             shiftLocked = false
-            modeKey.text = if (english) "EN" else "中"
             composing.setLength(0)
             candidates = emptyList()
             candidatesFor = ""
             buildKeyboard()
             refreshCandidates()
         }
+        // 键帽文字只说明语言，读屏补上「点了会怎样」，避免「中」被读成无动作的符号。
+        modeKey.contentDescription = if (english) "切换到中文输入" else "切换到英文输入"
         row.addView(modeKey)
         // 九宫格底行：与 4 列网格同宽，平均分给 4 个功能键（空格/回车已在网格内）。
         if (t9Mode) {
@@ -914,12 +952,22 @@ class DurnImeService : InputMethodService() {
         return container
     }
 
-    /** 回车键（底部功能行），与普通键同色。 */
+    /**
+     * 回车键（右侧功能列 / 九宫格最后一格）。
+     *
+     * 中文输入态与中/英键共用同一套专属键色：这两个键都是「把当前中文组合收尾」的动作，
+     * 亮起即代表键盘处于中文输入；英文 / 数字 / 符号态回到普通键配色，不再高亮。
+     */
     private fun enterKey(weight: Float, stretch: Boolean = false): TextView {
+        val state = DurnColors.keyColors(
+            colors,
+            function = false,
+            chineseActive = chineseInputActive,
+        )
         val tv = KeyTextView(this).apply {
             text = "↵"
             gravity = Gravity.CENTER
-            setTextColor(keyText)
+            setTextColor(state.glyph)
             textSize = 24f
             isClickable = true
             isFocusable = false
@@ -927,7 +975,8 @@ class DurnImeService : InputMethodService() {
             isSoundEffectsEnabled = false
             isHapticFeedbackEnabled = true
             elevation = dp(1).toFloat()
-            background = keyBackground(keyBg)
+            background = keyBackground(state.fill, state.pressed)
+            contentDescription = if (chineseInputActive) "回车，上屏中文候选" else "回车"
             setOnClickListener {
                 playKeyFeedback(AudioManager.FX_KEYPRESS_RETURN)
                 onEnter()
@@ -1144,13 +1193,15 @@ class DurnImeService : InputMethodService() {
         weight: Float,
         textSize: Float = 20f,
         isFunction: Boolean = false,
+        chineseActive: Boolean = false,
         sound: Int = AudioManager.FX_KEYPRESS_STANDARD,
         onTap: () -> Unit,
     ): TextView {
+        val state = DurnColors.keyColors(colors, function = isFunction, chineseActive = chineseActive)
         val tv = KeyTextView(this).apply {
             text = label
             gravity = Gravity.CENTER
-            setTextColor(keyText)
+            setTextColor(state.glyph)
             this.textSize = textSize
             isClickable = true
             isFocusable = false
@@ -1158,8 +1209,8 @@ class DurnImeService : InputMethodService() {
             isSoundEffectsEnabled = false
             isHapticFeedbackEnabled = true
             elevation = dp(1).toFloat()
-            // Gboard 最佳实践：字母/数字用主色，功能键用灰色分层。
-            background = keyBackground(if (isFunction) funcKeyBg else keyBg)
+            // 键帽三级（主键 / 功能键 / 中文态）与两档状态（静息 / 按下）都由 token 决定。
+            background = keyBackground(state.fill, state.pressed)
             setOnClickListener {
                 playKeyFeedback(sound)
                 onTap()
@@ -1176,10 +1227,17 @@ class DurnImeService : InputMethodService() {
      * 主流输入法的键间「缝隙」只是绘制出来的，触摸时整格连续命中；此前 Durn 用
      * 真外边距，键与键之间留下 4dp 死区（360dp 屏上约占键宽 12%），点在缝里没有
      * 任何反应，表现为「按了没上屏 / 又要重按」。
+     *
+     * 按下态用 StateListDrawable 常驻切换，而不是只在触摸瞬间淡出的水波纹：
+     * 手指按住（含长按连删）期间颜色一直保持，抬起即恢复，反馈可预期、可截图验证。
      */
-    private fun keyBackground(fill: Int): Drawable {
-        val inset = InsetDrawable(rounded(fill), dp(2))
-        return RippleDrawable(ColorStateList.valueOf(DurnColors.brandAlpha(colors, 60)), inset, null)
+    private fun keyBackground(fill: Int, pressed: Int): Drawable {
+        val idle = InsetDrawable(rounded(fill), dp(2))
+        val down = InsetDrawable(rounded(pressed), dp(2))
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), down)
+            addState(intArrayOf(), idle)
+        }
     }
 
     /** 删除键：功能键样式，长按连续删除。 */
@@ -1519,9 +1577,9 @@ class DurnImeService : InputMethodService() {
                         setPadding(dp(10), dp(8), dp(10), dp(8))
                         // 首候选 = 空格默认上屏项：加一层品牌浅底，明确「空格会出哪个词」。
                         // 辅助候选 / 字面串的候选都不参与空格默认上屏，因此也不加这层高亮。
-                        if (index == 0 && !literalSpace && !candidate.auxiliary && !candidate.corrected) {
-                            background = rounded(colors.brandSubtle)
-                        }
+                        val highlighted = index == 0 && !literalSpace &&
+                            !candidate.auxiliary && !candidate.corrected
+                        background = candidateBackground(highlighted)
                         isClickable = true
                         setOnClickListener { commitCandidate(candidate) }
                     }
@@ -1532,6 +1590,19 @@ class DurnImeService : InputMethodService() {
         // 右侧只显示键盘状态（拼音已在候选区首位），语音状态仍由 composeLabel 承担。
         updateCandidateChrome()
         main.post { updateMoreKey() }
+    }
+
+    /**
+     * 候选按压反馈：按下统一铺品牌浅底（与首候选「空格默认项」同一语义），
+     * 未按下的首候选保持浅底、其余透明；候选行是可点区域，不能只有文字变色。
+     */
+    private fun candidateBackground(highlighted: Boolean): Drawable {
+        val idle = if (highlighted) rounded(colors.brandSubtle) else ColorDrawable(Color.TRANSPARENT)
+        val down = rounded(colors.brandSubtle)
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), down)
+            addState(intArrayOf(), idle)
+        }
     }
 
     private fun hint(text: String): TextView = TextView(this).apply {

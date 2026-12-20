@@ -287,6 +287,26 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
     /// 系统翻译语言包状态：页面重建后异步查询，不阻塞设置页打开。
     private var systemTranslationStatusField: NSTextField?
 
+    /// 系统翻译的三种结论：可用 / 需下载语言包 / 当前不支持。
+    /// 只记录语义，颜色每次按当前主题重新取 token——之前直接写 systemGreen / systemOrange，
+    /// 浅色下这两支系统色只有约 2:1，切换主题后也不会重刷。
+    private enum SystemTranslationState {
+        case ready
+        case needsPackage
+        case unavailable
+    }
+    private var systemTranslationState: SystemTranslationState = .unavailable
+
+    private func applySystemTranslationColor(_ theme: DS.Theme) {
+        let color: NSColor
+        switch systemTranslationState {
+        case .ready: color = theme.success
+        case .needsPackage: color = theme.warning
+        case .unavailable: color = theme.textSecondary
+        }
+        systemTranslationStatusField?.textColor = color
+    }
+
     private func syncCoordinator() -> LocalSyncCoordinator {
         // 进程级共享实例：启动时已创建 / 已在监听，设置页只负责绑定界面回调，
         // 不能再新建一份（会争同一 TCP 端口与 Bonjour 服务名）。
@@ -631,6 +651,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
         tableView.backgroundColor = theme.surfaceAlt
         tableView.reloadData()
+        // 状态文字是按语义记录、按主题取色的：主题切换后必须重刷，否则会留着上一套颜色。
+        applySystemTranslationColor(theme)
     }
 
     // MARK: - 控件工厂
@@ -2386,7 +2408,8 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
 
     @objc private func checkSystemTranslationClicked() {
         systemTranslationStatusField?.stringValue = "检查中…"
-        systemTranslationStatusField?.textColor = .secondaryLabelColor
+        systemTranslationState = .unavailable
+        applySystemTranslationColor(DS.current)
         Task { @MainActor [weak self] in await self?.refreshSystemTranslationStatus() }
     }
 
@@ -2399,21 +2422,22 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         let text: String
         if enToZh == .ready, zhToEn == .ready {
             text = "可用（中英双向）"
-            systemTranslationStatusField?.textColor = .systemGreen
+            systemTranslationState = .ready
         } else if enToZh == .requiresNewerOS || zhToEn == .requiresNewerOS {
             text = "当前系统版本不支持"
-            systemTranslationStatusField?.textColor = .secondaryLabelColor
+            systemTranslationState = .unavailable
         } else if enToZh == .unsupported || zhToEn == .unsupported {
             text = "当前系统不支持中英互译"
-            systemTranslationStatusField?.textColor = .secondaryLabelColor
+            systemTranslationState = .unavailable
         } else if enToZh == .unknown || zhToEn == .unknown {
             text = "暂时无法确认，可稍后重新检查"
-            systemTranslationStatusField?.textColor = .secondaryLabelColor
+            systemTranslationState = .unavailable
         } else {
             text = "需要下载语言包"
-            systemTranslationStatusField?.textColor = .systemOrange
+            systemTranslationState = .needsPackage
         }
         systemTranslationStatusField?.stringValue = text
+        applySystemTranslationColor(DS.current)
     }
 
     /// AI API Key 配置与推理服务联通的唯一窗口入口，与输入法菜单指向同一个窗口。

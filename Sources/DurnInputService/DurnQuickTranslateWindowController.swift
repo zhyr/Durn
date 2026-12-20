@@ -198,7 +198,8 @@ public final class DurnQuickTranslateWindowController: NSObject {
         field.isEditable = false
         field.isBezeled = false
         field.drawsBackground = false
-        field.font = bold ? NSFont.boldSystemFont(ofSize: size) : NSFont.systemFont(ofSize: size)
+        // 与 AI 配置窗口一致：字号走 DS 档位（缩放到系统首选字号，且不低于 11pt）。
+        field.font = DS.Font.scaled(size, weight: bold ? .bold : .regular)
         field.textColor = secondary ? DS.current.textSecondary : DS.current.text
         field.identifier = secondary ? DS.Role.secondary : DS.Role.text
         field.lineBreakMode = .byWordWrapping
@@ -231,7 +232,7 @@ public final class DurnQuickTranslateWindowController: NSObject {
         button.bezelStyle = .rounded
         button.target = self
         button.action = action
-        button.font = NSFont.systemFont(ofSize: 11)
+        button.font = DS.Font.scaled(11)
         page?.addSubview(button)
     }
 
