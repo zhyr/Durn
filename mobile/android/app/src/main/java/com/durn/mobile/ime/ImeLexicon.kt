@@ -23,6 +23,10 @@ object ImeLexicon {
     private const val TYPE_WORD = 1
     private const val TYPE_PHRASE = 2
 
+    // 与 Sources/DurnEngineC/include/DurnEngineC.h 的 DURN_STRATEGY_* 对齐。
+    private const val STRATEGY_ABBREVIATION = 2
+    private const val STRATEGY_FUZZY = 3
+
     @Volatile
     private var handle: Long = 0L
     @Volatile
@@ -90,7 +94,10 @@ object ImeLexicon {
                     val candidate = toCandidate(row) ?: continue
                     // 只收整串命中，避免把「变体前缀」的短词当成纠错结果上屏。
                     if (candidate.reading != variant) continue
-                    found.putIfAbsent(candidate.commitText, candidate.copy(corrected = true))
+                    found.putIfAbsent(
+                        candidate.commitText,
+                        candidate.copy(corrected = true, auxiliary = true),
+                    )
                 }
             }
         }
@@ -201,6 +208,7 @@ object ImeLexicon {
         val word = row[0]
         if (word.isBlank()) return null
         val type = row[2].toIntOrNull() ?: 0
+        val strategy = row[3].toIntOrNull() ?: 0
         val score = row[4].toDoubleOrNull() ?: 0.0
         return ImeCandidate(
             text = word,
@@ -209,6 +217,8 @@ object ImeLexicon {
             isPhrase = type == TYPE_PHRASE,
             score = (score * 1000).toInt(),
             reading = row[1],
+            // 简称展开（2）/ 模糊召回（3）只能点击，不占默认首位、不抢空格。
+            auxiliary = strategy == STRATEGY_ABBREVIATION || strategy == STRATEGY_FUZZY,
         )
     }
 

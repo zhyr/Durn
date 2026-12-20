@@ -28,6 +28,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -36,6 +37,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
+import com.durn.mobile.BuildConfig
 import com.durn.mobile.R
 import com.durn.mobile.asr.DurnAsrBackend
 import com.durn.mobile.sync.DurnSyncHost
@@ -77,6 +79,8 @@ class DurnImeService : InputMethodService() {
     private var candidates: List<ImeCandidate> = emptyList()
     /** 当前候选列表对应的输入串；用于上屏前判断候选是否已过期（防止把旧前缀候选顶掉整串输入）。 */
     private var candidatesFor: String = ""
+    /** 当前候选是否全部是辅助候选（近键纠错 / 简称展开）：只能点击，不占默认首位、不抢空格。 */
+    private var candidatesAuxiliary = false
     private var lastRefreshMs = 0L
 
     /** 符号键长按弹出的副符号条（同一时刻只允许一个）。 */
@@ -125,9 +129,13 @@ class DurnImeService : InputMethodService() {
     private val subText: Int get() = colors.textSecondary
     private val accent: Int get() = colors.brand
 
-    /** 全角标点只在「中文模式 + 中文标点开关开启」时生效；英文与数字始终半角。 */
+    /**
+     * 全角标点只在「中文模式 + 用户主动开启中文标点」时生效；出厂默认半角。
+     * 与桌面 0.1.36 的 punctuationWidth=.halfWidth 对齐：进入中文态不等于要全角，
+     * 英文、数字、字面串始终半角。
+     */
     private val fullWidthPunctuation: Boolean
-        get() = PunctuationMap.fullWidth(english, prefs.getBoolean("chinese_punctuation", true))
+        get() = PunctuationMap.fullWidth(english, prefs.getBoolean("chinese_punctuation", false))
 
     // 尺寸随屏幕形态自适应：横屏时压缩行高与候选行，避免键盘占掉大半个屏幕。
     private var keyHeightPx = 0
@@ -254,6 +262,8 @@ class DurnImeService : InputMethodService() {
             keyboardHost,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
+        // 单手右手拇指：整列按屏宽比例左移（竖屏/横屏/宽屏取不同比例）。
+        applyKeyboardSideBias()
 
         if (micActive) showVoicePanel() else buildKeyboard()
         rootView = root
@@ -368,6 +378,69 @@ class DurnImeService : InputMethodService() {
         }
         keyboardHost.addView(bottomRow())
         updateCandidateChrome()
+        logKeyboardGeometry()
+    }
+
+    /**
+     * 单手可达性：把整列键盘按屏宽比例向左偏移。
+     * 左侧仍保留基础 4dp（不会被挤到屏幕边缘），右侧多出的留白是
+     * 「右缘键进入右拇指舒适弧」的代价；比例与依据见 KeyboardGeometry.sideInsets。
+     */
+    private fun applyKeyboardSideBias() {
+        val cfg = resources.configuration
+        val landscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+            cfg.screenHeightDp < cfg.screenWidthDp
+        val form = KeyboardGeometry.formFor(cfg.screenWidthDp, cfg.smallestScreenWidthDp, landscape)
+        val (left, right) = KeyboardGeometry.sidePaddingPx(resources.displayMetrics.widthPixels, form)
+        keyboardHost.setPadding(left, 0, right, 0)
+    }
+
+    /**
+     * 调试测量：把每个键的命中区（整格）与视觉区（背景 2dp 内缩）位置写到 logcat，
+     * 供真机 / 模拟器与 KeyboardGeometry 的计算值逐键对照：
+     *   adb logcat -s DurnImeLayout
+     * 只在 debug 构建输出，不影响发布包。
+     */
+    private fun logKeyboardGeometry() {
+        if (!BuildConfig.DEBUG) return
+        keyboardHost.post {
+            val cfg = resources.configuration
+            val landscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+                cfg.screenHeightDp < cfg.screenWidthDp
+            val form = KeyboardGeometry.formFor(cfg.screenWidthDp, cfg.smallestScreenWidthDp, landscape)
+            val insets = KeyboardGeometry.sideInsets(form)
+            Log.i(
+                "DurnImeLayout",
+                "form=$form screen=${cfg.screenWidthDp}dp host=${keyboardHost.width}px " +
+                    "pad=${keyboardHost.paddingLeft}/${keyboardHost.paddingRight}px " +
+                    "netShift=${insets.netShiftRatio * cfg.screenWidthDp}dp",
+            )
+            val hostLocation = IntArray(2).also { keyboardHost.getLocationOnScreen(it) }
+            val report = StringBuilder()
+            collectKeyRects(keyboardHost, hostLocation, report)
+            report.toString().chunked(3000).forEach { Log.i("DurnImeLayout", it) }
+        }
+    }
+
+    /** 递归收集可点击键：命中区 [left,right]，视觉中心与命中中心必须重合。 */
+    private fun collectKeyRects(parent: View, hostLocation: IntArray, report: StringBuilder) {
+        val group = parent as? ViewGroup ?: return
+        for (index in 0 until group.childCount) {
+            val child = group.getChildAt(index)
+            if (child is ViewGroup) {
+                collectKeyRects(child, hostLocation, report)
+                continue
+            }
+            val label = (child as? TextView)?.text?.toString()
+            if (!child.isClickable || label.isNullOrBlank()) continue
+            val location = IntArray(2).also { child.getLocationOnScreen(it) }
+            val left = location[0] - hostLocation[0]
+            val right = left + child.width
+            val hitCenter = (left + right) / 2f
+            // 背景 InsetDrawable 四边各缩 2dp：视觉区中心与命中中心相同（只缩边、不偏移）。
+            val visualCenter = ((left + dp(2)) + (right - dp(2))) / 2f
+            report.append("$label hit=[$left,$right] hitC=$hitCenter visualC=$visualCenter\n")
+        }
     }
 
     /** 九宫格仅在窄屏（折叠外屏 / 手机竖屏）中文非数字模式生效。 */
@@ -1177,9 +1250,32 @@ class DurnImeService : InputMethodService() {
         refreshCandidates()
     }
 
-    /** 数字 / 符号：直接上屏；若仍有未上屏拼音，先按原文上屏。 */
+    /**
+     * 数字 / 符号：字面优先。
+     *
+     *  - 组合串非空时数字一律累积到整串：密码、验证码、版本号、v2ex、fe80 必须
+     *    保持一整串，不能被选词或分段提交切断（26 键手机没有编号候选，数字不做序号）。
+     *  - 组合串不是拼音前缀（www / npm / user@example.com）时，符号也累积进整串。
+     *  - 合法拼音后接符号仍按原文上屏再加符号（与桌面 handlePunctuation 一致）。
+     */
     private fun onSymbol(symbol: String) {
-        if (composing.isNotEmpty()) commitRawComposing()
+        val raw = composing.toString()
+        if (raw.isNotEmpty()) {
+            val digit = symbol.length == 1 && symbol[0] in '0'..'9'
+            if (digit) {
+                composing.append(symbol)
+                syncComposing()
+                refreshCandidates()
+                return
+            }
+            if (!isT9Mode() && LiteralPolicy.shouldAccumulateSymbol(raw, english)) {
+                composing.append(LiteralPolicy.asciiSymbol(symbol))
+                syncComposing()
+                refreshCandidates()
+                return
+            }
+            commitRawComposing()
+        }
         currentInputConnection?.commitText(symbol, 1)
     }
 
@@ -1199,20 +1295,41 @@ class DurnImeService : InputMethodService() {
             currentInputConnection?.commitText(" ", 1)
             return
         }
+        // 九宫格：数字是拼音编码，空格照旧选首位候选。
+        if (isT9Mode()) {
+            val firstT9 = freshCandidates().firstOrNull()
+            if (firstT9 != null) commitCandidate(firstT9) else commitRawComposing()
+            return
+        }
         // 候选可能是更早前缀的结果（快速连打时后台查询还没回来）：上屏前必须取当前串的候选，
         // 否则会把「你」+剩余「hao」这种半截结果上屏，表现为「上屏断/错字」。
+        val raw = composing.toString()
         val first = freshCandidates().firstOrNull()
-        if (first != null) {
-            commitCandidate(first)
-        } else {
-            commitRawComposing()
+        // 字面优先：非拼音串、含数字符号的串、辅助候选都不能被空格改写。
+        if (LiteralPolicy.shouldCommitLiterallyOnSpace(raw, english, first)) {
+            // 合法但还没打完的拼音（zhongg）没有候选时只落原文；字面串连同空格一起上屏。
+            val suffix = if (LiteralPolicy.isPinyinInputContext(raw, english)) "" else " "
+            commitLiteral(raw + suffix)
+            return
         }
+        if (first != null) commitCandidate(first) else commitLiteral(raw)
     }
 
     private fun onEnter() {
         if (!english && composing.isNotEmpty()) {
+            val raw = composing.toString()
             val first = freshCandidates().firstOrNull()
-            if (first != null) commitCandidate(first) else commitRawComposing()
+            if (isT9Mode()) {
+                if (first != null) commitCandidate(first) else commitLiteral(raw)
+                return
+            }
+            if (LiteralPolicy.shouldCommitLiterallyOnSpace(raw, english, first)) {
+                commitLiteral(raw)
+            } else if (first != null) {
+                commitCandidate(first)
+            } else {
+                commitLiteral(raw)
+            }
             return
         }
         if (!sendDefaultEditorAction(true)) {
@@ -1236,11 +1353,32 @@ class DurnImeService : InputMethodService() {
             if (isT9Mode()) ImeLexicon.candidatesT9(this, snapshot)
             else ImeLexicon.candidates(this, snapshot)
         }.getOrElse { emptyList() }
+        val resolved = if (
+            fresh.isEmpty() && !isT9Mode() &&
+            NearKeyCorrection.shouldCorrect(snapshot, directCandidatesEmpty = true)
+        ) {
+            // 近键纠错只出候选：可点击，但不占默认首位、不抢空格。
+            runCatching { ImeLexicon.correctedCandidates(this, snapshot) }.getOrElse { emptyList() }
+        } else {
+            fresh
+        }
         candidateGen += 1 // 在途的旧结果作废
-        candidates = fresh
+        candidates = resolved
         candidatesFor = snapshot
+        candidatesAuxiliary = resolved.isNotEmpty() && resolved.all { it.auxiliary || it.corrected }
         renderCandidates()
-        return fresh
+        return resolved
+    }
+
+    /** 整串字面上屏：不取候选、不纠错、不展开、不学习。 */
+    private fun commitLiteral(text: String) {
+        if (text.isNotEmpty()) currentInputConnection?.commitText(text, 1)
+        candidateGen += 1
+        composing.setLength(0)
+        candidates = emptyList()
+        candidatesFor = ""
+        candidatesAuxiliary = false
+        renderCandidates()
     }
 
     private fun commitRawComposing() {
@@ -1255,8 +1393,9 @@ class DurnImeService : InputMethodService() {
         val reading = candidate.reading
         // 候选与当前输入无关（渲染后用户又继续打了字）时不要硬上屏：
         // 放弃这次点击并刷新候选，避免把上一个前缀的词错落到当前位置。
-        // 近键纠错候选的 reading 是「邻键变体」，本来就不与输入串成前缀关系，跳过该校验。
-        if (!candidate.corrected && query.isNotEmpty() && reading.isNotEmpty() &&
+        // 近键纠错 / 简称展开候选本来就不与输入串成前缀关系，跳过该校验。
+        if (!candidate.corrected && !candidate.auxiliary &&
+            query.isNotEmpty() && reading.isNotEmpty() &&
             !query.startsWith(reading) && !reading.startsWith(query)
         ) {
             refreshCandidates()
@@ -1288,6 +1427,7 @@ class DurnImeService : InputMethodService() {
             candidateGen += 1
             candidates = emptyList()
             candidatesFor = ""
+            candidatesAuxiliary = false
             renderCandidates()
             return
         }
@@ -1308,11 +1448,13 @@ class DurnImeService : InputMethodService() {
             ) {
                 result = ImeLexicon.correctedCandidates(this@DurnImeService, snapshot)
             }
+            val auxiliary = result.isNotEmpty() && result.all { it.auxiliary || it.corrected }
             val elapsed = SystemClock.uptimeMillis() - start
             main.post {
                 if (gen != candidateGen) return@post
                 candidates = result
                 candidatesFor = snapshot
+                candidatesAuxiliary = auxiliary
                 lastRefreshMs = elapsed
                 renderCandidates()
                 Log.d(
@@ -1352,19 +1494,39 @@ class DurnImeService : InputMethodService() {
                     else "无匹配，空格上屏原文",
                 ),
             )
-            else -> candidates.forEachIndexed { index, candidate ->
-                val tv = TextView(this).apply {
-                    text = candidate.text
-                    textSize = 17f
-                    setTextColor(if (candidate.isPhrase) accent else keyText)
-                    gravity = Gravity.CENTER
-                    setPadding(dp(10), dp(8), dp(10), dp(8))
-                    // 首候选 = 空格默认上屏项：加一层品牌浅底，明确「空格会出哪个词」。
-                    if (index == 0) background = rounded(colors.brandSubtle)
-                    isClickable = true
-                    setOnClickListener { commitCandidate(candidate) }
+            else -> {
+                // 字面优先：空格不会选这个候选时，不能给它「默认上屏」的高亮。
+                val literalSpace = !isT9Mode() && candidates.firstOrNull()?.let { first ->
+                    LiteralPolicy.shouldCommitLiterallyOnSpace(query, english, first)
+                } == true
+                if (literalSpace) {
+                    candidateBar.addView(
+                        hint(
+                            if (candidatesAuxiliary) "纠错/简称 · 点击上屏，空格原样"
+                            else "字面 · 空格原样上屏",
+                        ),
+                    )
+                } else if (candidatesAuxiliary) {
+                    // 辅助候选（近键纠错 / 简称展开）只做展示：明确标注，且不占默认首位。
+                    candidateBar.addView(hint("纠错/简称 · 点击上屏"))
                 }
-                candidateBar.addView(tv)
+                candidates.forEachIndexed { index, candidate ->
+                    val tv = TextView(this).apply {
+                        text = candidate.text
+                        textSize = 17f
+                        setTextColor(if (candidate.isPhrase) accent else keyText)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        // 首候选 = 空格默认上屏项：加一层品牌浅底，明确「空格会出哪个词」。
+                        // 辅助候选 / 字面串的候选都不参与空格默认上屏，因此也不加这层高亮。
+                        if (index == 0 && !literalSpace && !candidate.auxiliary && !candidate.corrected) {
+                            background = rounded(colors.brandSubtle)
+                        }
+                        isClickable = true
+                        setOnClickListener { commitCandidate(candidate) }
+                    }
+                    candidateBar.addView(tv)
+                }
             }
         }
         // 右侧只显示键盘状态（拼音已在候选区首位），语音状态仍由 composeLabel 承担。

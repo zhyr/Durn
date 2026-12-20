@@ -1956,7 +1956,7 @@ function AirTransferScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => 
 function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void }) {
   const [status, setStatus] = useState<ImeStatus | null>(null);
   const [prefs, setPrefs] = useState<KeyFeedbackPrefs>({ keySound: true, keyHaptic: true });
-  const [inputPrefs, setInputPrefs] = useState<InputPrefs>({ chinesePunctuation: true });
+  const [inputPrefs, setInputPrefs] = useState<InputPrefs>({ chinesePunctuation: false });
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -2059,7 +2059,7 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
             · 拼音候选：输入拼音后点击候选或按空格上屏；右侧 › 可翻页看更多候选。{'\n'}
             · 连续输入：整句拼音优先整词；选择前缀候选后剩余拼音自动续拼。{'\n'}
             · 同步短语：输入短语触发码（如 duban），点击候选上屏。{'\n'}
-            · 中英切换：底部「中 / EN」键；英文模式直接上屏字母。{'\n'}
+            · 中英切换：底部「中 / EN」键；EN 模式即字面输入，字母、数字、符号原样上屏。{'\n'}
             · 候选排序：完全匹配优先，并结合桌面词库频次/权重与本机使用次数。
           </Text>
         </View>
@@ -2076,7 +2076,7 @@ function KeyboardScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => voi
             />
           </View>
           <Text style={[styles.hint, { color: theme.subtext }]}>
-            开启：中文状态输入全角标点（，。？！）；关闭：中文状态也输入半角。英文与数字状态始终半角。
+            默认半角：网址、邮箱、验证码、版本号等字面串始终原样上屏。开启后中文选词后的标点输出全角（，。？！）；英文、数字与字面串始终半角。
           </Text>
         </View>
 

@@ -26,6 +26,11 @@ data class ImeCandidate(
     val reading: String = "",
     /** 近键纠错召回的结果：不写入学习库，避免纠错自我强化。 */
     val corrected: Boolean = false,
+    /**
+     * 辅助候选（简称展开 / 模糊召回）：可以作为候选展示与点击，
+     * 但不抢默认首位、不抢空格——字面优先，只有用户主动点击才上屏。
+     */
+    val auxiliary: Boolean = false,
 )
 
 /**
@@ -214,14 +219,17 @@ object PinyinEngine {
             val pinyin = normalize(word.pinyin)
             if (pinyin.isEmpty()) continue
             val abbreviation = normalize(word.abbreviation)
+            val exactAbbreviation = abbreviation.isNotEmpty() && abbreviation == query
+            val prefixAbbreviation = abbreviation.isNotEmpty() &&
+                abbreviation != query && abbreviation.startsWith(query)
             val base = when {
                 pinyin == query -> 1000
                 PinyinOrthography.phonemicKey(pinyin) == queryKey &&
                     PinyinOrthography.syllablesEquivalent(query, pinyin) -> 985
-                abbreviation.isNotEmpty() && abbreviation == query -> 920
+                exactAbbreviation -> 920
                 pinyin.startsWith(query) ->
                     700 - (pinyin.length - query.length).coerceAtMost(MAX_PREFIX_PENALTY)
-                abbreviation.isNotEmpty() && abbreviation.startsWith(query) ->
+                prefixAbbreviation ->
                     600 - (abbreviation.length - query.length).coerceAtMost(MAX_PREFIX_PENALTY)
                 else -> -1
             }
@@ -235,6 +243,8 @@ object PinyinEngine {
                     hint = "词",
                     isPhrase = false,
                     score = base + bonus,
+                    // 简称展开只出候选：不占默认首位、不抢空格。
+                    auxiliary = exactAbbreviation || prefixAbbreviation,
                 ),
             )
         }

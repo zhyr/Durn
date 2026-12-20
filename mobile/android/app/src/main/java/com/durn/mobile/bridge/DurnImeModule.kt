@@ -68,11 +68,11 @@ class DurnImeModule(reactContext: ReactApplicationContext) :
         prefs.edit().putBoolean("key_haptic", enabled).apply()
     }
 
-    /** 输入行为偏好：中文标点在中文模式输出全角，关闭后中文也输出半角（英文始终半角）。 */
+    /** 输入行为偏好：出厂默认半角（与桌面一致），开启后中文模式输出全角标点（英文始终半角）。 */
     @ReactMethod
     fun getInputPrefs(promise: Promise) {
         promise.resolve(Arguments.createMap().apply {
-            putBoolean("chinesePunctuation", prefs.getBoolean("chinese_punctuation", true))
+            putBoolean("chinesePunctuation", prefs.getBoolean("chinese_punctuation", false))
         })
     }
 

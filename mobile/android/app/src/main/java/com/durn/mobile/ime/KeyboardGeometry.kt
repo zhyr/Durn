@@ -92,6 +92,84 @@ object KeyboardGeometry {
     /** 右侧功能列索引（退格 / 空格 / 回车同列）。 */
     const val T9_FUNCTION_COLUMN = 3
 
+    // —— 单手（右手拇指）可达性：整列向左偏移 ——
+    /**
+     * 键盘形态。偏移量按屏宽比例计算，不写死像素，因此竖屏 / 横屏 / 折叠屏
+     * 与不同 DPI 都能得到一致的手感。
+     */
+    enum class Form { PORTRAIT_PHONE, LANDSCAPE_PHONE, WIDE }
+
+    /**
+     * 左右两侧额外留白（占屏幕宽度比例）。右留白大于左留白，键盘列整体左移：
+     * 净位移 = (right - left) / 2 * 屏宽。
+     */
+    data class SideInsets(val leftRatio: Float, val rightRatio: Float) {
+        /** 键盘列中心相对屏幕中心的左移比例（>0 表示左移）。 */
+        val netShiftRatio: Float get() = (rightRatio - leftRatio) / 2f
+    }
+
+    /**
+     * 偏移依据（右手拇指单手输入）：
+     *  - 拇指自然扫掠的舒适区在屏幕右下方，右缘键（p / ⌫ / m / ↵）靠近伸展极限，
+     *    落点偏左就会按到 n / j 这类邻居；把整列左移约「四分之一个键宽」，
+     *    右缘键回到舒适弧内，同时不改变行内错位与键宽关系。
+     *  - 竖屏：净 2.0% 屏宽（360dp 屏约 7.2dp，411dp 屏约 8.2dp）。
+     *  - 横屏：净 1.5% 屏宽（780dp 屏约 11.7dp；横屏多为双手，偏移更小）。
+     *  - 宽屏 / 折叠展开：净 1.0% 屏宽（960dp 屏约 9.6dp；分栏双手输入，只做轻微连续）。
+     *  - 左侧固定只加 0.5% 屏宽（约 2dp）：左侧仍是「基础 4dp + 2dp」，不会被挤到
+     *    屏幕边缘；右侧承担其余位移，留白约为屏宽的 2.5%–4.5%，不出现大片空白。
+     */
+    fun formFor(widthDp: Int, smallestWidthDp: Int, landscape: Boolean): Form = when {
+        smallestWidthDp >= 600 -> Form.WIDE
+        landscape -> Form.LANDSCAPE_PHONE
+        else -> Form.PORTRAIT_PHONE
+    }
+
+    fun sideInsets(form: Form): SideInsets = when (form) {
+        Form.PORTRAIT_PHONE -> SideInsets(leftRatio = 0.005f, rightRatio = 0.045f)
+        Form.LANDSCAPE_PHONE -> SideInsets(leftRatio = 0.005f, rightRatio = 0.035f)
+        Form.WIDE -> SideInsets(leftRatio = 0.005f, rightRatio = 0.025f)
+    }
+
+    /** 左右像素留白（在基础 4dp 之外），由 DurnImeService 直接用于 keyboardHost。 */
+    fun sidePaddingPx(widthPx: Int, form: Form): Pair<Int, Int> {
+        val insets = sideInsets(form)
+        return (widthPx * insets.leftRatio).toInt() to (widthPx * insets.rightRatio).toInt()
+    }
+
+    /**
+     * 整幅（26 键 / 符号页）某个主键中心的屏幕 x 坐标（像素）。
+     * 与运行时布局同一公式：可见宽度 = 屏宽 - 2×基础留白 - 左右偏移留白，
+     * 行内按 FULL_TOTAL 归一，因此可以直接和 logcat 的 DurnImeLayout 对照。
+     * 只适用于单位权重主键；退格等行尾宽键用 [trailingKeyCenter] 计算重心。
+     */
+    fun fullKeyCenterPx(
+        screenWidthPx: Float,
+        density: Float,
+        form: Form,
+        row: KeyRow,
+        index: Int,
+        basePadDp: Float = 4f,
+    ): Float = fullCenterPx(screenWidthPx, density, form, row.center(index), basePadDp)
+
+    /** 行尾功能键（退格 / 回车等非单位权重键）的中心（单位格）。 */
+    fun trailingKeyCenter(row: KeyRow): Float = row.leading + row.keyCount + row.trailing / 2f
+
+    /** 按单位格重心换算屏幕 x 像素（与 [fullKeyCenterPx] 同一套留白公式）。 */
+    fun fullCenterPx(
+        screenWidthPx: Float,
+        density: Float,
+        form: Form,
+        centerUnits: Float,
+        basePadDp: Float = 4f,
+    ): Float {
+        val (left, right) = sidePaddingPx(screenWidthPx.toInt(), form)
+        // 运行时 4dp 基础留白经 dp() 取整为像素，这里保持同一取整口径。
+        val base = (basePadDp * density).toInt()
+        val hostWidth = screenWidthPx - base * 2 - left - right
+        return base + left + hostWidth * centerUnits / FULL_TOTAL
+    }
+
     /** 一行：前导空白权重 + N 个等宽主键 + 尾部空白权重。 */
     data class KeyRow(val name: String, val leading: Float, val keyCount: Int, val trailing: Float) {
         val total: Float get() = leading + keyCount + trailing

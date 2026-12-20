@@ -78,6 +78,18 @@ object PinyinOrthography {
         set
     }
 
+    /**
+     * 全部标准音节的「真前缀」串：用于判断一个还没打完的输入（zhongg / aif / nih）
+     * 是否仍有可能继续拼成合法拼音。只收录前缀，不收录完整音节本身。
+     */
+    private val syllablePrefixes: Set<String> = run {
+        val set = HashSet<String>(orthographicSyllables.size * 3)
+        for (syllable in orthographicSyllables) {
+            for (length in 1 until syllable.length) set.add(syllable.substring(0, length))
+        }
+        set
+    }
+
     private const val MAX_SYLLABLE_LENGTH = 6  // zhuang / chuang
     private const val MAX_SPLIT_RESULTS = 24
     private const val MAX_SPLIT_INPUT_LENGTH = 128
@@ -229,5 +241,37 @@ object PinyinOrthography {
         if (value.isEmpty() || value.length > 64) return false
         for (ch in value) if (ch !in 'a'..'z') return false
         return splitSyllables(value).isNotEmpty()
+    }
+
+    /**
+     * 是否是「还能继续输入」的拼音串：纯小写字母，且能切成
+     * 「若干完整音节 + 至多一个未完成的音节前缀」。
+     *
+     * 与 [isLegal] 的区别：isLegal 要求每个音节都完整（nihao ✓ / zhongg ✗），
+     * 这里允许最后一个音节还没打完（zhongg / aif / nih）。近键纠错仍只看
+     * isLegal，不受影响。手机端用它做空格选词门控：zhongg 可以选「中国」，
+     * www / npm / hello / xyfx 这类标识串不会被简称或纠错借空格改写。
+     */
+    fun isPinyinPrefix(value: String): Boolean {
+        if (value.isEmpty() || value.length > 64) return false
+        for (ch in value) if (ch !in 'a'..'z') return false
+        val n = value.length
+        // reachable[i]：前 i 个字符能切成若干完整音节。
+        val reachable = BooleanArray(n + 1)
+        reachable[0] = true
+        for (i in 0 until n) {
+            if (!reachable[i]) continue
+            val upper = minOf(MAX_SYLLABLE_LENGTH, n - i)
+            for (length in 1..upper) {
+                if (value.substring(i, i + length) in orthographicSyllables) reachable[i + length] = true
+            }
+        }
+        // 完整音节之后剩下的部分，必须仍是一个音节的前缀（未打完的最后一个音节）。
+        for (i in 0..n) {
+            if (!reachable[i]) continue
+            if (i == n) return true
+            if (value.substring(i) in syllablePrefixes) return true
+        }
+        return false
     }
 }
