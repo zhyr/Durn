@@ -1213,6 +1213,11 @@ public final class InputSession {
                 // 多字母合法拼音：数字是候选序号；越界序号仍由会话吞掉，
                 // 避免漏给宿主污染 marked text。
                 if isPinyinSelectionContext { return selectCandidate(number: Int(key.key) ?? 0) }
+                // 非法拼音但已给出修正 / 等价候选时，数字与空格同一套普通文本框选词口径。
+                // 无修正提示的 fe / www、单字母 v、终端 / 地址栏 / 标识符前文仍保持字面数字。
+                if isCorrectionDigitSelectionContext {
+                    return selectCandidate(number: Int(key.key) ?? 0)
+                }
                 // 单字母 + 普通文本框：五笔 86/98 单键简码依赖数字选词（a → 戈），
                 // 但只在会话显式切到五笔编码态时生效；拼音态下 a1 / v5 的 1 / 5
                 // 是字面数字，不能再被候选序号吃掉。候选仍保留在列表里可点击。
@@ -1741,6 +1746,17 @@ public final class InputSession {
               composition.unicodeScalars.allSatisfy({ 97...122 ~= $0.value })
         else { return false }
         return PinyinSyllables.isValidSequence(composition)
+    }
+
+    /// 非法拼音已给出修正候选时，数字键跟随普通文本框的中文选词口径。
+    /// 必须同时满足：空格此刻会选中文、底部已有修正 / 等价提示、组合串至少 3 个字母。
+    /// 两字母近键（`fe` → `de`）即使在回退引擎上给出提示，数字仍保持字面，避免 `fe80` 被截断。
+    /// `www` 这类无提示简称、单字母 `v`、以及终端字面宿主都不进入这条路径。
+    private var isCorrectionDigitSelectionContext: Bool {
+        guard composition.count >= 3 else { return false }
+        guard let hint = currentCorrectionHint, !hint.isEmpty else { return false }
+        guard !isPinyinSelectionContext else { return false }
+        return isChineseSpaceContext
     }
 
     /// 空格是否仍按「中文选词」处理。

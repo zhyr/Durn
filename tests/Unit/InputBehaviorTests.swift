@@ -503,6 +503,100 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(version.handle(KeyInput(key: "return")).committedText, "v1.2.3")
     },
 
+    TestCase(name: "correction_composition_digit_selects_visible_candidate") {
+        // 非法拼音一旦给出修正候选，普通文本框里数字应选当前页对应项。
+        // 回车仍按默认策略上屏原串：sku / huicche 要保留这条退路。
+        func nativeSession() -> InputSession {
+            InputSession(
+                configuration: SessionConfiguration(maxCandidates: 30, pageSize: 7),
+                chineseEngine: DurnNativeEngine())
+        }
+
+        let huicche = nativeSession()
+        let typed = type(huicche, "huicche")
+        try expect(typed.correctionHint?.contains("huiche") == true,
+                   "huicche 应给出拼音修正提示，实际 \(typed.correctionHint ?? "nil")")
+        guard let index = typed.candidates.firstIndex(where: { $0.content.primary == "回车" }) else {
+            throw AssertionFailure(message: "huicche 候选应包含「回车」，实际 \(typed.candidates.map(\.content.primary))",
+                                   file: #file, line: #line)
+        }
+        try expect(index < 9, "回车必须落在数字键可选范围内")
+        let selected = huicche.handle(KeyInput(key: String(index + 1)))
+        try expectEqual(selected.committedText, "回车",
+                        "修正态按数字应上屏对应候选，不能把数字写进 huicche")
+        try expectEqual(huicche.composition, "", "整词修正候选上屏后组合串应清空")
+
+        let second = nativeSession()
+        let secondTyped = type(second, "huicche")
+        try expect(secondTyped.candidates.count >= 2, "huicche 至少要有两个可见候选")
+        let secondWord = secondTyped.candidates[1].content.primary
+        let secondCommit = second.handle(KeyInput(key: "2"))
+        try expectEqual(secondCommit.committedText, secondWord,
+                        "修正态数字 2 必须上屏当前第 2 项，实际候选 \(secondTyped.candidates.map(\.content.primary))")
+
+        let rawReturn = nativeSession()
+        _ = type(rawReturn, "huicche")
+        try expectEqual(rawReturn.handle(KeyInput(key: "return")).committedText, "huicche",
+                        "修正态回车仍上屏原串，不能改成首选修正词")
+
+        let sku = nativeSession()
+        _ = type(sku, "sku")
+        try expectEqual(sku.handle(KeyInput(key: "return")).committedText, "sku",
+                        "sku 回车必须继续原样上屏")
+
+        let longTypo = nativeSession()
+        let longTyped = type(longTypo, "suanfaouhje")
+        try expect(longTyped.correctionHint?.contains("suanfaouhe") == true,
+                   "suanfaouhje 应给出拼音修正提示")
+        guard let phraseIndex = longTyped.candidates.firstIndex(where: { $0.content.primary == "算法耦合" }) else {
+            throw AssertionFailure(message: "suanfaouhje 当前页应包含「算法耦合」，实际 \(longTyped.candidates.map(\.content.primary))",
+                                   file: #file, line: #line)
+        }
+        let phrase = longTypo.handle(KeyInput(key: String(phraseIndex + 1)))
+        try expectEqual(phrase.committedText, "算法耦合",
+                        "修正态数字应能直接上屏第 N 位整词「算法耦合」")
+    },
+
+    TestCase(name: "literal_digit_prefixes_stay_literal_without_correction_hint") {
+        // 无修正提示的字母前缀继续把数字当字面：fe80 / www1 / v1 不能被选词吃掉。
+        let fe = InputSession(chineseEngine: DurnNativeEngine())
+        _ = type(fe, "fe")
+        try expect(fe.handle(KeyInput(key: "8")).committedText == nil, "fe8 的数字不能选词")
+        try expectEqual(fe.composition, "fe8", "fe 无修正提示，数字必须进入字面串")
+
+        let www = InputSession(chineseEngine: DurnNativeEngine())
+        _ = type(www, "www")
+        try expect(www.handle(KeyInput(key: "1")).committedText == nil, "www1 的数字不能选词")
+        try expectEqual(www.composition, "www1", "www 无修正提示，数字必须进入字面串")
+
+        let v1 = InputSession(chineseEngine: DurnNativeEngine())
+        _ = type(v1, "v")
+        try expectEqual(v1.handle(KeyInput(key: "1")).composition, "v1",
+                        "单字母 v 即使有等价提示，数字仍是字面")
+
+        // 回退引擎会把 fe 近键修正成 de，并给出「的」。两字母前缀仍必须让 fe80 打完。
+        let fallback = InputSession()
+        _ = type(fallback, "fe")
+        try expectEqual(fallback.handle(KeyInput(key: "8")).composition, "fe8",
+                        "回退引擎上的 fe 即使出现近键提示，数字也不能选词")
+        _ = fallback.handle(KeyInput(key: "0"))
+        try expectEqual(fallback.composition, "fe80", "fe80 必须整串字面")
+    },
+
+    TestCase(name: "correction_digit_selection_stays_literal_in_literal_first_hosts") {
+        let previous = DurnTextAssistEnvironment.hostContextProvider
+        defer { DurnTextAssistEnvironment.hostContextProvider = previous }
+        DurnTextAssistEnvironment.hostContextProvider = {
+            DurnHostContextSnapshot(bundleIdentifier: "com.apple.Terminal", isCLIHost: true)
+        }
+        let session = InputSession(chineseEngine: DurnNativeEngine())
+        let typed = type(session, "huicche")
+        try expect(typed.correctionHint?.contains("huiche") == true,
+                   "终端里仍可展示修正候选，但不改变数字字面策略")
+        let digit = session.handle(KeyInput(key: "1"))
+        try expect(digit.committedText == nil, "终端宿主里修正串的数字不能选词上屏")
+        try expectEqual(session.composition, "huicche1", "终端宿主里数字必须进入字面串")
+    },
 
     TestCase(name: "chinese_digit_selects_candidate_before_literal_conversion") {
         let session = InputSession()
