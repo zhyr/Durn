@@ -1,0 +1,70 @@
+{
+  "case_id": "modifier_keys_pass_through",
+  "description": "默认配置：Shift+Enter 交还宿主换行，Command+C / Command+V 等宿主快捷键一律放行，输入法不消费",
+  "mode": "chinese",
+  "text_assist": false,
+  "events": [
+    {
+      "event_id": "m01",
+      "sequence": 1,
+      "timestamp_ms": 20,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "h"
+    },
+    {
+      "event_id": "m02",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "return",
+      "modifiers": ["shift"],
+      "input_mode": "chinese",
+      "composition_after": "h",
+      "expected_commit": "",
+      "expected_handled": false,
+      "note": "Shift+Enter 由宿主执行换行，组合串不被输入法提交或吞掉"
+    },
+    {
+      "event_id": "m03",
+      "sequence": 3,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "c",
+      "modifiers": ["command"],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "",
+      "expected_handled": false,
+      "note": "Command+C 必须让位给宿主的复制（会话输出体不带组合串，内部组合状态由生命周期回放验证）"
+    },
+    {
+      "event_id": "m04",
+      "sequence": 4,
+      "timestamp_ms": 80,
+      "event_type": "key_down",
+      "key": "v",
+      "modifiers": ["command"],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "",
+      "expected_handled": false,
+      "note": "Command+V 必须让位给宿主的粘贴"
+    },
+    {
+      "event_id": "m05",
+      "sequence": 5,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "x",
+      "modifiers": ["command"],
+      "input_mode": "english",
+      "composition_after": "",
+      "expected_commit": "",
+      "expected_handled": false,
+      "note": "英文态同样不拦截 Command 组合键"
+    }
+  ]
+}

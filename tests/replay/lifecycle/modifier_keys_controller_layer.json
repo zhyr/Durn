@@ -1,0 +1,15 @@
+{
+  "case_id": "modifier_keys_controller_layer",
+  "description": "控制层放行证据：Shift+Enter 交给宿主换行（组合串不被提交），Command+C / Command+V 无论有无组合串都不得被输入法消费",
+  "steps": [
+    {"op": "activate", "controller": "A", "field": "omnibox", "host": "com.google.Chrome", "expect": {"panel": false}},
+    {"op": "type", "controller": "A", "field": "omnibox", "text": "h", "expect": {"handled": true, "composition": "h", "host_marked": "h", "panel": true}},
+    {"op": "key", "controller": "A", "field": "omnibox", "key": "return", "modifiers": ["shift"], "expect": {"handled": false, "composition": "h", "host_inserted": "\n"}},
+    {"op": "key", "controller": "A", "field": "omnibox", "key": "c", "modifiers": ["command"], "expect": {"handled": false, "composition": "h", "host_inserted": ""}},
+    {"op": "key", "controller": "A", "field": "omnibox", "key": "v", "modifiers": ["command"], "expect": {"handled": false, "composition": "h", "host_inserted": ""}},
+    {"op": "key", "controller": "A", "field": "omnibox", "key": "escape", "expect": {"handled": true, "composition": ""}},
+    {"op": "type", "controller": "A", "field": "omnibox", "text": "hao", "expect": {"handled": true, "composition": "hao", "panel": true}},
+    {"op": "key", "controller": "A", "field": "omnibox", "key": "v", "modifiers": ["command"], "expect": {"handled": false, "composition": "hao", "host_inserted": ""}},
+    {"op": "key", "controller": "A", "field": "omnibox", "key": "c", "modifiers": ["command"], "expect": {"handled": false, "composition": "hao", "host_inserted": ""}}
+  ]
+}

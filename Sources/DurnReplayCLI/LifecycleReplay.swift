@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import InputMethodKit
 import DurnInputService
+import DurnProtocol
 
 // MARK: - 控制器生命周期回放
 //
@@ -29,12 +30,16 @@ private struct LifecycleStep: Decodable {
     var field: String?
     var host: String?
     var text: String?
+    /// `key` 步骤的按键名：`return` / `space` / `escape` / `tab` 或单个字符。
+    var key: String?
+    /// `key` 步骤的修饰键：shift / control / option / command。
+    var modifiers: [String]?
     var newClient: Bool?
     var carryMarked: Bool?
     var expect: LifecycleExpectation?
 
     enum CodingKeys: String, CodingKey {
-        case op, controller, field, host, text, expect
+        case op, controller, field, host, text, key, modifiers, expect
         case newClient = "new_client"
         case carryMarked = "carry_marked"
     }
@@ -240,6 +245,64 @@ private func keyEvent(_ keyCode: UInt16, _ characters: String) -> NSEvent {
     )!
 }
 
+/// 特殊键的真实 keyCode 与 characters：回车/小键盘回车、空格、Esc、Tab。
+private let specialKeySemantics: [String: (UInt16, String)] = [
+    "return": (36, "\r"),
+    "enter": (76, "\r"),
+    "space": (49, " "),
+    "escape": (53, "\u{1b}"),
+    "tab": (48, "\t")
+]
+
+private func modifierFlags(_ names: [String]) -> NSEvent.ModifierFlags {
+    var flags: NSEvent.ModifierFlags = []
+    for name in names {
+        switch name {
+        case "shift": flags.insert(.shift)
+        case "control": flags.insert(.control)
+        case "option": flags.insert(.option)
+        case "command": flags.insert(.command)
+        case "function": flags.insert(.function)
+        case "capsLock", "caps_lock": flags.insert(.capsLock)
+        default: break
+        }
+    }
+    return flags
+}
+
+/// 带修饰键的真实 NSEvent：用于验证「控制层是否把组合键交还宿主」。
+/// characters 取该组合实际会送达宿主的字符（Shift+Return 仍是 \r，Command+C 是 c）。
+private func keyEvent(for name: String, modifiers: [String]) -> NSEvent? {
+    let flags = modifierFlags(modifiers)
+    let semantics: (UInt16, String)?
+    if let special = specialKeySemantics[name] {
+        semantics = special
+    } else if name.count == 1, let character = name.first,
+              let code = keyCodes[character] ?? keyCodes[Character(character.lowercased())] {
+        semantics = (code, name)
+    } else {
+        semantics = nil
+    }
+    guard let (code, characters) = semantics else { return nil }
+    return NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: flags,
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: 0, context: nil,
+        characters: characters, charactersIgnoringModifiers: characters,
+        isARepeat: false, keyCode: code
+    )
+}
+
+/// 宿主在收到未消费按键后的真实行为模型：回车插入换行、可打印字符插入自身，
+/// Command/Control 组合由宿主菜单处理、不插入文本。
+private func hostInsertedText(for name: String, modifiers: [String]) -> String? {
+    if modifiers.contains("command") || modifiers.contains("control") { return nil }
+    if name == "return" || name == "enter" { return "\n" }
+    if name == "space" { return " " }
+    if name.count == 1 { return name }
+    return nil
+}
+
 private func evaluate(_ expect: LifecycleExpectation,
                       context: LifecycleContext,
                       controller: DurnInputController?,
@@ -335,6 +398,27 @@ private func run(_ step: LifecycleStep,
             context.lastHandled = handled
             if !handled { client?.hostDidInsert(" ") }
         }
+    case "key":
+        // 带修饰键的单个按键：验证 Shift+Enter / Command+C / Command+V 这类
+        // 「该不该让位给宿主」的控制层判定，而不是只测会话层。
+        if let name = step.controller, let fieldName = step.field, let keyName = step.key {
+            controller = context.controller(name)
+            client = context.client(fieldName)
+            client?.resetInserted()
+            context.lastHandled = nil
+            if let client, let event = keyEvent(for: keyName, modifiers: step.modifiers ?? []) {
+                let handled = controller?.handle(event, client: client) ?? false
+                context.lastHandled = handled
+                if !handled,
+                   let inserted = hostInsertedText(for: keyName, modifiers: step.modifiers ?? []) {
+                    client.hostDidInsert(inserted)
+                }
+            } else {
+                failures.append("key op cannot map key '\(keyName)'")
+            }
+        } else {
+            failures.append("key op requires controller, field and key")
+        }
     case "clear_host_marked_text":
         if let fieldName = step.field { context.client(fieldName)?.hostDidDropMarkedText() }
     case "assert":
@@ -377,6 +461,23 @@ private func loadCases(in directory: String) throws -> [LifecycleCase] {
     return try urls.map { try decoder.decode(LifecycleCase.self, from: Data(contentsOf: $0)) }
 }
 
+/// 隔离目录里没有 settings.json 时写入出厂默认值。
+/// 只写 CFFIXED_USER_HOME 指向的文件，不碰 UserDefaults，避免反过来污染开发机偏好。
+private func seedDefaultSettingsIfNeeded() {
+    let url = DurnSettingsStore.settingsFileURL
+    guard !FileManager.default.fileExists(atPath: url.path) else { return }
+    do {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(DurnSettings.default).write(to: url, options: .atomic)
+    } catch {
+        FileHandle.standardError.write(
+            ("durn-replay: 写入隔离默认设置失败: \(error)\n").data(using: .utf8) ?? Data())
+    }
+}
+
 /// 入口：`durn-replay --lifecycle-cases <dir> [--filter <substr>] [--json <path>]`
 func runLifecycleReplay(arguments: [String]) -> Int32 {
     guard ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil else {
@@ -389,6 +490,10 @@ func runLifecycleReplay(arguments: [String]) -> Int32 {
         guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
         return arguments[index + 1]
     }
+    // 偏好也要隔离：DurnSettingsStore 会从旧 UserDefaults 域迁移开发机真实设置
+    // （例如精确快捷码自动展开 / 直通），同一用例会随本机设置漂移。
+    // 隔离目录里先写一份出厂默认 settings.json，迁移逻辑就不会再把真实偏好搬进来。
+    seedDefaultSettingsIfNeeded()
     let directory = value("--lifecycle-cases") ?? "tests/replay/lifecycle"
     let filter = value("--filter")
 

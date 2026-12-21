@@ -1,0 +1,18 @@
+{
+  "case_id": "shift_enter_passthrough",
+  "description": "Shift+Enter 是宿主换行：普通组合、右侧相关性焦点、英文态都不得被输入法消费（焦点列原本会把 Enter 当确认上屏）",
+  "mode": "chinese",
+  "text_assist": false,
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "n"},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "ni"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "return", "modifiers": ["shift"], "input_mode": "chinese", "composition_after": "ni", "expected_commit": "", "expected_handled": false},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "right", "modifiers": [], "input_mode": "chinese", "composition_after": "ni", "expected_handled": true},
+    {"event_id": "e5", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "return", "modifiers": ["shift"], "input_mode": "chinese", "composition_after": "ni", "expected_commit": "", "expected_handled": false, "note": "右侧焦点下同样让位，不能提交相关候选"},
+    {"event_id": "e6", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "left", "modifiers": [], "input_mode": "chinese", "composition_after": "ni", "expected_handled": true},
+    {"event_id": "e7", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "escape", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_handled": true},
+    {"event_id": "e8", "sequence": 8, "timestamp_ms": 180, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "english", "composition_after": "h"},
+    {"event_id": "e9", "sequence": 9, "timestamp_ms": 200, "event_type": "key_down", "key": "return", "modifiers": ["shift"], "input_mode": "english", "composition_after": "h", "expected_commit": "", "expected_handled": false},
+    {"event_id": "e10", "sequence": 10, "timestamp_ms": 220, "event_type": "key_down", "key": "escape", "modifiers": [], "input_mode": "english", "composition_after": "", "expected_handled": true}
+  ]
+}

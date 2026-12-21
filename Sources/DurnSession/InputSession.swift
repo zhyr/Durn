@@ -995,6 +995,16 @@ public final class InputSession {
             return .ignored
         }
 
+        // Shift+Enter 是宿主的换行语义（聊天框软换行、编辑器插入换行），输入法不能吞掉。
+        // 必须在焦点列（右侧相关性 / 第三列 AI）与 return 分支之前判定：
+        // 那两处都把 return 当「确认选中」，会把 Shift+Enter 一起吃成上屏。
+        if (key.key == "return" || key.key == "enter"),
+           key.modifiers.contains(.shift) {
+            // 返回当前组合状态而不是 `.ignored`：回放 / 诊断需要看到组合串仍在，
+            // 控制器据此确认 marked text 未被输入法清掉，再由宿主完成换行。
+            return output(handled: false)
+        }
+
         // 翻页别名回滚：`-` / `=` 先按翻页处理，但如果下一个按键明确在继续
         // ASCII 标识符（字母 / 数字 / `_` / @ / / 等），说明用户其实在敲
         // data-id / page-size / data=1 这类字面串：把别名补回去，再继续本轮组合。
@@ -1184,7 +1194,7 @@ public final class InputSession {
             if key.isDigit, configuration.mode == .chinese, !composition.isEmpty {
                 // 多字母合法拼音：数字是候选序号；越界序号仍由会话吞掉，
                 // 避免漏给宿主污染 marked text。
-                if isPinyinDigitContext { return selectCandidate(number: Int(key.key) ?? 0) }
+                if isPinyinSelectionContext { return selectCandidate(number: Int(key.key) ?? 0) }
                 // 单字母 + 普通文本框：五笔 86/98 单键简码依赖数字选词（a → 戈），
                 // 但只在会话显式切到五笔编码态时生效；拼音态下 a1 / v5 的 1 / 5
                 // 是字面数字，不能再被候选序号吃掉。候选仍保留在列表里可点击。
@@ -1500,8 +1510,20 @@ public final class InputSession {
     }
 
     /// Shift+符号：先按当前语义上屏组合串，再拼接真实符号，一次提交。
-    /// 合法拼音取当前候选，字面串 / 非拼音串原样上屏；符号始终是 ASCII 半角。
+    /// 合法拼音取当前候选，字面串 / 非拼音串原样上屏。
+    /// 两个例外必须先于「候选 + 符号」判定：
+    /// ① 邮箱 / 网址 / 命令 / 编程串里的 @ # $ 等符号与不按 Shift 时是同一语义，
+    ///    继续留在组合串里累积（wang + Shift+@ 不能先变成「网」）；
+    /// ② 全角态下 Shift 输入的自然语言标点（！？：（）等）按全角输出，
+    ///    机器符号（@ # $ 等）保持 ASCII，避免邮箱 / 代码被全角化。
     private func handleShiftSymbol(_ symbol: String) -> SessionOutput {
+        // Shift 只是物理键位，不改变符号语义：与不按 Shift 的符号路径共用
+        // `shouldKeepLiteral` 这一份真源，避免两套判定各说一套。
+        if !userExplicitlySelected,
+           DurnTextAssistPolicy.shouldKeepLiteral(
+               symbol: symbol, composition: composition, mode: configuration.mode) {
+            return appendCharacter(symbol)
+        }
         var prefix = ""
         if !composition.isEmpty {
             let original = ScriptNormalizer.normalizedText(
@@ -1512,9 +1534,31 @@ public final class InputSession {
                 prefix = original
             }
         }
+        let mapped = mappedShiftSymbol(symbol)
         resetComposition()
         state = .idle
-        return output(handled: true, committedText: prefix + symbol)
+        return output(handled: true, committedText: prefix + mapped)
+    }
+
+    /// Shift 符号的宽度判定：只有「全角态 + 中文语境 + 自然语言标点」才转全角。
+    /// 机器符号（@ # $ % ^ & * _ + { } | ~）永远 ASCII，
+    /// 否则 P@ssw0rd-123、邮箱、URL 会被全角符号污染。
+    private func mappedShiftSymbol(_ symbol: String) -> String {
+        guard usesFullWidthPunctuation,
+              symbol.count == 1,
+              let character = symbol.first,
+              Self.naturalShiftSymbols.contains(character),
+              isFullWidthShiftSymbolContext
+        else { return symbol }
+        return fullWidthPunctuation(symbol)
+    }
+
+    /// 全角 Shift 符号的语境：合法拼音组合串，或空组合串且刚落的是真实中文输入。
+    /// 标识符前文（`foo|`）、刚直通的大写 ASCII（`C`）都保持半角，保证代码串不变。
+    private var isFullWidthShiftSymbolContext: Bool {
+        if isPinyinKeyContext { return true }
+        if !composition.isEmpty { return false }
+        return !lastDirectASCII && !compositionPrecededByIdentifier
     }
 
     /// Shift+字母：组合为空时直接上屏大写字母；组合非空时作为混输片段加入。
@@ -1594,6 +1638,13 @@ public final class InputSession {
         "{", "}", "|", ":", "\"", "<", ">", "?", "~"
     ]
 
+    /// Shift 符号里的「自然语言标点」：全角态下按全角输出（！？：（）“”《》）。
+    /// 其余 Shift 符号是机器符号（`shiftSymbols` - `literalSymbols`），
+    /// 永远保持 ASCII，邮箱 / URL / 代码串不因全角设置被改写。
+    public static let naturalShiftSymbols: Set<Character> = [
+        "!", "?", ":", "(", ")", "\"", "<", ">"
+    ]
+
     /// 空格是否应按「字面串原样上屏」处理。
     /// 只覆盖已经确定的字面形态：组合串里已有字面符号，或分类器明确判成邮箱 / 网址。
     /// 命令上下文不在此列：命令根后的空格是命令分隔符，由上面的字面空格分支负责，
@@ -1630,9 +1681,10 @@ public final class InputSession {
         return PinyinSyllables.isValidSequence(composition)
     }
 
-    /// 数字选词的拼音语境：在多字母合法拼音之外，额外允许 a / o / e 这类
-    /// 本身就是完整普通话音节的单字母。v / f / z 不在音节表里，v1 仍是字面。
-    private var isPinyinDigitContext: Bool {
+    /// 数字选词与空格选词共用的拼音语境：在多字母合法拼音之外，额外允许
+    /// a / o / e 这类本身就是完整普通话音节的单字母。v / f / z 不在音节表里，
+    /// v1 仍是字面；标点走 `isPinyinKeyContext`，保持 a.b / {"a":1} 字面。
+    private var isPinyinSelectionContext: Bool {
         if isPinyinKeyContext { return true }
         guard configuration.mode == .chinese,
               composition.count == 1,
@@ -1647,7 +1699,7 @@ public final class InputSession {
     /// 普通文本框额外保留简称 / 近键纠错候选（aif → 人工智能转型、zhonggup → 中国），
     /// 终端 / 编辑器 / 地址栏里非拼音串必须是字面空格，否则 www / npm 会被简称吃掉。
     private var isChineseSpaceContext: Bool {
-        if isPinyinKeyContext { return true }
+        if isPinyinSelectionContext { return true }
         guard configuration.mode == .chinese,
               composition.count >= 2,
               ScriptNormalizer.isASCII(composition),

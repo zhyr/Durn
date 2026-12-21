@@ -1156,7 +1156,8 @@ public final class DurnInputController: IMKInputController {
            event.type == .keyDown,
            DurnInputController.shouldCommitRawEnglishComposition(
                mode: session.configuration.mode,
-               composition: session.composition) {
+               composition: session.composition,
+               modifiers: event.modifierFlags) {
             let text = session.composition
             if let textClient = sender as? IMKTextInput {
                 commitLiteral(text, to: textClient)
@@ -1406,10 +1407,16 @@ public final class DurnInputController: IMKInputController {
 
     /// 英文态回车是否必须「原样上屏组合串」而不是交给会话选词。
     /// 纯 ASCII 的英文组合串在系统拼音里统一原样上屏，不区分终端与普通输入框。
-    /// 纯函数便于单测，不读取 AppKit / 辅助功能状态。
+    /// 只对**无修饰键**的 Return 生效：Shift+Enter 是宿主的软换行、Command+Enter 是
+    /// 宿主的提交快捷键，输入法一旦在这里抢先提交，宿主永远收不到这个组合
+    /// （表现为「Shift+Enter 被吞」）。纯函数便于单测，不读取 AppKit / 辅助功能状态。
     public static func shouldCommitRawEnglishComposition(
-        mode: InputMode, composition: String
+        mode: InputMode, composition: String,
+        modifiers: NSEvent.ModifierFlags = []
     ) -> Bool {
+        guard modifiers.intersection([.shift, .control, .option, .command]).isEmpty else {
+            return false
+        }
         guard mode == .english, !composition.isEmpty else { return false }
         return composition.unicodeScalars.allSatisfy { $0.isASCII }
     }

@@ -1,0 +1,25 @@
+{
+  "case_id": "shift_at_email_literal",
+  "description": "中文态英文串 + Shift+@：@ 是字面符号而非分段提交，wang@163.com 整串累积、回车一次原样上屏；非拼音串 ok@ 同样整串字面",
+  "mode": "chinese",
+  "text_assist": false,
+  "events": [
+    {"event_id": "e1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "w", "modifiers": [], "input_mode": "chinese", "composition_after": "w"},
+    {"event_id": "e2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "wa"},
+    {"event_id": "e3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "wan"},
+    {"event_id": "e4", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "wang"},
+    {"event_id": "e5", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "@", "modifiers": ["shift"], "input_mode": "chinese", "composition_after": "wang@", "expected_commit": "", "note": "Shift+@ 不得把 wang 先上屏成「网」"},
+    {"event_id": "e6", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "wang@1"},
+    {"event_id": "e7", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "6", "modifiers": [], "input_mode": "chinese", "composition_after": "wang@16"},
+    {"event_id": "e8", "sequence": 8, "timestamp_ms": 160, "event_type": "key_down", "key": "3", "modifiers": [], "input_mode": "chinese", "composition_after": "wang@163"},
+    {"event_id": "e9", "sequence": 9, "timestamp_ms": 180, "event_type": "key_down", "key": ".", "modifiers": [], "input_mode": "chinese", "composition_after": "wang@163.", "expected_commit": ""},
+    {"event_id": "e10", "sequence": 10, "timestamp_ms": 200, "event_type": "key_down", "key": "c", "modifiers": [], "input_mode": "chinese", "composition_after": "wang@163.c"},
+    {"event_id": "e11", "sequence": 11, "timestamp_ms": 220, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese", "composition_after": "wang@163.co"},
+    {"event_id": "e12", "sequence": 12, "timestamp_ms": 240, "event_type": "key_down", "key": "m", "modifiers": [], "input_mode": "chinese", "composition_after": "wang@163.com"},
+    {"event_id": "e13", "sequence": 13, "timestamp_ms": 260, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "wang@163.com", "expected_handled": true},
+    {"event_id": "e14", "sequence": 14, "timestamp_ms": 300, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese", "composition_after": "o"},
+    {"event_id": "e15", "sequence": 15, "timestamp_ms": 320, "event_type": "key_down", "key": "k", "modifiers": [], "input_mode": "chinese", "composition_after": "ok"},
+    {"event_id": "e16", "sequence": 16, "timestamp_ms": 340, "event_type": "key_down", "key": "@", "modifiers": ["shift"], "input_mode": "chinese", "composition_after": "ok@", "expected_commit": ""},
+    {"event_id": "e17", "sequence": 17, "timestamp_ms": 360, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "ok@", "expected_handled": true}
+  ]
+}

@@ -1299,11 +1299,19 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         // 字面串里的数字是字符本身，大写不能被中文态归一成小写。
         // v 不是普通话单音节，v1B 保持标识串；a1 现在会按单字母拼音选词。
         _ = type(session, "v1B")
+        // @ 与不按 Shift 时是同一语义：邮箱/标识串里继续累积，
+        // 不能把 v1B 先按拼音上屏成中文（真实键盘 @ 必须 Shift+2）。
         let at = session.handle(KeyInput(key: "@", modifiers: [.shift]))
-        try expectEqual(at.committedText, "v1B@", "组合串先按当前语义上屏，再拼接真实符号")
-        try expectEqual(session.composition, "")
+        try expectEqual(at.committedText, nil)
+        try expectEqual(session.composition, "v1b@", "组合串归一化存储为小写")
+        // 已进入邮箱上下文后，| 不是 email 字符：按「原串 + 符号」一次上屏，
+        // 大小写仍取自原始输入 v1B。
         let bar = session.handle(KeyInput(key: "|", modifiers: [.shift]))
-        try expectEqual(bar.committedText, "|", "组合串为空时 Shift 符号直接插入")
+        try expectEqual(bar.committedText, "v1B@|")
+        try expectEqual(session.composition, "")
+        let empty = InputSession()
+        let literal = empty.handle(KeyInput(key: "|", modifiers: [.shift]))
+        try expectEqual(literal.committedText, "|", "组合串为空时 Shift 符号直接插入")
     },
 
     TestCase(name: "shift_symbol_commits_pinyin_candidate_first") {

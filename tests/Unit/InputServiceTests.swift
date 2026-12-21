@@ -52,6 +52,20 @@ let keyEventSuite = TestSuite(name: "KeyEvents", cases: [
         try expect(!DurnInputController.shouldCommitRawEnglishComposition(
             mode: .english, composition: ""),
                    "空组合回车必须交还宿主执行")
+        // Shift+Enter 是宿主软换行、Command+Enter 是宿主提交快捷键：
+        // 输入法不能抢先按「原样英文上屏」消费，否则宿主永远收不到这个组合。
+        try expect(!DurnInputController.shouldCommitRawEnglishComposition(
+            mode: .english, composition: "phase", modifiers: [.shift]),
+                   "Shift+Enter 必须交给宿主换行")
+        try expect(!DurnInputController.shouldCommitRawEnglishComposition(
+            mode: .english, composition: "phase", modifiers: [.command]),
+                   "Command+Enter 必须交给宿主")
+        try expect(!DurnInputController.shouldCommitRawEnglishComposition(
+            mode: .english, composition: "phase", modifiers: [.option]),
+                   "Option+Enter 必须交给宿主")
+        try expect(DurnInputController.shouldCommitRawEnglishComposition(
+            mode: .english, composition: "phase", modifiers: []),
+                   "无修饰键回车仍按英文原样上屏")
     },
 
     TestCase(name: "terminal_tab_commits_composition_before_forwarding") {
