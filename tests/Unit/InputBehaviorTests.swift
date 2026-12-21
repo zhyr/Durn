@@ -348,6 +348,100 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
                         "翻页后按空格仍是选词")
     },
 
+    TestCase(name: "paging_alias_digit_selects_candidate_after_real_page_flip") {
+        // 真翻过页之后数字回到候选序号语义：第 2 页按 2 选本页第 2 个，
+        // 不能再把 `=` / `-` 与数字一起追加进组合串（shi=2）。
+        let session = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 6, pageSize: 3),
+            chineseEngine: FixedEngine(["是", "世界", "四", "时", "事", "使"]))
+        _ = type(session, "shi")
+        _ = session.handle(KeyInput(key: "nextpage", pagingAlias: "="))
+        try expectEqual(session.candidates.map(\.content.primary), ["时", "事", "使"],
+                        "等号别名必须真的翻到第 2 页")
+        let selected = session.handle(KeyInput(key: "2"))
+        try expectEqual(selected.committedText, "事", "真翻页后数字按序号选第 2 个候选")
+        try expectEqual(session.composition, "", "不允许把 =2 追加进组合串")
+
+        // 未翻页（第 1 页按 `-` 是无效果空操作）时别名不算生效：数字仍按字面回滚。
+        let boundary = InputSession(
+            configuration: SessionConfiguration(maxCandidates: 6, pageSize: 3),
+            chineseEngine: FixedEngine(["是", "世界", "四", "时", "事", "使"]))
+        _ = type(boundary, "shi")
+        _ = boundary.handle(KeyInput(key: "prevpage", pagingAlias: "-"))
+        _ = boundary.handle(KeyInput(key: "2"))
+        try expectEqual(boundary.composition, "shi-2",
+                        "未真的翻页时保持既有字面回滚规则")
+    },
+
+    TestCase(name: "paging_alias_digit_stays_literal_in_literal_first_hosts") {
+        // 终端 / 代码编辑器 / 地址栏本来就要求字面符号：真翻页后数字仍是字面，
+        // 保证 data=1 这类写法不被改写成中文候选。普通文本框仍按序号选词（见上一条）。
+        let original = DurnTextAssistEnvironment.hostContextProvider
+        defer { DurnTextAssistEnvironment.hostContextProvider = original }
+        let hosts = [
+            DurnHostContextSnapshot(bundleIdentifier: "com.apple.Terminal",
+                                    applicationName: "Terminal", isCLIHost: true),
+            DurnHostContextSnapshot(bundleIdentifier: "com.microsoft.VSCode",
+                                    applicationName: "Code"),
+            DurnHostContextSnapshot(bundleIdentifier: "com.google.Chrome",
+                                    applicationName: "Chrome", isBrowser: true, isAddressBar: true)
+        ]
+        for host in hosts {
+            DurnTextAssistEnvironment.hostContextProvider = { host }
+            let session = InputSession(
+                configuration: SessionConfiguration(maxCandidates: 6, pageSize: 3),
+                chineseEngine: FixedEngine(["是", "世界", "四", "时", "事", "使"]))
+            _ = type(session, "shi")
+            _ = session.handle(KeyInput(key: "nextpage", pagingAlias: "="))
+            try expectEqual(session.candidates.map(\.content.primary), ["时", "事", "使"],
+                            "\(host.bundleIdentifier) 也要真的翻页")
+            let digit = session.handle(KeyInput(key: "2"))
+            try expectEqual(digit.committedText, nil,
+                            "\(host.bundleIdentifier) 里真翻页后数字不能选词")
+            try expectEqual(session.composition, "shi=2",
+                            "\(host.bundleIdentifier) 里数字仍按字面回滚")
+
+            let literal = InputSession(
+                configuration: SessionConfiguration(maxCandidates: 6, pageSize: 3),
+                chineseEngine: FixedEngine(["是", "世界", "四", "时", "事", "使"]))
+            _ = type(literal, "data")
+            _ = literal.handle(KeyInput(key: "nextpage", pagingAlias: "="))
+            _ = literal.handle(KeyInput(key: "1"))
+            try expectEqual(literal.composition, "data=1",
+                            "\(host.bundleIdentifier) 里 data=1 不能被改写")
+        }
+    },
+
+    TestCase(name: "english_word_terminator_commits_whole_string") {
+        // 英文单词这类自然语言单元 + 终止标点：整串一次上屏，后续输入不再并进同一串。
+        let session = InputSession()
+        _ = type(session, "ok")
+        try expectEqual(session.handle(KeyInput(key: ",")).committedText, "ok,")
+        try expectEqual(session.composition, "")
+        _ = type(session, "hello")
+        try expectEqual(session.handle(KeyInput(key: ";")).committedText, "hello;")
+
+        // 机器串继续累积到回车：含数字 / 符号就不算自然语言单元。
+        let machine = InputSession()
+        _ = type(machine, "v2ex")
+        _ = machine.handle(KeyInput(key: ","))
+        try expectEqual(machine.composition, "v2ex,")
+        try expectEqual(machine.handle(KeyInput(key: "return")).committedText, "v2ex,")
+
+        // 句号不做词表猜测：usr. 继续累积，避免误把 usr 当英文词。
+        let period = InputSession()
+        _ = type(period, "usr")
+        _ = period.handle(KeyInput(key: "."))
+        try expectEqual(period.composition, "usr.")
+        _ = type(period, "b")
+        try expectEqual(period.composition, "usr.b", "句号后的字母继续累积成机器串")
+
+        // 合法拼音保持「取词 + 标点」。
+        let pinyin = InputSession(chineseEngine: FixedEngine(["中"]))
+        _ = type(pinyin, "zhong")
+        try expectEqual(pinyin.handle(KeyInput(key: ",")).committedText, "中,")
+    },
+
     TestCase(name: "chinese_literal_digits_stay_half_width_and_keep_numeric_dot") {
         let session = InputSession()
         var committed = ""

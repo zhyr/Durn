@@ -1,6 +1,6 @@
 {
   "case_id": "literal_policy_paging_rollback",
-  "description": "同一套规则下的两条旅程：编辑器里 data- 后继续敲标识符 → 回滚成 data-id；中文写作里 zhang/women 翻页后按标点 → 仍是张./我们.；zhang 前后翻页往返后按空格仍是选词。不依赖应用身份。",
+  "description": "同一套规则下的旅程：编辑器里 data- 后继续敲标识符 → 回滚成 data-id；终端宿主里 data 按等号真的翻页后数字仍按字面回滚成 data=1（字面优先宿主）；中文写作里 zhang/women 翻页后按标点 → 仍是张./我们.；zhang 前后翻页往返后按空格仍是选词。不依赖应用身份。",
   "mode": "chinese",
   "text_assist": false,
   "enabled_providers": [],
@@ -148,7 +148,7 @@
       "expected_commit": "",
       "expected_handled": true,
       "paging_alias": "=",
-      "note": "等号别名先翻页"
+      "note": "等号别名真的翻到第 2 页（data 也是多页合法拼音）"
     },
     {
       "event_id": "e14",
@@ -160,7 +160,7 @@
       "input_mode": "chinese",
       "composition_after": "data=1",
       "expected_handled": true,
-      "note": "下一个键是数字：回滚为字面 ="
+      "note": "终端宿主是字面优先：即使真的翻过页，数字仍回滚为字面 ="
     },
     {
       "event_id": "e15",

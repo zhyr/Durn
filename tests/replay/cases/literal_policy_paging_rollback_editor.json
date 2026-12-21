@@ -1,0 +1,17 @@
+{
+  "case_id": "literal_policy_paging_rollback_editor",
+  "description": "代码编辑器宿主（VS Code）是字面优先：data 按等号真的翻页后数字仍回滚成 data=1，整串由回车一次上屏。",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "host_bundle": "com.microsoft.VSCode",
+  "events": [
+    {"event_id": "e01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "d", "modifiers": [], "input_mode": "chinese", "composition_after": "d"},
+    {"event_id": "e02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "da"},
+    {"event_id": "e03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese", "composition_after": "dat"},
+    {"event_id": "e04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "data"},
+    {"event_id": "e05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "nextpage", "modifiers": [], "input_mode": "chinese", "composition_after": "data", "paging_alias": "=", "expected_candidates": ["达", "答", "搭"], "expected_handled": true, "note": "等号别名真的翻到第 2 页"},
+    {"event_id": "e06", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "data=1", "expected_handled": true, "note": "编辑器里数字仍是字面：data=1"},
+    {"event_id": "e07", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "data=1", "expected_handled": true}
+  ]
+}

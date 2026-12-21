@@ -1,0 +1,16 @@
+{
+  "case_id": "chinese_pinyin_paging_alias_digit_literal_without_flip",
+  "description": "中文态合法拼音多页：第 1 页按连字符别名是无效果空操作（别名没有生效），紧跟的数字仍按既有字面规则回滚成 shi-2，不能被当成候选序号。",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "page_size": 3,
+  "events": [
+    {"event_id": "e01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "s", "modifiers": [], "input_mode": "chinese", "composition_after": "s"},
+    {"event_id": "e02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "sh"},
+    {"event_id": "e03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "expected_candidates": ["是", "世界", "四"]},
+    {"event_id": "e04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "prevpage", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "paging_alias": "-", "expected_candidates": ["是", "世界", "四"], "expected_handled": true, "note": "第 1 页按 - 翻不动：别名没有生效"},
+    {"event_id": "e05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "2", "modifiers": [], "input_mode": "chinese", "composition_after": "shi-2", "expected_handled": true, "note": "别名没生效 + 标识符延续 → 保持既有字面回滚"},
+    {"event_id": "e06", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "shi-2", "expected_handled": true, "note": "整串一次上屏，字面串不丢符号"}
+  ]
+}

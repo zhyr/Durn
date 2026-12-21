@@ -337,6 +337,11 @@ public final class InputSession {
     /// 下一个按键若是 ASCII 标识符延续（字母 / 数字 / `_` / `/` 等），
     /// 说明用户其实在敲标识串：把这次别名回滚成字面字符，再继续本轮组合。
     private var pendingPagingAlias: String?
+    /// 上一次别名是否真的翻动了候选页。它只描述「别名生效」这一事实：
+    /// 第 1 页按 `-`、只有一页、或没有候选时都是 false。
+    /// 真翻过页后数字在普通文本框里回到候选序号语义（第 2 页按 2 选本页第 2 个），
+    /// 在字面优先宿主里仍按字面处理；别名没生效时数字一律回滚成字面。
+    private var pendingPagingAliasFlipped = false
     /// 组合串起点前一个字符是否是 ASCII 标识符延续。
     /// 由控制器 / 回放在组合串为空时注入；用于「标识符前文不展开简称」。
     private var compositionPrecededByIdentifier = false
@@ -1005,16 +1010,22 @@ public final class InputSession {
             return output(handled: false)
         }
 
-        // 翻页别名回滚：`-` / `=` 先按翻页处理，但如果下一个按键明确在继续
-        // ASCII 标识符（字母 / 数字 / `_` / @ / / 等），说明用户其实在敲
-        // data-id / page-size / data=1 这类字面串：把别名补回去，再继续本轮组合。
-        // 空格 / 数字选词 / 中文标点 / 方向键不会触发回滚，翻页结果保持。
+        // 翻页别名回滚：`-` / `=` 先按翻页处理，但如果别名没有真的翻动候选页，
+        // 且下一个按键明确在继续 ASCII 标识符（字母 / 数字 / `_` / @ / / 等），
+        // 说明用户其实在敲 data-id / page-size 这类字面串：把别名补回去，再继续本轮组合。
+        // 真翻过页之后数字在普通文本框里回到候选序号语义（第 2 页按 2 选第 2 个候选）；
+        // 终端 / 代码编辑器 / 地址栏等字面优先宿主里数字仍是字面（data=1），
+        // 其余延续按键与「组合串本身已是字面串」的数字也继续回滚。
+        // 空格 / 中文标点 / 方向键不会触发回滚，翻页结果保持。
         if let alias = pendingPagingAlias {
             if key.key == "prevpage" || key.key == "nextpage" {
                 pendingPagingAlias = key.pagingAlias
+                pendingPagingAliasFlipped = false
             } else {
                 pendingPagingAlias = nil
-                if Self.isLiteralContinuationKey(key) {
+                let flipped = pendingPagingAliasFlipped
+                pendingPagingAliasFlipped = false
+                if shouldRollbackPagingAlias(key, pageFlipped: flipped) {
                     _ = appendCharacter(alias)
                 }
             }
@@ -1182,6 +1193,13 @@ public final class InputSession {
                 // 其它组合串里的标点是字面字符，和数字 / 空格一起累积到整串上屏，
                 // 避免 a.b、fn(a,b)、/usr/local/bin/ 被提前改写成汉字。
                 if configuration.mode == .chinese, !composition.isEmpty, !isPinyinKeyContext {
+                    // 英语单词这类自然语言单元 + 终止标点：整串一次上屏（ok, / hello;）。
+                    // 机器串（数字 / 符号 / 命令 / 邮箱 / 网址）继续累积到回车。
+                    // 句号不在此列：usr. / a.b / v1.2.3 必须继续累积，也不做词表猜测。
+                    if Self.naturalLanguageTerminators.contains(key.key),
+                       Self.isNaturalLanguageUnit(composition) {
+                        return handlePunctuation(key.key, commitHalfWidth: keyWasFullWidth)
+                    }
                     return appendCharacter(key.key)
                 }
                 return handlePunctuation(key.key, commitHalfWidth: keyWasFullWidth)
@@ -1656,6 +1674,37 @@ public final class InputSession {
         return context == .email || context == .url
     }
 
+    /// 自然语言单元的终止性标点：英文单词后按 `,` / `;` 说明这一句已经结束。
+    /// Shift 的 `?` / `!` 会先走 handleShiftSymbol 直接上屏；把它们也列进来，
+    /// 是为了覆盖全角键盘布局 / 宿主注入的无 Shift 变体。
+    static let naturalLanguageTerminators: Set<String> = [",", ";", "?", "!"]
+
+    /// 英语单词这类自然语言单元：纯 ASCII 字母、不带数字 / 符号、不是合法拼音，
+    /// 且分类器没判成命令 / 邮箱 / 网址。数字与任何符号都视为机器串
+    /// （v2ex / fe80 / v1.2.3 / data-id / P@ssw0rd-123 继续累积到回车）。
+    /// 合法拼音在调用处已由 `isPinyinKeyContext` 提前分流，这里不重复判断。
+    static func isNaturalLanguageUnit(_ composition: String) -> Bool {
+        guard composition.count >= 2, ScriptNormalizer.isASCII(composition) else { return false }
+        guard composition.unicodeScalars.allSatisfy({
+            (65...90 ~= $0.value) || (97...122 ~= $0.value)
+        }) else { return false }
+        return DurnTextAssistPolicy.classify(
+            composition: composition, mode: .chinese) == .none
+    }
+
+    /// 翻页别名的下一个键是否该回滚成字面。
+    /// 前提仍是「下一个键在继续 ASCII 标识符」；真翻过页的数字按宿主分流：
+    /// 普通文本框里回到候选序号语义（第 2 页按 2 选第 2 个候选），
+    /// 终端 / 代码编辑器 / 浏览器地址栏这些本来就要求字面符号的宿主里仍是字面，
+    /// 保证 `data=1` 这类写法不被改写成中文候选。
+    /// 组合串本身已是字面串（含数字 / 符号）时数字同样是字面字符。
+    private func shouldRollbackPagingAlias(_ key: KeyInput, pageFlipped: Bool) -> Bool {
+        guard Self.isLiteralContinuationKey(key) else { return false }
+        guard pageFlipped, key.isDigit else { return true }
+        if DurnTextAssistPolicy.prefersLiteralSymbols() { return true }
+        return Self.containsLiteralSymbol(composition)
+    }
+
     /// 翻页别名的下一个键是否明确在继续 ASCII 标识符。
     /// 字母 / 数字 / `_` / `@` / `/` / `-` / `=` 等纯 ASCII 符号会触发回滚；
     /// 空格、回车、数字选词以外的中文标点（`. , ? ! ; : ' " ( ) < >`）不触发，
@@ -1998,8 +2047,10 @@ public final class InputSession {
 
     private func changePage(by delta: Int, alias: String? = nil) -> SessionOutput {
         // 先记下别名：即使已经翻到边界（第 1 页按 `-` 是无效果空操作），
-        // 下一个键若继续标识符也要能回滚成字面。
+        // 下一个键若继续标识符也要能回滚成字面。是否「真的翻动了页」单独记录，
+        // 只有它才允许数字回到候选序号语义。
         pendingPagingAlias = alias
+        pendingPagingAliasFlipped = false
         guard allCandidates.count > 0 else {
             // 组合期间即使还没有候选，翻页键也不能漏给宿主去滚动文档。
             return composition.isEmpty ? .ignored : output(handled: true)
@@ -2011,6 +2062,7 @@ public final class InputSession {
             return output(handled: true)
         }
         pageIndex = next
+        pendingPagingAliasFlipped = true
         applyPage()
         state = .presenting
         return output(handled: true)
@@ -3204,6 +3256,7 @@ public final class InputSession {
         rawComposition = ""
         lastDirectASCII = false
         pendingPagingAlias = nil
+        pendingPagingAliasFlipped = false
         syllableBreaks.removeAll()
         engineQueryCache.removeAll(keepingCapacity: true)
         // 跨组合保留 Provider 缓存（键含输入，不会串词），只清理过期项。

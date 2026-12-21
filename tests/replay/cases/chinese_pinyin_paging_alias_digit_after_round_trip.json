@@ -1,0 +1,16 @@
+{
+  "case_id": "chinese_pinyin_paging_alias_digit_after_round_trip",
+  "description": "中文态合法拼音多页：= 翻到第 2 页、- 再翻回第 1 页（两次都是真实翻页），随后按 1 必须选本页第 1 个候选（是）。",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "page_size": 3,
+  "events": [
+    {"event_id": "e01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "s", "modifiers": [], "input_mode": "chinese", "composition_after": "s"},
+    {"event_id": "e02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "sh"},
+    {"event_id": "e03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "expected_candidates": ["是", "世界", "四"]},
+    {"event_id": "e04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "nextpage", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "paging_alias": "=", "expected_candidates": ["时", "事", "使"], "expected_handled": true},
+    {"event_id": "e05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "prevpage", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "paging_alias": "-", "expected_candidates": ["是", "世界", "四"], "expected_handled": true, "note": "连字符别名真的翻回第 1 页"},
+    {"event_id": "e06", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "是", "expected_handled": true, "note": "真翻页后数字按序号选第 1 个候选"}
+  ]
+}

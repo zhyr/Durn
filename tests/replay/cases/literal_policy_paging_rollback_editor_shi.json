@@ -1,0 +1,16 @@
+{
+  "case_id": "literal_policy_paging_rollback_editor_shi",
+  "description": "代码编辑器宿主（VS Code）+ 每页 3 个候选：shi 用等号真的翻到第 2 页后，数字仍是字面（shi=2），不被当成候选序号；同一序列在普通文本框里会选词（见 chinese_pinyin_paging_alias_digit_selection）。",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "host_bundle": "com.microsoft.VSCode",
+  "page_size": 3,
+  "events": [
+    {"event_id": "e01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "s", "modifiers": [], "input_mode": "chinese", "composition_after": "s"},
+    {"event_id": "e02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "sh"},
+    {"event_id": "e03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "expected_candidates": ["是", "世界", "四"]},
+    {"event_id": "e04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "nextpage", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "paging_alias": "=", "expected_candidates": ["时", "事", "使"], "expected_handled": true, "note": "编辑器里多页时也能翻页"},
+    {"event_id": "e05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "2", "modifiers": [], "input_mode": "chinese", "composition_after": "shi=2", "expected_handled": true, "note": "字面优先宿主：真翻页后数字仍是字面"}
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "case_id": "chinese_english_word_terminator_fullwidth",
+  "description": "中文态全角标点：英文单词后按逗号仍整串一次上屏，宽度按设置映射为「ok，」；合法拼音仍是选词加全角标点（中，）。",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "punctuation_width": "fullWidth",
+  "events": [
+    {"event_id": "e01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese", "composition_after": "o"},
+    {"event_id": "e02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "k", "modifiers": [], "input_mode": "chinese", "composition_after": "ok"},
+    {"event_id": "e03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": ",", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "ok，", "expected_handled": true, "note": "整串上屏且宽度跟随设置"},
+    {"event_id": "e04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "z", "modifiers": [], "input_mode": "chinese", "composition_after": "z"},
+    {"event_id": "e05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese", "composition_after": "zh"},
+    {"event_id": "e06", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese", "composition_after": "zho"},
+    {"event_id": "e07", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese", "composition_after": "zhon"},
+    {"event_id": "e08", "sequence": 8, "timestamp_ms": 160, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "zhong"},
+    {"event_id": "e09", "sequence": 9, "timestamp_ms": 180, "event_type": "key_down", "key": ",", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "中，", "expected_handled": true, "note": "选词语义与全角宽度都不变"}
+  ]
+}

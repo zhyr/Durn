@@ -1700,9 +1700,11 @@ public final class DurnInputController: IMKInputController {
         //   2) 组合串是多字母合法拼音（单字母 / 已含字面成分 / 已进入字面串 → 非翻页）；
         //   3) 候选真的多到需要翻页（总页数 > 1）且候选窗可见；
         //   4) 组合串前一个字符不是 ASCII 标识符延续（`foo|`、`let|`、`a=|` 直接字面）；
-        // 前一条不满足时，仍可能先翻页；下一个按键若是字母 / 数字 / 标识符符号，
-        // 会话会把这次别名回滚成字面（data-id / page-size 不丢符号），
-        // 而空格 / 数字选词 / 中文标点则保持翻页结果。翻页能力因此不依赖 Vim / VS Code 身份。
+        // 前一条不满足时，仍可能先翻页；若这次别名没有真的翻动候选页，
+        // 下一个按键是字母 / 数字 / 标识符符号时会话会把别名回滚成字面
+        // （data-id / page-size 不丢符号）；真翻过页后，普通文本框里的数字回到
+        // 候选序号语义，终端 / 编辑器 / 地址栏里仍是字面（data=1），
+        // 空格 / 中文标点则保持翻页结果。翻页能力因此不依赖 Vim / VS Code 身份。
         let literalRunActive = InputSession.containsLiteralSymbol(snapshot.composition)
         let normalizedComposition = snapshot.composition.lowercased()
         let pagingEligible = snapshot.mode == .chinese
