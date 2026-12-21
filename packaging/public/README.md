@@ -30,6 +30,27 @@
 - 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
 - 第三方代码与数据许可证：[THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES)、[reports/LEXICON_SOURCES.md](reports/LEXICON_SOURCES.md)
 
+## 致谢
+
+启椟的词库、输入法工程实践，以及部分产品能力，受益于下列开源项目与哈希泰格内部组件。许可证与数据来源以 [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) 和 [reports/LEXICON_SOURCES.md](reports/LEXICON_SOURCES.md) 为准。
+
+**输入法与词库**
+
+- [Rime](https://github.com/rime/librime)、[Squirrel](https://github.com/rime/squirrel)、[rime-ice](https://github.com/iDvel/rime-ice)、[hallelujahIM](https://github.com/dongyuwei/hallelujahIM)：中文输入基础设施、词库与安装注册实践
+- [OpenCC](https://github.com/BYVoid/OpenCC)：简繁属性映射参考
+- [chinese-xinhua](https://github.com/pwxcoo/chinese-xinhua)、[quote-finder](https://github.com/askl2025/quote-finder)、CC-CEDICT、五笔极点词库、jieba / THUOCL：文学语料、中英释义、五笔简码与词频加权
+
+**能力参考与移植**
+
+- [Socorin](https://github.com/NguyenDuyKy/socorin)：截图选区、标注与录屏语义参考；启椟以 Swift / AppKit 重写，不编译 Socorin 源码
+- [Perch](https://github.com/zhyr/Perch)：剪贴板历史的列表、保存与搜索机制
+- [DocCraft](https://github.com/zhyr/DocCraft)：AI API 配置页与本地 / 远程推理端点语义
+- [YueliLibrary](https://github.com/zhyr/yuelilibrary)：语音转写清洗、流式合并与录音参数口径
+
+**本地 AI**
+
+- [Yueli KGM Computing](https://github.com/haxitag/Yueli-KGM-Computing)：AI 配置里的「阅粒本地」网关预设；基础输入不依赖它，开启 AI 相关能力时可连接本机 KGM
+
 ## 环境要求
 
 - macOS 12 或更新

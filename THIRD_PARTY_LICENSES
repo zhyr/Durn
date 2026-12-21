@@ -48,3 +48,19 @@
 - SOCORIN-LICENSE.txt / SOCORIN-NOTICE.txt
 
 上游原始词库文件不进 git（vendor/lexicons/ 已忽略），只提交清单、脚本与转换逻辑，保证任何机器都能按固定来源重建同一 durn-base.ddb。
+
+## 五、致谢：参考与学习过的开源软件 / 组件
+
+下列项目不构成「随包编译进二进制」的第三方代码依赖，但对启椟的设计、移植与预设有直接贡献。致谢本身不改变各自许可证义务。
+
+| 项目 / 组件 | 关系 | 说明 |
+|---|---|---|
+| [Rime / librime](https://github.com/rime/librime) / [Squirrel](https://github.com/rime/squirrel) | 参考 + 词库数据 | 中文输入基础设施与安装注册实践；默认词库合并其公开数据 |
+| [rime-ice](https://github.com/iDvel/rime-ice) / [hallelujahIM](https://github.com/dongyuwei/hallelujahIM) | 词库与实践 | 默认语料主源；学单词释义等可选数据 |
+| [OpenCC](https://github.com/BYVoid/OpenCC) | 数据参考 | 简繁属性表用于编译期标注与运行期降权 |
+| [Socorin](https://github.com/NguyenDuyKy/socorin) | 设计参考 | 截图选区 / 标注 / 录屏语义；Swift 重写，不编译其源码 |
+| [Perch](https://github.com/zhyr/Perch) | 机制参考 | 剪贴板历史列表、保存、搜索与短复制清理 |
+| [DocCraft](https://github.com/zhyr/DocCraft) | 设计参考 | AI API 配置页、厂商预设与推理响应解析语义 |
+| [YueliLibrary](https://github.com/zhyr/yuelilibrary) | 算法移植 | ASR 文本清洗、流式 hypothesis 合并、录音参数口径 |
+| [Yueli KGM Computing](https://github.com/haxitag/Yueli-KGM-Computing) | 本地 AI 组件 | AI 配置预设「阅粒本地」（`http://127.0.0.1:58691`）；基础输入不依赖 KGM |
+| [whisper.cpp](https://github.com/ggerganov/whisper.cpp) | 可选运行时 | 本地离线 ASR 兜底，由用户自行安装，不随包分发 |
