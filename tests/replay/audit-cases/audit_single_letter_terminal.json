@@ -1,0 +1,26 @@
+{
+  "case_id": "audit_single_letter_terminal",
+  "description": "审计探针：终端里单字母 + 空格 / 数字的选词与字面分流",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "host_bundle": "com.apple.Terminal",
+  "host_is_cli": true,
+  "events": [
+    {"event_id": "o01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "escape", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o06", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o07", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o08", "sequence": 8, "timestamp_ms": 160, "event_type": "key_down", "key": "2", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o09", "sequence": 9, "timestamp_ms": 180, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o10", "sequence": 10, "timestamp_ms": 200, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o11", "sequence": 11, "timestamp_ms": 220, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o12", "sequence": 12, "timestamp_ms": 240, "event_type": "key_down", "key": "escape", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o13", "sequence": 13, "timestamp_ms": 260, "event_type": "key_down", "key": "z", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o14", "sequence": 14, "timestamp_ms": 280, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "o15", "sequence": 15, "timestamp_ms": 300, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese"}
+  ]
+}

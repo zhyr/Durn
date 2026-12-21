@@ -1,0 +1,22 @@
+{
+  "case_id": "audit_single_letter_editor",
+  "description": "审计探针：编辑器（VS Code）里单字母 + 空格 / 数字的选词与字面分流",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "host_bundle": "com.microsoft.VSCode",
+  "host_is_cli": false,
+  "events": [
+    {"event_id": "p01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "p02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "p03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "escape", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "p04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "p05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "p06", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "p07", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "p08", "sequence": 8, "timestamp_ms": 160, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "p09", "sequence": 9, "timestamp_ms": 180, "event_type": "key_down", "key": "escape", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "p10", "sequence": 10, "timestamp_ms": 200, "event_type": "key_down", "key": "b", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "p11", "sequence": 11, "timestamp_ms": 220, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese"}
+  ]
+}

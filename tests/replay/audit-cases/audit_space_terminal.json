@@ -1,0 +1,389 @@
+{
+  "case_id": "audit_space_terminal",
+  "description": "审计探针：终端宿主里命令根与普通英文 / 拼音的空格语义",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "host_bundle": "com.apple.Terminal",
+  "host_is_cli": true,
+  "events": [
+    {
+      "event_id": "c01",
+      "sequence": 1,
+      "timestamp_ms": 20,
+      "event_type": "key_down",
+      "key": "d",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c02",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c03",
+      "sequence": 3,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c04",
+      "sequence": 4,
+      "timestamp_ms": 80,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c05",
+      "sequence": 5,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "l",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c06",
+      "sequence": 6,
+      "timestamp_ms": 120,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c07",
+      "sequence": 7,
+      "timestamp_ms": 140,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c08",
+      "sequence": 8,
+      "timestamp_ms": 160,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c09",
+      "sequence": 9,
+      "timestamp_ms": 180,
+      "event_type": "key_down",
+      "key": "m",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c10",
+      "sequence": 10,
+      "timestamp_ms": 200,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c11",
+      "sequence": 11,
+      "timestamp_ms": 220,
+      "event_type": "key_down",
+      "key": "k",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c12",
+      "sequence": 12,
+      "timestamp_ms": 240,
+      "event_type": "key_down",
+      "key": "e",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c13",
+      "sequence": 13,
+      "timestamp_ms": 260,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c14",
+      "sequence": 14,
+      "timestamp_ms": 280,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c15",
+      "sequence": 15,
+      "timestamp_ms": 300,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c16",
+      "sequence": 16,
+      "timestamp_ms": 320,
+      "event_type": "key_down",
+      "key": "p",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c17",
+      "sequence": 17,
+      "timestamp_ms": 340,
+      "event_type": "key_down",
+      "key": "m",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c18",
+      "sequence": 18,
+      "timestamp_ms": 360,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c19",
+      "sequence": 19,
+      "timestamp_ms": 380,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c20",
+      "sequence": 20,
+      "timestamp_ms": 400,
+      "event_type": "key_down",
+      "key": "g",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c21",
+      "sequence": 21,
+      "timestamp_ms": 420,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c22",
+      "sequence": 22,
+      "timestamp_ms": 440,
+      "event_type": "key_down",
+      "key": "t",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c23",
+      "sequence": 23,
+      "timestamp_ms": 460,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c24",
+      "sequence": 24,
+      "timestamp_ms": 480,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c25",
+      "sequence": 25,
+      "timestamp_ms": 500,
+      "event_type": "key_down",
+      "key": "w",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c26",
+      "sequence": 26,
+      "timestamp_ms": 520,
+      "event_type": "key_down",
+      "key": "w",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c27",
+      "sequence": 27,
+      "timestamp_ms": 540,
+      "event_type": "key_down",
+      "key": "w",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c28",
+      "sequence": 28,
+      "timestamp_ms": 560,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c29",
+      "sequence": 29,
+      "timestamp_ms": 580,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c30",
+      "sequence": 30,
+      "timestamp_ms": 600,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c31",
+      "sequence": 31,
+      "timestamp_ms": 620,
+      "event_type": "key_down",
+      "key": "e",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c32",
+      "sequence": 32,
+      "timestamp_ms": 640,
+      "event_type": "key_down",
+      "key": "l",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c33",
+      "sequence": 33,
+      "timestamp_ms": 660,
+      "event_type": "key_down",
+      "key": "l",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c34",
+      "sequence": 34,
+      "timestamp_ms": 680,
+      "event_type": "key_down",
+      "key": "o",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c35",
+      "sequence": 35,
+      "timestamp_ms": 700,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c36",
+      "sequence": 36,
+      "timestamp_ms": 720,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c37",
+      "sequence": 37,
+      "timestamp_ms": 740,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c38",
+      "sequence": 38,
+      "timestamp_ms": 760,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c39",
+      "sequence": 39,
+      "timestamp_ms": 780,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c40",
+      "sequence": 40,
+      "timestamp_ms": 800,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c41",
+      "sequence": 41,
+      "timestamp_ms": 820,
+      "event_type": "key_down",
+      "key": "o",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c42",
+      "sequence": 42,
+      "timestamp_ms": 840,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese"
+    }
+  ]
+}

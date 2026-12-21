@@ -1,0 +1,29 @@
+{
+  "case_id": "audit_at_hash_pinyin",
+  "description": "审计探针：中文拼音后按 Shift+@ / Shift+# 时，是否仍按「候选 + 符号」上屏（对比纯字面串的 @ 累积）",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "events": [
+    {"event_id": "n01", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "z", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n02", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n03", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n04", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n05", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n06", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "@", "modifiers": ["shift"], "input_mode": "chinese"},
+    {"event_id": "n07", "sequence": 7, "timestamp_ms": 140, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n08", "sequence": 8, "timestamp_ms": 160, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n09", "sequence": 9, "timestamp_ms": 180, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n10", "sequence": 10, "timestamp_ms": 200, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n11", "sequence": 11, "timestamp_ms": 220, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n12", "sequence": 12, "timestamp_ms": 240, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n13", "sequence": 13, "timestamp_ms": 260, "event_type": "key_down", "key": "#", "modifiers": ["shift"], "input_mode": "chinese"},
+    {"event_id": "n14", "sequence": 14, "timestamp_ms": 280, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n15", "sequence": 15, "timestamp_ms": 300, "event_type": "key_down", "key": "w", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n16", "sequence": 16, "timestamp_ms": 320, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n17", "sequence": 17, "timestamp_ms": 340, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n18", "sequence": 18, "timestamp_ms": 360, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n19", "sequence": 19, "timestamp_ms": 380, "event_type": "key_down", "key": "@", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n20", "sequence": 20, "timestamp_ms": 400, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese"}
+  ]
+}
