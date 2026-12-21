@@ -446,16 +446,17 @@ let inputBehaviorSuite = TestSuite(name: "InputBehavior", cases: [
         try expectEqual(session.composition, "hello", "全角字母组合串必须归一为半角")
         try expectEqual(session.handle(KeyInput(key: "return")).committedText, "hello")
 
-        // 显式全角：同一批按键才按中文全角形态上屏。
+        // 显式全角：只改变标点宽度，数字 / Shift+字母 / 英文单词仍按 ASCII 上屏。
         let full = InputSession(
             configuration: SessionConfiguration(punctuationWidth: .fullWidth),
             chineseEngine: FixedEngine([]))
-        try expectEqual(full.handle(KeyInput(key: "1")).committedText, "１")
-        try expectEqual(full.handle(KeyInput(key: "H", modifiers: [.shift])).committedText, "Ｈ")
+        try expectEqual(full.handle(KeyInput(key: "1")).committedText, "1")
+        try expectEqual(full.handle(KeyInput(key: "H", modifiers: [.shift])).committedText, "H")
         for character in "hello" {
             _ = full.handle(KeyInput(key: String(character)))
         }
-        try expectEqual(full.handle(KeyInput(key: "return")).committedText, "ｈｅｌｌｏ")
+        try expectEqual(full.handle(KeyInput(key: "return")).committedText, "hello")
+        try expectEqual(full.handle(KeyInput(key: ".")).committedText, "。")
     },
 
     TestCase(name: "chinese_digits_stay_half_width_in_url_port_context") {

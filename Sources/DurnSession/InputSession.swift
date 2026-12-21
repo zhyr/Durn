@@ -373,7 +373,7 @@ public final class InputSession {
     private var keyTimestamps: [TimeInterval] = []
     /// 上一次字面上屏是否以全角数字结尾（０-９）。只用于把紧随其后的「.」
     /// 映射成全角小数点「．」，不影响其它标点规则。
-    private var lastCommitWasFullWidthDigit = false
+    private var lastCommitWasDigit = false
     /// 本轮组合周期内「连续上屏」已累计的汉字数：把一次连续上屏限制在一个自然
     /// 句段内（目标 16 汉字收尾，硬上限 24 汉字），避免无限串联。
     private var partialCommitHanzi = 0
@@ -564,7 +564,7 @@ public final class InputSession {
         // 与切换直觉相反、且用户无法解释的结果。
         singleQuoteClosed = false
         doubleQuoteClosed = false
-        lastCommitWasFullWidthDigit = false
+        lastCommitWasDigit = false
         configuration.mode = target
         configuration.outputScript = target == .english ? .english : chineseScript
         // reset() 时 currentEngine 还是旧引擎；改完 mode 再 reset 新引擎，
@@ -1041,9 +1041,8 @@ public final class InputSession {
             let isProgrammingSymbol = key.key.count == 1
                 && DurnTextAssistPolicy.programmingLiteralSymbols.contains(Character(key.key))
             if composition.isEmpty, isProgrammingSymbol || key.isDigit {
-                // 编程符号（C++ / C#）始终保持 ASCII；数字在中文全角模式下跟随宽度。
-                let text = key.isDigit ? fullWidthWord(key.key) : key.key
-                return output(handled: true, committedText: text)
+                // 编程符号与数字始终保持 ASCII：全角/半角只决定标点宽度，不改字母与数字。
+                return output(handled: true, committedText: key.key)
             }
             lastDirectASCII = false
         }
@@ -1524,7 +1523,7 @@ public final class InputSession {
         if composition.isEmpty {
             state = .idle
             lastDirectASCII = true
-            return output(handled: true, committedText: fullWidthWord(uppercased))
+            return output(handled: true, committedText: uppercased)
         }
         return appendCharacter(letter, typed: uppercased)
     }
@@ -1718,8 +1717,8 @@ public final class InputSession {
                 state = .idle
                 return output(handled: true, committedText: symbol)
             }
-            let mapped = Self.fullWidthLiteralPunctuation(
-                symbol, afterDigit: lastCommitWasFullWidthDigit)
+            let mapped = Self.numericDotLiteral(
+                symbol, afterDigit: lastCommitWasDigit)
                 ?? fullWidthPunctuation(symbol)
             guard mapped != symbol else { return .ignored }
             state = .idle
@@ -1743,8 +1742,8 @@ public final class InputSession {
             ? rawComposition : prefix
         let mapped: String
         if usesFullWidthPunctuation {
-            mapped = Self.fullWidthLiteralPunctuation(
-                symbol, afterDigit: lastCommitWasFullWidthDigit)
+            mapped = Self.numericDotLiteral(
+                symbol, afterDigit: lastCommitWasDigit)
                 ?? fullWidthPunctuation(symbol)
         } else {
             mapped = symbol
@@ -1752,37 +1751,15 @@ public final class InputSession {
         return finishCommit(safePrefix + mapped, recordWord: safePrefix, boundary: true)
     }
 
-    /// 中文全角模式下，纯 ASCII 字母 / 数字词整体转全角。
-    /// 只处理不含符号的单词（hello / 2026 / iPhone15），网址、邮箱、代码与路径
-    /// 保持 ASCII 半角；默认半角配置下原样返回。
-    private func fullWidthWord(_ text: String) -> String {
-        guard usesFullWidthPunctuation, !text.isEmpty else { return text }
-        let scalars = text.unicodeScalars
-        guard scalars.allSatisfy({ scalar in
-            (0x30...0x39).contains(scalar.value)
-                || (0x41...0x5A).contains(scalar.value)
-                || (0x61...0x7A).contains(scalar.value)
-        }) else { return text }
-        var result = String.UnicodeScalarView()
-        for scalar in scalars {
-            if let full = Unicode.Scalar(scalar.value + 0xFEE0) {
-                result.append(full)
-            } else {
-                result.append(scalar)
-            }
-        }
-        return String(result)
-    }
-
     /// 边写边译使用的本机词表：只有插件启用、真正需要翻译时才初始化，
     /// 不影响常规输入路径的首帧耗时。
     private static let inlineTranslationGlossary = EnglishGlossary()
 
-    /// 全角数字之后的「.」必须是全角小数点「．」，不能变成句号「。」：
-    /// ３．１４ 仍然是可以读回数字的形式；句号只用于句子结束。
-    private static func fullWidthLiteralPunctuation(_ symbol: String,
-                                                    afterDigit: Bool) -> String? {
-        if afterDigit, symbol == "." { return "．" }
+    /// 数字后的「.」保持半角：全角态下 3.14 / 2026.12 仍输出 ASCII 小数点，
+    /// 不能被映射成全角「．」或句号「。」。纯标点与中文候选后的句号仍走全角。
+    private static func numericDotLiteral(_ symbol: String,
+                                          afterDigit: Bool) -> String? {
+        if afterDigit, symbol == "." { return "." }
         return nil
     }
 
@@ -2126,11 +2103,11 @@ public final class InputSession {
         // reading 用于多音字保护：已归一的「显著 / 乾隆」再次提交时不能被 ICU 二次简化。
         let normalized = ScriptNormalizer.normalizedText(
             text, script: configuration.outputScript, reading: reading)
-        // 中文全角模式下，纯字母 / 数字词整体转全角；含符号的网址 / 邮箱 /
-        // 代码保持 ASCII，避免全角化破坏字面串。
-        let committed = fullWidthWord(normalized)
-        lastCommitWasFullWidthDigit = committed.last.map {
-            ("０"..."９").contains($0)
+        // 全角/半角只决定标点宽度：字母、数字与完整英文单词始终按 ASCII 原样上屏。
+        // 数字后的「.」仍映射为全角小数点「．」，保证 3.14 可读回数字形式。
+        let committed = normalized
+        lastCommitWasDigit = committed.last.map {
+            ("0"..."9").contains($0)
         } ?? false
         let now = Date()
         let edited = compositionEdited

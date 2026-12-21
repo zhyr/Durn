@@ -1268,6 +1268,27 @@ let sessionSuite = TestSuite(name: "Session", cases: [
         }
     },
 
+    TestCase(name: "fullwidth_mode_only_affects_punctuation") {
+        let session = InputSession(configuration: SessionConfiguration(
+            mode: .chinese, punctuationWidth: .fullWidth))
+        // 数字与 Shift+字母保持 ASCII。
+        try expectEqual(session.handle(KeyInput(key: "1")).committedText, "1")
+        try expectEqual(
+            session.handle(KeyInput(key: "H", modifiers: [.shift])).committedText, "H")
+        // 英文单词整串保持 ASCII。
+        for key in "item" { _ = session.handle(KeyInput(key: String(key))) }
+        try expectEqual(session.composition, "item")
+        try expectEqual(session.handle(KeyInput(key: "return")).committedText, "item")
+        // 标点仍然是全角。
+        try expectEqual(session.handle(KeyInput(key: ".")).committedText, "。")
+        // 数字后的点保持半角：交给宿主插入 ASCII 小数点，不再映射成全角「．」。
+        try expectEqual(session.handle(KeyInput(key: "3")).committedText, "3")
+        let numericDot = session.handle(KeyInput(key: "."))
+        try expectEqual(numericDot.committedText, nil)
+        try expectEqual(numericDot.handled, false)
+        try expectEqual(session.handle(KeyInput(key: "1")).committedText, "1")
+    },
+
     TestCase(name: "single_letter_pinyin_digit_selection_and_identifier_literals") {
         let session = InputSession()
         _ = session.handle(KeyInput(key: "a"))

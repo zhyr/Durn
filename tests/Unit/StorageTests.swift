@@ -55,6 +55,70 @@ let storageSuite = TestSuite(name: "Storage", cases: [
         try expectEqual(try prompts.enabled().first?.triggerTerms, ["写作"])
     },
 
+    TestCase(name: "personal_data_edit_and_delete_are_immediate") {
+        let root = makeTestRoot("personal-edit")
+        defer { removeTestRoot(root) }
+        let database = try DurnDatabase(path: root + "/durn.sqlite")
+        defer { database.close() }
+        try SchemaMigrator.migrate(database)
+
+        let dictionary = DictionaryRepository(database: database)
+        try dictionary.upsert(DictionaryEntry(
+            id: "dict_wenshu", word: "旧词", reading: "jiuci", abbreviation: "jc",
+            category: "personal", frequency: 7, weight: 2.0,
+            createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z"))
+        let foundEntry = try dictionary.all().first(where: { $0.id == "dict_wenshu" })
+        try expect(foundEntry != nil, "fixture missing")
+        var entry = foundEntry!
+        entry.word = "文枢"
+        entry.reading = "wenshu"
+        entry.abbreviation = "wenshu"
+        entry.updatedAt = "2026-01-02T00:00:00Z"
+        try dictionary.upsert(entry)
+
+        let saved = try dictionary.all().first(where: { $0.id == "dict_wenshu" })
+        try expectEqual(saved?.word, "文枢")
+        try expectEqual(saved?.reading, "wenshu")
+        try expectEqual(saved?.abbreviation, "wenshu")
+        try expectEqual(saved?.category, "personal", "编辑不能丢分类")
+        try expectEqual(saved?.frequency, 7, "编辑不能重置使用频次")
+        try expectEqual(saved?.createdAt, "2026-01-01T00:00:00Z", "编辑不能改写创建时间")
+        try expectEqual(try dictionary.lookup(input: "wenshu", limit: 5).first?.word, "文枢")
+        try expectEqual(try dictionary.lookup(input: "jiuci", limit: 5).count, 0, "旧读音必须立即失效")
+
+        try dictionary.delete(id: "dict_wenshu")
+        try expectEqual(try dictionary.all().count, 0)
+        try expectEqual(try dictionary.lookup(input: "wenshu", limit: 5).count, 0, "删除后立即召回不到")
+
+        let phrases = PhraseRepository(database: database)
+        try phrases.upsert(PhraseEntry(id: "phrase_edit", title: "旧标题", content: "旧内容", triggerCode: "old"))
+        let foundPhrase = try phrases.all().first(where: { $0.id == "phrase_edit" })
+        try expect(foundPhrase != nil, "phrase fixture missing")
+        var phrase = foundPhrase!
+        phrase.title = "新标题"
+        phrase.content = "新内容"
+        phrase.triggerCode = "new"
+        try phrases.upsert(phrase)
+        try expectEqual(try phrases.lookup(input: "new", limit: 5).first?.title, "新标题")
+        try expectEqual(try phrases.lookup(input: "old", limit: 5).count, 0)
+        try phrases.delete(id: "phrase_edit")
+        try expectEqual(try phrases.all().count, 0)
+
+        let prompts = PromptRepository(database: database)
+        try prompts.upsert(PromptEntry(id: "prompt_edit", name: "旧助手", triggerTerms: ["旧"], template: "旧模板"))
+        let foundPrompt = try prompts.all().first(where: { $0.id == "prompt_edit" })
+        try expect(foundPrompt != nil, "prompt fixture missing")
+        var prompt = foundPrompt!
+        prompt.name = "新助手"
+        prompt.template = "新模板"
+        prompt.triggerTerms = ["新"]
+        try prompts.upsert(prompt)
+        try expectEqual(try prompts.enabled().first?.name, "新助手")
+        try expectEqual(try prompts.enabled().first?.triggerTerms, ["新"])
+        try prompts.delete(id: "prompt_edit")
+        try expectEqual(try prompts.all().count, 0)
+    },
+
     TestCase(name: "json_import_normalizes_and_deduplicates") {
         let json = """
         [

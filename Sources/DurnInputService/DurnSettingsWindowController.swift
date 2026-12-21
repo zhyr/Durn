@@ -1161,6 +1161,7 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         let buttons: [(String, Selector, Bool)] = [
             ("刷新", #selector(refreshData), false),
             ("添加…", #selector(addRecord), false),
+            ("编辑选中…", #selector(editRecord), false),
             ("删除选中", #selector(deleteRecord), true),
             ("导入并部署…", #selector(importData), false),
             ("回滚上一版本", #selector(rollbackData), true),
@@ -2618,16 +2619,14 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         tableView.reloadData()
     }
 
-    @objc private func addRecord() {
-        guard let runtime = runtime else {
-            statusLabel.stringValue = "添加失败：本机数据目录不可用"
-            notify(.error, "添加失败", "本机数据目录不可用")
-            return
-        }
+    /// 新增 / 编辑共用同一个三字段表单，避免两套字段顺序不一致。
+    private func makeRecordAlert(
+        message: String, primaryTitle: String, prefill: [String]
+    ) -> (NSAlert, [NSTextField]) {
         let alert = NSAlert()
-        alert.messageText = "添加记录"
+        alert.messageText = message
         alert.informativeText = dataKind == "dictionary" ? "词 / 读音 / 缩写" : (dataKind == "phrase" ? "标题 / 内容 / 快捷码" : "名称 / 模板 / 触发词(逗号分隔)")
-        alert.addButton(withTitle: "添加")
+        alert.addButton(withTitle: primaryTitle)
         alert.addButton(withTitle: "取消")
         let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 96))
         var fields: [NSTextField] = []
@@ -2635,10 +2634,22 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             let field = NSTextField(frame: NSRect(x: 0, y: 68 - CGFloat(index) * 32, width: 330, height: 24))
             field.placeholderString = ["①", "②", "③"][index]
             field.setAccessibilityLabel(["名称 / 词", "内容 / 模板", "读音 / 触发码"][index])
+            if index < prefill.count { field.stringValue = prefill[index] }
             accessory.addSubview(field)
             fields.append(field)
         }
         alert.accessoryView = accessory
+        return (alert, fields)
+    }
+
+    @objc private func addRecord() {
+        guard let runtime = runtime else {
+            statusLabel.stringValue = "添加失败：本机数据目录不可用"
+            notify(.error, "添加失败", "本机数据目录不可用")
+            return
+        }
+        let (alert, fields) = makeRecordAlert(
+            message: "添加记录", primaryTitle: "添加", prefill: [])
         guard let window = window else { return }
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self = self else { return }
@@ -2692,9 +2703,105 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
         }
     }
 
+    @objc private func editRecord() {
+        guard let runtime = runtime else {
+            statusLabel.stringValue = "编辑失败：本机数据目录不可用"
+            notify(.error, "编辑失败", "本机数据目录不可用")
+            return
+        }
+        let row = tableView.selectedRow
+        guard tableRows.indices.contains(row), rowIDs.indices.contains(row) else {
+            statusLabel.stringValue = "编辑失败：请先选择一条记录"
+            notify(.error, "编辑失败", "请先选择一条记录")
+            return
+        }
+        let id = rowIDs[row]
+        let (alert, fields) = makeRecordAlert(
+            message: "编辑记录", primaryTitle: "保存", prefill: tableRows[row])
+        guard let window = window else { return }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self = self else { return }
+            let values = fields.map { $0.stringValue }
+            guard !values[0].isEmpty, !values[1].isEmpty else {
+                self.statusLabel.stringValue = "编辑失败：词与读音不能为空"
+                self.notify(.error, "编辑失败", "词与读音不能为空")
+                return
+            }
+            do {
+                switch self.dataKind {
+                case "phrase":
+                    guard var entry = try runtime.phraseRepository.all().first(where: { $0.id == id }) else {
+                        throw NSError(domain: "DurnPersonalData", code: 2,
+                                      userInfo: [NSLocalizedDescriptionKey: "记录不存在，可能已被删除"])
+                    }
+                    entry.title = values[0]
+                    entry.content = values[1]
+                    entry.triggerCode = values[2].isEmpty ? nil : values[2]
+                    entry.updatedAt = DurnClock.now()
+                    try runtime.phraseRepository.upsert(entry)
+                    let saved = try runtime.phraseRepository.all().first(where: { $0.id == id })
+                    guard saved?.title == values[0], saved?.content == values[1] else {
+                        throw NSError(domain: "DurnPersonalData", code: 3,
+                                      userInfo: [NSLocalizedDescriptionKey: "修改未写入本机数据库"])
+                    }
+                case "prompt":
+                    guard var entry = try runtime.promptRepository.all().first(where: { $0.id == id }) else {
+                        throw NSError(domain: "DurnPersonalData", code: 2,
+                                      userInfo: [NSLocalizedDescriptionKey: "记录不存在，可能已被删除"])
+                    }
+                    entry.name = values[0]
+                    entry.template = values[1]
+                    entry.triggerTerms = values[2].split(separator: ",").map(String.init)
+                    entry.updatedAt = DurnClock.now()
+                    try runtime.promptRepository.upsert(entry)
+                    let saved = try runtime.promptRepository.all().first(where: { $0.id == id })
+                    guard saved?.name == values[0], saved?.template == values[1] else {
+                        throw NSError(domain: "DurnPersonalData", code: 3,
+                                      userInfo: [NSLocalizedDescriptionKey: "修改未写入本机数据库"])
+                    }
+                default:
+                    guard var entry = try runtime.dictionaryRepository.all().first(where: { $0.id == id }) else {
+                        throw NSError(domain: "DurnPersonalData", code: 2,
+                                      userInfo: [NSLocalizedDescriptionKey: "记录不存在，可能已被删除"])
+                    }
+                    entry.word = values[0]
+                    entry.reading = values[1]
+                    entry.abbreviation = values[2].isEmpty ? nil : values[2]
+                    entry.updatedAt = DurnClock.now()
+                    try runtime.dictionaryRepository.upsert(entry)
+                    // 与新增一致：保存后回读，字段不一致就当失败，不能只信 upsert 没抛错。
+                    let saved = try runtime.dictionaryRepository.all().first(where: { $0.id == id })
+                    guard saved?.word == entry.word,
+                          saved?.reading == entry.reading,
+                          saved?.abbreviation == entry.abbreviation else {
+                        throw NSError(domain: "DurnPersonalData", code: 3,
+                                      userInfo: [NSLocalizedDescriptionKey: "修改未写入本机数据库"])
+                    }
+                    DurnEventLog.record(
+                        "personal dictionary edited id=\(id) wordLen=\(entry.word.count)")
+                }
+                self.loadDataRows()
+                self.tableView.reloadData()
+                self.statusLabel.stringValue = "已保存：\(values[0])"
+                self.notify(.success, "已保存", values[0])
+                NotificationCenter.default.post(name: DurnMenuActions.reloadDataNotification, object: nil)
+                DistributedNotificationCenter.default().post(
+                    name: DurnMenuActions.dataDidChangeDistributedNotification, object: nil)
+            } catch {
+                DurnEventLog.record("personal data edit failed kind=\(self.dataKind) id=\(id) error=\(error)")
+                self.statusLabel.stringValue = "编辑失败：\(error)"
+                self.notify(.error, "编辑失败", String(describing: error))
+            }
+        }
+    }
+
     @objc private func deleteRecord() {
         guard let runtime = runtime, tableRows.indices.contains(tableView.selectedRow),
-              rowIDs.indices.contains(tableView.selectedRow) else { return }
+              rowIDs.indices.contains(tableView.selectedRow) else {
+            statusLabel.stringValue = "删除失败：请先选择一条记录"
+            notify(.error, "删除失败", "请先选择一条记录")
+            return
+        }
         let row = tableView.selectedRow
         let name = tableRows[row][0]
         let id = rowIDs[row]
@@ -2707,16 +2814,38 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
             do {
                 // 按稳定 ID 删除，避免同名记录误删第一条。
                 switch self.dataKind {
-                case "phrase": try runtime.phraseRepository.delete(id: id)
-                case "prompt": try runtime.promptRepository.delete(id: id)
-                default: try runtime.dictionaryRepository.delete(id: id)
+                case "phrase":
+                    try runtime.phraseRepository.delete(id: id)
+                    let remaining = try runtime.phraseRepository.all()
+                    guard !remaining.contains(where: { $0.id == id }) else {
+                        throw NSError(domain: "DurnPersonalData", code: 4,
+                                      userInfo: [NSLocalizedDescriptionKey: "删除未生效"])
+                    }
+                case "prompt":
+                    try runtime.promptRepository.delete(id: id)
+                    let remaining = try runtime.promptRepository.all()
+                    guard !remaining.contains(where: { $0.id == id }) else {
+                        throw NSError(domain: "DurnPersonalData", code: 4,
+                                      userInfo: [NSLocalizedDescriptionKey: "删除未生效"])
+                    }
+                default:
+                    try runtime.dictionaryRepository.delete(id: id)
+                    let remaining = try runtime.dictionaryRepository.all()
+                    guard !remaining.contains(where: { $0.id == id }) else {
+                        throw NSError(domain: "DurnPersonalData", code: 4,
+                                      userInfo: [NSLocalizedDescriptionKey: "删除未生效"])
+                    }
+                    DurnEventLog.record("personal dictionary deleted id=\(id)")
                 }
                 self.loadDataRows()
                 self.tableView.reloadData()
                 self.statusLabel.stringValue = "已删除：\(name)"
                 self.notify(.success, "已删除", name)
                 NotificationCenter.default.post(name: DurnMenuActions.reloadDataNotification, object: nil)
+                DistributedNotificationCenter.default().post(
+                    name: DurnMenuActions.dataDidChangeDistributedNotification, object: nil)
             } catch {
+                DurnEventLog.record("personal data delete failed kind=\(self.dataKind) id=\(id) error=\(error)")
                 self.statusLabel.stringValue = "删除失败：\(error)"
                 self.notify(.error, "删除失败", String(describing: error))
             }
