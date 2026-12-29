@@ -1,0 +1,305 @@
+{
+  "schema": "durn.voice-mixed-corpus.v1",
+  "note": "受控合成语料：asr 字段是‘典型识别结果’（专名全小写、中文句里插空格），expected 是期望上屏文本。只评估后处理链路，不代表真实设备识别率。",
+  "items": [
+    {
+      "id": "dev_01",
+      "category": "developer_terms",
+      "asr": "通过 codex agent 调用 mcp 服务和 rag 引擎。",
+      "expected": "通过 Codex Agent 调用 MCP 服务和 RAG 引擎。",
+      "terms": ["Codex Agent", "MCP", "RAG"]
+    },
+    {
+      "id": "dev_02",
+      "category": "developer_terms",
+      "asr": "用 graph rag 做上下文检索，再交给 llm 总结。",
+      "expected": "用 GraphRAG 做上下文检索，再交给 LLM 总结。",
+      "terms": ["GraphRAG", "LLM"]
+    },
+    {
+      "id": "dev_03",
+      "category": "developer_terms",
+      "asr": "这个 api 走 https，sdk 里已经封装好了。",
+      "expected": "这个 API 走 HTTPS，SDK 里已经封装好了。",
+      "terms": ["API", "HTTPS", "SDK"]
+    },
+    {
+      "id": "dev_04",
+      "category": "product_names",
+      "asr": "使用 antigravity、claude code 和 github actions 完成部署。",
+      "expected": "使用 Antigravity、Claude Code 和 GitHub Actions 完成部署。",
+      "terms": ["Antigravity", "Claude Code", "GitHub Actions"]
+    },
+    {
+      "id": "dev_05",
+      "category": "product_names",
+      "asr": "我今天用 claude code 写功能，然后提交到 github actions 上跑测试。",
+      "expected": "我今天用 Claude Code 写功能，然后提交到 GitHub Actions 上跑测试。",
+      "terms": ["Claude Code", "GitHub Actions"]
+    },
+    {
+      "id": "dev_06",
+      "category": "product_names",
+      "asr": "在 vs code 和 xcode 里都试过，结果一致。",
+      "expected": "在 VS Code 和 Xcode 里都试过，结果一致。",
+      "terms": ["VS Code", "Xcode"]
+    },
+    {
+      "id": "dev_07",
+      "category": "tech_terms",
+      "asr": "通过 api 调用 llm，使用 graph rag 做上下文检索。",
+      "expected": "通过 API 调用 LLM，使用 GraphRAG 做上下文检索。",
+      "terms": ["API", "LLM", "GraphRAG"]
+    },
+    {
+      "id": "dev_08",
+      "category": "tech_terms",
+      "asr": "数据落在 json 里，用 sql 查一下，再走 http 回传。",
+      "expected": "数据落在 JSON 里，用 SQL 查一下，再走 HTTP 回传。",
+      "terms": ["JSON", "SQL", "HTTP"]
+    },
+    {
+      "id": "dev_09",
+      "category": "tech_terms",
+      "asr": "前端是 typescript 加 javascript，后端是 python。",
+      "expected": "前端是 TypeScript 加 JavaScript，后端是 Python。",
+      "terms": ["TypeScript", "JavaScript", "Python"]
+    },
+    {
+      "id": "dev_10",
+      "category": "engineering_code",
+      "asr": "把 main.ts 里的 fooBar 改名为 getUserID，再更新 README.md。",
+      "expected": "把 main.ts 里的 fooBar 改名为 getUserID，再更新 README.md。",
+      "terms": ["main.ts", "README.md"],
+      "identifiers": ["fooBar", "getUserID"]
+    },
+    {
+      "id": "dev_11",
+      "category": "engineering_code",
+      "asr": "在 config loader 里把 retry count 从 3 改成 5。",
+      "expected": "在 config loader 里把 retry count 从 3 改成 5。",
+      "terms": [],
+      "identifiers": ["config loader", "retry count"]
+    },
+    {
+      "id": "dev_12",
+      "category": "engineering_code",
+      "asr": "先跑 npm install 再跑 npm run build。",
+      "expected": "先跑 npm install 再跑 npm run build。",
+      "terms": ["npm"],
+      "identifiers": ["npm install", "npm run build"]
+    },
+    {
+      "id": "dev_13",
+      "category": "engineering_code",
+      "asr": "把 user id 传进 get user id 这个函数。",
+      "expected": "把 user id 传进 get user id 这个函数。",
+      "terms": [],
+      "identifiers": []
+    },
+    {
+      "id": "dev_14",
+      "category": "paths_files",
+      "asr": "打开 sources 下面的 main.swift，看第 42 行。",
+      "expected": "打开 sources 下面的 main.swift，看第 42 行。",
+      "terms": [],
+      "identifiers": ["main.swift"]
+    },
+    {
+      "id": "dev_15",
+      "category": "paths_files",
+      "asr": "日志在 library logs durn 目录里。",
+      "expected": "日志在 library logs durn 目录里。",
+      "terms": [],
+      "identifiers": ["library logs durn"]
+    },
+    {
+      "id": "dev_16",
+      "category": "numbers_versions",
+      "asr": "现在版本是 0.1.41，准备发 0.1.42。",
+      "expected": "现在版本是 0.1.41，准备发 0.1.42。",
+      "terms": [],
+      "identifiers": ["0.1.41", "0.1.42"]
+    },
+    {
+      "id": "dev_17",
+      "category": "numbers_versions",
+      "asr": "超时时间是 2.5 秒，重试 3 次。",
+      "expected": "超时时间是 2.5 秒，重试 3 次。",
+      "terms": [],
+      "identifiers": ["2.5"]
+    },
+    {
+      "id": "dev_18",
+      "category": "abbreviations",
+      "asr": "提一个 pr，然后 review 完再 merge。",
+      "expected": "提一个 pull request，然后 review 完再 merge。",
+      "terms": ["pull request"],
+      "identifiers": []
+    },
+    {
+      "id": "dev_19",
+      "category": "abbreviations",
+      "asr": "用 cli 跑一下，别开 macos 的图形界面。",
+      "expected": "用 CLI 跑一下，别开 macOS 的图形界面。",
+      "terms": ["CLI", "macOS"]
+    },
+    {
+      "id": "dev_20",
+      "category": "chinese_only",
+      "asr": "今 天 天 气 很 好 我 们 去 公 园 散 步 吧",
+      "expected": "今天天气很好我们去公园散步吧",
+      "terms": []
+    },
+    {
+      "id": "dev_21",
+      "category": "chinese_only",
+      "asr": "这 个 方 案 我 觉 得 可 以 先 试 一 周",
+      "expected": "这个方案我觉得可以先试一周",
+      "terms": []
+    },
+    {
+      "id": "dev_22",
+      "category": "chinese_only",
+      "asr": "把 需 求 文 档 再 过 一 遍 明 天 上 午 开 会",
+      "expected": "把需求文档再过一遍明天上午开会",
+      "terms": []
+    },
+    {
+      "id": "dev_23",
+      "category": "chinese_only",
+      "asr": "今天天气今天天气今天天气很好",
+      "expected": "今天天气很好",
+      "terms": []
+    },
+    {
+      "id": "dev_24",
+      "category": "english_only",
+      "asr": "please rename the function and update the readme file",
+      "expected": "please rename the function and update the readme file",
+      "terms": []
+    },
+    {
+      "id": "dev_25",
+      "category": "english_only",
+      "asr": "run the tests before you push the branch",
+      "expected": "run the tests before you push the branch",
+      "terms": []
+    },
+    {
+      "id": "dev_26",
+      "category": "english_only",
+      "asr": "mcp server is ready",
+      "expected": "MCP server is ready",
+      "terms": ["MCP"]
+    },
+    {
+      "id": "dev_27",
+      "category": "mixed_short",
+      "asr": "用 api 试一下",
+      "expected": "用 API 试一下",
+      "terms": ["API"]
+    },
+    {
+      "id": "dev_28",
+      "category": "mixed_short",
+      "asr": "这个 bug 在 ui 层",
+      "expected": "这个 bug 在 UI 层",
+      "terms": []
+    },
+    {
+      "id": "dev_29",
+      "category": "mixed_short",
+      "asr": "先 commit 再 push",
+      "expected": "先 commit 再 push",
+      "terms": []
+    },
+    {
+      "id": "dev_30",
+      "category": "repeats_noise",
+      "asr": "这个方案这个方案这个方案还可以，先按这个做",
+      "expected": "这个方案还可以，先按这个做",
+      "terms": []
+    },
+    {
+      "id": "dev_31",
+      "category": "repeats_noise",
+      "asr": "这个接口这个接口有点慢你它所以先跳过",
+      "expected": "这个接口有点慢所以先跳过",
+      "terms": []
+    },
+    {
+      "id": "dev_32",
+      "category": "asr_unfixable",
+      "asr": "用麦恩点服务调用大模型",
+      "expected": "用 MCP 服务调用大模型",
+      "terms": ["MCP"]
+    },
+    {
+      "id": "dev_33",
+      "category": "asr_unfixable",
+      "asr": "把盖特油泽ID改一下",
+      "expected": "把 getUserID 改一下",
+      "terms": [],
+      "identifiers": ["getUserID"]
+    },
+    {
+      "id": "dev_34",
+      "category": "terms_sequence",
+      "asr": "mcp rag llm api sdk 都要接",
+      "expected": "MCP RAG LLM API SDK 都要接",
+      "terms": ["MCP", "RAG", "LLM", "API", "SDK"]
+    },
+    {
+      "id": "dev_35",
+      "category": "terms_sequence",
+      "asr": "在 github 上开 pull request，让 claude code 过一遍",
+      "expected": "在 GitHub 上开 pull request，让 Claude Code 过一遍",
+      "terms": ["GitHub", "pull request", "Claude Code"]
+    },
+    {
+      "id": "dev_36",
+      "category": "code_safety",
+      "asr": "把 let users = fetch () 这行删掉",
+      "expected": "把 let users = fetch () 这行删掉",
+      "terms": [],
+      "identifiers": ["let users = fetch ()"]
+    },
+    {
+      "id": "dev_37",
+      "category": "spelled_out",
+      "asr": "我们接 m c p 和 r a g",
+      "expected": "我们接 MCP 和 RAG",
+      "terms": ["MCP", "RAG"]
+    },
+    {
+      "id": "dev_38",
+      "category": "spelled_out",
+      "asr": "先调用 a p i 再交给 l l m",
+      "expected": "先调用 API 再交给 LLM",
+      "terms": ["API", "LLM"]
+    },
+    {
+      "id": "dev_39",
+      "category": "pauses",
+      "asr": "把  main.ts  里的   fooBar  改掉",
+      "expected": "把 main.ts 里的 fooBar 改掉",
+      "terms": [],
+      "identifiers": ["main.ts", "fooBar"]
+    },
+    {
+      "id": "dev_40",
+      "category": "repeats_noise",
+      "asr": "然后 然后 我们 用 graph rag 做 检索",
+      "expected": "然后用 GraphRAG 做检索",
+      "terms": ["GraphRAG"]
+    },
+    {
+      "id": "dev_41",
+      "category": "repeats_noise",
+      "asr": "这个方案这个方案 我 觉得 可以",
+      "expected": "这个方案我觉得可以",
+      "terms": []
+    }
+  ]
+}

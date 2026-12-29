@@ -463,7 +463,7 @@ private func loadCases(in directory: String) throws -> [LifecycleCase] {
 
 /// 隔离目录里没有 settings.json 时写入出厂默认值。
 /// 只写 CFFIXED_USER_HOME 指向的文件，不碰 UserDefaults，避免反过来污染开发机偏好。
-private func seedDefaultSettingsIfNeeded() {
+func seedDefaultSettingsIfNeeded() {
     let url = DurnSettingsStore.settingsFileURL
     guard !FileManager.default.fileExists(atPath: url.path) else { return }
     do {
@@ -499,8 +499,11 @@ func runLifecycleReplay(arguments: [String]) -> Int32 {
 
     let application = NSApplication.shared
     application.setActivationPolicy(.accessory)
-    guard let server = IMKServer(name: "DurnLifecycleReplay",
-                                 bundleIdentifier: "com.durn.inputmethod.durn") else {
+    // 隔离连接名：IMKServer 用 bundleIdentifier 注册 NSConnection（<id>_Connection）。
+    // 开发机通常已经装着正式输入法并常驻，同名注册会失败，随后所有按键都「不被处理」，
+    // 看起来像回归、实际是跟宿主机生产实例抢连接。回放必须用独立 id。
+    guard let server = IMKServer(name: "DurnLifecycleReplay-\(ProcessInfo.processInfo.processIdentifier)",
+                                 bundleIdentifier: "com.durn.inputmethod.durn.replay.lifecycle") else {
         FileHandle.standardError.write("durn-replay: 无法创建 IMKServer\n".data(using: .utf8) ?? Data())
         return 2
     }

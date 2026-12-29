@@ -30,6 +30,10 @@ final class WorkerVoiceSession: @unchecked Sendable {
     private var firstPartialAt: Date?
     /// 一次手动启停 = 一次输入：多段 final 合并成一份全文，不会按停顿切段。
     private let accumulator = DurnASRUtteranceAccumulator()
+    /// 识别任务代号：新会话一开始就自增，旧会话的识别回调（包括迟到的 final）
+    /// 一律丢弃。否则上一轮结尾会被并进新一轮的 accumulator，表现为「连说两轮，
+    /// 第二轮开头重复上一轮结尾」。
+    private var recognitionGeneration = 0
     private var isRunning = false
     private var isStopping = false
     private var didReportError = false
@@ -72,6 +76,8 @@ final class WorkerVoiceSession: @unchecked Sendable {
     private func begin() {
         let started = Date()
         lock.lock()
+        recognitionGeneration &+= 1
+        let generation = recognitionGeneration
         accumulator.reset()
         firstPartialAt = nil
         didReportError = false
@@ -82,7 +88,21 @@ final class WorkerVoiceSession: @unchecked Sendable {
         partialEvents = 0
         restarts = 0
         resultCallbacks = 0
+        // 上一轮若没拆干净（停止失败 / 卡在拆除），音频引擎还占着麦克风，
+        // 新一轮会一帧都拿不到（日志里的 tap=0 帧 → 「这次没听清」）。
+        // 新会话开始前强制收掉旧引擎与旧识别任务。
+        let previousEngine = engine
+        let previousTask = task
+        engine = nil
+        task = nil
+        request = nil
+        audioFile = nil
         lock.unlock()
+        if let previousEngine {
+            previousEngine.stop()
+            Self.log("force stopped previous audio engine before new session=\(sessionID)")
+        }
+        previousTask?.cancel()
         Self.log(
             "start session=\(sessionID) transcribe=\(payload.transcribe) "
             + "micTCC=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue) "
@@ -145,12 +165,12 @@ final class WorkerVoiceSession: @unchecked Sendable {
         let file = try? AVAudioFile(forWriting: url, settings: format.settings,
                                     commonFormat: .pcmFormatFloat32, interleaved: false)
 
-        let bufferRequest = Self.makeRequest(onDevice: payload.requiresOnDevice && onDevice)
+        let bufferRequest = Self.makeRequest(
+            onDevice: payload.requiresOnDevice && onDevice,
+            contextualStrings: payload.contextualStrings)
         let recognitionTask = recognizer.recognitionTask(with: bufferRequest) { [weak self] result, error in
-            self?.handleRecognition(result: result, error: error)
+            self?.handleRecognition(result: result, error: error, generation: generation)
         }
-
-        // 一帧 tap 同时做三件真事：喂识别、写音频文件、算真实 RMS。
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self else { return }
             self.lock.lock()
@@ -312,7 +332,16 @@ final class WorkerVoiceSession: @unchecked Sendable {
 
     // MARK: - 识别回调
 
-    private func handleRecognition(result: SFSpeechRecognitionResult?, error: Error?) {
+    private func handleRecognition(result: SFSpeechRecognitionResult?, error: Error?,
+                                   generation: Int) {
+        lock.lock()
+        let isCurrentSession = generation == recognitionGeneration
+        lock.unlock()
+        guard isCurrentSession else {
+            Self.log("drop stale recognition callback generation=\(generation) "
+                     + "current=\(recognitionGeneration)")
+            return
+        }
         var partial: String?
         var failure: String?
         var firstPartialMilliseconds = 0
@@ -377,9 +406,10 @@ final class WorkerVoiceSession: @unchecked Sendable {
             onDevice: payload.requiresOnDevice && onDeviceInUse)
         self.request = bufferRequest
         restarts += 1
+        let generation = recognitionGeneration
         lock.unlock()
         let recognitionTask = recognizer.recognitionTask(with: bufferRequest) { [weak self] result, error in
-            self?.handleRecognition(result: result, error: error)
+            self?.handleRecognition(result: result, error: error, generation: generation)
         }
         lock.lock()
         if isStopping {
@@ -623,13 +653,18 @@ final class WorkerVoiceSession: @unchecked Sendable {
     static let finalWaitSeconds: TimeInterval = 2.5
 
     /// 识别请求的统一构造入口：启动与「一句 final 后继续听」必须是同一套参数。
-    private static func makeRequest(onDevice: Bool) -> SFSpeechAudioBufferRecognitionRequest {
+    private static func makeRequest(onDevice: Bool, contextualStrings: [String] = [])
+        -> SFSpeechAudioBufferRecognitionRequest {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
         if #available(macOS 13.0, *) {
             request.requiresOnDeviceRecognition = onDevice
             request.addsPunctuation = true
+        }
+        // 领域热词只提高召回，`nil` 与空数组等价，保持系统默认行为。
+        if !contextualStrings.isEmpty {
+            request.contextualStrings = contextualStrings
         }
         return request
     }

@@ -156,8 +156,43 @@ public final class DurnInputController: IMKInputController {
     /// 诊断专用：候选窗当前是否可见（不参与生产逻辑）。
     public var isPanelVisibleForDiagnostics: Bool { panel.isVisible }
 
+    /// 诊断 / 回放注入点：`IMKInputController.init(server:delegate:client:)` 只接受
+    /// IMKServer 真实创建的 client 代理对象，无窗口回放无法在 init 里传替身
+    /// （会抛 "unexpected client proxy"）。这里让控制器在回放时返回同一个替身，
+    /// 生产路径始终返回 IMK 提供的真实 client，行为不变。
+    public var replayClientOverride: (any IMKTextInput & NSObjectProtocol)?
+
+    public override func client() -> (any IMKTextInput & NSObjectProtocol)! {
+        if let replayClientOverride { return replayClientOverride }
+        return super.client()
+    }
+
     /// 诊断专用：当前未上屏的组合串（不参与生产逻辑）。
     public var compositionForDiagnostics: String { session.composition }
+
+    /// 诊断专用：当前输入模式（中文 / 英文 / 五笔），用于回放断言模式切换。
+    public var modeForDiagnostics: InputMode { session.configuration.mode }
+
+    /// 诊断专用：当前候选列表（用于固定语料评测记录首选命中）。
+    /// 只读快照，不参与任何生产逻辑。
+    public var candidatesForDiagnostics: [Candidate] { session.candidates }
+
+    /// 诊断专用：候选页数 / 当前页 / 翻页（固定语料评测要像人一样翻页找词）。
+    public var candidatePageCountForDiagnostics: Int { session.pageCount }
+    public var candidatePageIndexForDiagnostics: Int { session.pageIndex }
+
+    @discardableResult
+    public func changeCandidatePageForDiagnostics(by delta: Int) -> Int {
+        guard delta != 0, let textClient = client() else { return session.pageIndex }
+        let key = delta > 0 ? "nextpage" : "prevpage"
+        for _ in 0..<abs(delta) {
+            let before = session.pageIndex
+            let output = session.handle(KeyInput(key: key))
+            if output.handled { apply(output, to: textClient) }
+            if session.pageIndex == before { break }
+        }
+        return session.pageIndex
+    }
 
     deinit {
         Self.liveControllers.removeAll { $0.value == nil || $0.value === self }
@@ -467,6 +502,18 @@ public final class DurnInputController: IMKInputController {
     private var lastVoicePreviewAt = Date.distantPast
     /// 本次听写的失败原因在收尾时读一次；退出会话会把它清空。
     private var voiceFailureSnapshot: DurnVoiceFailure?
+    /// 本次听写绑定的宿主身份：预览与上屏都必须回到当初开始听写的那个输入框，
+    /// 绝不能在切字段 / 切应用后写到别的字段里。
+    private var voiceClientIdentifier: String?
+    private var voiceHostBundle: String?
+    /// 开始听写时的输入框弱引用：宿主在听写期间重建 client 时仍能写回同一字段。
+    private weak var voiceClientObject: AnyObject?
+    /// 听写进行中被消费的按键：识别收尾后按原顺序补做，避免「停止后立刻打字」吞键。
+    private var voiceDeferredEvents: [NSEvent] = []
+    private var isReplayingVoiceEvents = false
+    /// 本进程内当前拥有听写会话的控制器。IMK 按输入上下文实例化控制器，
+    /// 通知是进程级广播：只有拥有者可以写预览 / 上屏 / 收尾，否则会重复上屏或写错字段。
+    private static weak var voiceOwner: DurnInputController?
 
     /// 听写时普通候选窗要让位：真正显示的是贴着光标的悬浮条。
     /// AI 异步回填必须一起取消，否则结果回来会把已经隐藏的面板重新 show 出来。
@@ -491,7 +538,7 @@ public final class DurnInputController: IMKInputController {
         aiPromptKey = nil
         session.clearAIPrompts()
         lastShownOutput = nil
-        if exitVoice, voiceSession.isActive { cancelVoiceMode(notifyUser: false) }
+        if exitVoice, voiceSession.isActive { cancelVoiceMode(notifyUser: false, replayDeferred: false) }
         panel.hidePanel()
     }
 
@@ -510,6 +557,11 @@ public final class DurnInputController: IMKInputController {
         commitPendingComposition(to: textClient)
         voiceMarkedText = ""
         voiceFailureSnapshot = nil
+        voiceDeferredEvents.removeAll()
+        voiceClientIdentifier = textClient.uniqueClientIdentifierString()
+        voiceHostBundle = textClient.bundleIdentifier()
+        voiceClientObject = textClient
+        Self.voiceOwner = self
         voiceSession.enter()
         voiceSession.startRecording()
         // 启动阶段可能同步失败（没有识别能力 / 没有麦克风权限），
@@ -531,12 +583,27 @@ public final class DurnInputController: IMKInputController {
     }
 
     /// 取消听写：丢掉还没上屏的预览，已经上屏的文字保持不动。
-    private func cancelVoiceMode(notifyUser: Bool) {
+    /// - Parameter replayDeferred: 取消后是否补做听写期间被消费的按键。
+    ///   上下文已经切走时必须是 false：那些按键不属于新字段。
+    private func cancelVoiceMode(notifyUser: Bool, replayDeferred: Bool = true) {
         guard voiceSession.isActive else { return }
+        // 预览必须先还给宿主：很多宿主（Chromium / Electron）在输入上下文失活时
+        // 会把 marked text 当普通文本提交，残影会变成真实文字留在输入框里。
+        if let textClient = client() as? IMKTextInput { clearVoiceMarkedText(textClient) }
         panel.hideDictationHUD()
         voiceSession.exitVoiceMode()
         panel.hidePanel()
         voiceMarkedText = ""
+        voiceFailureSnapshot = nil
+        if Self.voiceOwner === self { Self.voiceOwner = nil }
+        if replayDeferred {
+            replayDeferredVoiceEvents()
+        } else {
+            voiceDeferredEvents.removeAll()
+        }
+        voiceClientIdentifier = nil
+        voiceHostBundle = nil
+        voiceClientObject = nil
         DurnEventLog.record("voice dictation cancelled")
         if notifyUser {
             DurnNoticeCenter.shared.show(DurnNotice(
@@ -549,6 +616,7 @@ public final class DurnInputController: IMKInputController {
 
     /// 状态变化只刷新悬浮条；任何失败都在 finished 通知里统一收口。
     private func refreshVoicePresentation() {
+        if let owner = Self.voiceOwner, owner !== self { return }
         guard voiceSession.isActive, panel.isDictationHUDActive else { return }
         let state = voiceSession.hudState
         // 上屏完成后的 idle 只差一步收起，不要把标题改回「正在听写」再闪一下。
@@ -556,22 +624,44 @@ public final class DurnInputController: IMKInputController {
         panel.updateDictationHUD(state)
     }
 
-    /// 预览：写进宿主的 marked text（还没确认），内容不变就不重写。
-    private func applyVoicePreview(_ text: String) {
-        guard let textClient = client() else { return }
-        if text.isEmpty {
-            clearVoiceMarkedText(textClient)
-            return
+    /// 诊断 / 回放注入点：前台应用 bundle。生产始终读 `NSWorkspace`。
+    public var frontmostBundleProvider: (() -> String?)?
+
+    private var frontmostBundle: String? {
+        frontmostBundleProvider?() ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+    }
+
+    /// 当前宿主是否仍是「开始听写时的那个应用」。
+    /// 不能拿 IMK 的 `uniqueClientIdentifierString` 做等值判断：Chromium / Electron
+    /// 在焦点或 marked text 变化时会换一个字符串，等值判断会把正常上屏全部丢掉。
+    /// 稳定判据只有「前台应用还是不是同一个」。
+    private func voiceContextMatches(_ textClient: IMKTextInput) -> Bool {
+        if let bundle = voiceHostBundle, !bundle.isEmpty,
+           let front = frontmostBundle,
+           !front.isEmpty, front != bundle {
+            return false
         }
-        guard voiceSession.isActive, text != voiceMarkedText else { return }
-        let now = Date()
-        guard now.timeIntervalSince(lastVoicePreviewAt) >= 0.08 else { return }
-        lastVoicePreviewAt = now
-        voiceMarkedText = text
-        textClient.setMarkedText(
-            text,
-            selectionRange: NSRange(location: (text as NSString).length, length: 0),
-            replacementRange: NSRange(location: NSNotFound, length: 0))
+        if let identifier = voiceClientIdentifier, !identifier.isEmpty,
+           let current = textClient.uniqueClientIdentifierString(),
+           current != identifier {
+            DurnEventLog.record("voice insert target identifier changed; same app, continue")
+        }
+        return true
+    }
+
+    /// 上屏目标：优先当前 client，宿主重建上下文时退回开始听写时捕获的输入框。
+    private func voiceTargetClient() -> IMKTextInput? {
+        (client() as? IMKTextInput) ?? (voiceClientObject as? IMKTextInput)
+    }
+
+    /// 诊断：听写预览（只在悬浮条里显示）。
+    public var voicePreviewForDiagnostics: String { voiceSession.previewTextForDiagnostics }
+
+    /// 预览：只更新悬浮条，**绝不写进宿主 marked text**。
+    /// 宿主在焦点变化 / 点击悬浮条时会把 marked text 当成真实文本提交，
+    /// 随后最终 insertText 再写一次，就是用户看到的「重复上屏」。
+    private func applyVoicePreview(_ text: String) {
+        _ = text
     }
 
     private func clearVoiceMarkedText(_ textClient: IMKTextInput) {
@@ -585,8 +675,9 @@ public final class DurnInputController: IMKInputController {
 
     /// 确认文本：清掉预览后在光标处插入一次（⌘Z 一步撤销，不会和后续识别互相覆盖）。
     private func insertVoiceText(_ text: String) {
+        guard Self.voiceOwner === self else { return }
         guard !text.isEmpty else { return }
-        guard isInputContextActive, let textClient = client() else {
+        guard let textClient = voiceTargetClient() else {
             // 没有可写入的输入框时把文字留在剪贴板，绝不静默丢内容。
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
@@ -598,6 +689,23 @@ public final class DurnInputController: IMKInputController {
                 source: "voice-input"))
             return
         }
+        // 焦点已经换到别的应用：宁可不上屏，也绝不写错地方。
+        // 识别文本已经存进录音笔，用户不会丢内容。
+        guard voiceContextMatches(textClient) else {
+            clearVoiceMarkedText(textClient)
+            DurnEventLog.record("voice insert skipped: host app changed")
+            DurnNoticeCenter.shared.show(DurnNotice(
+                kind: .warning,
+                title: "这次听写没有写入新的应用",
+                detail: "识别到的内容已保存在录音笔，可手动粘贴到需要的位置",
+                source: "voice-input"))
+            return
+        }
+        // 悬浮条 / 宿主重建可能让输入上下文短暂失活，但前台应用没变时仍写回同一个输入框，
+        // 否则用户会遇到「明明在输入框里，语音结果什么都没进去」。
+        if !isInputContextActive {
+            DurnEventLog.record("voice insert while context inactive; writing to captured client")
+        }
         clearVoiceMarkedText(textClient)
         textClient.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
         DurnEventLog.record("voice dictation inserted")
@@ -605,6 +713,9 @@ public final class DurnInputController: IMKInputController {
 
     /// 一次听写的统一收尾：收起悬浮条、退出会话、给出结果提示。
     private func presentVoiceResult(_ note: Notification) {
+        // 通知是进程级广播：别的控制器（别的输入框）不能替拥有者收尾，
+        // 否则会把用户刚开的新一轮听写直接关掉。拥有者已释放时允许收尾，避免悬浮条卡死。
+        if let owner = Self.voiceOwner, owner !== self { return }
         let count = note.userInfo?[DurnVoiceInputActions.insertedCountKey] as? Int ?? 0
         let failure = voiceSession.failure ?? voiceFailureSnapshot
         voiceFailureSnapshot = failure
@@ -612,6 +723,12 @@ public final class DurnInputController: IMKInputController {
         if voiceSession.isActive { voiceSession.exitVoiceMode() }
         panel.hidePanel()
         voiceMarkedText = ""
+        if Self.voiceOwner === self { Self.voiceOwner = nil }
+        // 听写期间被消费的按键在语音文本之后按原顺序补做：语音先说、键盘后打。
+        replayDeferredVoiceEvents()
+        voiceClientIdentifier = nil
+        voiceHostBundle = nil
+        voiceClientObject = nil
 
         if count > 0 {
             DurnNoticeCenter.shared.show(DurnNotice(
@@ -635,9 +752,31 @@ public final class DurnInputController: IMKInputController {
             source: "voice-input"))
     }
 
+    /// 听写期间按下的普通按键：不能吞、也不能插到还没上屏的语音前面。
+    /// 收尾后按原顺序重新走一遍真实按键路由，中文候选 / 字面串 / 空格语义都不变。
+    private func replayDeferredVoiceEvents() {
+        guard !voiceDeferredEvents.isEmpty, !isReplayingVoiceEvents else { return }
+        let pending = voiceDeferredEvents
+        voiceDeferredEvents.removeAll()
+        guard let textClient = voiceTargetClient(), voiceContextMatches(textClient) else {
+            if !pending.isEmpty {
+                DurnEventLog.record("voice deferred keys dropped: host app changed")
+            }
+            return
+        }
+        isReplayingVoiceEvents = true
+        for event in pending {
+            _ = handleImpl(event, client: textClient)
+        }
+        isReplayingVoiceEvents = false
+        DurnEventLog.record("voice deferred keys replayed count=\(pending.count)")
+    }
+
     /// 进入听写前把当前的组合串按屏幕上已有的字符落定，避免被 marked text 顶掉。
+    /// 必须用 `rawComposition`（用户真实敲出的字符）：`composition` 是归一化读音，
+    /// 会把 `fooBar` / `getUserID` 这类手打标识符写成全小写，违反「手打标识符原样保留」。
     private func commitPendingComposition(to textClient: IMKTextInput) {
-        let pending = session.composition
+        let pending = session.rawComposition.isEmpty ? session.composition : session.rawComposition
         guard !pending.isEmpty else { return }
         textClient.setMarkedText(
             "",
@@ -868,6 +1007,12 @@ public final class DurnInputController: IMKInputController {
         // 旧实现每次激活都重读 settings.json、重算 configuration、stat 词表，
         // 造成切换顿挫；令牌没变时只重置输入状态，不再做无谓重建。
         isInputContextActive = true
+        // 新输入上下文开始 = 上一轮听写的宿主身份已经失效。
+        // 即使宿主漏发 deactivateServer（Electron / WebView 常见），
+        // 这里也要取消旧听写：迟到的识别结果只会在原字段被清掉，绝不再写。
+        if voiceSession.isActive, let owner = Self.voiceOwner, owner !== self {
+            owner.cancelVoiceMode(notifyUser: false, replayDeferred: false)
+        }
         let token = settingsStore.changeToken()
         if token != settingsToken {
             settingsToken = token
@@ -1232,7 +1377,14 @@ public final class DurnInputController: IMKInputController {
                 return true
             }
             if voiceSession.isRecording || voiceSession.isStopping,
-               !input.modifiers.contains(.command) { return true }
+               !input.modifiers.contains(.command) {
+                // 不能静默吞键：先按原顺序存起来，语音上屏后立刻补做，
+                // 用户「停止后马上接着打字」不会丢字、也不会插到语音前面。
+                if !isReplayingVoiceEvents, voiceDeferredEvents.count < 128 {
+                    voiceDeferredEvents.append(event)
+                }
+                return true
+            }
         }
 
         // 中英切换：Shift+Option+Space（严格三键）或用户显式设置的 Control+Space。
@@ -1511,7 +1663,7 @@ public final class DurnInputController: IMKInputController {
         // 切模式等同于开启一轮全新输入：上一轮的 AI 请求与缓存不得回填到新一轮。
         resetAIState()
         // 听写也是「任意输入状态」之一：切模式必须退回键盘输入。
-        if voiceSession.isActive { cancelVoiceMode(notifyUser: false) }
+        if voiceSession.isActive { cancelVoiceMode(notifyUser: false, replayDeferred: false) }
         if let textClient = sender as? IMKTextInput {
             // apply 内会走 DurnCapsLockHostSync，把 output.composition（空串）
             // 真正写进宿主 marked text；候选为空时同步隐藏候选窗。

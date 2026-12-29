@@ -12,6 +12,12 @@ final class DurnVoiceFlippedView: DSView {
     override var isFlipped: Bool { true }
 }
 
+/// 听写悬浮条的排版口径（设计 token）：预览超宽时必须露出最新内容。
+public enum DurnVoiceHUDMetrics {
+    /// 头部截断 = 保留结尾；听写时用户要看的正是刚说出的字。
+    public static let detailTruncation: NSLineBreakMode = .byTruncatingHead
+}
+
 final class DurnVoiceHUDView: NSObject {
     static let size = NSSize(width: 424, height: 92)
 
@@ -28,6 +34,8 @@ final class DurnVoiceHUDView: NSObject {
     var renderedHint: String { hintLabel.stringValue }
     var renderedActionTitle: String { actionButton.title }
     var renderedTimer: String { timerLabel.stringValue }
+    /// 听写预览的截断方向：必须显示「最新说出的字」，不能把尾巴藏掉。
+    var detailTruncationModeForDiagnostics: NSLineBreakMode { detailLabel.lineBreakMode }
 
     private let dot = NSView()
     /// 状态点的语义来源：颜色只能由主题 token 决定，不能写死 systemRed。
@@ -77,7 +85,9 @@ final class DurnVoiceHUDView: NSObject {
         root.addSubview(timerLabel)
 
         detailLabel.font = DS.Font.scaled(12.5)
-        detailLabel.lineBreakMode = .byTruncatingTail
+        // 听写时用户关心的是刚说出的最后几个字：超宽必须从**头部**截断（…最新内容），
+        // 尾巴截断会让新内容被藏起来，看起来像「越说越不动」。
+        detailLabel.lineBreakMode = DurnVoiceHUDMetrics.detailTruncation
         detailLabel.maximumNumberOfLines = 2
         detailLabel.frame = NSRect(x: 14, y: 32, width: 396, height: 32)
         root.addSubview(detailLabel)

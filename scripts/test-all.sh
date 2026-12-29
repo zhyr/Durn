@@ -29,6 +29,10 @@ echo "== 3/22 integration tests =="
 
 echo "== 4/22 replay =="
 "$ROOT_DIR/scripts/test-replay.sh"
+# 语音 / 键盘交接：真实控制器键路由 + 真实文本宿主模型（不 sleep、可控 ASR）
+"$ROOT_DIR/scripts/test-voice-handoff.sh"
+# 中英混输后处理：同一语料对比 v0.1.41 口径与当前口径
+"$ROOT_DIR/scripts/test-voice-mixed.sh"
 
 echo "== 5/22 candidate panel window regression =="
 "$ROOT_DIR/scripts/test-panel.sh"

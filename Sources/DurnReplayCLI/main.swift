@@ -17,6 +17,25 @@ if CommandLine.arguments.contains("--lifecycle-cases") {
     exit(runLifecycleReplay(arguments: CommandLine.arguments))
 }
 
+// 语音 / 键盘交接回放：真实 DurnInputController 键路由 + 真实文本宿主模型。
+// 与 lifecycle 一样必须 CFFIXED_USER_HOME 隔离，避免写入开发机学习数据。
+if CommandLine.arguments.contains("--voice-handoff") {
+    exit(runVoiceHandoffReplay(arguments: CommandLine.arguments))
+}
+
+// 中英混输后处理评测：同一份合成语料上对比 v0.1.41 口径与当前口径。
+if CommandLine.arguments.contains("--asr-mixed-eval") {
+    exit(runMixedLanguageEval(arguments: CommandLine.arguments))
+}
+
+// 固定语料评测（轨道 A）：真实控制器逐段输入 + 冷/暖合并报告。
+if CommandLine.arguments.contains("--corpus-eval") {
+    exit(runCorpusEval(arguments: CommandLine.arguments))
+}
+if CommandLine.arguments.contains("--corpus-report") {
+    exit(runCorpusReport(arguments: CommandLine.arguments))
+}
+
 struct ContextTimelineExport: Decodable {
     struct Commit: Decodable {
         var word: String

@@ -208,6 +208,12 @@ public final class DurnVoiceInputSession {
     public var backendFactory: ((DurnASRRouter.Resolution) -> DurnASRBackend)?
     /// 听写记录写入哪个录音笔目录；测试注入临时目录，避免污染用户数据。
     public var recorderStore = DurnRecorderStore()
+    /// 领域热词词典：内置术语 + 本机用户热词。只恢复「已知术语的标准写法」，
+    /// 不猜测未知 camelCase / snake_case 的大小写，也不翻译、不扩写。
+    public var termLexicon = DurnVoiceTermLexicon.default
+    /// 用户热词文件位置；nil 时用 `~/Library/Application Support/Durn/voice-hotwords.txt`。
+    /// 诊断与测试注入临时文件，避免读写真实用户数据。
+    public var hotwordURL: URL?
     /// 停止后等待识别结果的上限。超时必须有确定终点，不能无限停留在等待态；
     /// 诊断与集成测试可注入更短的值，生产默认 8s（helper 自己 2.5s 内必回 final）。
     public var stopTimeout: TimeInterval = 8
@@ -217,6 +223,8 @@ public final class DurnVoiceInputSession {
     private var recordingStartedAt: Date?
     /// 系统听写的 partial 是「整段全文」；这里保留单调合并后的全文。
     private var fullHypothesis = ""
+    /// 诊断：当前预览文本（只显示在悬浮条，不写进宿主 marked text）。
+    public var previewTextForDiagnostics: String { previewText }
     private var engineKind: DurnASREngineKind = .streamingIncremental
     /// 每次退出递增，用于丢弃旧 stop 任务 / 回调的迟到结果。
     private var sessionGeneration = 0
@@ -248,6 +256,8 @@ public final class DurnVoiceInputSession {
         lastPostedPreview = ""
         didSaveHistory = false
         refreshResolution()
+        // 每次开始听写都重新读一次本机热词：用户改完文件立刻生效，无需重启输入法。
+        termLexicon = DurnVoiceHotwordStore.load(url: hotwordURL)
         notify()
     }
 
@@ -350,17 +360,29 @@ public final class DurnVoiceInputSession {
         }
         engineKind = resolution.route == "system" ? .streamingIncremental : .localOfflineLine
         backend = selected
+        // 领域热词只作为识别器的召回提示；空列表时保持系统默认行为。
+        selected.setContextualStrings(termLexicon.contextualStrings())
+        // 这一轮会话的身份：异步回调必须带上它回来，旧会话的迟到结果一律丢弃。
+        // 只检查 isActive 不够——取消后立刻开始的新会话也是 active。
+        let generation = sessionGeneration
 
         let noteID = "voice-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8))"
         do {
             let url = try selected.start(
                 noteID: noteID,
-                onPartial: { [weak self] text in self?.handlePartial(text) },
-                onFinal: { [weak self] text in self?.handleFinal(text) },
-                onError: { [weak self] message in self?.handleEngineError(message) },
+                onPartial: { [weak self] text in
+                    self?.handlePartial(text, generation: generation)
+                },
+                onFinal: { [weak self] text in
+                    self?.handleFinal(text, generation: generation)
+                },
+                onError: { [weak self] message in
+                    self?.handleEngineError(message, generation: generation)
+                },
                 onLevel: { [weak self] value in
-                    self?.level = value
-                    self?.notify()
+                    guard let self, self.isCurrentSession(generation) else { return }
+                    self.level = value
+                    self.notify()
                 }
             )
             audioFileName = url.path.hasPrefix(recorderStore.rootURL.path)
@@ -385,11 +407,14 @@ public final class DurnVoiceInputSession {
     @MainActor
     public func finish() async {
         guard isActive, !isFinishing else { return }
+        // 绑定这次收尾属于哪一轮会话：await 期间用户可能取消并开始了新一轮，
+        // 旧收尾绝不能把新会话判成空结果、更不能替新会话发 finished。
+        let generation = sessionGeneration
         isFinishing = true
         defer { isFinishing = false }
         if isRecording { await stopRecording() }
-        // 等待识别期间用户可能已取消 / 宿主切走。
-        guard isActive else { return }
+        // 等待识别期间用户可能已取消 / 宿主切走 / 已开始新会话。
+        guard generation == sessionGeneration, isActive else { return }
         let count = lastInsertedCount
         let empty = count == 0
         if empty, failure == nil {
@@ -452,10 +477,17 @@ public final class DurnVoiceInputSession {
             raw = DurnASRStreamMerger.pickMonotonicPartial(fullHypothesis, result.transcript)
         }
         let cleaned = DurnASRTextSanitizer.sanitize(raw, engine: engineKind)
+        // 术语正规化：只把词典里已经声明过的写法恢复成标准形态。
+        // 不在预览阶段改写（避免边说边跳），只在最终上屏前做一次。
+        let normalized = termLexicon.normalize(cleaned.text)
+        if !normalized.replacements.isEmpty {
+            DurnEventLog.record(
+                "voice terms normalized count=\(normalized.replacements.count)")
+        }
         previewText = ""
         postPreview("")
 
-        guard !cleaned.text.isEmpty else {
+        guard !normalized.text.isEmpty else {
             failure = timedOut
                 ? DurnVoiceFailure(title: DurnVoiceCopy.recognitionTimeoutTitle,
                                    detail: DurnVoiceCopy.recognitionTimeoutDetail)
@@ -464,10 +496,10 @@ public final class DurnVoiceInputSession {
             notify()
             return
         }
-        lastInsertedCount = cleaned.text.count
-        lastInsertedText = cleaned.text
-        insertCleanedText(cleaned.text)
-        saveHistory(cleaned.text, status: result.asrStatus)
+        lastInsertedCount = normalized.text.count
+        lastInsertedText = normalized.text
+        insertCleanedText(normalized.text)
+        saveHistory(normalized.text, status: result.asrStatus)
         DurnPluginRuntimeCenter.shared.report(.voiceInput, .idle, "听写完成")
         notify()
     }
@@ -602,8 +634,13 @@ public final class DurnVoiceInputSession {
 
     // MARK: - 流式结果处理
 
-    private func handlePartial(_ hypothesis: String) {
-        guard isActive, !isStopping else { return }
+    /// 回调是否仍属于当前会话：旧 generation / 已退出 / 新一轮会话一律不算。
+    private func isCurrentSession(_ generation: Int) -> Bool {
+        generation == sessionGeneration && isActive
+    }
+
+    private func handlePartial(_ hypothesis: String, generation: Int) {
+        guard isCurrentSession(generation), !isStopping else { return }
         let folded = DurnASRStreamMerger.pickMonotonicPartial(fullHypothesis, hypothesis)
         guard folded != fullHypothesis else { return }
         fullHypothesis = folded
@@ -612,15 +649,16 @@ public final class DurnVoiceInputSession {
         notify()
     }
 
-    private func handleFinal(_ text: String) {
-        guard isActive, !isStopping else { return }
+    private func handleFinal(_ text: String, generation: Int) {
+        guard isCurrentSession(generation), !isStopping else { return }
         fullHypothesis = DurnASRStreamMerger.pickMonotonicPartial(fullHypothesis, text)
         previewText = fullHypothesis
         postPreview(fullHypothesis)
         notify()
     }
 
-    private func handleEngineError(_ message: String) {
+    private func handleEngineError(_ message: String, generation: Int) {
+        guard isCurrentSession(generation) else { return }
         errorMessage = message
         asrStatus = "error"
         // 采集搭建失败（设备不响应 / 引擎起不来）：不能再挂着一个没有音频的「录音中」，
@@ -644,7 +682,10 @@ public final class DurnVoiceInputSession {
             fail(DurnVoiceFailure(title: DurnVoiceCopy.engineStartFailedTitle, detail: message))
             notify()
             // 悬浮条不能停在「正在听写」：走一次正常收尾，让控制器收起并给提示。
-            Task { @MainActor [weak self] in await self?.finish() }
+            Task { @MainActor [weak self] in
+                guard let self, self.isCurrentSession(generation) else { return }
+                await self.finish()
+            }
             return
         }
         notify()

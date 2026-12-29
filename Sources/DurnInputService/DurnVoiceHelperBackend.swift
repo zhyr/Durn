@@ -57,6 +57,12 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
     private var onFinal: ((String) -> Void)?
     private var onError: ((String) -> Void)?
     private var onLevel: ((Float) -> Void)?
+    /// 领域热词：随启动请求交给 helper，写进系统识别器的 contextualStrings。
+    private var contextualStrings: [String] = []
+
+    public func setContextualStrings(_ terms: [String]) {
+        stateLock.lock(); contextualStrings = terms; stateLock.unlock()
+    }
 
     public init(store: DurnRecorderStore = DurnRecorderStore()) {
         self.store = store
@@ -114,7 +120,9 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
         DurnEventLog.record("voice dictation helper start requested path=\(audioPath)")
         do {
             let event = try await host.startVoice(
-                DurnPluginWorkerVoiceStartPayload(audioPath: audioPath),
+                DurnPluginWorkerVoiceStartPayload(
+                    audioPath: audioPath,
+                    contextualStrings: contextualStrings),
                 sessionID: sessionID,
                 onEvent: { [weak self] event in self?.handle(event) },
                 timeout: Self.startTimeout)
@@ -294,7 +302,7 @@ public final class DurnVoiceHelperBackend: DurnASRBackend {
             } catch {
                 if Task.isCancelled { return ("", "cancelled") }
                 DurnEventLog.record(
-                    "voice dictation stop failed: \(error.localizedDescription)")
+                    "voice dictation stop failed: \(String(describing: error))")
                 self.onError?("语音识别提前中断：录音已保存，可手动编辑")
                 return ("", "error")
             }

@@ -19,6 +19,52 @@ public enum DurnASRTextMerge {
         return cjk >= max(1, chars.count * 40 / 100)
     }
 
+    /// 汉字：用于判断空格两侧是不是「中文语音插入的空白」。
+    static func isCJK(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first, character.unicodeScalars.count == 1 else {
+            return false
+        }
+        return scalar.value >= 0x4E00 && scalar.value <= 0x9FFF
+    }
+
+    /// 中英混排空白的唯一口径：只去掉「汉字与汉字之间」的 ASR 空格，
+    /// 其它位置折叠成一个空格。旧实现按 CJK 占比把所有空格一起删掉，
+    /// 中文句子里夹 `Claude Code` / `foo bar` 这类术语时会把 ASCII 词粘成一个词，
+    /// 直接破坏专名与代码标识符。
+    public static func normalizeSpacing(_ text: String) -> String {
+        let chars = Array(text)
+        guard !chars.isEmpty else { return "" }
+        var result: [Character] = []
+        var index = 0
+        while index < chars.count {
+            let character = chars[index]
+            if !character.isWhitespace {
+                result.append(character)
+                index += 1
+                continue
+            }
+            // 收集一段连续空白（含换行）。
+            var run = ""
+            var hasNewline = false
+            while index < chars.count, chars[index].isWhitespace {
+                if chars[index] == "\n" { hasNewline = true }
+                run.append(chars[index])
+                index += 1
+            }
+            let previous = result.last
+            let next = index < chars.count ? chars[index] : nil
+            if hasNewline {
+                // 段落换行是宿主的真实结构，保留一个换行，不参与中文空格折叠。
+                if previous != nil, next != nil { result.append("\n") }
+                continue
+            }
+            guard let previous, let next else { continue }
+            if isCJK(previous), isCJK(next) { continue }
+            result.append(" ")
+        }
+        return String(result).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// 后缀-前缀重叠拼接：a 的尾部与 b 的头部重叠时只保留一份。
     public static func mergeWithOverlap(_ left: String, _ right: String) -> String {
         let a = Array(left), b = Array(right)
@@ -113,9 +159,7 @@ public final class DurnASRUtteranceAccumulator: @unchecked Sendable {
     @discardableResult
     public func consume(_ hypothesis: String, isFinal: Bool) -> String {
         lock.lock(); defer { lock.unlock() }
-        let chunk = DurnASRTextMerge.isMostlyCJK(hypothesis)
-            ? hypothesis.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
-            : hypothesis
+        let chunk = DurnASRTextMerge.normalizeSpacing(hypothesis)
         if isFinal {
             if !chunk.isEmpty {
                 committed = DurnASRTextMerge.mergeWithOverlap(committed, chunk)

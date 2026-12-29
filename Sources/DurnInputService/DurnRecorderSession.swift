@@ -45,6 +45,8 @@ public final class DurnRecorderSession {
     private var didReportTranscriptionError = false
     private(set) var isRunning = false
     private(set) var transcriptionEnabled = false
+    /// 领域热词：只影响系统识别器的召回提示，不参与后处理，不外传。
+    private var contextualStrings: [String] = []
 
     /// 采集搭建放在专用串行队列：`AVAudioEngine.inputNode` 在 CoreAudio 设备绑定卡住时
     /// 会**一直阻塞**（真机样本：停在 AVAudioIOUnit BindToDevice → HALC mach_msg）。
@@ -64,7 +66,8 @@ public final class DurnRecorderSession {
     public func start(
         noteID: String,
         store: DurnRecorderStore = DurnRecorderStore(),
-        capability: DurnRecorderCapability? = nil
+        capability: DurnRecorderCapability? = nil,
+        contextualStrings: [String] = []
     ) throws -> URL {
         guard !isRunning else { return store.audioURL(fileName: audioFileName) }
         let caps = capability ?? DurnRecorderEnvironment.probe(store: store)
@@ -75,6 +78,7 @@ public final class DurnRecorderSession {
         try? FileManager.default.removeItem(at: url)
 
         accumulator.reset()
+        self.contextualStrings = contextualStrings
         stateLock.lock()
         isStopping = false
         didReportTranscriptionError = false
@@ -294,6 +298,11 @@ public final class DurnRecorderSession {
             bufferRequest.addsPunctuation = true
         }
         bufferRequest.taskHint = .dictation
+        // 领域热词：识别器据此提高专名召回。空数组时保持系统默认行为，
+        // 后处理层的正规化不依赖这里是否生效。
+        if !contextualStrings.isEmpty {
+            bufferRequest.contextualStrings = contextualStrings
+        }
         return bufferRequest
     }
 

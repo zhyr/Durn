@@ -546,6 +546,172 @@ let voiceInputSuite = TestSuite(name: "VoiceInput", cases: [
                    "不是权限问题时不要误导用户去改权限")
     },
 
+    TestCase(name: "mixed_spacing_only_collapses_spaces_between_chinese") {
+        // 中文语音会在每个字之间插空格：汉字之间的空格必须去掉。
+        try expectEqual(DurnASRTextSanitizer.sanitize("今 天 天 气").text, "今天天气")
+        // 中文句子里夹英文术语时，术语内部的空格是语义，不能被中文占比一起吞掉。
+        try expectEqual(
+            DurnASRTextSanitizer.sanitize("我们 今天 用 Claude Code 写代码").text,
+            "我们今天用 Claude Code 写代码")
+        try expectEqual(
+            DurnASRTextSanitizer.sanitize("把 foo bar 改成 fooBar").text,
+            "把 foo bar 改成 fooBar")
+        try expectEqual(
+            DurnASRTextSanitizer.sanitize("请 把 main.ts 里的 getUserID 改掉").text,
+            "请把 main.ts 里的 getUserID 改掉")
+        // 连续空白折叠成一个，首尾空白去掉。
+        try expectEqual(DurnASRTextMerge.normalizeSpacing("  Claude   Code  "), "Claude Code")
+        try expectEqual(DurnASRTextMerge.normalizeSpacing("通 过 MCP 调 用"), "通过 MCP 调用")
+        try expectEqual(DurnASRTextMerge.normalizeSpacing("第一段\n\n第二段"), "第一段\n第二段")
+    },
+
+    TestCase(name: "late_finish_from_cancelled_session_never_touches_new_session") {
+        let session = DurnVoiceInputSession.shared
+        session.exitVoiceMode()
+        let root = NSTemporaryDirectory() + "/durn-voice-generation-" + UUID().uuidString
+        let store = DurnRecorderStore(rootURL: URL(fileURLWithPath: root))
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        defer {
+            session.exitVoiceMode()
+            session.capabilityOverride = nil
+            session.resolutionOverride = nil
+            session.backendFactory = nil
+            session.recorderStore = DurnRecorderStore()
+            session.stopTimeout = 8
+            try? FileManager.default.removeItem(atPath: root)
+        }
+        let audio = URL(fileURLWithPath: root).appendingPathComponent("voice-generation.wav")
+        FileManager.default.createFile(atPath: audio.path, contents: Data())
+
+        let first = DeferredStopBackend(audioURL: audio)
+        let second = DeferredStopBackend(audioURL: audio)
+        var current = first
+        session.capabilityOverride = voiceTestCapability()
+        session.resolutionOverride = voiceTestResolution()
+        session.recorderStore = store
+        session.backendFactory = { _ in current }
+        session.stopTimeout = 5
+
+        var finished = 0
+        var inserts: [String] = []
+        let observers = [
+            NotificationCenter.default.addObserver(
+                forName: DurnVoiceInputActions.finishedNotification, object: nil, queue: nil) { _ in
+                finished += 1
+            },
+            NotificationCenter.default.addObserver(
+                forName: DurnVoiceInputActions.insertNotification, object: nil, queue: nil) { note in
+                if let text = note.userInfo?[DurnVoiceInputActions.textKey] as? String {
+                    inserts.append(text)
+                }
+            }
+        ]
+        defer { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+        // 旧会话：停止挂起在识别中
+        session.enter()
+        session.startRecording()
+        first.emitPartial("旧会话内容")
+        var oldFinishDone = false
+        Task { @MainActor in await session.finish(); oldFinishDone = true }
+        try expect(waitUntil { first.hasPendingStop }, "旧会话必须停在等待识别结果")
+
+        // 取消旧会话，立刻开始新会话
+        session.exitVoiceMode()
+        current = second
+        session.enter()
+        session.startRecording()
+        try expect(session.isRecording, "新会话必须真的在录音")
+
+        // 旧识别结果此时才回来：不得结束 / 污染新会话
+        first.release("旧会话迟到结果")
+        _ = waitUntil(0.3) { oldFinishDone }
+        try expect(session.isActive, "旧会话的迟到收尾不能退出新会话")
+        try expect(session.isRecording, "旧会话的迟到收尾不能停止新会话的录音")
+        try expectEqual(finished, 0, "旧会话的迟到收尾不能再发一次 finished")
+        try expect(inserts.isEmpty, "旧会话的迟到结果不能上屏")
+
+        // 新会话自己正常收尾一次
+        second.stopResult = "新会话内容"
+        var newFinishDone = false
+        Task { @MainActor in await session.finish(); newFinishDone = true }
+        try expect(waitUntil { newFinishDone }, "新会话必须能正常收尾")
+        try expectEqual(finished, 1, "只有新会话可以发一次 finished")
+        try expectEqual(inserts.count, 1, "只有新会话可以上屏一次")
+        try expect(inserts.first?.contains("新会话内容") == true, "上屏的必须是新会话内容")
+    },
+
+    TestCase(name: "voice_terms_restore_known_spelling_without_touching_identifiers") {
+        let lexicon = DurnVoiceTermLexicon.default
+        // 词典里声明过的专名：恢复标准大小写与写法。
+        try expectEqual(
+            lexicon.normalize("通过 codex agent 调用 mcp 服务和 rag 引擎").text,
+            "通过 Codex Agent 调用 MCP 服务和 RAG 引擎")
+        try expectEqual(lexicon.normalize("用 graph rag 做检索").text, "用 GraphRAG 做检索")
+        try expectEqual(lexicon.normalize("提一个 pr 再 merge").text, "提一个 pull request 再 merge")
+        // 文件名 / 路径不能被按后缀误伤：main.swift 里的 swift 不是语言名。
+        try expectEqual(lexicon.normalize("打开 main.swift 和 main.ts").text, "打开 main.swift 和 main.ts")
+        try expectEqual(lexicon.normalize("把 /src/main.ts 打开").text, "把 /src/main.ts 打开")
+        // 未知标识符不猜大小写：getuserid / foo_bar / camelCase 原样保留。
+        try expectEqual(lexicon.normalize("把 getuserid 改成 foo_bar").text,
+                        "把 getuserid 改成 foo_bar")
+        try expectEqual(lexicon.normalize("fooBar 不动").text, "fooBar 不动")
+        // 已声明过的词不重复替换，也不扩写。
+        try expectEqual(lexicon.normalize("MCP 和 MCP").text, "MCP 和 MCP")
+    },
+
+    TestCase(name: "voice_terms_load_from_local_hotword_file") {
+        let lexicon = DurnVoiceTermLexicon.default.merging([
+            DurnVoiceTerm(canonical: "getUserID", aliases: ["盖特油泽ID"]),
+            DurnVoiceTerm(canonical: "Durn", aliases: ["德恩"])
+        ])
+        try expectEqual(lexicon.normalize("把盖特油泽ID改成德恩").text, "把getUserID改成Durn")
+        // 别名只作为字面串命中，不做同音扩展。
+        try expectEqual(lexicon.normalize("把盖特改成别的").text, "把盖特改成别的")
+        // contextualStrings 只给标准写法，路径类项不进识别提示。
+        let strings = lexicon.contextualStrings()
+        try expect(strings.contains("MCP"), "热词必须包含标准写法")
+        try expect(strings.contains("getUserID"), "用户热词必须参与识别提示")
+        try expect(!strings.contains { $0.contains("/") }, "路径不该进识别热词")
+
+        let parsed = DurnVoiceHotwordParser.parse("""
+        # 注释行
+        MCP
+        getUserID=>盖特油泽ID
+        GraphRAG=>Graph RAG|graph rag
+        """)
+        try expectEqual(parsed.count, 3, "热词文件解析必须跳过注释与空行")
+        try expectEqual(parsed[1].canonical, "getUserID")
+        try expectEqual(parsed[1].aliases, ["盖特油泽ID"])
+        try expectEqual(parsed[2].aliases, ["Graph RAG", "graph rag"])
+    },
+
+    TestCase(name: "asr_sanitizer_never_rewrites_ascii_identifiers") {
+        // v0.1.41 的近重复折叠会把 xcode 当成 code 的重复、把 javascript 当成 script 的重复。
+        try expectEqual(
+            DurnASRTextSanitizer.sanitize("在 vs code 和 xcode 里都试过").text,
+            "在 vs code 和 xcode 里都试过")
+        try expectEqual(
+            DurnASRTextSanitizer.sanitize("前端是 typescript 加 javascript").text,
+            "前端是 typescript 加 javascript")
+        // 中文口语重复与噪声仍然要收掉。
+        try expectEqual(
+            DurnASRTextSanitizer.sanitize("这个接口这个接口有点慢你它所以先跳过").text,
+            "这个接口有点慢所以先跳过")
+        // 纯英文句子不补中文标点，代码片段原样保留。
+        let punctuated = DurnASRPunctuator.punctuate(
+            "please rename the function and update the readme file")
+        try expectEqual(punctuated, "please rename the function and update the readme file")
+        try expectEqual(
+            DurnASRPunctuator.punctuate("let users = fetch ()"),
+            "let users = fetch ()")
+    },
+
+    TestCase(name: "voice_hud_never_hides_newest_words") {
+        // 听写悬浮条超宽时必须头部截断（保留刚说出的字），不能尾巴截断。
+        try expectEqual(DurnVoiceHUDMetrics.detailTruncation, .byTruncatingHead)
+    },
+
     TestCase(name: "menu_has_one_voice_input_entry_with_real_action") {
         let menu = DurnMenuActions.makeMenu(settings: .default, version: "0.1.0")
         func count(_ title: String, in source: NSMenu) -> Int {
@@ -661,8 +827,66 @@ final class HangingStopBackend: DurnASRBackend {
     func emitPartial(_ text: String) { onPartial?(text) }
 }
 
-private final class NoteIDBox: @unchecked Sendable {
+/// 识别结果返回时机由用例显式决定的真实后端替身：
+/// `stopResult` 为 nil 时挂起，`release` 才放行，用来构造「旧会话迟到回调」。
+final class DeferredStopBackend: DurnASRBackend {
+    let identifier = "deferred"
+    var status = DurnASRBackendStatus(
+        identifier: "deferred", displayName: "可控收尾", available: true,
+        detail: "用于验证会话 generation", binaryPath: nil, modelPath: nil)
+    /// 非 nil 时停止立刻返回；nil 时挂起等待 `release`。
+    var stopResult: String?
+    private(set) var hasPendingStop = false
+
+    private var onPartial: ((String) -> Void)?
+    private var onFinal: ((String) -> Void)?
+    private var onError: ((String) -> Void)?
+    private var continuation: CheckedContinuation<(transcript: String, asrStatus: String), Never>?
     private let lock = NSLock()
+    private let audioURL: URL
+
+    init(audioURL: URL) { self.audioURL = audioURL }
+
+    func start(
+        noteID: String,
+        onPartial: @escaping (String) -> Void,
+        onFinal: @escaping (String) -> Void,
+        onError: @escaping (String) -> Void,
+        onLevel: @escaping (Float) -> Void
+    ) throws -> URL {
+        self.onPartial = onPartial
+        self.onFinal = onFinal
+        self.onError = onError
+        return audioURL
+    }
+
+    @MainActor
+    func stop() async -> (transcript: String, asrStatus: String) {
+        if let stopResult { return (stopResult, "onDevice") }
+        lock.lock(); hasPendingStop = true; lock.unlock()
+        return await withCheckedContinuation { continuation in
+            lock.lock(); self.continuation = continuation; lock.unlock()
+        }
+    }
+
+    @MainActor
+    func cancel() {}
+
+    func release(_ transcript: String) {
+        lock.lock()
+        hasPendingStop = false
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: (transcript, "onDevice"))
+    }
+
+    func emitPartial(_ text: String) { onPartial?(text) }
+    func emitFinal(_ text: String) { onFinal?(text) }
+    func emitError(_ message: String) { onError?(message) }
+}
+
+private final class NoteIDBox: @unchecked Sendable {    private let lock = NSLock()
     private var items: [String] = []
     func append(_ value: String) { lock.lock(); items.append(value); lock.unlock() }
     var values: [String] { lock.lock(); defer { lock.unlock() }; return items }

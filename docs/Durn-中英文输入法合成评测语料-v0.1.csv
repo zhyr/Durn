@@ -1,0 +1,49 @@
+﻿case_id,category,expected_text,input_segments,protected_literals,pair_id,test_focus
+M01,中英混输,请用 RAG 和 MCP 构建 Agent 的上下文检索。,py:qingyong | raw:RAG | py:he | raw:MCP | py:goujian | raw:Agent | py:deshangxiawenjiansuo | sym:。,RAG; MCP; Agent,,术语和首字母大小写
+M02,中英混输,通过 Codex Agent 调用 MCP 服务和 RAG 引擎。,py:tongguo | raw:Codex Agent | py:diaoyong | raw:MCP | py:fuwuhe | raw:RAG | py:yinqing | sym:。,Codex Agent; MCP; RAG,,多英文术语
+M03,中英混输,我用 Antigravity 检查这个任务。,py:woyong | raw:Antigravity | py:jianchazhegerenwu | sym:。,Antigravity,,长专有名词
+M04,中英混输,请把 main.ts 里的 fooBar 改名为 getUserID。,py:qingba | raw:main.ts | py:lide | raw:fooBar | py:gaimingwei | raw:getUserID | sym:。,main.ts; fooBar; getUserID,,文件名、camelCase
+M05,中英混输,更新 README.md，并提交到 GitHub。,py:gengxin | raw:README.md | sym:， | py:bingtijiaodao | raw:GitHub | sym:。,README.md; GitHub,,符号边界
+M06,中英混输,在 ~/work/Durn 中检查 v0.1.41。,py:zai | raw:~/work/Durn | py:zhongjiancha | raw:v0.1.41 | sym:。,~/work/Durn; v0.1.41,,路径和版本
+M07,中英混输,该 API 返回 HTTP 429，请稍后重试。,py:gai | raw:API | py:fanhui | raw:HTTP 429 | sym:， | py:qingshaohouchongshi | sym:。,API; HTTP 429,,数字与英文缩写
+M08,中英混输,调用 get_user_id 后读取 userID。,py:diaoyong | raw:get_user_id | py:houduqu | raw:userID | sym:。,get_user_id; userID,,下划线与大小写
+M09,中英混输,将 config.json 的 timeout 调整为 3000ms。,py:jiang | raw:config.json | py:de | raw:timeout | py:tiaozhengwei | raw:3000ms | sym:。,config.json; timeout; 3000ms,,单位与数字
+M10,中英混输,请在 VS Code 中打开 src/index.ts。,py:qingzai | raw:VS Code | py:zhongdakai | raw:src/index.ts | sym:。,VS Code; src/index.ts,,路径与空格
+M11,中英混输,检查 URL https://example.com/a?x=1 是否正确。,py:jiancha | raw:URL | raw:https://example.com/a?x=1 | py:shifouzhengque | sym:。,URL; https://example.com/a?x=1,,网址和查询符号
+M12,中英混输,将 LLM 的输出转换为 JSONL，再运行 Python 脚本。,py:jiang | raw:LLM | py:deshuchuzhuanhuanwei | raw:JSONL | sym:， | py:zaiyunxing | raw:Python | py:jiaoben | sym:。,LLM; JSONL; Python,,多术语连续穿插
+C01,纯中文连续拼音,请把测试结果发给我。,py:qingbaceshijieguofageiwo | sym:。,,,长句语义
+C02,纯中文连续拼音,今天再更新一遍文档。,py:jintianzaigengxinyibianwendang | sym:。,,,再更新上下文
+C03,纯中文连续拼音,再更新,py:zaigengxin,,,短语分词与同音
+C04,纯中文连续拼音,明天上午开会讨论方案。,py:mingtianshangwukaihuitaolunfangan | sym:。,,,日常长句
+C05,纯中文连续拼音,项目进度需要重新确认。,py:xiangmujinduxuyaochongxinqueren | sym:。,,,高频组合
+C06,纯中文连续拼音,我们需要进一步优化候选排序。,py:womenxuyaojinyibuyouhuahouxuanpaixu | sym:。,,,技术整句
+C07,纯中文连续拼音,这份资料可以离线使用。,py:zhefenziliaokeyilixianshiyong | sym:。,,,长句
+C08,纯中文连续拼音,把个人词库导出后再备份。,py:bagerencikudaochuhouzaibeifen | sym:。,,,歧义字与词组
+C09,纯中文连续拼音,我正在研究上下文预测。,py:wozhengzaiyanjiushangxiawenyuce | sym:。,,,上下文术语
+C10,纯中文连续拼音,这次先提交修改，再检查结果。,py:zhecixiantijiaoxiugai | sym:， | py:zaijianchajieguo | sym:。,,,分句与标点
+C11,纯中文连续拼音,请确认候选列表中的第一个词。,py:qingquerenhouxuanliebiaozhongdediyigeci | sym:。,,,数量与候选
+C12,纯中文连续拼音,系统支持局域网同步。,py:xitongzhichijuyuwangtongbu | sym:。,,,领域术语
+T01A,错键对照·正确拼音,你好,py:nihao,,T01,不误纠正
+T01B,错键纠正·注入错误,你好,py:nuhao,,T01,i→u 邻键替换
+T02A,错键对照·正确拼音,我们,py:women,,T02,不误纠正
+T02B,错键纠正·注入错误,我们,py:eomen,,T02,w→e 邻键替换
+T03A,错键对照·正确拼音,输入法,py:shurufa,,T03,不误纠正
+T03B,错键纠正·注入错误,输入法,py:shurufq,,T03,a→q 邻键替换
+T04A,错键对照·正确拼音,会议,py:huiyi,,T04,不误纠正
+T04B,错键纠正·注入错误,会议,py:huyii,,T04,i/y 相邻字符调序
+T05A,错键对照·正确拼音,候选,py:houxuan,,T05,不误纠正
+T05B,错键纠正·注入错误,候选,py:houxun,,T05,删除 a
+T06A,错键对照·正确拼音,测试,py:ceshi,,T06,不误纠正
+T06B,错键纠正·注入错误,测试,py:cesshi,,T06,重复 s
+T07A,错键对照·正确拼音,开发,py:kaifa,,T07,不误纠正
+T07B,错键纠正·注入错误,开发,py:kaifq,,T07,a→q 邻键替换
+T08A,错键对照·正确拼音,打开文档,py:dakaiwendang,,T08,不误纠正
+T08B,错键纠正·注入错误,打开文档,py:dakaiwendnag,,T08,a/n 字符调序
+P01,个性化·重复召回,星桥工作台,py:xingqiaogongzuotai,,,训练中相同词组，观察排名变化
+P02,个性化·重复召回,北舟测试计划,py:beizhouceshijihua,,,训练中相同词组，观察排名变化
+P03,个性化·重复召回,轻杉资料库,py:qingshanziliaoku,,,训练中相同词组，观察排名变化
+P04,个性化·重复召回,蓝杉同步协议,py:lanshantongbuxieyi,,,训练中相同词组，观察排名变化
+P05,个性化·上下文迁移,请打开星桥工作台。,py:qingdakaixingqiaogongzuotai | sym:。,,,训练词组出现在不同上下文，非同句记忆
+P06,个性化·上下文迁移,更新北舟测试计划。,py:gengxinbeizhouceshijihua | sym:。,,,训练词组出现在不同上下文，非同句记忆
+P07,个性化·上下文迁移,搜索轻杉资料库。,py:sousuoqingshanziliaoku | sym:。,,,训练词组出现在不同上下文，非同句记忆
+P08,个性化·上下文迁移,检查蓝杉同步协议。,py:jianchalanshantongbuxieyi | sym:。,,,训练词组出现在不同上下文，非同句记忆

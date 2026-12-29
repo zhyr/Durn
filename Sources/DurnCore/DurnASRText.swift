@@ -75,7 +75,45 @@ public enum DurnASRTextSanitizer {
     }
 
     /// 连续完全相同的片段折叠，unit 长度 3...24，命中后递归重跑。
+    /// 只作用于叙述性文本段：ASCII 标识符 / 路径 / 代码原样保留。
     public static func collapseExactRepeats(_ text: String, minUnit: Int = 3, maxUnit: Int = 24) -> String {
+        applyingToNarrativeRuns(text) {
+            collapseExactRepeatsInRun($0, minUnit: minUnit, maxUnit: maxUnit)
+        }
+    }
+
+    /// ASCII 标识符字符：这些字符连成的片段（`xcode`、`main.ts`、`getUserID`）
+    /// 不能参与任何「重复 / stutter」折叠，否则会被当成同义重复删掉。
+    private static func isASCIITokenCharacter(_ character: Character) -> Bool {
+        guard character.isASCII else { return false }
+        return character.isLetter || character.isNumber
+            || character == "_" || character == "." || character == "/"
+            || character == "-" || character == "$"
+    }
+
+    /// 把文本切成「ASCII 标识符」与「叙述文本」两类片段，只对叙述片段做变换。
+    private static func applyingToNarrativeRuns(_ text: String, _ body: (String) -> String) -> String {
+        let chars = Array(text)
+        guard chars.contains(where: { !isASCIITokenCharacter($0) }) else { return text }
+        var result = ""
+        var index = 0
+        while index < chars.count {
+            if isASCIITokenCharacter(chars[index]) {
+                var end = index
+                while end < chars.count, isASCIITokenCharacter(chars[end]) { end += 1 }
+                result += String(chars[index..<end])
+                index = end
+            } else {
+                var end = index
+                while end < chars.count, !isASCIITokenCharacter(chars[end]) { end += 1 }
+                result += body(String(chars[index..<end]))
+                index = end
+            }
+        }
+        return result
+    }
+
+    private static func collapseExactRepeatsInRun(_ text: String, minUnit: Int, maxUnit: Int) -> String {
         let chars = Array(text)
         guard chars.count >= minUnit * 2 else { return text }
         let upper = min(maxUnit, chars.count / 2)
@@ -104,7 +142,7 @@ public enum DurnASRTextSanitizer {
                 }
             }
             if collapsed {
-                return collapseExactRepeats(String(parts), minUnit: minUnit, maxUnit: maxUnit)
+                return collapseExactRepeatsInRun(String(parts), minUnit: minUnit, maxUnit: maxUnit)
             }
         }
         return text
@@ -120,6 +158,12 @@ public enum DurnASRTextSanitizer {
 
     /// 近距重复短语：同一个 4...22 字片段在 2.5 倍长度窗口内再次出现，删掉第二次。
     public static func removeNearDuplicates(_ text: String, minLen: Int = 4, maxLen: Int = 22) -> String {
+        applyingToNarrativeRuns(text) {
+            removeNearDuplicatesInRun($0, minLen: minLen, maxLen: maxLen)
+        }
+    }
+
+    private static func removeNearDuplicatesInRun(_ text: String, minLen: Int, maxLen: Int) -> String {
         var chars = Array(text)
         let upper = min(maxLen, chars.count)
         guard upper >= minLen else { return text }
@@ -130,7 +174,7 @@ public enum DurnASRTextSanitizer {
                 if let next = find(phrase, in: chars, from: searchFrom),
                    next <= i + Int(Double(len) * 2.5) {
                     chars.removeSubrange(next..<(next + len))
-                    return removeNearDuplicates(String(chars), minLen: minLen, maxLen: maxLen)
+                    return removeNearDuplicatesInRun(String(chars), minLen: minLen, maxLen: maxLen)
                 }
             }
         }
@@ -139,6 +183,10 @@ public enum DurnASRTextSanitizer {
 
     /// 短窗高频 stutter：同一片段在短 span 内出现 ≥3 次，保留首段 + 尾部新内容。
     public static func collapseClusteredStutter(_ text: String) -> String {
+        applyingToNarrativeRuns(text) { collapseClusteredStutterInRun($0) }
+    }
+
+    private static func collapseClusteredStutterInRun(_ text: String) -> String {
         let chars = Array(text)
         for w in stride(from: min(16, chars.count), through: 4, by: -1) {
             guard chars.count >= w else { continue }
@@ -159,7 +207,7 @@ public enum DurnASRTextSanitizer {
                 let tail = String(chars[min(last + w, chars.count)...])
                 let merged = mergeWithOverlap(head, tail)
                 if merged.count < text.count {
-                    return collapseClusteredStutter(merged)
+                    return collapseClusteredStutterInRun(merged)
                 }
             }
         }
@@ -186,7 +234,7 @@ public enum DurnASRTextSanitizer {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return DurnASRSanitizeResult(text: "", changed: false, reasons: []) }
         let original = text
-        if isMostlyCJK(text) { text = text.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression) }
+        text = DurnASRTextMerge.normalizeSpacing(text)
         let next = collapseExactRepeats(text)
         var reasons: [String] = []
         if next != text { reasons.append("exact_repeat") }
@@ -200,7 +248,7 @@ public enum DurnASRTextSanitizer {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return DurnASRSanitizeResult(text: "", changed: false, reasons: []) }
         let original = text
-        if isMostlyCJK(text) { text = text.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression) }
+        text = DurnASRTextMerge.normalizeSpacing(text)
         let steps: [(String, (String) -> String)] = [
             ("noise_bigram", { removeIsolatedNoiseBigrams($0) }),
             ("exact_repeat", { collapseExactRepeats($0) }),
@@ -237,9 +285,7 @@ public enum DurnASRStreamMerger {
     public static func merge(_ state: DurnASRMergeState, hypothesis: String,
                              isFinal: Bool) -> DurnASRMergeState {
         var next = state
-        let chunk = DurnASRTextSanitizer.isMostlyCJK(hypothesis)
-            ? hypothesis.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
-            : hypothesis
+        let chunk = DurnASRTextMerge.normalizeSpacing(hypothesis)
         if isFinal {
             let committed = DurnASRTextSanitizer.mergeWithOverlap(next.baseText, chunk)
             next.baseText = committed
@@ -295,6 +341,18 @@ public enum DurnASRPunctuator {
         Array(text).filter { !"，。！？；：,.!?;:\n \t".contains($0) }.count
     }
 
+    /// 纯 ASCII 片段（英文句子 / 代码 / 路径）不补中文标点：
+    /// 给 `let users = fetch()` 末尾补一个「。」会直接改坏可粘贴的代码。
+    static func containsCJK(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+    }
+
+    /// 只有 ASCII 标识符字符才算「不能切断」；汉字本身就是断句单位，必须能切。
+    private static func isIdentifierCharacter(_ character: Character) -> Bool {
+        guard character.isASCII else { return false }
+        return character.isLetter || character.isNumber || "._-$".contains(character)
+    }
+
     private static func trailingPunctuation(_ text: String) -> String {
         guard let last = text.last else { return "" }
         return "，。！？；：,.!?;:".contains(last) ? String(last) : ""
@@ -334,6 +392,17 @@ public enum DurnASRPunctuator {
                 if let best, best > 0, best < hardEnd - start { cut = start + best }
             }
             let phrase = String(chars[start..<cut])
+            // 切点落在 ASCII 单词 / 标识符中间会把 `getUserID` 切成两半，
+            // 宁可让这一句略长，也不能破坏可粘贴的标识符。
+            if cut > start, cut < chars.count,
+               isIdentifierCharacter(chars[cut - 1]), isIdentifierCharacter(chars[cut]) {
+                var extended = cut
+                while extended < chars.count, isIdentifierCharacter(chars[extended]) { extended += 1 }
+                let safe = String(chars[start..<extended])
+                result.append(punctuate(safe, parameters: q))
+                start = extended
+                continue
+            }
             result.append(punctuate(phrase, parameters: q))
             start = cut
         }
@@ -347,6 +416,8 @@ public enum DurnASRPunctuator {
         var phrase = rawPhrase.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !phrase.isEmpty else { return "" }
         guard p.punctuationEnabled else { return phrase }
+        // 纯英文 / 代码片段保持原样：中文句号、问号不能凭空加到标识符与路径后面。
+        guard containsCJK(phrase) else { return phrase }
         let count = contentCharCount(phrase)
         let existing = trailingPunctuation(phrase)
 

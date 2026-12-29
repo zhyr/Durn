@@ -46,6 +46,13 @@ public protocol DurnASRBackend: AnyObject {
     /// 放弃本次输入：停止麦克风并真正终止正在进行的离线推理（helper 进程 + whisper 子进程）。
     @MainActor
     func cancel()
+    /// 领域热词：识别器可用的召回提示。默认实现忽略，
+    /// 只有系统听写（helper / 进程内）会真正写进 `contextualStrings`。
+    func setContextualStrings(_ terms: [String])
+}
+
+public extension DurnASRBackend {
+    func setContextualStrings(_ terms: [String]) {}
 }
 
 // MARK: - 系统 ASR 后端（macOS 首选）
@@ -93,7 +100,15 @@ public final class DurnSystemASRBackend: DurnASRBackend {
         session.onTranscript = { text, final in
             if final { onFinal(text) } else { onPartial(text) }
         }
-        return try session.start(noteID: noteID, store: store, capability: capability)
+        return try session.start(noteID: noteID, store: store, capability: capability,
+                                 contextualStrings: contextualStrings)
+    }
+
+    /// 领域热词：只交给系统识别器，不影响采集与后处理。
+    private var contextualStrings: [String] = []
+
+    public func setContextualStrings(_ terms: [String]) {
+        contextualStrings = terms
     }
 
     @MainActor

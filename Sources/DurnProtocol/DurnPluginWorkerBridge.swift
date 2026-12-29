@@ -155,13 +155,17 @@ public struct DurnPluginWorkerVoiceStartPayload: Codable, Equatable, Sendable {
     /// 是否在 helper 内做识别。false 表示只采集：跳过识别器与语音识别授权，
     /// 由主进程拿录音文件走离线模型（`DurnLocalASRBackend` 的 whisper 推理）。
     public var transcribe: Bool
+    /// 领域热词：helper 写进系统识别器的 `contextualStrings`，只影响召回提示。
+    public var contextualStrings: [String]
 
     public init(audioPath: String, locale: String = "zh-CN",
-                requiresOnDevice: Bool = true, transcribe: Bool = true) {
+                requiresOnDevice: Bool = true, transcribe: Bool = true,
+                contextualStrings: [String] = []) {
         self.audioPath = audioPath
         self.locale = locale
         self.requiresOnDevice = requiresOnDevice
         self.transcribe = transcribe
+        self.contextualStrings = contextualStrings
     }
 
     /// 缺字段按默认值解码：旧 helper / 桩进程不会因为新增开关被判成协议损坏。
@@ -172,6 +176,8 @@ public struct DurnPluginWorkerVoiceStartPayload: Codable, Equatable, Sendable {
         requiresOnDevice =
             try container.decodeIfPresent(Bool.self, forKey: .requiresOnDevice) ?? true
         transcribe = try container.decodeIfPresent(Bool.self, forKey: .transcribe) ?? true
+        contextualStrings =
+            try container.decodeIfPresent([String].self, forKey: .contextualStrings) ?? []
     }
 }
 
