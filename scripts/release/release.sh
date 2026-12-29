@@ -5,10 +5,15 @@
 #   ./scripts/release/release.sh --sign          # Developer ID 签名（不公证）
 #   ./scripts/release/release.sh --notarize       # 签名 + Apple 公证 + staple（正式分发）
 #   ./scripts/release/release.sh --notarize --publish
-#   ./scripts/release/release.sh --notarize --no-feishu   # 不写飞书版本表
+#   ./scripts/release/release.sh --notarize --publish --no-feishu   # 不写飞书版本表
 #   ./scripts/release/release.sh --notarize --keep-version # 版本号不变，重打同版本热修
 #   ./scripts/release/release.sh --notarize --resume      # 续跑：跳过本版本已完成的阶段，沿用原 build/commit
 #   ./scripts/release/release.sh --notarize --from pkg    # 只跑打包后半段（pkg 及其之后），复用现有 app
+#
+# 正式发布只有一条路径：--notarize --publish 会依次完成
+#   签名 → 公证 → pkg/zip → appcast → 飞书版本表 → sync-to-public.sh（源码同步 haxitag/durn）
+#   → publish.sh（Release 上传 haxitag/durn）。公开仓 Release 一律由脚本创建，
+#   不再手工 gh release，也不允许把 Release 发到私有主仓 zhyr/Durn。
 #
 # 正式模式在产物生成后自动把版本记录写入飞书多维表格（scripts/release/.feishu.env）；
 # 写入失败只告警，不推翻已经签名/公证的本地产物。
@@ -32,7 +37,8 @@ FEISHU_MODE="auto"   # auto：正式模式自动写；force：ad-hoc 也写；of
 RESUME=0
 FROM_STAGE=""
 # 阶段顺序即续跑判定顺序；sign/notarize 分别在 app 与 pkg 上各有一次。
-RELEASE_STAGES="sync test build sign_app notarize_app pkg sign_pkg notarize_pkg zip appcast verify"
+# public_sync / publish 只在 --publish 时执行：公开仓源码同步与 Release 上传。
+RELEASE_STAGES="sync test build sign_app notarize_app pkg sign_pkg notarize_pkg zip appcast verify public_sync publish"
 
 stage_index() {
   local name="$1" index=0 stage
@@ -69,7 +75,7 @@ while (($#)); do
       FROM_STAGE="$(normalize_stage "$2")"
       shift
       ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) durn_die "未知参数: $1" ;;
   esac
   shift
@@ -78,6 +84,11 @@ done
 if [[ -n "$FROM_STAGE" ]]; then
   stage_index "$FROM_STAGE" >/dev/null || durn_die "未知阶段: $FROM_STAGE（可选：${RELEASE_STAGES}）"
   KEEP_VERSION=1   # 后半段复用既有版本与 build，不再推进尾号
+fi
+
+# 公开 Release 只接受已公证产物：未公证的包发到 haxitag/durn 会让用户下载后被 Gatekeeper 拦截。
+if [[ "$DO_PUBLISH" == 1 && "$MODE" != "notarize" ]]; then
+  durn_die "--publish 必须与 --notarize 一起使用（公开仓只发布已公证的包）"
 fi
 
 # 续跑 state 必须在 durn_init 之前读入：build 号要沿用上一轮，
@@ -178,6 +189,10 @@ stage_inputs_ok() {
     notarize_pkg) [[ -f "$DURN_DIST_DIR/Durn-$DURN_VERSION-notarized.pkg" ]] ;;
     zip) [[ -f "$DURN_DIST_DIR/Durn-$DURN_VERSION-macos-universal.zip" ]] ;;
     appcast) [[ -f "$DURN_DIST_DIR/appcast.json" && -f "$DURN_DIST_DIR/SHA256SUMS-$DURN_VERSION.txt" ]] ;;
+    public_sync) return 0 ;;
+    publish) [[ -f "$DURN_DIST_DIR/appcast.json" \
+      && -f "$DURN_DIST_DIR/Durn-$DURN_VERSION-macos-universal.zip" \
+      && -f "$DURN_DIST_DIR/Durn-$DURN_VERSION-notarized.pkg" ]] ;;
     *) return 0 ;;
   esac
 }
@@ -321,7 +336,19 @@ plutil -lint "$DURN_DIST_DIR/Durn.app/Contents/Info.plist" >/dev/null
 mark_stage verify
 
 if [[ "$DO_PUBLISH" == 1 ]]; then
-  "$SCRIPT_DIR/publish.sh"
+  # 12) 公开仓源码快照：先让 haxitag/durn 的代码与本次发布一致，Release 才指向对的提交。
+  CURRENT_STAGE="同步公开仓"
+  if should_run_stage public_sync; then
+    durn_log "同步公开仓源码（sync-to-public.sh）"
+    "$ROOT/scripts/sync-to-public.sh"
+    mark_stage public_sync
+  fi
+  # 13) Release 上传：publish.sh 固定发到 haxitag/durn，拒绝私有主仓。
+  CURRENT_STAGE="发布公开 Release"
+  if should_run_stage publish; then
+    "$SCRIPT_DIR/publish.sh"
+    mark_stage publish
+  fi
 fi
 
 echo
