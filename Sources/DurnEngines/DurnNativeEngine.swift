@@ -382,6 +382,11 @@ public final class DurnNativeEngine: InputEngine {
         let lowConfidence = raw.flags & UInt32(DURN_CANDIDATE_FLAG_LOW_CONFIDENCE) != 0
         var tags: [String] = []
         if Int(raw.strategy) == DURN_STRATEGY_COMPOSITION { tags.append("dp-composition") }
+        // 组合句里用到了运行期注入的个人词条：会话层据此把整串组合排到
+        // 「只覆盖前缀的单字 / 前导词」之前（个人术语参与的整句切分）。
+        if raw.flags & UInt32(DURN_CANDIDATE_FLAG_PERSONAL_COMPOSITION) != 0 {
+            tags.append("personal-composition")
+        }
         // 区分「精确缩写」与「输入只是缩写前缀」：前者与完全匹配同层，
         // 后者必须落到扩展层，不能借 abbreviation 策略拿到 exact 待遇。
         if Int(raw.strategy) == DURN_STRATEGY_ABBREVIATION {

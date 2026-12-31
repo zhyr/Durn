@@ -1,0 +1,182 @@
+{
+  "case_id": "audit_detail_column_space_digit_controller_layer",
+  "description": "审计探针（非门禁）：控制器 + 事件层链路下，第二列焦点在组合串变化后被静默退回第一列，空格与数字由此被第一列分支接管（空格变字面空格、数字写进组合串）",
+  "steps": [
+    {
+      "op": "activate",
+      "controller": "c_base",
+      "field": "f_base",
+      "host": "com.apple.TextEdit"
+    },
+    {
+      "op": "type",
+      "controller": "c_base",
+      "field": "f_base",
+      "text": "ni",
+      "expect": {
+        "composition": "ni"
+      }
+    },
+    {
+      "op": "key",
+      "controller": "c_base",
+      "field": "f_base",
+      "key": "right",
+      "expect": {
+        "handled": true,
+        "composition": "ni"
+      }
+    },
+    {
+      "op": "key",
+      "controller": "c_base",
+      "field": "f_base",
+      "key": "down",
+      "expect": {
+        "handled": true,
+        "composition": "ni"
+      }
+    },
+    {
+      "op": "space",
+      "controller": "c_base",
+      "field": "f_base",
+      "expect": {
+        "handled": true,
+        "composition": "",
+        "committed_non_empty": true
+      }
+    },
+    {
+      "op": "activate",
+      "controller": "c_space",
+      "field": "f_space",
+      "host": "com.apple.TextEdit"
+    },
+    {
+      "op": "type",
+      "controller": "c_space",
+      "field": "f_space",
+      "text": "ni"
+    },
+    {
+      "op": "key",
+      "controller": "c_space",
+      "field": "f_space",
+      "key": "right"
+    },
+    {
+      "op": "key",
+      "controller": "c_space",
+      "field": "f_space",
+      "key": "down"
+    },
+    {
+      "op": "key",
+      "controller": "c_space",
+      "field": "f_space",
+      "key": "backspace",
+      "expect": {
+        "composition": "n"
+      }
+    },
+    {
+      "op": "space",
+      "controller": "c_space",
+      "field": "f_space",
+      "expect": {
+        "handled": true,
+        "composition": "",
+        "committed_non_empty": true
+      }
+    },
+    {
+      "op": "activate",
+      "controller": "c_digit",
+      "field": "f_digit",
+      "host": "com.apple.TextEdit"
+    },
+    {
+      "op": "type",
+      "controller": "c_digit",
+      "field": "f_digit",
+      "text": "ni"
+    },
+    {
+      "op": "key",
+      "controller": "c_digit",
+      "field": "f_digit",
+      "key": "right"
+    },
+    {
+      "op": "key",
+      "controller": "c_digit",
+      "field": "f_digit",
+      "key": "down"
+    },
+    {
+      "op": "key",
+      "controller": "c_digit",
+      "field": "f_digit",
+      "key": "backspace",
+      "expect": {
+        "composition": "n"
+      }
+    },
+    {
+      "op": "key",
+      "controller": "c_digit",
+      "field": "f_digit",
+      "key": "2",
+      "expect": {
+        "handled": true,
+        "composition": "",
+        "committed_non_empty": true
+      }
+    },
+    {
+      "op": "activate",
+      "controller": "c_letter",
+      "field": "f_letter",
+      "host": "com.apple.TextEdit"
+    },
+    {
+      "op": "type",
+      "controller": "c_letter",
+      "field": "f_letter",
+      "text": "ni"
+    },
+    {
+      "op": "key",
+      "controller": "c_letter",
+      "field": "f_letter",
+      "key": "right"
+    },
+    {
+      "op": "key",
+      "controller": "c_letter",
+      "field": "f_letter",
+      "key": "down"
+    },
+    {
+      "op": "type",
+      "controller": "c_letter",
+      "field": "f_letter",
+      "text": "h",
+      "expect": {
+        "composition": "nih"
+      }
+    },
+    {
+      "op": "key",
+      "controller": "c_letter",
+      "field": "f_letter",
+      "key": "2",
+      "expect": {
+        "handled": true,
+        "composition": "",
+        "committed_non_empty": true
+      }
+    }
+  ]
+}

@@ -333,6 +333,11 @@ public final class InputSession {
     /// Shift+字母刚直通上屏（组合串为空）后置位：紧跟的编程符号 / 数字继续直通，
     /// 保证中文态下 `C++` / `C#` / `C20` 不会被 handlePunctuation 转成全角符号。
     private var lastDirectASCII = false
+    /// 标识符内部允许出现的 ASCII 符号（与控制器 `isIdentifierContinuation` 同口径）。
+    /// 刚直通大写字幕后紧跟这些符号时保持 ASCII；自然语言标点不在其中。
+    private static let identifierContinuationSymbols: Set<Character> =
+        ["_", "-", ".", "\\", "/", "@", "#", "$", "%", "^", "&", "*", "+",
+         "=", "{", "}", "[", "]", "|", "~", "`"]
     /// `-` / `=` 刚被当成翻页别名用过时记录物理字符。
     /// 下一个按键若是 ASCII 标识符延续（字母 / 数字 / `_` / `/` 等），
     /// 说明用户其实在敲标识串：把这次别名回滚成字面字符，再继续本轮组合。
@@ -1059,11 +1064,22 @@ public final class InputSession {
         // `C` 已由 handleShiftLetter 写进宿主，这里再把 `++` 半角直通，
         // 避免组合串为空时走 handlePunctuation 变成全角 `＋＋`。
         if lastDirectASCII {
-            let isProgrammingSymbol = key.key.count == 1
-                && DurnTextAssistPolicy.programmingLiteralSymbols.contains(Character(key.key))
+            let character = key.key.count == 1 ? Character(key.key) : nil
+            let isProgrammingSymbol = character.map(
+                DurnTextAssistPolicy.programmingLiteralSymbols.contains) ?? false
+            let isIdentifierSymbol = character.map(Self.identifierContinuationSymbols.contains) ?? false
             if composition.isEmpty, isProgrammingSymbol || key.isDigit {
-                // 编程符号与数字始终保持 ASCII：全角/半角只决定标点宽度，不改字母与数字。
+                // 刚直通的 ASCII 字母 / 符号后面紧跟的标识符符号与数字属于同一段
+                // 标识符：README.md、~/work、C++、a=1 里的符号一律保持 ASCII。
+                // 逗号 / 句号 / 分号这类自然语言标点不在其中：JSONL，再运行
+                // 里的逗号仍按中文全角上屏。
                 return output(handled: true, committedText: key.key)
+            }
+            if composition.isEmpty, isIdentifierSymbol {
+                // 标识符符号（. / 等）交给宿主直通，保持 ASCII 半角；
+                // 输入法不消费，也不改写成全角「。」「／」。
+                lastDirectASCII = false
+                return .ignored
             }
             lastDirectASCII = false
         }
@@ -1560,6 +1576,9 @@ public final class InputSession {
         let mapped = mappedShiftSymbol(symbol)
         resetComposition()
         state = .idle
+        // 直通上屏的 ASCII 符号与 Shift+字母同义：下一键的符号 / 数字属于同一段
+        // 标识符（~/work、data-id、C++），不能被全角标点规则改写。
+        if prefix.isEmpty, ScriptNormalizer.isASCII(mapped) { lastDirectASCII = true }
         return output(handled: true, committedText: prefix + mapped)
     }
 
@@ -1857,8 +1876,19 @@ public final class InputSession {
         // 英文模式是硬约束：任何情况下都不能借标点键把汉字带出去。
         let safePrefix = configuration.outputScript == .english && !ScriptNormalizer.isASCII(prefix)
             ? rawComposition : prefix
+        // 非拼音 ASCII 组合串里的**标识符符号**（. / - _ 等）必须保持 ASCII：
+        // README.md → README.md、~/work → ~/work。逗号/问号这类自然语言标点
+        // 不走这条规则，英文单词后的逗号仍按设置映射为全角「ok，」。
+        let asciiLiteralComposition = configuration.mode == .chinese
+            && !validChinese
+            && ScriptNormalizer.isASCII(original)
+            && !original.isEmpty
+            && symbol.count == 1
+            && Self.identifierContinuationSymbols.contains(Character(symbol))
         let mapped: String
-        if usesFullWidthPunctuation {
+        if asciiLiteralComposition {
+            mapped = symbol
+        } else if usesFullWidthPunctuation {
             mapped = Self.numericDotLiteral(
                 symbol, afterDigit: lastCommitWasDigit)
                 ?? fullWidthPunctuation(symbol)
@@ -2226,7 +2256,9 @@ public final class InputSession {
         // 全角/半角只决定标点宽度：字母、数字与完整英文单词始终按 ASCII 原样上屏。
         // 数字后的「.」仍映射为全角小数点「．」，保证 3.14 可读回数字形式。
         let committed = normalized
-        lastCommitWasDigit = committed.last.map {
+        // 「数字后的小数点保持半角」只对单个数字键成立：整串字面量
+        // （v0.1.41 / README2 等）上屏后紧跟的「.」是句子标点，不能继续当小数点。
+        lastCommitWasDigit = committed.count == 1 && committed.first.map {
             ("0"..."9").contains($0)
         } ?? false
         let now = Date()

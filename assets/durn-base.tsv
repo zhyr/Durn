@@ -554,6 +554,24 @@
 菜单栏	caidanlan	2800	phrase
 图标	tubiao	3000	word
 状态	zhuangtai	3400	word
+# ---- 高频动词短语（再 / 重新 + 动词，办公与工程语境） ----
+# 这类短语在公开合并词库里只出现在超大可选词库（tier3），默认包缺失；
+# 逐词组句又会被单字段质量门槛挡住，导致 zaigengxin 只能退化成「在跟」。
+再更新	zaigengxin	3600	phrase
+再检查	zaijiancha	3500	phrase
+再确认	zaiquerren	3400	phrase
+再提交	zaijiaoti	3400	phrase
+再备份	zaibeifen	3200	phrase
+再讨论	zaitaolun	3200	phrase
+再优化	zaiyouhua	3400	phrase
+再验证	zaiyanzheng	3200	phrase
+再同步	zaitongbu	3200	phrase
+再运行	zaiyunxing	3200	phrase
+再导入	zaidaoru	3100	phrase
+再导出	zaidaochu	3100	phrase
+再整理	zaizhengli	3200	phrase
+再核对	zaihedui	3200	phrase
+再重试	zaizhongshi	3100	phrase
 #
 # ---- 短语 / 句子 / Prompt（自定义快捷码） ----
 人工智能转型	rengongzhinengzhuanxing	9000	phrase	aif

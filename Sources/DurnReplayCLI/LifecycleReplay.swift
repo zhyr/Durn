@@ -245,13 +245,19 @@ private func keyEvent(_ keyCode: UInt16, _ characters: String) -> NSEvent {
     )!
 }
 
-/// 特殊键的真实 keyCode 与 characters：回车/小键盘回车、空格、Esc、Tab。
+/// 特殊键的真实 keyCode 与 characters：回车/小键盘回车、空格、Esc、Tab，
+/// 以及候选列焦点用的方向键与退格（审计探针要驱动第二列焦点）。
 private let specialKeySemantics: [String: (UInt16, String)] = [
     "return": (36, "\r"),
     "enter": (76, "\r"),
     "space": (49, " "),
     "escape": (53, "\u{1b}"),
-    "tab": (48, "\t")
+    "tab": (48, "\t"),
+    "backspace": (51, "\u{8}"),
+    "up": (126, "\u{F700}"),
+    "down": (125, "\u{F701}"),
+    "left": (123, "\u{F702}"),
+    "right": (124, "\u{F703}")
 ]
 
 private func modifierFlags(_ names: [String]) -> NSEvent.ModifierFlags {

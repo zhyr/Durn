@@ -1,0 +1,111 @@
+{
+  "case_id": "audit_detail_column_baseline_ok",
+  "description": "审计探针对照组（非门禁）：第二列焦点期间（→ / ↓ 之后不插其他键）空格与数字都能上屏列内选中项，说明问题不在「列内键映射」本身",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "events": [
+    {
+      "event_id": "c01",
+      "sequence": 1,
+      "timestamp_ms": 20,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c02",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "c03",
+      "sequence": 3,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "right",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "c04",
+      "sequence": 4,
+      "timestamp_ms": 80,
+      "event_type": "key_down",
+      "key": "down",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "c05",
+      "sequence": 5,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_handled": true,
+      "note": "空格上屏第二列第 2 项（对照组：焦点未丢失时正常）"
+    },
+    {
+      "event_id": "c06",
+      "sequence": 6,
+      "timestamp_ms": 120,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "c07",
+      "sequence": 7,
+      "timestamp_ms": 140,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "c08",
+      "sequence": 8,
+      "timestamp_ms": 160,
+      "event_type": "key_down",
+      "key": "right",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "c09",
+      "sequence": 9,
+      "timestamp_ms": 180,
+      "event_type": "key_down",
+      "key": "down",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "c10",
+      "sequence": 10,
+      "timestamp_ms": 200,
+      "event_type": "key_down",
+      "key": "2",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_handled": true,
+      "note": "数字 2 上屏第二列第 2 项（对照组）"
+    }
+  ]
+}

@@ -12,12 +12,15 @@ import DurnProtocol
 ///   4. 经过校验的近键修正（整串非法 + 变体整串命中词库）：它是「明确的
 ///      误击恢复」，不是猜测式前缀分段，必须排在 substring / partial 之前，
 ///      否则 zhonggup 这类输入的空格默认上屏仍会落到「中古」。
-///   5. 最大子串匹配（读音是输入的前缀，用于连续部分上屏）
-///   6. 模糊音纠错（平翘舌、前后鼻音等，用户已确认「模糊纠错 > 扩展词」）
-///   7. 组合句（DP 拼接，独立弱层：不冒充完全匹配，也不参与回退链取词）
-///   8. 扩展词汇（读音比输入更长、短语、AI / 翻译扩展）
-///   9. 五笔扩展
-///   10. 原样输入兜底
+///   5. 整串组合（DP 组句覆盖完整输入，且至少一个词段来自用户自己的词条）：
+///      用户训练过的术语参与整句切分时，它覆盖的是整串输入，必须排在
+///      「只覆盖前缀的单字 / 前导词」之前；普通 DP 组句仍留在弱层。
+///   6. 最大子串匹配（读音是输入的前缀，用于连续部分上屏）
+///   7. 模糊音纠错（平翘舌、前后鼻音等，用户已确认「模糊纠错 > 扩展词」）
+///   8. 组合句（DP 拼接，独立弱层：不冒充完全匹配，也不参与回退链取词）
+///   9. 扩展词汇（读音比输入更长、短语、AI / 翻译扩展）
+///   10. 五笔扩展
+///   11. 原样输入兜底
 ///
 /// 屏蔽 / 删除的候选在进入本策略前已由 CandidateBanStore 过滤。
 public enum CandidateTier: Int, CaseIterable {
@@ -31,14 +34,16 @@ public enum CandidateTier: Int, CaseIterable {
     case englishPrefix = 3
     /// 近键修正：原串非法，变体整串命中；只在非法串下出现，不参与学习跨层。
     case nearKey = 4
-    case substring = 5
-    case fuzzy = 6
+    /// 个人词段参与的整串 DP 组合：覆盖完整输入，排在部分前缀词之前。
+    case fullComposition = 5
+    case substring = 6
+    case fuzzy = 7
     /// DP 组合句：读音由引擎强行写成整串输入，但它是拼接产物，不是词典真词。
-    case composition = 7
-    case extended = 8
-    case wubi = 9
+    case composition = 8
+    case extended = 9
+    case wubi = 10
     /// 原样输入 / 拼音原样兜底：不是词，永远排在纠错之后。
-    case rawFallback = 10
+    case rawFallback = 11
 }
 
 /// 同分兜底来源诊断：先观察同分是被哪一级打破的，再决定是否调整全局先验系数。
@@ -143,6 +148,11 @@ public enum CandidatePolicy {
         candidate.metadata.tags.contains("dp-composition")
     }
 
+    /// 个人词段参与的整串组合：引擎在 DP 切分里用到了用户词条时打这个标签。
+    public static func isPersonalComposition(_ candidate: Candidate) -> Bool {
+        candidate.metadata.tags.contains("personal-composition")
+    }
+
     public static func isWubi(_ candidate: Candidate) -> Bool {
         candidate.metadata.source.hasPrefix("wubi.")
     }
@@ -196,7 +206,14 @@ public enum CandidatePolicy {
         if candidate.metadata.source == "durn.knowledge" { return .extended }
         if isPersonal(candidate, input: text) { return .personal }
         // 组合句是 DP 拼接产物：独立弱层，永远不冒充完全匹配，也不因单击跨层。
-        if isComposition(candidate) { return .composition }
+        // 唯一例外是「个人词段参与的整串组合」：它覆盖完整输入，按用户自己的
+        // 术语切分出来，排在只覆盖前缀的单字 / 前导词之前。
+        if isComposition(candidate) {
+            if isPersonalComposition(candidate), normalizedReading(candidate) == text {
+                return .fullComposition
+            }
+            return .composition
+        }
         // Prompt 的 keyword / fuzzy 等弱匹配统一落到扩展层，绝不置顶。
         if candidate.metadata.source == "personal_prompt_library" { return .extended }
         // 无真实词频的词典词条（冷僻异体 / 繁体变体）：只保留召回，不占

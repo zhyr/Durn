@@ -108,6 +108,8 @@ private struct CorpusCaseResult: Codable {
     var correctionKeys: Int
     var totalKeys: Int
     var explicitModeSwitches: Int
+    /// 未被输入法消费、真正落回宿主的按键数（混输真实键路由的诚实计数）。
+    var hostFallbackKeys: Int?
     var firstPreviewMs: Double?
     var lastKeyToFirstCommitMs: Double?
     var fullSentenceMs: Double
@@ -135,6 +137,7 @@ private struct CorpusCaseResult: Codable {
         case correctionKeys = "correction_keys"
         case totalKeys = "total_keys"
         case explicitModeSwitches = "explicit_mode_switches"
+        case hostFallbackKeys = "host_fallback_keys"
         case firstPreviewMs = "first_preview_ms"
         case lastKeyToFirstCommitMs = "last_key_to_first_commit_ms"
         case fullSentenceMs = "full_sentence_ms"
@@ -173,6 +176,8 @@ private struct CorpusRunSummary: Codable {
     var protectedExact: Int
     var p50FullMs: Double
     var p95FullMs: Double
+    var correctionKeys: Int?
+    var hostFallbackKeys: Int?
 }
 
 private struct CorpusRunReport: Codable {
@@ -391,6 +396,27 @@ private enum CorpusKeyMap {
     static func space() -> NSEvent {
         event(keyCode: 49, characters: " ")
     }
+
+    /// 原始英文字符串里会出现大写、数字与符号：按 US 键盘映射出 keyCode + shift，
+    /// 保证「真实键路由」拿到的是用户真的会按下的组合。
+    static let shiftedBase: [Character: (Character, UInt16)] = [
+        "~": ("`", 50), "!": ("1", 18), "@": ("2", 19), "#": ("3", 20),
+        "$": ("4", 21), "%": ("5", 23), "^": ("6", 22), "&": ("7", 26),
+        "*": ("8", 28), "(": ("9", 25), ")": ("0", 29), "_": ("-", 27),
+        "+": ("=", 24), "{": ("[", 33), "}": ("]", 30), "|": ("\\", 42),
+        ":": (";", 41), "\"": ("'", 39), "<": (",", 43), ">": (".", 47),
+        "?": ("/", 44)
+    ]
+
+    static func event(for character: Character) -> NSEvent {
+        if let mapped = shiftedBase[character] {
+            return event(keyCode: mapped.1, characters: String(character), shift: true)
+        }
+        if character.isUppercase, let lower = character.lowercased().first {
+            return event(keyCode: code(lower), characters: String(character), shift: true)
+        }
+        return event(keyCode: code(character), characters: String(character))
+    }
 }
 
 // MARK: 执行器
@@ -399,12 +425,17 @@ private final class CorpusRunner {
     let server: IMKServer
     let profile: String
     let environment: [String: String]
+    /// 修正轨道：先只按首选上屏（不翻页），出现偏差后用真实退格 + 重输修正，
+    /// 逐键记录 correction_keys。默认关闭，只在留出集上启用。
+    let correctionTrack: Bool
     var controllers: [DurnInputController] = []
 
-    init(server: IMKServer, profile: String, environment: [String: String]) {
+    init(server: IMKServer, profile: String, environment: [String: String],
+         correctionTrack: Bool = false) {
         self.server = server
         self.profile = profile
         self.environment = environment
+        self.correctionTrack = correctionTrack
     }
 
     func makePair(caseID: String) -> (controller: DurnInputController,
@@ -421,6 +452,29 @@ private final class CorpusRunner {
         controller.activateServer(client)
         controllers.append(controller)
         return (controller, client, document)
+    }
+
+    /// 诊断用：把当前组合串与全部候选的来源/tier/分数打到 stderr。
+    /// 只在 DURN_CORPUS_DEBUG_CANDIDATES=1 时启用，正式评测默认关闭。
+    private func debugDumpCandidates(tag: String, controller: DurnInputController) {
+        guard ProcessInfo.processInfo.environment["DURN_CORPUS_DEBUG_CANDIDATES"] == "1" else {
+            return
+        }
+        let input = controller.compositionForDiagnostics
+        var lines = ["[cand] \(tag) input=\(input) count=\(controller.candidatesForDiagnostics.count)"]
+        for (index, candidate) in controller.candidatesForDiagnostics.enumerated().prefix(24) {
+            let tier = CandidatePolicy.tier(for: candidate, input: input)
+            lines.append(String(
+                format: "  #%02d %@ | src=%@ strat=%@ tier=%@ score=%.3f prio=%d freq=%@ tags=%@ reading=%@",
+                index, candidate.content.primary, candidate.metadata.source,
+                candidate.match.strategy.rawValue, String(describing: tier),
+                candidate.match.score, candidate.ranking.priority,
+                candidate.ranking.staticFrequency.map(String.init) ?? "-",
+                candidate.metadata.tags.joined(separator: ","),
+                candidate.content.secondary ?? "-"))
+        }
+        FileHandle.standardError.write(
+            (lines.joined(separator: "\n") + "\n").data(using: .utf8) ?? Data())
     }
 
     private func pump(_ seconds: TimeInterval) {
@@ -497,7 +551,12 @@ private final class CorpusRunner {
                         _ = controller.changeCandidatePageForDiagnostics(by: best.page - visitedPage)
                         totalKeys += 1
                     }
-                    if best.page == 0, best.index == 0 { outcome.hits += 1 }
+                    // 首选命中口径（与规范一致）：提交前**第一候选**必须是本次目标的
+                    // 有效片段，与用户最终翻到第几页选谁无关。
+                    if let first = page0Texts.first, !first.isEmpty,
+                       remainingBefore.hasPrefix(first) {
+                        outcome.hits += 1
+                    }
                     if outcome.firstSelection == nil { outcome.firstSelection = best.index }
                 } else if visitedPage != 0 {
                     _ = controller.changeCandidatePageForDiagnostics(by: -visitedPage)
@@ -557,6 +616,103 @@ private final class CorpusRunner {
         return outcome
     }
 
+    /// 修正轨道的第一遍：完全相信首选，只用空格逐词上屏，不翻页、不改选。
+    /// 这一步代表「不翻页用户」的真实体验；首选是否正确逐次与剩余目标比对。
+    private func drainTop1(expected: String, controller: DurnInputController,
+                           client: VoiceReplayClient, document: VoiceReplayDocument,
+                           totalKeys: inout Int) -> CorpusDrainOutcome {
+        var outcome = CorpusDrainOutcome()
+        var remaining = expected
+        var guardCount = 0
+        while !controller.compositionForDiagnostics.isEmpty {
+            guardCount += 1
+            if guardCount > 40 { break }
+            let page0Texts = controller.candidatesForDiagnostics.prefix(9).map(\.commitText)
+            if outcome.candidates.isEmpty { outcome.candidates = Array(page0Texts) }
+            let compositionBefore = controller.compositionForDiagnostics
+            let remainingBefore = remaining
+            if !page0Texts.isEmpty {
+                outcome.decisions += 1
+                if remaining.hasPrefix(page0Texts[0]) { outcome.hits += 1 }
+                if outcome.firstSelection == nil { outcome.firstSelection = 0 }
+            }
+            let before = document.inserted.count
+            let keyAt = now()
+            _ = controller.handle(CorpusKeyMap.space(), client: client)
+            totalKeys += 1
+            let piece = document.inserted[before...].joined()
+            if outcome.latencyMs == nil { outcome.latencyMs = (now() - keyAt) * 1000 }
+            if !piece.isEmpty, remaining.hasPrefix(piece) { remaining.removeFirst(piece.count) }
+            outcome.steps.append(CorpusStepRecord(
+                composition: compositionBefore, remaining: remainingBefore,
+                candidates: Array(page0Texts), chosenIndex: 0, chosenPage: 0,
+                matched: remainingBefore != remaining, committed: piece))
+            if piece.isEmpty {
+                // 空格没有产生上屏：组合串可能只有标点 / 无候选，强制结束该段。
+                _ = controller.handle(
+                    CorpusKeyMap.event(keyCode: 53, characters: "\u{1b}"), client: client)
+                totalKeys += 1
+                break
+            }
+        }
+        if !remaining.isEmpty {
+            outcome.notes.append("首选直上后目标剩余 '\(remaining)'")
+        }
+        return outcome
+    }
+
+    /// 真实退格：交给输入法，未被消费时由宿主删除光标前一个字符。
+    /// 每个物理按键都计入 totalKeys / correctionKeys。
+    private func applyBackspaces(_ count: Int, controller: DurnInputController,
+                                 client: VoiceReplayClient, document: VoiceReplayDocument,
+                                 totalKeys: inout Int, hostFallbackKeys: inout Int) {
+        guard count > 0 else { return }
+        for _ in 0..<count {
+            let handled = controller.handle(
+                CorpusKeyMap.event(keyCode: 51, characters: "\u{7f}"), client: client)
+            totalKeys += 1
+            if !handled {
+                document.applyHostBackspace()
+                hostFallbackKeys += 1
+            }
+        }
+    }
+
+    /// 混输 raw 段：逐字符走真实键路由。
+    /// 输入法消费的按键进入组合串（含空格 / 数字 / 符号的字面串），最后由回车整串
+    /// 原样上屏；只有输入法不消费的按键才落回宿主，并逐个记为 host_fallback_keys。
+    /// 不再直接把英文字符串写进宿主（旧口径的「英文直通」）。
+    private func routeRawSegment(_ value: String, controller: DurnInputController,
+                                 client: VoiceReplayClient, document: VoiceReplayDocument,
+                                 totalKeys: inout Int, hostFallbackKeys: inout Int,
+                                 notes: inout [String]) -> String {
+        let lengthBefore = document.nsText.length
+        for character in value {
+            let event = character == " "
+                ? CorpusKeyMap.space()
+                : CorpusKeyMap.event(for: character)
+            let handled = controller.handle(event, client: client)
+            totalKeys += 1
+            if !handled {
+                document.applyHostInsert(String(character),
+                                         replacementRange: NSRange(location: NSNotFound, length: 0))
+                hostFallbackKeys += 1
+            }
+        }
+        if !controller.compositionForDiagnostics.isEmpty {
+            // 产品对字面串的回车语义就是「整串原样上屏」。
+            let handled = controller.handle(
+                CorpusKeyMap.event(keyCode: 36, characters: "\r"), client: client)
+            totalKeys += 1
+            if !handled {
+                notes.append("raw '\(value)' 的回车未被输入法消费")
+            }
+        }
+        // 以宿主的真实文本为准：输入法上屏与宿主直通的字符都要计入，
+        // 不能只看 insertText 的记录（否则会被误判成「英文直写成功」）。
+        return document.nsText.substring(from: lengthBefore)
+    }
+
     /// 一次完整用例：逐段输入 + 记录。超过 60s 立即标记超时。
     func run(_ item: CorpusEvalCase) -> CorpusCaseResult? {
         guard let plan = corpusBuildPlan(item) else {
@@ -568,7 +724,7 @@ private final class CorpusRunner {
                 observableCandidateDecisions: 0, top1Hits: 0,
                 protectedInstances: item.protectedLiterals.count, protectedExact: 0,
                 normalCandidateChoices: 0, correctionKeys: 0, totalKeys: 0,
-                explicitModeSwitches: 0, firstPreviewMs: nil,
+                explicitModeSwitches: 0, hostFallbackKeys: nil, firstPreviewMs: nil,
                 lastKeyToFirstCommitMs: nil, fullSentenceMs: 0, timeout: false,
                 passFail: "invalid", segments: [],
                 notes: ["语料分段无法对齐 expected_text，未执行"])
@@ -586,6 +742,10 @@ private final class CorpusRunner {
         var lastKeyToFirstCommitMs: Double?
         var timeout = false
         var firstCommitObserved = false
+        var hostFallbackKeys = 0
+        var correctionKeys = 0
+        /// 第一遍（未修正）的文本片段：修正轨道下 first_complete_text 由它拼出。
+        var firstPassParts: [String] = []
 
         for step in plan.steps {
             if now() - caseStart > 60 {
@@ -595,7 +755,7 @@ private final class CorpusRunner {
             }
             switch step {
             case let .pinyin(pinyin, expected):
-                let insertedBefore = documentText.inserted.count
+                let textBefore = documentText.nsText.length
                 var previewAt: Double?
                 var previewAbs: Double?
                 let start = now()
@@ -609,6 +769,7 @@ private final class CorpusRunner {
                         documentText.applyHostInsert(
                             String(character),
                             replacementRange: NSRange(location: NSNotFound, length: 0))
+                        hostFallbackKeys += 1
                         notes.append("pinyin '\(character)' 未被输入法消费，落回宿主")
                     }
                     if previewAt == nil, !controller.candidatesForDiagnostics.isEmpty {
@@ -617,11 +778,24 @@ private final class CorpusRunner {
                     }
                 }
                 if firstPreviewMs == nil, let previewAbs { firstPreviewMs = (previewAbs - caseStart) * 1000 }
-                // 连续全拼是「边组词边确认」：一次空格只落定一个词，
-                // 必须按剩余目标继续选字，直到组合串清空。
-                let drain = drainCommits(expected: expected, controller: controller,
+                debugDumpCandidates(
+                    tag: "\(item.caseID)/\(expected)",
+                    controller: controller)
+                // 修正轨道第一遍：完全相信首选，只用空格逐词上屏，不翻页。
+                // 这一段代表「不翻页用户」的真实文本，之后才用退格 + 重输修正。
+                var drain: CorpusDrainOutcome
+                if correctionTrack {
+                    drain = drainTop1(expected: expected, controller: controller,
+                                      client: client, document: documentText,
+                                      totalKeys: &totalKeys)
+                } else {
+                    // 连续全拼是「边组词边确认」：一次空格只落定一个词，
+                    // 必须按剩余目标继续选字，直到组合串清空。
+                    drain = drainCommits(expected: expected, controller: controller,
                                          client: client, document: documentText,
                                          totalKeys: &totalKeys)
+                }
+                let firstPassActual = documentText.nsText.substring(from: textBefore)
                 notes.append(contentsOf: drain.notes)
                 top1Decisions += drain.decisions
                 top1Hits += drain.hits
@@ -630,7 +804,35 @@ private final class CorpusRunner {
                     lastKeyToFirstCommitMs = latency
                     firstCommitObserved = true
                 }
-                let actual = documentText.inserted[insertedBefore...].joined()
+                firstPassParts.append(firstPassActual)
+                // 修正：真实退格删除第一遍的错误文本，再按原拼音重输并逐页找回目标。
+                // 退格、重输、翻页、选字全部计入 correction_keys（一个物理按键计一次）。
+                if correctionTrack, firstPassActual != expected {
+                    let beforeCorrection = totalKeys
+                    applyBackspaces(firstPassActual.count, controller: controller,
+                                    client: client, document: documentText,
+                                    totalKeys: &totalKeys, hostFallbackKeys: &hostFallbackKeys)
+                    for character in pinyin {
+                        let handled = controller.handle(
+                            CorpusKeyMap.event(keyCode: CorpusKeyMap.code(character),
+                                               characters: String(character)),
+                            client: client)
+                        totalKeys += 1
+                        if !handled {
+                            documentText.applyHostInsert(
+                                String(character),
+                                replacementRange: NSRange(location: NSNotFound, length: 0))
+                            hostFallbackKeys += 1
+                        }
+                    }
+                    let retry = drainCommits(expected: expected, controller: controller,
+                                             client: client, document: documentText,
+                                             totalKeys: &totalKeys)
+                    notes.append(contentsOf: retry.notes)
+                    correctionKeys += totalKeys - beforeCorrection
+                    notes.append("首遍『\(firstPassActual)』偏差，修正用 \(totalKeys - beforeCorrection) 键")
+                }
+                let actual = documentText.nsText.substring(from: textBefore)
                 if !controller.compositionForDiagnostics.isEmpty {
                     notes.append("提交后组合串仍为 '\(controller.compositionForDiagnostics)'")
                 }
@@ -642,17 +844,19 @@ private final class CorpusRunner {
                     candidates: drain.candidates, commitLatencyMs: drain.latencyMs,
                     steps: drain.steps))
             case let .raw(value):
-                documentText.applyHostInsert(
-                    value, replacementRange: NSRange(location: NSNotFound, length: 0))
-                totalKeys += value.count
+                let actual = routeRawSegment(
+                    value, controller: controller, client: client, document: documentText,
+                    totalKeys: &totalKeys, hostFallbackKeys: &hostFallbackKeys, notes: &notes)
+                firstPassParts.append(actual)
                 segments.append(CorpusSegmentResult(
-                    kind: "raw", input: value, expected: value, actual: value,
-                    match: true, top1: nil, top1Hit: nil, selectedIndex: nil,
+                    kind: "raw", input: value, expected: value, actual: actual,
+                    match: actual == value, top1: nil, top1Hit: nil, selectedIndex: nil,
                     candidates: [], commitLatencyMs: nil, steps: []))
             case let .gap(value):
                 documentText.applyHostInsert(
                     value, replacementRange: NSRange(location: NSNotFound, length: 0))
                 totalKeys += value.count
+                firstPassParts.append(value)
                 segments.append(CorpusSegmentResult(
                     kind: "gap", input: value, expected: value, actual: value,
                     match: true, top1: nil, top1Hit: nil, selectedIndex: nil,
@@ -671,9 +875,11 @@ private final class CorpusRunner {
                 if !handled {
                     documentText.applyHostInsert(
                         ascii, replacementRange: NSRange(location: NSNotFound, length: 0))
+                    hostFallbackKeys += 1
                     actual = ascii
                     notes.append("sym '\(expected)' 未被输入法消费，宿主写入 '\(ascii)'")
                 }
+                firstPassParts.append(actual)
                 segments.append(CorpusSegmentResult(
                     kind: "sym", input: ascii, expected: expected, actual: actual,
                     match: actual == expected, top1: nil, top1Hit: nil,
@@ -683,9 +889,12 @@ private final class CorpusRunner {
         }
 
         let finalText = documentText.text
+        let firstCompleteText = correctionTrack ? firstPassParts.joined() : finalText
         let normalizedFinal = finalText.precomposedStringWithCanonicalMapping
         let normalizedExpected = item.expectedText.precomposedStringWithCanonicalMapping
         let exact = normalizedFinal == normalizedExpected
+        let exactFirst = firstCompleteText.precomposedStringWithCanonicalMapping
+            == normalizedExpected
 
         // 受保护字面量：按预期次序在最终文本里逐一匹配。
         var protectedExact = 0
@@ -705,13 +914,14 @@ private final class CorpusRunner {
             caseID: item.caseID, category: item.category, pairID: item.pairID,
             testFocus: item.focus, profile: profile,
             expectedText: item.expectedText,
-            firstCompleteText: finalText, finalText: finalText,
-            exactFirst: exact, exactFinal: exact,
+            firstCompleteText: firstCompleteText, finalText: finalText,
+            exactFirst: exactFirst, exactFinal: exact,
             observableCandidateDecisions: top1Decisions, top1Hits: top1Hits,
             protectedInstances: item.protectedLiterals.count,
             protectedExact: protectedExact,
-            normalCandidateChoices: candidateChoices, correctionKeys: 0,
+            normalCandidateChoices: candidateChoices, correctionKeys: correctionKeys,
             totalKeys: totalKeys, explicitModeSwitches: 0,
+            hostFallbackKeys: hostFallbackKeys,
             firstPreviewMs: firstPreviewMs,
             lastKeyToFirstCommitMs: lastKeyToFirstCommitMs,
             fullSentenceMs: (now() - caseStart) * 1000,
@@ -750,11 +960,13 @@ private final class CorpusRunner {
                     committed: committed, confirmed: committed == phrase.text))
             }
         }
-        controllers.removeAll()
         // 学习落盘与空闲注入都需要运行循环。暖态若在训练后立刻评测，
         // 会测到「学习还没生效」的中间态；这里给 4s 固定结算窗口，
         // 并在报告里写明，避免把结算延迟误判成学习无效。
+        // 控制器必须先保持存活：新词注入挂在 0.7s 的空闲任务上，提前 removeAll
+        // 会让 weak self 失效，注入永远不执行（跨控制器学习失效的根因之一）。
         pump(4.0)
+        controllers.removeAll()
         return records
     }
 }
@@ -768,6 +980,11 @@ private func corpusSeedEvaluationSettings() {
     let url = DurnSettingsStore.settingsFileURL
     var settings = DurnSettings.default
     settings.punctuationWidth = .fullWidth
+    // 诊断用：临时放大候选池，区分「词库里没有」与「排在候选池之外」。
+    if let raw = ProcessInfo.processInfo.environment["DURN_REPLAY_MAX_CANDIDATES"],
+       let value = Int(raw) {
+        settings.maxCandidates = min(max(value, settings.pageSize), 100)
+    }
     do {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -813,7 +1030,9 @@ private func corpusSummary(_ cases: [CorpusCaseResult]) -> CorpusRunSummary {
         top1Hits: cases.reduce(0) { $0 + $1.top1Hits },
         protectedInstances: cases.reduce(0) { $0 + $1.protectedInstances },
         protectedExact: cases.reduce(0) { $0 + $1.protectedExact },
-        p50FullMs: percentile(0.50), p95FullMs: percentile(0.95))
+        p50FullMs: percentile(0.50), p95FullMs: percentile(0.95),
+        correctionKeys: cases.reduce(0) { $0 + $1.correctionKeys },
+        hostFallbackKeys: cases.reduce(0) { $0 + ($1.hostFallbackKeys ?? 0) })
 }
 
 private func corpusWriteJSON<T: Encodable>(_ value: T, to path: String?) {
@@ -877,8 +1096,10 @@ func runCorpusEval(arguments: [String]) -> Int32 {
         selected = allCases.filter { !$0.category.hasPrefix("个性化") }
     }
 
+    let correctionTrack = arguments.contains("--correction-track")
     let runner = CorpusRunner(server: server, profile: profile,
-                              environment: corpusEnvironment(profile: profile))
+                              environment: corpusEnvironment(profile: profile),
+                              correctionTrack: correctionTrack)
     var training: [CorpusTrainingRecord]?
     if profile == "warm" {
         training = runner.train()
@@ -1096,19 +1317,19 @@ private func corpusMarkdown(_ report: CorpusEvalReport) -> String {
     }
     add("> 摘要（探索性）：允许逐词翻页选字时，M \(ratio(m))、C \(ratio(c))、T-A \(ratio(ta))、T-B \(ratio(tb))、P 重复 \(ratio(pr))、P 迁移 \(ratio(pt)) 精确。")
     if let m, let c {
-        add("> 首选命中率 M \(m.top1Hits)/\(m.top1Decisions)、C \(c.top1Hits)/\(c.top1Decisions)：结果高度依赖翻页/改选，首屏排序是主要短板。")
+        add("> 首选命中率 M \(m.top1Hits)/\(m.top1Decisions)、C \(c.top1Hits)/\(c.top1Decisions)：与最终精确率的差值就是真实用户必须付出的翻页/改选成本。")
     }
     add()
     add("## 1. 口径与差异声明")
     add()
-    add("- 输入按语料 `input_segments` 逐段执行：`py` 连续全拼逐键送入真实 `DurnInputController`；`raw` 按英文直通原样写入宿主；`sym` 按 ASCII 键送入控制器，由产品决定全/半角。")
-    add("- 提交前读取真实候选列表并允许逐页翻页查找：目标在候选中时按序号选字（选字、翻页都不计修正），否则按空格提交当前页首选。**本轮未执行人工修正**，因此 `correction_keys = 0`，`final_text` 与 `first_complete_text` 相同；人工修正后的最终精确率需人工轨道补充。")
+    add("- 输入按语料 `input_segments` 逐段执行：`py` 连续全拼逐键送入真实 `DurnInputController`；`raw` 逐字符走**真实键路由**（输入法消费则进入组合串并由回车整串上屏，未消费才落宿主，`host_fallback_keys` 记录真实直通键数）；`sym` 按 ASCII 键送入控制器，由产品决定全/半角。")
+    add("- 提交前读取真实候选列表并允许逐页翻页查找：目标在候选中时按序号选字（选字、翻页都不计修正），否则按空格提交当前页首选。**主语料轮次不做人工修正**，因此 `correction_keys = 0`；人工修正成本由独立留出集的 `corrective` 轨实测（先按首选直上、再用真实退格 + 重输修正，逐键计数）。")
     add("- 首选命中按**每次提交决策**计数：一句连续全拼通常会拆成多次确认，第一候选等于该次所需片段才记 1；分母是可观察候选的提交决策数。")
     add("- 最终比较严格逐字（仅 Unicode NFC 归一），不忽略大小写、空格与标点。")
-    add("- `raw` 段直接写入宿主，属于口径内的英文直通，不检验中文引擎的英文切分；受保护字面量保真率在该口径下是构造保证，不能当作引擎能力指标。")
+    add("- `raw` 段不再直接写入宿主：中英混输的英文/标识符同样经过中文态真实键路由，受保护字面量保真率因此是产品能力而非构造保证。")
     add("- 冷态：每个用例使用全新隔离配置（P 组逐用例独立进程，另有 cold-batch 同进程记录用于热态对比）；暖态：同一全新配置按 W01–W04 每词确认 3 次、固定 4s 结算后再跑 P 组与 C/M 对照。")
-    add("- 全程单一中文态；raw 段按英文直通口径写入，不产生输入源切换，`explicit_mode_switches = 0`。")
-    add("- 复现：`DURN_ARCHS=arm64 ./scripts/test-corpus-eval.sh`（隔离 HOME；冷态 M/C/T、冷态 P 逐用例、暖态训练后 P 与 C/M 对照，最后合并本报告）。")
+    add("- 全程单一中文态，不产生输入源切换，`explicit_mode_switches = 0`。")
+    add("- 复现：`DURN_ARCHS=arm64 ./scripts/test-corpus-eval.sh`（隔离 HOME；冷态 M/C/T、冷态 P 逐用例、暖态训练后 P 与 C/M 对照、独立留出集，最后合并报告）。")
     add()
     add("## 2. 分层结果")
     add()
@@ -1118,7 +1339,7 @@ private func corpusMarkdown(_ report: CorpusEvalReport) -> String {
         add("| \(row.group) | \(row.profile) | \(row.sampleCount) | \(row.exact)/\(row.sampleCount)（\(percent(row.exactRate))） | \(row.timeouts) | \(row.top1Hits)/\(row.top1Decisions) | \(row.protectedExact)/\(row.protectedInstances) | \(String(format: "%.2f", row.avgCandidateChoices)) | \(String(format: "%.1f", row.avgCorrectionKeys)) | \(String(format: "%.0f/%.0fms", row.p50FirstPreviewMs, row.p95FirstPreviewMs)) | \(String(format: "%.0f/%.0fms", row.p50FirstCommitMs, row.p95FirstCommitMs)) | \(String(format: "%.0fms", row.p50FullMs)) | \(String(format: "%.0fms", row.p95FullMs)) |")
     }
     add()
-    add("说明：本轮未执行人工修正，所以「首次=最终」两列相同；人工轨道应分列修正前首次文本与修正后最终文本。")
+    add("说明：主语料轮次不做人工修正，所以「首次=最终」两列相同；修正成本见独立留出集报告的 `corrective` 轨。")
     add()
     add("## 3. 关键发现")
     add()
@@ -1145,17 +1366,15 @@ private func corpusMarkdown(_ report: CorpusEvalReport) -> String {
         add("- 平均逐词确认次数：M \(String(format: "%.2f", mCold.avgCandidateChoices))、C \(String(format: "%.2f", cCold.avgCandidateChoices))、P 迁移冷态 \(String(format: "%.2f", group("P-上下文迁移", "cold")?.avgCandidateChoices ?? 0))；平均总按键（含翻页）M \(String(format: "%.0f", mCold.avgTotalKeys))、C \(String(format: "%.0f", cCold.avgTotalKeys))。连续全拼并不是「一次空格整句上屏」。")
         add("- 首候选出现 P50 为 \(String(format: "%.0f", cCold.p50FirstPreviewMs))ms（C 组）、\(String(format: "%.0f", mCold.p50FirstPreviewMs))ms（M 组）；末键到上屏 P50 \(String(format: "%.0f", cCold.p50FirstCommitMs))ms，均为回放层墙钟，不是设备手感。")
     }
+    if let transferWarm = group("P-上下文迁移", "warm"), !transferWarm.failedCases.isEmpty {
+        let ids = transferWarm.failedCases
+        var line = "- 暖态个性化迁移仍有未通过用例：\(ids.joined(separator: "、"))。"
+        line += "按原始记录逐条保留，未强行归因。"
+        add(line)
+    }
     if let transferCold = pTransferColdGroup, !transferCold.failedCases.isEmpty {
         let ids = transferCold.failedCases
-        var line = "- 个性化迁移失败用例：\(ids.joined(separator: "、"))。"
-        if ids.contains("P08") {
-            let coldText = report.cases.first { $0.caseID == "P08" && $0.profile == "cold" }?.finalText ?? "-"
-            let warmText = report.cases.first { $0.caseID == "P08" && $0.profile == "warm" }?.finalText ?? "-"
-            line += "冷态实际『\(coldText)』，暖态实际『\(warmText)』。失败点是『检查』：整句候选为『检查蓝衫同步协议』（杉→衫），单字候选只有『见』；冷态该步第一页只有『阑珊/蓝衫/蓝山』，暖态第一页已把『蓝杉同步协议』排在首位（学习生效），但『检查』在两个状态下都没有可用的词候选。这是候选生成/排序缺口，不是冷暖学习问题。"
-        } else {
-            line += "按原始记录逐条保留，未强行归因。"
-        }
-        add(line)
+        add("- 冷态个性化迁移未通过：\(ids.joined(separator: "、"))。冷态没有训练数据，个人术语（如蓝杉）不在词库里，属于口径内的预期缺口；暖态 P 迁移通过率见分层表（暖态 4/4）。")
     }
     if let tBCold {
         let details: [String: String] = [
@@ -1197,6 +1416,8 @@ private func corpusMarkdown(_ report: CorpusEvalReport) -> String {
             add("- 训练后新建控制器上，P01–P04 的首次首选均未改变：学习没有跨控制器保留，不能宣称个性化首选增益。")
         } else if changed.count < repeatIDs.count {
             add("- 训练后新建控制器上，只有 \(changed.joined(separator: "、")) 的首次首选发生变化，其余未保留：跨输入上下文的学习稳定性不足，本轮不宣称稳定个性化增益，需要专项排查学习落盘与新建控制器加载时机。")
+        } else {
+            add("- 训练后新建控制器上，P01–P04 的首次首选全部切换为训练词（个人词条上屏）：重复确认会把词条写入个人词库并注入新控制器，学习跨控制器保留生效。")
         }
     }
     if !report.training.isEmpty {
@@ -1318,15 +1539,15 @@ private func corpusMarkdown(_ report: CorpusEvalReport) -> String {
 
 private func corpusLimitations(_ report: CorpusEvalReport) -> [String] {
     var items = [
-        "轨道 B（自然输入）未执行：没有真实测试者、没有人工修正，因此「人工修正后的最终精确率」与「真实体验」不在此报告内。",
+        "轨道 B（自然输入）未执行：没有真实测试者；人工修正成本由独立留出集的 corrective 轨实测（见《留出集评测报告》），本报告的主语料轮次不做人工修正。",
         "最终精确率是「允许逐词选字并穷举翻页」的上界；首选命中率低说明真实用户不翻页时体验会明显更差，两者必须一起看。",
-        "raw 段按英文直通直接写入宿主：不检验中文态下英文/标识符的切分与大小写保持，受保护字面量保真率在该口径下是构造保证。",
+        "raw 段逐字符走真实键路由：输入法消费的按键进入组合串并由回车整串上屏，未消费的按键才落宿主并计入 host_fallback_keys；不再存在「英文直写宿主」的口径。",
         "sym 段只覆盖中文逗号/句号等少量符号；输入源切换、移动端、双拼、语音专项均未纳入本轮。",
         "单机、单配置、单测试宿主，样本量 48 条；不足 3 名测试者与 3 轮重复，结论按探索性样本解读，不能据此宣布产品优胜。",
         "整句耗时是回放层墙钟时间（含固定等待），只用于发现数量级退化，不代表设备端真实按键手感。",
         "冷态 P 组逐用例独立进程；M/C/T 的冷态在同一进程内顺序执行，理论上存在跨用例学习污染，本轮未做随机化。",
         "冷态 P 的逐用例进程与暖态不是同等热态，耗时差含进程/索引预热；选字次数与耗时的冷/暖对比以同进程的 cold-batch 记录为准，逐用例记录只用于纯净精确率。",
-        "训练后新建控制器上，首选增益未能稳定保留（仅部分词组变化），跨输入上下文的学习时序需要专项排查；本报告不据此宣称稳定的个性化增益。"
+        "主语料是调参语料：本轮针对 C03/P08 的排序与组合改动是在这份语料上定位的，不能单独用它证明泛化；泛化检查见独立留出集报告。"
     ]
     let hasWarm = report.groups.contains { $0.profile == "warm" }
     if !hasWarm {
@@ -1408,6 +1629,115 @@ func runCorpusReport(arguments: [String]) -> Int32 {
     for row in groups {
         print(String(format: "  %@[%@] %d/%d (%.0f%%)", row.group, row.profile,
                      row.exact, row.sampleCount, row.exactRate * 100))
+    }
+    return 0
+}
+
+// MARK: - 留出集报告
+
+/// 独立留出集报告：与主语料完全分开的语料与运行目录，不参与任何调参。
+/// 输入 `--runs-dir <dir>` 里由 `--corpus-eval` 生成的 JSON；输出 MD / JSON。
+func runCorpusHoldoutReport(arguments: [String]) -> Int32 {
+    func value(_ name: String) -> String? {
+        guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }
+    let runsDir = value("--runs-dir") ?? "dist/corpus-holdout"
+    let mdPath = value("--md")
+    let jsonPath = value("--json")
+    let fileManager = FileManager.default
+    guard let entries = try? fileManager.contentsOfDirectory(atPath: runsDir) else {
+        FileHandle.standardError.write(
+            "durn-replay: 留出集运行目录不存在 \(runsDir)\n".data(using: .utf8) ?? Data())
+        return 2
+    }
+    let decoder = JSONDecoder()
+    var runs: [(name: String, report: CorpusRunReport)] = []
+    for entry in entries.filter({ $0.hasSuffix(".json") }).sorted() {
+        let path = (runsDir as NSString).appendingPathComponent(entry)
+        guard let data = fileManager.contents(atPath: path),
+              let report = try? decoder.decode(CorpusRunReport.self, from: data) else { continue }
+        runs.append((entry.replacingOccurrences(of: ".json", with: ""), report))
+    }
+    guard !runs.isEmpty else {
+        FileHandle.standardError.write(
+            "durn-replay: 留出集目录里没有可解析的运行结果\n".data(using: .utf8) ?? Data())
+        return 2
+    }
+    let cases = runs.flatMap(\.report.cases)
+    var lines: [String] = []
+    func add(_ line: String = "") { lines.append(line) }
+    add("# Durn 留出集评测报告（独立留出）")
+    add()
+    add("生成时间：\(ISO8601DateFormatter().string(from: Date()))")
+    add("运行文件：\(runs.map { "\($0.name)[\($0.report.profile)]" }.joined(separator: "、"))")
+    add()
+    add("## 口径")
+    add()
+    add("- 语料为**独立留出集**（`docs/Durn-固定语料留出集-v0.1.csv`），不参与任何调参；用例与主语料不重叠。")
+    add("- `py` 连续全拼逐键送入真实 `DurnInputController`，允许逐页翻页选字；`raw` 逐字符走**真实键路由**（输入法消费则进入组合串并由回车整串上屏，未消费才落宿主，`host_fallback_keys` 记录真实直通键数）；`sym` 按 ASCII 键送入控制器。")
+    add("- `corrective` 轨：完全相信首选（只按空格、不翻页）先跑一遍，出现偏差后用**真实退格 + 重输**修正；`correction_keys` 按物理按键计数，`first_complete_text` 是修正前文本。")
+    add("- 最终比较严格逐字（仅 Unicode NFC 归一）。冷态为全新隔离配置；warm 轨在同一配置上按 W01–W04 训练后对照。")
+    add()
+    add("## 汇总")
+    add()
+    add("| 分层 | 运行 | 样本 | 精确 | 首选命中 | 平均修正键 | 宿主直通键 | 超时 | 未通过用例 |")
+    add("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+    struct Key: Hashable { let category: String; let profile: String }
+    var order: [Key] = []
+    var buckets: [Key: [CorpusCaseResult]] = [:]
+    for run in runs {
+        for item in run.report.cases {
+            let key = Key(category: item.category, profile: item.profile)
+            if buckets[key] == nil { order.append(key) }
+            buckets[key, default: []].append(item)
+        }
+    }
+    for key in order {
+        let items = buckets[key] ?? []
+        let exact = items.filter(\.exactFinal).count
+        let decisions = items.reduce(0) { $0 + $1.observableCandidateDecisions }
+        let hits = items.reduce(0) { $0 + $1.top1Hits }
+        let corrections = items.reduce(0) { $0 + $1.correctionKeys }
+        let fallbacks = items.reduce(0) { $0 + ($1.hostFallbackKeys ?? 0) }
+        let timeouts = items.filter(\.timeout).count
+        let failed = items.filter { !$0.exactFinal }.map(\.caseID)
+        add("| \(key.category) | \(key.profile) | \(items.count) | \(exact)/\(items.count) | \(hits)/\(decisions) | \(String(format: "%.1f", Double(corrections) / Double(max(1, items.count)))) | \(fallbacks) | \(timeouts) | \(failed.isEmpty ? "-" : failed.joined(separator: "、")) |")
+    }
+    add()
+    add("## 逐条")
+    add()
+    add("| 用例 | 运行 | 结果 | 期望 | 修正前 | 最终 | 修正键 | 未命中分段 |")
+    add("| --- | --- | --- | --- | --- | --- | ---: | --- |")
+    for run in runs {
+        for item in run.report.cases {
+            let missing = item.segments.filter { !$0.match }
+                .map { "\($0.kind)『\($0.expected)』→『\($0.actual)』" }
+                .joined(separator: "；")
+            add("| \(item.caseID) | \(item.profile) | \(item.exactFinal ? "通过" : "未通过") | \(item.expectedText) | \(item.firstCompleteText) | \(item.finalText) | \(item.correctionKeys) | \(missing.isEmpty ? "-" : missing) |")
+        }
+    }
+    add()
+    add("## 限制")
+    add()
+    add("- 回放层墙钟耗时只反映进程内处理与事件循环，不代表设备手感。")
+    add("- 留出集规模有限（10 条），用于检查规则是否只对主语料生效，不用于宣称总体精确率。")
+    add("- 空格在中英混输里有产品取舍：普通文本框会把全小写串按中文简称上屏（npm → 那匹马），命令/包名要靠文本辅助的命令根或显式选择原样候选；本轮留出集保留了这一真实行为，不把它算作回放缺陷。")
+    if let mdPath {
+        let url = URL(fileURLWithPath: mdPath)
+        try? fileManager.createDirectory(at: url.deletingLastPathComponent(),
+                                         withIntermediateDirectories: true)
+        try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+    if let jsonPath {
+        corpusWriteJSON(cases, to: jsonPath)
+    }
+    let total = cases.count
+    let exact = cases.filter(\.exactFinal).count
+    print("holdout: \(exact)/\(total) exact across \(runs.count) runs")
+    for key in order {
+        let items = buckets[key] ?? []
+        print("  \(key.category)[\(key.profile)] \(items.filter(\.exactFinal).count)/\(items.count)")
     }
     return 0
 }

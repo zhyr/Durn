@@ -92,6 +92,17 @@ final class VoiceReplayDocument {
         selection = NSRange(location: target.location + (value as NSString).length, length: 0)
     }
 
+    /// 宿主自身的退格（退格键没有被输入法消费时）：删光标前一个 UTF-16 单元。
+    /// 只用于回放「用户修正」的宿主侧行为，不计入输入法上屏。
+    func applyHostBackspace() {
+        let length = nsText.length
+        let caret = selection.length == 0 ? selection.location : NSMaxRange(selection)
+        guard length > 0, caret > 0 else { return }
+        replace(NSRange(location: caret - 1, length: 1), with: "")
+        selection = NSRange(location: caret - 1, length: 0)
+        markedRange = nil
+    }
+
     func applyMarked(_ value: String, selectionRange: NSRange, replacementRange: NSRange) {
         let target: NSRange
         if replacementRange.location != NSNotFound {

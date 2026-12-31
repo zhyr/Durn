@@ -571,6 +571,8 @@ struct Scored {
     int type = DURN_TYPE_TEXT;
     int strategy = DURN_STRATEGY_EXACT;
     bool lowConfidence = false;
+    /// 组合句里用到了运行期注入的个人词条：整串组合按个人术语切分。
+    bool personalWord = false;
     uint8_t script = DURN_SCRIPT_NEUTRAL;
 };
 
@@ -1237,7 +1239,8 @@ void compose(durn_engine *engine,
              std::vector<std::string> &words,
              double accumulated,
              std::vector<Scored> &out,
-             int &budget) {
+             int &budget,
+             int userSegments = 0) {
     if (budget <= 0 || depth > 4) return;
     if (position == input.size()) {
         if (depth < 2 || words.size() < 2) return;
@@ -1252,17 +1255,24 @@ void compose(durn_engine *engine,
         scored.frequency = static_cast<uint32_t>(std::max(1.0, accumulated));
         const double compositionUserCount = userCountFor(engine, scored.word);
         scored.personalBonus = std::min(0.10, compositionUserCount * 0.025);
-        scored.staticScore = std::min(0.86, scoreFor(DURN_STRATEGY_COMPOSITION, input.size(),
-                                                     input.size(), scored.frequency, 2, 0.0,
-                                                     static_cast<int>(words.size()), scored.word,
-                                                     DURN_SCRIPT_NEUTRAL, DURN_SCRIPT_NEUTRAL,
-                                                     false));
-        scored.score = std::min(0.86, scoreFor(DURN_STRATEGY_COMPOSITION, input.size(),
-                                               input.size(), scored.frequency, 2,
-                                               compositionUserCount,
-                                               static_cast<int>(words.size()), scored.word,
-                                               DURN_SCRIPT_NEUTRAL, DURN_SCRIPT_NEUTRAL,
-                                               false));
+        // 个人词段加成：用用户自己的术语切出来的整句比通用 DP 更可信，
+        // 同分时（例如同为两段）必须优先。幅度控制在组合分数带内。
+        const double personalBonus = userSegments > 0
+            ? std::min(0.06, 0.03 * static_cast<double>(userSegments)) : 0.0;
+        scored.personalWord = userSegments > 0;
+        scored.staticScore = std::min(0.86, personalBonus + scoreFor(
+                                                DURN_STRATEGY_COMPOSITION, input.size(),
+                                                input.size(), scored.frequency, 2, 0.0,
+                                                static_cast<int>(words.size()), scored.word,
+                                                DURN_SCRIPT_NEUTRAL, DURN_SCRIPT_NEUTRAL,
+                                                false));
+        scored.score = std::min(0.86, personalBonus + scoreFor(
+                                                DURN_STRATEGY_COMPOSITION, input.size(),
+                                                input.size(), scored.frequency, 2,
+                                                compositionUserCount,
+                                                static_cast<int>(words.size()), scored.word,
+                                                DURN_SCRIPT_NEUTRAL, DURN_SCRIPT_NEUTRAL,
+                                                false));
         out.push_back(std::move(scored));
         --budget;
         return;
@@ -1288,7 +1298,8 @@ void compose(durn_engine *engine,
             ++taken;
             words.push_back(std::string(it->word));
             compose(engine, input, position + length, depth + 1, words,
-                    accumulated + std::log10(static_cast<double>(it->frequency) + 1.0), out, budget);
+                    accumulated + std::log10(static_cast<double>(it->frequency) + 1.0), out, budget,
+                    userSegments + (it->userSupplied ? 1 : 0));
             words.pop_back();
             if (budget <= 0) return;
         }
@@ -1742,9 +1753,10 @@ int queryCandidates(durn_engine *engine,
     for (auto &item : collected) {
         if (written >= limit) break;
         if (item.word.empty() || !seen.insert(item.word).second) continue;
-        // 组合候选最多保留 3 条，避免 DP 结果淹没真正的词库候选。
+        // 组合候选最多保留 3 条，避免 DP 结果淹没真正的词库候选；
+        // 个人词段参与的整串组合不受该上限约束（最多再多出 limit 内的席位）。
         if (item.strategy == DURN_STRATEGY_COMPOSITION) {
-            if (compositionsKept >= 3) continue;
+            if (compositionsKept >= 3 && !item.personalWord) continue;
             ++compositionsKept;
         }
         durn_candidate_t *target = out + written;
@@ -1757,6 +1769,7 @@ int queryCandidates(durn_engine *engine,
         target->type = item.type;
         target->strategy = item.strategy;
         if (item.lowConfidence) target->flags |= DURN_CANDIDATE_FLAG_LOW_CONFIDENCE;
+        if (item.personalWord) target->flags |= DURN_CANDIDATE_FLAG_PERSONAL_COMPOSITION;
         if (item.script == DURN_SCRIPT_SIMPLIFIED) {
             target->flags |= DURN_CANDIDATE_FLAG_SCRIPT_SIMPLIFIED;
         } else if (item.script == DURN_SCRIPT_TRADITIONAL) {

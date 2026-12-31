@@ -1,0 +1,73 @@
+{
+  "case_id": "audit_detail_column_focus_loss_digit",
+  "description": "审计探针（非门禁）：第二列焦点丢失后，数字序号键被第一列/字面分支接管，数字被追加进组合串（字母+数字）",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "events": [
+    {
+      "event_id": "b01",
+      "sequence": 1,
+      "timestamp_ms": 20,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "b02",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "b03",
+      "sequence": 3,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "right",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni",
+      "note": "焦点进入第二列"
+    },
+    {
+      "event_id": "b04",
+      "sequence": 4,
+      "timestamp_ms": 80,
+      "event_type": "key_down",
+      "key": "down",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni",
+      "note": "列内移动到第 2 项"
+    },
+    {
+      "event_id": "b05",
+      "sequence": 5,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "backspace",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "n",
+      "note": "组合串变化 → focus 退回 .list"
+    },
+    {
+      "event_id": "b06",
+      "sequence": 6,
+      "timestamp_ms": 120,
+      "event_type": "key_down",
+      "key": "2",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_handled": true,
+      "note": "期望：数字 2 上屏第二列选中项并清空组合串；实际：组合串变成「n2」（单字母 n 不是合法音节 → 走 3.19.8 的字面数字分支）"
+    }
+  ]
+}

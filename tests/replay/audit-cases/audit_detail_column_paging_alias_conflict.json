@@ -1,0 +1,180 @@
+{
+  "case_id": "audit_detail_column_paging_alias_conflict",
+  "description": "审计探针（非门禁）：第二列焦点下 - / = 翻页别名先被 3.8 回滚层处理，再落到 3.12 焦点分支；别名未真翻页时数字被拼成「拼音+=+数字」字面串，真翻页后数字又回到第一列页码语义",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "page_size": 2,
+  "events": [
+    {
+      "event_id": "p01",
+      "sequence": 1,
+      "timestamp_ms": 20,
+      "event_type": "key_down",
+      "key": "z",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "p02",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "p03",
+      "sequence": 3,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "p04",
+      "sequence": 4,
+      "timestamp_ms": 80,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "p05",
+      "sequence": 5,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "g",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhang"
+    },
+    {
+      "event_id": "p06",
+      "sequence": 6,
+      "timestamp_ms": 120,
+      "event_type": "key_down",
+      "key": "right",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhang",
+      "note": "焦点进入第二列"
+    },
+    {
+      "event_id": "p07",
+      "sequence": 7,
+      "timestamp_ms": 140,
+      "event_type": "key_down",
+      "key": "prevpage",
+      "paging_alias": "=",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhang",
+      "note": "第 1 页按「=」：没有真的翻页；focus 已由 3.12 负分支退回 .list（handleDetailFocus 不认 prevpage）"
+    },
+    {
+      "event_id": "p08",
+      "sequence": 8,
+      "timestamp_ms": 160,
+      "event_type": "key_down",
+      "key": "2",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhang",
+      "expected_handled": true,
+      "note": "期望：数字上屏列内项；实际：3.8 先把别名回滚成「=」，组合串变成「zhang=2」，数字成了字面字符"
+    },
+    {
+      "event_id": "p09",
+      "sequence": 9,
+      "timestamp_ms": 180,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "p10",
+      "sequence": 10,
+      "timestamp_ms": 200,
+      "event_type": "key_down",
+      "key": "z",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "p11",
+      "sequence": 11,
+      "timestamp_ms": 220,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "p12",
+      "sequence": 12,
+      "timestamp_ms": 240,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "p13",
+      "sequence": 13,
+      "timestamp_ms": 260,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "p14",
+      "sequence": 14,
+      "timestamp_ms": 280,
+      "event_type": "key_down",
+      "key": "g",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhang"
+    },
+    {
+      "event_id": "p15",
+      "sequence": 15,
+      "timestamp_ms": 300,
+      "event_type": "key_down",
+      "key": "right",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhang"
+    },
+    {
+      "event_id": "p16",
+      "sequence": 16,
+      "timestamp_ms": 320,
+      "event_type": "key_down",
+      "key": "nextpage",
+      "paging_alias": "=",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhang",
+      "note": "真的翻到第 2 页；焦点同时被退回 .list"
+    },
+    {
+      "event_id": "p17",
+      "sequence": 17,
+      "timestamp_ms": 340,
+      "event_type": "key_down",
+      "key": "2",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_handled": true,
+      "note": "实际：数字 2 上屏第 2 页第 2 项（第一列页码语义），而不是第二列选中项"
+    }
+  ]
+}

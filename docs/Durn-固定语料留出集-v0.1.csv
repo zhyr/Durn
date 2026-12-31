@@ -1,0 +1,11 @@
+case_id,category,expected_text,input_segments,protected_literals,pair_id,test_focus
+H01,纯中文连续拼音（留出）,把接口文档整理成测试清单。,py:bajiekouwendangzhenglichengceshiqingdan | sym:。,,,OOV 短语整句切分
+H02,纯中文连续拼音（留出）,明早九点提交周报。,py:mingzaojiudiantijiaozhoubao | sym:。,,,办公短句与同音
+H03,纯中文连续拼音（留出）,请再检查一次配置。,py:qingzaijianchayicipeizhi | sym:。,,,再+动词短语覆盖
+H04,纯中文连续拼音（留出）,周末整理共享文档。,py:zhoumozhengligongxiangwendang | sym:。,,,整理类短语与连续上屏
+H05,中英混输（留出）,把 timeout 调到 30 秒。,py:ba | raw:timeout | py:diaodao | raw:30 | py:miao | sym:。,timeout; 30,,小写英文词与数字
+H06,中英混输（留出）,提交 PR 前先跑 npm test。,py:tijiao | raw:PR | py:qianxianpao | raw:npm test | sym:。,PR; npm test,,带空格的命令
+H07,中英混输（留出）,打开 README 查看安装步骤。,py:dakai | raw:README | py:chakananzhuangbuzhou | sym:。,README,,全大写标识符
+H08,中英混输（留出）,在 src/main.rs 里修复 panic。,py:zai | raw:src/main.rs | py:lixiufu | raw:panic | sym:。,src/main.rs; panic,,路径与斜杠
+H09,纯中文连续拼音（留出）,项目需要重新设计。,py:xiangmuxuyaochongxinsheji | sym:。,,,同音歧义与整句组合
+H10,纯中文连续拼音（留出）,把结果同步到共享目录。,py:bajieguotongbudaogongxiangmulu | sym:。,,,多词连续上屏与同音

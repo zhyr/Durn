@@ -13,14 +13,19 @@ if [[ "${DURN_SKIP_BUILD:-0}" != "1" ]]; then
 fi
 
 CSV="$ROOT_DIR/docs/Durn-中英文输入法合成评测语料-v0.1.csv"
+HOLDOUT_CSV="$ROOT_DIR/docs/Durn-固定语料留出集-v0.1.csv"
 OUT_DIR="$ROOT_DIR/dist/corpus-eval"
+HOLDOUT_DIR="$ROOT_DIR/dist/corpus-holdout"
+HOLDOUT_MD="$ROOT_DIR/docs/Durn-留出集评测报告-v0.1.md"
+HOLDOUT_JSON="$ROOT_DIR/dist/Durn-留出集评测报告-v0.1.json"
 REPORT_MD="$ROOT_DIR/docs/Durn-固定语料评测报告-v0.1.md"
 REPORT_JSON="$ROOT_DIR/dist/Durn-固定语料评测报告-v0.1.json"
 BIN="$BIN_DIR/durn-replay"
 
 [[ -f "$CSV" ]] || { echo "缺少语料：$CSV" >&2; exit 1; }
-rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR"
+[[ -f "$HOLDOUT_CSV" ]] || { echo "缺少留出集：$HOLDOUT_CSV" >&2; exit 1; }
+rm -rf "$OUT_DIR" "$HOLDOUT_DIR"
+mkdir -p "$OUT_DIR" "$HOLDOUT_DIR"
 
 HOMES=()
 new_home() {
@@ -69,8 +74,20 @@ echo "[corpus] 暖态：W01–W04 各确认 3 次，再跑 P 与 C/M 对照"
 run_eval "$(new_home)" --corpus-eval --csv "$CSV" --profile warm \
   --json "$OUT_DIR/warm.json"
 
+echo "[corpus] 留出集：独立语料冷态（不参与调参）"
+run_eval "$(new_home)" --corpus-eval --csv "$HOLDOUT_CSV" --profile cold \
+  --json "$HOLDOUT_DIR/holdout-cold.json"
+
+echo "[corpus] 留出集：修正轨（首选直上 → 真实退格 + 重输，逐键计修正键）"
+run_eval "$(new_home)" --corpus-eval --csv "$HOLDOUT_CSV" --profile corrective \
+  --correction-track --json "$HOLDOUT_DIR/holdout-corrective.json"
+
+echo "[corpus] 留出集报告"
+"$BIN" --corpus-holdout-report --runs-dir "$HOLDOUT_DIR" \
+  --md "$HOLDOUT_MD" --json "$HOLDOUT_JSON"
+
 echo "[corpus] 合并分层报告"
 "$BIN" --corpus-report --runs-dir "$OUT_DIR" \
   --md "$REPORT_MD" --json "$REPORT_JSON"
 
-echo "[corpus] 完成：$REPORT_MD"
+echo "[corpus] 完成：${REPORT_MD}、${HOLDOUT_MD}"

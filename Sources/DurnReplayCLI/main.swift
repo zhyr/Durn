@@ -35,6 +35,10 @@ if CommandLine.arguments.contains("--corpus-eval") {
 if CommandLine.arguments.contains("--corpus-report") {
     exit(runCorpusReport(arguments: CommandLine.arguments))
 }
+// 留出集报告：独立语料、独立运行目录，不参与任何调参。
+if CommandLine.arguments.contains("--corpus-holdout-report") {
+    exit(runCorpusHoldoutReport(arguments: CommandLine.arguments))
+}
 
 struct ContextTimelineExport: Decodable {
     struct Commit: Decodable {

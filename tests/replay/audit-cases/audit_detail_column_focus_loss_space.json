@@ -1,0 +1,75 @@
+{
+  "case_id": "audit_detail_column_focus_loss_space_digit",
+  "description": "审计探针（非门禁）：第二列（相关候选/详情列）焦点在组合串变化（退格 / 字母）后被静默退回第一列，随后空格变成字面空格、数字写进组合串，而不是上屏列内选中项",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "events": [
+    {
+      "event_id": "a01",
+      "sequence": 1,
+      "timestamp_ms": 20,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "n"
+    },
+    {
+      "event_id": "a02",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "a03",
+      "sequence": 3,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "right",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni",
+      "expected_handled": true,
+      "note": "→ 把焦点移入第二列；此时 relatedCandidates 非空"
+    },
+    {
+      "event_id": "a04",
+      "sequence": 4,
+      "timestamp_ms": 80,
+      "event_type": "key_down",
+      "key": "down",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni",
+      "note": "↓ 在第二列内移动到第 2 项（本探针不写断言：列内聚焦本身是通的）"
+    },
+    {
+      "event_id": "a05",
+      "sequence": 5,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "backspace",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "n",
+      "note": "退格让组合串变化：会话把 focus 从 .detail 静默重置为 .list（InputSession.handle 3.12 负分支）"
+    },
+    {
+      "event_id": "a06",
+      "sequence": 6,
+      "timestamp_ms": 120,
+      "event_type": "key_down",
+      "key": "space",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_handled": true,
+      "note": "期望：空格上屏第二列选中项并清空组合串；实际：组合串变成「n 」（空格被当作字面空格累积）"
+    }
+  ]
+}

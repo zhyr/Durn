@@ -342,7 +342,33 @@ public struct ContinuousInputModel: Codable, Equatable {
         if segments.count > max(1, parameters.maxSegmentsInWindow) {
             segments.removeFirst(segments.count - max(1, parameters.maxSegmentsInWindow))
         }
-        return propose(edited: editedBeforeCommit, now: now)
+        // 重复上屏同一个已学新词本身就是一次确认：否则「训练三次」只有第一次
+        // 会命中组词窗口，后面两次整词上屏既不加确认数，也永远到不了个人词库
+        // 注入门槛（P 组四词训练后只有一个词生效的根因）。
+        var proposals = confirmCommittedWord(
+            cleaned, reading: reading, edited: editedBeforeCommit, now: now)
+        proposals.append(contentsOf: propose(edited: editedBeforeCommit, now: now))
+        return proposals
+    }
+
+    /// 本次上屏的词如果已经是学过的连续性新词，直接累加该词的确认次数。
+    /// 只强化已有记录，不给每个普通上屏词都造习惯词条。
+    private mutating func confirmCommittedWord(
+        _ word: String, reading: String, edited: Bool, now: Date
+    ) -> [BondProposal] {
+        let key = ContinuousInputModel.bondKey(reading: reading, word: word)
+        guard var record = bonds[key] else { return [] }
+        record.confirmations += 1
+        if edited { record.reinputCount += 1 }
+        record.score = min(1.0, 0.32
+            + 0.22 * Double(record.confirmations)
+            + parameters.reinputConfidenceBonus * Double(record.reinputCount))
+        record.lastUpdated = now.timeIntervalSinceReferenceDate
+        bonds[key] = record
+        return [BondProposal(
+            word: word, reading: reading, confirmations: record.confirmations,
+            confidence: record.score, reason: "重复上屏同一新词确认"
+        )]
     }
 
     /// 取尾部连续片段生成新词提案：① 连续单字窗口；② 含多字词的词级窗口。
@@ -432,7 +458,7 @@ public struct ContinuousInputModel: Codable, Equatable {
         let elapsedDays = { (stamp: TimeInterval) -> Double in
             max(0, (now.timeIntervalSinceReferenceDate - stamp) / 86_400)
         }
-        var scored: [(HabitSuggestion, Double)] = []
+        var scored: [(suggestion: HabitSuggestion, score: Double, exact: Bool)] = []
         for record in bonds.values {
             guard record.word.count >= 2, record.reading.hasPrefix(input) else { continue }
             let decay = pow(0.5, elapsedDays(record.lastUpdated) / max(0.1, parameters.halfLifeDays))
@@ -447,12 +473,16 @@ public struct ContinuousInputModel: Codable, Equatable {
             scored.append((HabitSuggestion(
                 word: record.word, reading: record.reading,
                 confirmations: record.confirmations, score: score
-            ), score))
+            ), score, record.reading == input))
         }
+        // 读音与当前输入完全相等的习惯词必须先于「只是把输入当前缀」的扩展词：
+        // 否则训练时跨句子粘接出来的长串（星桥工作台北舟测试计划…）会占满召回
+        // 名额，把真正要召回的整词挤出去（P01–P03 新建控制器首选不生效的根因）。
         return scored.sorted { lhs, rhs in
-            if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
-            return lhs.0.word < rhs.0.word
-        }.prefix(limit).map { $0.0 }
+            if lhs.exact != rhs.exact { return lhs.exact }
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.suggestion.word < rhs.suggestion.word
+        }.prefix(limit).map { $0.suggestion }
     }
 
     /// 达到确认门槛的新词，取出后标记为已注入；控制器把它们写进个人词库。

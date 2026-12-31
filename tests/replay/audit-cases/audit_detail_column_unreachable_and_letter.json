@@ -1,0 +1,135 @@
+{
+  "case_id": "audit_detail_column_unreachable_and_letter",
+  "description": "审计探针（非门禁）：①概念简称 nh 时第二列为空，→ 无法进入列内（焦点仍在第一列），数字被追加进组合串；②列内焦点被一次字母按键静默退回第一列，数字改按第一列序号上屏并留下残余音节",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "events": [
+    {
+      "event_id": "d01",
+      "sequence": 1,
+      "timestamp_ms": 20,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "d02",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "nh"
+    },
+    {
+      "event_id": "d03",
+      "sequence": 3,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "right",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "nh",
+      "note": "relatedCandidates 为空 → focusDetail 的 guard 不通过，焦点仍在第一列"
+    },
+    {
+      "event_id": "d04",
+      "sequence": 4,
+      "timestamp_ms": 80,
+      "event_type": "key_down",
+      "key": "down",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "nh",
+      "note": "↓ 只移动第一列选中项"
+    },
+    {
+      "event_id": "d05",
+      "sequence": 5,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "2",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_handled": true,
+      "note": "期望：数字上屏选中候选；实际：组合串变成「nh2」（nh 不是合法拼音 → 3.19.8 字面数字）"
+    },
+    {
+      "event_id": "d06",
+      "sequence": 6,
+      "timestamp_ms": 120,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "expected_commit": "",
+      "note": "清理上一轮组合"
+    },
+    {
+      "event_id": "d07",
+      "sequence": 7,
+      "timestamp_ms": 140,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "d08",
+      "sequence": 8,
+      "timestamp_ms": 160,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "d09",
+      "sequence": 9,
+      "timestamp_ms": 180,
+      "event_type": "key_down",
+      "key": "right",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "d10",
+      "sequence": 10,
+      "timestamp_ms": 200,
+      "event_type": "key_down",
+      "key": "down",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "ni"
+    },
+    {
+      "event_id": "d11",
+      "sequence": 11,
+      "timestamp_ms": 220,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "nih",
+      "note": "列内焦点被字母键静默退回 .list（3.12 负分支）"
+    },
+    {
+      "event_id": "d12",
+      "sequence": 12,
+      "timestamp_ms": 240,
+      "event_type": "key_down",
+      "key": "2",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_handled": true,
+      "note": "期望：数字上屏列内选中项并清空组合串；实际：按第一列第 2 项上屏，组合串残留「h」"
+    }
+  ]
+}
