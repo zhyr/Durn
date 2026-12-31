@@ -1,0 +1,49 @@
+name: 试用反馈
+description: 用一句话反馈一次真实输入：输入串、实际候选、期望候选。
+title: "[试用反馈] "
+labels: ["trial-feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        装好后随便打几句即可。不必写长文，按下面字段填一次真实输入。
+  - type: input
+    id: input
+    attributes:
+      label: 输入串
+      description: 你实际敲进去的拼音或中英混输内容。
+      placeholder: 例如 nihao 或 Claude Code
+    validations:
+      required: true
+  - type: input
+    id: actual
+    attributes:
+      label: 实际候选
+      description: 候选窗里实际出现、或最终上屏的内容。
+      placeholder: 例如 你好 / 你好啊
+    validations:
+      required: true
+  - type: input
+    id: expected
+    attributes:
+      label: 期望候选
+      description: 你希望排在前面或直接上屏的内容。
+      placeholder: 例如 你好
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 菜单「关于启椟 Durn」或安装包文件名。
+      placeholder: 例如 0.1.45
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 系统
+      description: macOS 版本与芯片。
+      placeholder: 例如 macOS 15.2 / Apple Silicon
+    validations:
+      required: true

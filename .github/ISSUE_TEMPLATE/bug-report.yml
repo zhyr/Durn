@@ -1,0 +1,44 @@
+name: Bug 报告
+description: 报告一个可复现的问题。
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 菜单「关于启椟 Durn」或安装包文件名。
+      placeholder: 例如 0.1.45
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 系统
+      description: macOS 版本、芯片，以及出问题的应用。
+      placeholder: 例如 macOS 15.2 / Apple Silicon / TextEdit
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 按顺序写出如何触发。不要粘贴无关的私人输入内容。
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+    validations:
+      required: true

@@ -1,10 +1,19 @@
 # 启椟 Durn
 
-本地优先的开源中文输入法。默认出词由本地引擎和个人习惯决定；用熟之后，扩展层再补短语和个性化候选。代码、词库来源和评测门禁一并公开。
+本地优先的中文输入法：C++ 引擎 + 个人词频学习，基础输入不联网，AI 只调用你自己配置的端点。
 
-- 源码仓库：<https://github.com/haxitag/durn>
-- 社区与说明：<https://haxitag.com/community/durn>
-- 官方安装包：<https://haxitag.com/community/post/durn-mx88jxyx>
+**安装 v0.1.45（签名并公证）**
+
+- 安装包：[Durn-0.1.45-notarized.pkg](https://github.com/haxitag/durn/releases/download/v0.1.45/Durn-0.1.45-notarized.pkg)
+- 通用压缩包：[Durn-0.1.45-macos-universal.zip](https://github.com/haxitag/durn/releases/download/v0.1.45/Durn-0.1.45-macos-universal.zip)
+- 发布页：[v0.1.45](https://github.com/haxitag/durn/releases/tag/v0.1.45) · 系统要求 macOS 12+
+- 演示：[观看产品演示视频](https://github.com/haxitag/durn/releases/download/media/durn-demo-20261225.mp4) · [演示素材发布页](https://github.com/haxitag/durn/releases/tag/media)
+
+![启椟 Durn 演示：输入拼音后候选窗随即出现](docs/media/durn-demo.gif)
+
+- 默认候选不靠云端，靠本地引擎和你的使用习惯。
+- 基础输入不联网；AI 只请求你自己配置的端点。
+- 中英文混输不切换，prompt 可以直接打。
 
 ## 它能做什么
 
@@ -14,6 +23,11 @@
 - 语音、截图、剪贴板、跨设备传送等能力按需开启
 - 基础输入不联网；AI 只请求你自己配置的端点
 
+自报数据（开发者自报，不是独立验证）：
+
+- 个人词频学习全拼提交准确率 68.33%→98.33%（60 条加权样本，开发者自报）
+- 单键候选生成 P95 1.73ms（离线回放，开发者自报）
+
 更完整的使用说明见：
 
 - [开源说明](docs/启椟开源说明.md)
@@ -22,6 +36,15 @@
 - [个人配置与个人数据手册](docs/Durn-个人配置与个人数据手册.md)
 - [预测输入评测基准](docs/Durn-预测输入评测基准-2026-12.md)
 - [AI 候选语料优化隐私说明](docs/AI候选语料优化隐私说明.md)
+
+## 反馈
+
+试用后请留下一手反馈，方便我们改候选和交互：
+
+- 一句话试用反馈：[试用反馈模板](https://github.com/haxitag/durn/issues/new?template=trial-feedback.yml)
+- 缺陷报告：[Bug 报告模板](https://github.com/haxitag/durn/issues/new?template=bug-report.yml)
+- 讨论：[GitHub Discussions](https://github.com/haxitag/durn/discussions)
+- 社区页：<https://haxitag.com/community/durn>
 
 ## 开源与许可
 
@@ -101,7 +124,8 @@
 
 输入法运行在系统高权限位置，请仅安装官方签名版本：
 
-- 官方下载：<https://haxitag.com/community/post/durn-mx88jxyx>
+- 官方下载：[v0.1.45 签名公证安装包](https://github.com/haxitag/durn/releases/download/v0.1.45/Durn-0.1.45-notarized.pkg)
+- 社区说明：<https://haxitag.com/community/durn>
 - 官方版本由哈希泰格 Developer ID 签名并经 Apple 公证
 - 官方版本仅通过官方更新通道接收更新
 - 其他来源、未签名的版本，即使名称为「启椟 Durn」，也不属于官方版本

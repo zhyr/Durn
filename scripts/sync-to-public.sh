@@ -244,6 +244,9 @@ cp "$OVERLAY_DIR/README.md" "$TEMP_DIR/README.md"
 cp "$OVERLAY_DIR/CONTRIBUTING.md" "$TEMP_DIR/CONTRIBUTING.md"
 cp "$OVERLAY_DIR/.gitignore" "$TEMP_DIR/.gitignore"
 cp -R "$OVERLAY_DIR/docs/." "$TEMP_DIR/docs/"
+# 覆盖层在清理之后才复制：Finder 万一在 overlay 里留下 .DS_Store，这里必须再清一次，
+# 否则 git add 会因忽略规则直接失败（公开仓同步整段中断）。
+find "$TEMP_DIR" -name '.DS_Store' -delete
 
 [[ -f "$TEMP_DIR/README.md" ]] || die "公开 README.md 不存在"
 [[ -f "$TEMP_DIR/LICENSE" ]] || die "公开 LICENSE 不存在"
