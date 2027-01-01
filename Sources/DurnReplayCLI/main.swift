@@ -839,10 +839,12 @@ for file in caseFiles {
     DurnTextAssistEnvironment.hostContextProvider = defaultHostProvider
     if let hostBundle = replayCase.hostBundle {
         let hostIsCLI = replayCase.hostIsCLI ?? false
+        let hostIsAddressBar = replayCase.hostIsAddressBar ?? false
         DurnTextAssistEnvironment.hostContextProvider = {
             DurnHostContextSnapshot(
                 bundleIdentifier: hostBundle, applicationName: hostBundle,
                 isBrowser: DurnTextAssistPolicy.isBrowser(bundleIdentifier: hostBundle),
+                isAddressBar: hostIsAddressBar,
                 axTrusted: true, detection: "replay", isCLIHost: hostIsCLI)
         }
     }
@@ -898,6 +900,9 @@ for file in caseFiles {
     }
     if let wubiMode = replayCase.wubiModeEnabled {
         configuration.wubiModeEnabled = wubiMode
+    }
+    if let literalWords = replayCase.digitLiteralWords {
+        configuration.digitLiteralWords = Set(literalWords.map { $0.lowercased() })
     }
     session.apply(configuration)
     var eventResults: [EventResult] = []

@@ -1057,6 +1057,9 @@ public final class DurnInputController: IMKInputController {
         // 失焦 / 切换输入框 / 切换输入法都解除字面锁：不能把用户留在锁里，
         // 否则下一次聚焦后打字不出中文。已上屏的字面不回滚。
         if session.isLiteralLockActive { _ = session.exitLiteralLock() }
+        // 高亮移动意图不跨输入框存活：组合串可以挂起到下一次激活，
+        // 但空格不能再上屏一个用户早已忘记的高亮候选。
+        session.clearSelectionMovement()
         lastLiteralLockActive = false
         literalLockIdleTimer?.cancel()
         literalLockIdleTimer = nil

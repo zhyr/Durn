@@ -1,0 +1,15 @@
+{
+  "case_id": "wubi_digit_requires_valid_code",
+  "description": "五笔单键数字选码收紧：整串必须是码表里的合法码且候选不来自拼音零声母等价。g + 1 仍是「个」；v + 1 / v + 2 变成字面 v1 / v2，不能再把 v → yu 的「与 / 于」当简码上屏。",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": ["wubi.singleKey"],
+  "wubi_mode": true,
+  "events": [
+    {"event_id": "g1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "g"},
+    {"event_id": "g_digit", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "个", "expected_handled": true, "note": "合法五笔码 + 编码通路候选：数字仍选码"},
+    {"event_id": "v1", "sequence": 3, "timestamp_ms": 80, "event_type": "key_down", "key": "v", "modifiers": [], "input_mode": "chinese", "composition_after": "v"},
+    {"event_id": "v_digit", "sequence": 4, "timestamp_ms": 100, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "v1", "expected_handled": true, "note": "候选是拼音等价（v → 与）：数字字面"},
+    {"event_id": "v_digit2", "sequence": 5, "timestamp_ms": 120, "event_type": "key_down", "key": "2", "modifiers": [], "input_mode": "chinese", "composition_after": "v12", "expected_handled": true}
+  ]
+}

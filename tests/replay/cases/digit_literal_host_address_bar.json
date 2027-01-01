@@ -1,0 +1,17 @@
+{
+  "case_id": "digit_literal_host_address_bar",
+  "description": "口径一（宿主语境）：浏览器地址栏（AX 确认焦点在地址栏）里 data1 字面；普通网页正文不在本条规则内",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "host_bundle": "com.apple.Safari",
+  "host_is_address_bar": true,
+  "events": [
+    {"event_id": "d1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "d", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d4", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "data"},
+    {"event_id": "d5", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "data1", "expected_commit": ""},
+    {"event_id": "d6", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "data1"}
+  ]
+}

@@ -341,6 +341,10 @@ public struct DurnSettings: Codable, Equatable {
     public var spacePolicy: DurnSpacePolicy
     public var returnPolicy: DurnReturnPolicy
     public var digitPolicy: DurnDigitPolicy
+    /// 用户自定义的「数字字面词表」：整串命中时后续数字按字面追加（data1 / make2 / name3）。
+    /// 用于既是合法拼音、又常被当成标识符前缀的英文串。出厂为空：
+    /// shuru / zhong 这类拼音词一旦预置，中文态的数字选词就整体失效。
+    public var digitLiteralWords: [String]
     public var autoCommitExactShortcut: Bool
 
     // 数据源与召回
@@ -422,6 +426,7 @@ public struct DurnSettings: Codable, Equatable {
         spacePolicy: DurnSpacePolicy = .selectedCandidate,
         returnPolicy: DurnReturnPolicy = .rawComposition,
         digitPolicy: DurnDigitPolicy = .commit,
+        digitLiteralWords: [String] = [],
         autoCommitExactShortcut: Bool = false,
         enabledProviders: [String: Bool] = [:],
         fuzzyMatchEnabled: Bool = true,
@@ -476,6 +481,7 @@ public struct DurnSettings: Codable, Equatable {
         self.spacePolicy = spacePolicy
         self.returnPolicy = returnPolicy
         self.digitPolicy = digitPolicy
+        self.digitLiteralWords = digitLiteralWords
         self.autoCommitExactShortcut = autoCommitExactShortcut
         var providers: [String: Bool] = [:]
         for entry in DurnFeatureID.providers { providers[entry.id] = true }
@@ -530,7 +536,7 @@ public struct DurnSettings: Codable, Equatable {
         case englishAutoSpaceAfterSelection
         case learningMode, horizontalDetail, autoExpandOnExact, showExplanationColumn
         case showAIOptimizationColumn, showAIAssistant, aiAssistantPrompt, translatePrompt
-        case spacePolicy, returnPolicy, digitPolicy, autoCommitExactShortcut
+        case spacePolicy, returnPolicy, digitPolicy, digitLiteralWords, autoCommitExactShortcut
         case enabledProviders, fuzzyMatchEnabled, semanticRecallEnabled, roadmapFeatures
         case pinyinCorrectionEnabled, continuousBondingEnabled
         case shiftInsertsUppercase, mixedInputEnabled, enabledFuzzyPinyinRules
@@ -596,6 +602,7 @@ public struct DurnSettings: Codable, Equatable {
             spacePolicy: try enumField(.spacePolicy, baseline.spacePolicy),
             returnPolicy: try enumField(.returnPolicy, baseline.returnPolicy),
             digitPolicy: try enumField(.digitPolicy, baseline.digitPolicy),
+            digitLiteralWords: try field(.digitLiteralWords, baseline.digitLiteralWords),
             autoCommitExactShortcut: try field(.autoCommitExactShortcut, baseline.autoCommitExactShortcut),
             enabledProviders: try field(.enabledProviders, baseline.enabledProviders),
             fuzzyMatchEnabled: try field(.fuzzyMatchEnabled, baseline.fuzzyMatchEnabled),
@@ -635,6 +642,18 @@ public struct DurnSettings: Codable, Equatable {
         // Prompt 是用户可编辑的自由文本，过长会撑坏第三列布局；只截长度不做语义改写。
         value.aiAssistantPrompt = String(value.aiAssistantPrompt.prefix(2000))
         value.translatePrompt = String(value.translatePrompt.prefix(2000))
+        // 字面词表只接受小写 ASCII 字母：数字 / 符号进表既没有意义，
+        // 还会让 data-1 这类串在匹配时绕开标识符规则。去重并保留用户录入顺序。
+        var seenWords: Set<String> = []
+        value.digitLiteralWords = value.digitLiteralWords.compactMap { raw in
+            let word = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !word.isEmpty, word.count <= 24,
+                  word.unicodeScalars.allSatisfy({ 97...122 ~= $0.value }),
+                  seenWords.insert(word).inserted
+            else { return nil }
+            return word
+        }
+        value.digitLiteralWords = Array(value.digitLiteralWords.prefix(200))
         if !DurnFeatureID.syncProviders.contains(value.syncProvider) { value.syncProvider = "none" }
         // K-038：老 settings.json 的 enabledProviders 是完整快照，解码时不会自动补新键。
         // 若不在这里补齐，真机用户启用「编程优化」后三个 Provider 仍会被 allowedProviders

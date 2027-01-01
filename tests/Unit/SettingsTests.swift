@@ -437,5 +437,32 @@ let settingsSuite = TestSuite(name: "Settings", cases: [
             bundleID: "com.apple.Terminal", axLooksLikeTerminal: false,
             compositionIsEmpty: true),
             "组合串为空时原生终端应继续直通")
+    },
+
+    TestCase(name: "digit_literal_words_default_empty_and_sanitized") {
+        // 出厂必须为空：预置任何拼音词都会让 shuru3 / zhong3 从选词变字面。
+        try expectEqual(DurnSettings.default.digitLiteralWords, [])
+        try expectEqual(SessionConfiguration.applying(DurnSettings.default).digitLiteralWords, [])
+
+        var value = DurnSettings.default
+        value.digitLiteralWords = [" Data ", "make", "DATA", "name1", "na me", "", "name"]
+        let fixed = value.normalized()
+        try expectEqual(fixed.digitLiteralWords, ["data", "make", "name"],
+                        "小写化 / 去重 / 丢弃非纯字母项，并保留录入顺序")
+
+        let data = try JSONEncoder().encode(value)
+        let decoded = try JSONDecoder().decode(DurnSettings.self, from: data)
+        try expectEqual(decoded.digitLiteralWords, value.digitLiteralWords, "字面词表必须持久化")
+
+        var object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        object.removeValue(forKey: "digitLiteralWords")
+        let legacy = try JSONDecoder().decode(
+            DurnSettings.self, from: try JSONSerialization.data(withJSONObject: object))
+        try expectEqual(legacy.digitLiteralWords, [], "旧偏好缺键必须保持空表")
+
+        var configured = DurnSettings.default
+        configured.digitLiteralWords = ["Data", "make"]
+        try expectEqual(SessionConfiguration.applying(configured).digitLiteralWords,
+                        ["data", "make"], "会话配置拿到的是归一化后的词表")
     }
 ])

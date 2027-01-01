@@ -1307,5 +1307,131 @@ let sessionSuite = TestSuite(name: "Session", cases: [
 
         for key in "v2ex" { _ = session.handle(KeyInput(key: String(key))) }
         try expectEqual(session.composition, "v2ex", "v2ex 必须整串字面")
+    },
+
+    TestCase(name: "digit_literal_context_from_host_identifier_and_user_list") {
+        let previousHost = DurnTextAssistEnvironment.hostContextProvider
+        DurnTextAssistEnvironment.hostContextProvider = { .unknown }
+        // 断言失败也要把全局宿主快照还原，否则后面的用例会继承 Safari / 终端语境。
+        defer { DurnTextAssistEnvironment.hostContextProvider = previousHost }
+        // 对照：普通文本框 + 空词表，data（da + ta）是合法拼音，数字仍是候选序号。
+        let plain = InputSession(chineseEngine: DurnNativeEngine())
+        _ = typeText(plain, "data")
+        let plainFirst = plain.candidates.first?.content.primary
+        try expectEqual(plain.handle(KeyInput(key: "1")).committedText, plainFirst,
+                        "普通文本框里 data1 仍按拼音选词")
+
+        // 用户字面词表：只有表内整串才字面，拼音词不受影响。
+        var configuration = SessionConfiguration()
+        configuration.digitLiteralWords = ["data", "make", "name"]
+        let userList = InputSession(configuration: configuration, chineseEngine: DurnNativeEngine())
+        _ = typeText(userList, "data")
+        _ = userList.handle(KeyInput(key: "1"))
+        try expectEqual(userList.composition, "data1", "词表命中后 data1 必须是标识符")
+        try expectEqual(userList.handle(KeyInput(key: "return")).committedText, "data1")
+
+        let pinyinWord = InputSession(configuration: configuration, chineseEngine: DurnNativeEngine())
+        _ = typeText(pinyinWord, "shuru")
+        try expect(pinyinWord.handle(KeyInput(key: "3")).committedText != nil,
+                   "词表未命中时 shuru3 仍按候选序号选词")
+
+        // 宿主语境：终端 / 编辑器 / 地址栏里数字一律字面。
+        let hosts: [(String, Bool, Bool)] = [
+            ("com.apple.Terminal", true, false),
+            ("com.microsoft.VSCode", false, false),
+            ("com.apple.Safari", true, true),
+        ]
+        for (bundle, isCLI, isAddressBar) in hosts {
+            DurnTextAssistEnvironment.hostContextProvider = {
+                DurnHostContextSnapshot(bundleIdentifier: bundle,
+                                        isBrowser: DurnTextAssistPolicy.isBrowser(bundleIdentifier: bundle),
+                                        isAddressBar: isAddressBar,
+                                        axTrusted: true, detection: "unit", isCLIHost: isCLI)
+            }
+            let hosted = InputSession(chineseEngine: DurnNativeEngine())
+            _ = typeText(hosted, "data")
+            _ = hosted.handle(KeyInput(key: "1"))
+            try expectEqual(hosted.composition, "data1", "\(bundle) 里 data1 必须字面")
+        }
+        DurnTextAssistEnvironment.hostContextProvider = { .unknown }
+
+        // 标识符前文：变量名 / 代码里 data1 属于标识符。
+        let identifier = InputSession(chineseEngine: DurnNativeEngine())
+        identifier.setPrecededByIdentifier(true)
+        _ = typeText(identifier, "data")
+        _ = identifier.handle(KeyInput(key: "1"))
+        try expectEqual(identifier.composition, "data1", "标识符前文时 data1 必须字面")
+    },
+
+    TestCase(name: "space_commits_moved_highlight_and_keeps_literal_when_not_moved") {
+        var configuration = SessionConfiguration()
+        configuration.pageSize = 5
+        let table = [
+            "tiff": ["tiff", "提", "体"],
+            "tiffx": ["tiffx", "提"],
+            "tiffy": ["tiffy", "提"],
+            "shuru": ["输入法", "输入"],
+        ]
+        let session = InputSession(configuration: configuration,
+                                   chineseEngine: ExactMappingEngine(table))
+        _ = typeText(session, "tiff")
+        try expectEqual(session.candidates.first?.content.primary, "tiff")
+        // 未移动高亮：空格仍是字面空格（首候选是 ASCII 串）。
+        try expectEqual(session.handle(KeyInput(key: "space")).composition, "tiff ",
+                        "未移动高亮时空格必须保持字面")
+        _ = session.handle(KeyInput(key: "return"))
+
+        // 移动高亮后：空格提交当前高亮项，而不是再追加一个空格。
+        let moved = InputSession(configuration: configuration,
+                                 chineseEngine: ExactMappingEngine(table))
+        _ = typeText(moved, "tiff")
+        _ = moved.handle(KeyInput(key: "down"))
+        let highlighted = moved.candidates[moved.selectedIndex].content.primary
+        try expect(highlighted != "tiff", "down 必须把高亮移到中文候选")
+        let committed = moved.handle(KeyInput(key: "space"))
+        try expectEqual(committed.committedText, highlighted, "移动过高亮后空格必须上屏高亮候选")
+        try expectEqual(committed.composition, "")
+
+        // 合法拼音未移动时仍按原语义选词（前文行为不变）。
+        let plainPinyin = InputSession(configuration: configuration,
+                                       chineseEngine: ExactMappingEngine(table))
+        _ = typeText(plainPinyin, "shuru")
+        let pinyinFirst = plainPinyin.candidates.first?.content.primary
+        try expectEqual(plainPinyin.handle(KeyInput(key: "space")).committedText, pinyinFirst,
+                        "合法拼音未移动高亮时仍按原语义选词")
+
+        // 组合串再变化：高亮意图作废，空格回到字面。
+        let refilled = InputSession(configuration: configuration,
+                                    chineseEngine: ExactMappingEngine(table))
+        _ = typeText(refilled, "tiff")
+        _ = refilled.handle(KeyInput(key: "down"))
+        _ = typeText(refilled, "x")
+        _ = refilled.handle(KeyInput(key: "space"))
+        try expectEqual(refilled.composition, "tiffx ", "组合串变化后不得沿用旧高亮")
+        _ = refilled.handle(KeyInput(key: "return"))
+
+        // 失焦：控制器调用 clearSelectionMovement 后同样作废。
+        let blurred = InputSession(configuration: configuration,
+                                   chineseEngine: ExactMappingEngine(table))
+        _ = typeText(blurred, "tiff")
+        _ = blurred.handle(KeyInput(key: "down"))
+        blurred.clearSelectionMovement()
+        try expectEqual(blurred.handle(KeyInput(key: "space")).composition, "tiff ",
+                        "失焦后空格必须回到字面")
+        _ = blurred.handle(KeyInput(key: "return"))
+
+        // 上屏后：高亮意图随组合串一起重置（resetComposition），新一轮只按新候选判定。
+        let nextRound = InputSession(configuration: configuration,
+                                     chineseEngine: ExactMappingEngine(table))
+        _ = typeText(nextRound, "tiff")
+        _ = nextRound.handle(KeyInput(key: "down"))
+        let firstCommit = nextRound.handle(KeyInput(key: "space"))
+        try expect(firstCommit.committedText != nil, "移动高亮后空格必须上屏")
+        try expectEqual(nextRound.composition, "")
+        _ = typeText(nextRound, "tiffy")
+        try expectEqual(nextRound.candidates.first?.content.primary, "tiffy",
+                        "新一轮的首候选仍是 ASCII 原串")
+        try expectEqual(nextRound.handle(KeyInput(key: "space")).composition, "tiffy ",
+                        "上屏后的新一轮输入不得继承旧高亮")
     }
 ])

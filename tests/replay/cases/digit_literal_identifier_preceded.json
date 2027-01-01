@@ -1,0 +1,23 @@
+{
+  "case_id": "digit_literal_identifier_preceded",
+  "description": "口径一（标识符前文）：光标前一个字符是 ASCII 标识符时 data1 / shuru3 的数字都属于标识符本身，整串字面累积",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "preceded_by_identifier": true,
+  "events": [
+    {"event_id": "d1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "d", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d4", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "data"},
+    {"event_id": "d5", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "data1", "expected_commit": ""},
+    {"event_id": "d6", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "data1"},
+    {"event_id": "s1", "sequence": 7, "timestamp_ms": 200, "event_type": "key_down", "key": "s", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "s2", "sequence": 8, "timestamp_ms": 220, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "s3", "sequence": 9, "timestamp_ms": 240, "event_type": "key_down", "key": "u", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "s4", "sequence": 10, "timestamp_ms": 260, "event_type": "key_down", "key": "r", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "s5", "sequence": 11, "timestamp_ms": 280, "event_type": "key_down", "key": "u", "modifiers": [], "input_mode": "chinese", "composition_after": "shuru"},
+    {"event_id": "s6", "sequence": 12, "timestamp_ms": 300, "event_type": "key_down", "key": "3", "modifiers": [], "input_mode": "chinese", "composition_after": "shuru3", "expected_commit": ""},
+    {"event_id": "s7", "sequence": 13, "timestamp_ms": 320, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "shuru3"}
+  ]
+}

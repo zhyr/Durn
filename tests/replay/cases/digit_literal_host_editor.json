@@ -1,0 +1,23 @@
+{
+  "case_id": "digit_literal_host_editor",
+  "description": "口径一（宿主语境）：代码编辑器里 data1 字面；同一条规则也覆盖 zhong 这类真拼音——编辑器里 zhong3 也按字面追加，选词让位给标识符语义",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "host_bundle": "com.microsoft.VSCode",
+  "events": [
+    {"event_id": "d1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "d", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d4", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "data"},
+    {"event_id": "d5", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "data1", "expected_commit": ""},
+    {"event_id": "d6", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "data1"},
+    {"event_id": "z1", "sequence": 7, "timestamp_ms": 200, "event_type": "key_down", "key": "z", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "z2", "sequence": 8, "timestamp_ms": 220, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "z3", "sequence": 9, "timestamp_ms": 240, "event_type": "key_down", "key": "o", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "z4", "sequence": 10, "timestamp_ms": 260, "event_type": "key_down", "key": "n", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "z5", "sequence": 11, "timestamp_ms": 280, "event_type": "key_down", "key": "g", "modifiers": [], "input_mode": "chinese", "composition_after": "zhong", "expected_candidates": ["中"]},
+    {"event_id": "z6", "sequence": 12, "timestamp_ms": 300, "event_type": "key_down", "key": "3", "modifiers": [], "input_mode": "chinese", "composition_after": "zhong3", "expected_commit": ""},
+    {"event_id": "z7", "sequence": 13, "timestamp_ms": 320, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "zhong3"}
+  ]
+}

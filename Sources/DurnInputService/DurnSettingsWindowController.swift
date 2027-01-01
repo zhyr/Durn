@@ -1126,6 +1126,18 @@ public final class DurnSettingsWindowController: NSWindowController, NSTableView
               note: "数字键只选择时，需再按空格或回车。")
         checkbox(page, "精确快捷码唯一命中时直接上屏", get: { $0.autoCommitExactShortcut },
                  set: { $0.autoCommitExactShortcut = $1 })
+
+        page.section("字母后数字")
+        textField(page, "数字字面词表",
+                  placeholder: "例如：data, make, name",
+                  get: { $0.digitLiteralWords.joined(separator: ", ") },
+                  set: { value, text in
+                      value.digitLiteralWords = text
+                          .split(whereSeparator: { ",，、;； \n\t".contains($0) })
+                          .map(String.init)
+                  },
+                  note: "用逗号分隔录入。整串命中后，字母后的数字按原样输入（data1 / make2 / name3），不再当候选序号。只作用于数字键；拼音词不要填，填了 shuru 之后 shuru3 就选不出字了。终端、编辑器、浏览器地址栏里数字本来就是字面，无需重复配置。")
+        page.paragraph("默认留空：普通文本框里数字仍是候选序号（shuru → 3 选词）。把项目里常用的英文标识符加进来，即可让它们的数字后缀保持字面。")
     }
 
     private func buildSources(_ page: SettingsPage) {

@@ -1,0 +1,30 @@
+{
+  "case_id": "space_commit_moved_selection",
+  "description": "空格提交高亮（2027-01 口径）：首候选是 ASCII 原串的串（tiff / v）用 ↓ 移动高亮后，空格提交当前高亮候选；未移动过的 tiff 仍是字面空格，合法拼音 shuru 的空格选词不变",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "events": [
+    {"event_id": "t1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "t2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "t3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "f", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "t4", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "f", "modifiers": [], "input_mode": "chinese", "composition_after": "tiff", "expected_candidates": ["tiff", "Tiffany", "提"]},
+    {"event_id": "t5", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "down", "modifiers": [], "input_mode": "chinese", "composition_after": "tiff"},
+    {"event_id": "t6", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "Tiffany"},
+    {"event_id": "v1", "sequence": 7, "timestamp_ms": 200, "event_type": "key_down", "key": "v", "modifiers": [], "input_mode": "chinese", "composition_after": "v"},
+    {"event_id": "v2", "sequence": 8, "timestamp_ms": 220, "event_type": "key_down", "key": "down", "modifiers": [], "input_mode": "chinese", "composition_after": "v"},
+    {"event_id": "v3", "sequence": 9, "timestamp_ms": 240, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "V2EX"},
+    {"event_id": "n1", "sequence": 10, "timestamp_ms": 300, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n2", "sequence": 11, "timestamp_ms": 320, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n3", "sequence": 12, "timestamp_ms": 340, "event_type": "key_down", "key": "f", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "n4", "sequence": 13, "timestamp_ms": 360, "event_type": "key_down", "key": "f", "modifiers": [], "input_mode": "chinese", "composition_after": "tiff"},
+    {"event_id": "n5", "sequence": 14, "timestamp_ms": 380, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "tiff ", "expected_commit": ""},
+    {"event_id": "n6", "sequence": 15, "timestamp_ms": 400, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "tiff "},
+    {"event_id": "s1", "sequence": 16, "timestamp_ms": 500, "event_type": "key_down", "key": "s", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "s2", "sequence": 17, "timestamp_ms": 520, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "s3", "sequence": 18, "timestamp_ms": 540, "event_type": "key_down", "key": "u", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "s4", "sequence": 19, "timestamp_ms": 560, "event_type": "key_down", "key": "r", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "s5", "sequence": 20, "timestamp_ms": 580, "event_type": "key_down", "key": "u", "modifiers": [], "input_mode": "chinese", "composition_after": "shuru", "expected_candidates": ["输入"]},
+    {"event_id": "s6", "sequence": 21, "timestamp_ms": 600, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "输入"}
+  ]
+}

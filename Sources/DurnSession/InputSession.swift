@@ -121,6 +121,11 @@ public struct SessionConfiguration {
     public var spacePolicy: DurnSpacePolicy
     public var returnPolicy: DurnReturnPolicy
     public var digitPolicy: DurnDigitPolicy
+    /// 用户自定义的「数字字面词表」（小写 ASCII 整串）。
+    /// 整串命中时，后续数字按字面追加而不是当候选序号：把 data / make / name 加进来后，
+    /// 普通文本框里 data1 / make2 / name3 就是标识符本身。
+    /// 出厂为空——shuru / zhong 这类拼音词不能预置，否则中文数字选词整体失效。
+    public var digitLiteralWords: Set<String>
     /// 会话是否切到五笔编码态。只有该状态允许「单字母 + 数字」选五笔简码；
     /// 拼音态下单字母后的数字一律字面（a1 / v5 不能被当序号吃掉）。
     /// 默认 false：产品约定不新增独立五笔输入方案，五笔仅作为候选来源存在。
@@ -184,6 +189,7 @@ public struct SessionConfiguration {
         spacePolicy: DurnSpacePolicy = .selectedCandidate,
         returnPolicy: DurnReturnPolicy = .rawComposition,
         digitPolicy: DurnDigitPolicy = .commit,
+        digitLiteralWords: Set<String> = [],
         wubiModeEnabled: Bool = false,
         autoCommitExactShortcut: Bool = false,
         autoExpandOnExact: Bool = false,
@@ -215,6 +221,7 @@ public struct SessionConfiguration {
         self.spacePolicy = spacePolicy
         self.returnPolicy = returnPolicy
         self.digitPolicy = digitPolicy
+        self.digitLiteralWords = digitLiteralWords
         self.wubiModeEnabled = wubiModeEnabled
         self.autoCommitExactShortcut = autoCommitExactShortcut
         self.autoExpandOnExact = autoExpandOnExact
@@ -254,6 +261,7 @@ public struct SessionConfiguration {
             spacePolicy: settings.spacePolicy,
             returnPolicy: settings.returnPolicy,
             digitPolicy: settings.digitPolicy,
+            digitLiteralWords: Set(settings.normalized().digitLiteralWords),
             autoCommitExactShortcut: settings.autoCommitExactShortcut,
             autoExpandOnExact: settings.autoExpandOnExact,
             relatedCandidatesEnabled: settings.showExplanationColumn,
@@ -519,7 +527,16 @@ public final class InputSession {
             allCandidates = ScriptNormalizer.normalize(allCandidates, script: next.outputScript)
         }
         self.configuration = next
+        // 配置热重载（失焦重激活 / 改设置 / 宿主上下文变化）后，空格必须回到「未移动高亮」语义。
+        selectionMovedWithoutCommit = false
         applyPage()
+    }
+
+    /// 宿主失焦 / 切换输入框时丢弃「高亮已被移动」的意图。
+    /// 组合串可能挂起到下一次激活继续输入，但空格语义必须回到未移动状态，
+    /// 否则下次聚焦后第一个空格会莫名上屏一个用户早已忘记的高亮候选。
+    public func clearSelectionMovement() {
+        selectionMovedWithoutCommit = false
     }
 
     public func setMode(_ mode: InputMode) {
@@ -1113,6 +1130,13 @@ public final class InputSession {
 
         switch key.key {
         case "space":
+            // 本轮组合里用户用 ↑ / ↓ 移动过高亮：空格提交当前高亮候选。
+            // 必须排在下面「非中文候选语境 = 字面空格」之前，否则 tiff / v / aif
+            // 这类首候选是 ASCII 的串移动高亮后按空格只会得到字面空格。
+            // 没移动过（或已退回第一项）时完全沿用既有判定，字面空格 / 选词不变。
+            if selectionMovedWithoutCommit, selectedIndex > 0, !candidates.isEmpty {
+                return handleSpace()
+            }
             // K-038：命中已知命令根的组合串里空格是命令的真实组成部分
             // （git → git status），不能当作选词键把 `git` 提前上屏。
             // 终端类宿主（Terminal / 集成终端 / WebTerminal）即使插件关闭也保持命令语义；
@@ -1226,19 +1250,35 @@ public final class InputSession {
             // 不能漏给宿主：宿主会在 marked text 里插入 ASCII 数字，表现为
             // 「拼音后面莫名多出一个 9」，本轮组合与插入点一起错位。
             if key.isDigit, configuration.mode == .chinese, !composition.isEmpty {
+                let number = Int(key.key) ?? 0
+                // 字面语境优先于「合法拼音」：data = da + ta、make = ma + ke 本身就是合法拼音，
+                // 但在终端 / 编辑器 / 地址栏、标识符前文、或用户字面词表命中时，数字是标识符的一部分。
+                // 这条只影响数字键，空格 / 回车 / 标点仍按各自既有口径处理。
+                if isDigitLiteralContext { return appendCharacter(key.key) }
+                // 数字选词只认三类输入形态（2026-12 口径）：
+                //   ① 完整合法拼音（含 a/o/e 单音节）；
+                //   ② 合法五笔码（仅显式五笔态）；
+                //   ③ 存在整串纠错提示且命中的是整串修正词。
+                // 其余一律按字面追加：v1 / fe80 / tiff2 / tiffa7 / hello1 / data1 类。
                 // 多字母合法拼音：数字是候选序号；越界序号仍由会话吞掉，
                 // 避免漏给宿主污染 marked text。
-                if isPinyinSelectionContext { return selectCandidate(number: Int(key.key) ?? 0) }
-                // 非法拼音但已给出修正 / 等价候选时，数字与空格同一套普通文本框选词口径。
-                // 无修正提示的 fe / www、单字母 v、终端 / 地址栏 / 标识符前文仍保持字面数字。
+                if isPinyinSelectionContext { return selectCandidate(number: number) }
+                // 五笔态：整串必须是码表里的合法码，且当前候选不是拼音零声母等价改写。
+                // v 在码表里是「发」，但单键召回的是 v → yu 的等价候选（与 / 于），
+                // 说明用户打的是拼音 ü；v1 必须字面，不能再把「与」当简码上屏。
+                if isWubiCodeDigitSelectionContext { return selectCandidate(number: number) }
+                // 非法拼音但已给出整串修正：只有整串修正词占数字序号，
+                // 前缀回退位（书 / 题）、首音节池、英文补全（Tiffany）都不占；
+                // 越界序号与 0 仍按现行口径吞键，不下发给宿主。
                 if isCorrectionDigitSelectionContext {
-                    return selectCandidate(number: Int(key.key) ?? 0)
-                }
-                // 单字母 + 普通文本框：五笔 86/98 单键简码依赖数字选词（a → 戈），
-                // 但只在会话显式切到五笔编码态时生效；拼音态下 a1 / v5 的 1 / 5
-                // 是字面数字，不能再被候选序号吃掉。候选仍保留在列表里可点击。
-                if configuration.wubiModeEnabled, composition.count == 1, !candidates.isEmpty {
-                    return selectCandidate(number: Int(key.key) ?? 0)
+                    guard number >= 1, number <= candidates.count else {
+                        return output(handled: true)
+                    }
+                    guard Self.isWholeInputCorrectionTarget(candidates[number - 1]) else {
+                        return appendCharacter(key.key)
+                    }
+                    // 纠错通道不做部分上屏：tif → 体、nih → 尼 上屏后不能残留 f / h。
+                    return selectCandidate(number: number, allowPartialCommit: false)
                 }
                 return appendCharacter(key.key)
             }
@@ -1778,6 +1818,51 @@ public final class InputSession {
         return isChineseSpaceContext
     }
 
+    /// 数字字面语境（2026-12 口径一）：数字属于 ASCII 标识符，而不是候选序号。
+    /// 三个来源：组合串前文是 ASCII 标识符、宿主是终端 / 编辑器 / 浏览器地址栏、
+    /// 整串命中用户在偏好设置里维护的字面词表（data / make / name）。
+    /// 出厂词表为空，所以普通文本框里的 shuru3 / zhong3 仍按候选序号选词。
+    private var isDigitLiteralContext: Bool {
+        if compositionPrecededByIdentifier { return true }
+        if DurnTextAssistPolicy.prefersLiteralSymbols() { return true }
+        return configuration.digitLiteralWords.contains(composition.lowercased())
+    }
+
+    /// 数字键命中的候选是否为「针对整个输入串」的修正词。
+    /// 纠错通道的序号只属于这类候选：前缀回退（shu / 题）、首音节单字池、
+    /// 拼音等价（v → 与）与英文前缀补全（Tiffany）一律不占数字序号，
+    /// 否则同一串的「第 7 项」在不同候选排序下会变成完全不同的字。
+    static func isWholeInputCorrectionTarget(_ candidate: Candidate) -> Bool {
+        let tags = candidate.metadata.tags
+        guard tags.contains("pinyin-correction") || tags.contains("near-key-correction") else {
+            return false
+        }
+        if tags.contains("prefix-backoff") || tags.contains("auxiliary-prefix")
+            || tags.contains("first-syllable-pool") || tags.contains("pinyin-equivalent") {
+            return false
+        }
+        // 读音必须存在：整串修正一定带修正后的读音（tifa / huiche / zhongguo）。
+        guard let reading = candidate.content.secondary, !reading.isEmpty else { return false }
+        return true
+    }
+
+    /// 五笔编码态下的单键数字选码。
+    /// 只在整串是码表里的合法码、且当前候选来自编码通路时成立：
+    /// `v` 虽然也是合法一级简码（发），但单键召回的是 v → yu 的拼音等价候选，
+    /// 此时数字必须按字面累积（v1），不能把「与」当简码上屏。
+    private var isWubiCodeDigitSelectionContext: Bool {
+        guard configuration.wubiModeEnabled,
+              composition.count == 1,
+              !candidates.isEmpty,
+              ScriptNormalizer.isASCII(composition),
+              composition.unicodeScalars.allSatisfy({ 97...122 ~= $0.value }),
+              !DurnWubiSingleKeyTable.resolveAll(composition).isEmpty,
+              let first = candidates.first
+        else { return false }
+        let tags = first.metadata.tags
+        return !tags.contains("pinyin-equivalent") && !tags.contains("orthography-zero-initial")
+    }
+
     /// 空格是否仍按「中文选词」处理。
     /// 合法拼音在任何宿主里都可以选词（终端里正常打中文不受影响）；
     /// 普通文本框额外保留简称 / 近键纠错候选（aif → 人工智能转型、zhonggup → 中国），
@@ -1807,13 +1892,15 @@ public final class InputSession {
             // 新的组合周期开始，清除上一轮的提交幂等标记与显式选词标记。
             committedCandidateIDs.removeAll()
             userExplicitlySelected = false
-            selectionMovedWithoutCommit = false
             visitedCandidateRanks.removeAll()
             currentCorrectionHint = nil
             currentBondedWord = nil
             keyTimestamps.removeAll()
             syllableBreaks.removeAll()
         }
+        // 任何字符追加都让上一轮「高亮已被移动」的意图作废：
+        // 候选会随新组合串重排，陈旧的高亮不能再决定空格上屏哪一项。
+        selectionMovedWithoutCommit = false
         // 连续输入 offset：记录本轮组合串内每次按键的时间戳。
         keyTimestamps.append(Date().timeIntervalSinceReferenceDate)
         // 中文拼音必须归一为小写；英文模式保留 Shift / CapsLock 产生的大小写，
@@ -2109,6 +2196,8 @@ public final class InputSession {
         }
         pageIndex = next
         pendingPagingAliasFlipped = true
+        // 翻页后高亮归零，上一页的移动意图不能再决定空格上屏哪一项。
+        selectionMovedWithoutCommit = false
         applyPage()
         state = .presenting
         return output(handled: true)
@@ -2124,7 +2213,7 @@ public final class InputSession {
         return output(handled: true)
     }
 
-    private func selectCandidate(number: Int) -> SessionOutput {
+    private func selectCandidate(number: Int, allowPartialCommit: Bool = true) -> SessionOutput {
         // 组合中按下没有对应候选的数字：主流输入法一律「吞掉、什么都不发生」。
         // 这里必须返回 handled，不能 .ignored —— 交还宿主会把数字插进 marked text。
         guard number >= 1, number <= candidates.count else { return output(handled: true) }
@@ -2143,7 +2232,8 @@ public final class InputSession {
             state = .presenting
             return output(handled: true)
         }
-        return commit(candidates[number - 1])
+        return commit(candidates[number - 1], signal: .commit,
+                      allowPartialCommit: allowPartialCommit)
     }
 
     // MARK: - Commit
@@ -2152,7 +2242,8 @@ public final class InputSession {
         commit(candidate, signal: .commit)
     }
 
-    private func commit(_ candidate: Candidate, signal: SelectionRankingPolicy.Signal) -> SessionOutput {
+    private func commit(_ candidate: Candidate, signal: SelectionRankingPolicy.Signal,
+                        allowPartialCommit: Bool = true) -> SessionOutput {
         // 幂等保护：同一组合代次内同一个 candidate 不得重复上屏。
         if committedCandidateIDs.contains(candidate.candidateID) {
             return output(handled: true)
@@ -2210,7 +2301,7 @@ public final class InputSession {
         // 连续上屏：当候选读音是当前组合串的真前缀（短于整串）时，只消费该前缀、
         // 保留残余拼音并重新请求候选，使左侧列表第一候选可逐词连续上屏。
         // 这修复了「长拼音非整词 → 候选为空 → 无法逐词上屏」的算法缺陷。
-        if let consumed = partialCommitConsumedReading(for: candidate) {
+        if allowPartialCommit, let consumed = partialCommitConsumedReading(for: candidate) {
             return finishPartialCommit(candidate, consumedReading: consumed, rank: rank, signal: signal)
         }
         // 上屏是最强的排序反馈：必须在 resetComposition() 清空组合串之前记录。

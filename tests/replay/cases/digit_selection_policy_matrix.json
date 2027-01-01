@@ -1,0 +1,663 @@
+{
+  "case_id": "digit_selection_policy_matrix",
+  "description": "字母后数字口径：数字只在「完整合法拼音 / 合法五笔码 / 命中整串修正词」三类形态下选词；前缀回退位、首音节池、英文补全位不占数字序号（tiffa7 字面），越界与 0 仍吞键，纠错通道整词上屏不留残余。",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "events": [
+    {
+      "event_id": "shuru1",
+      "sequence": 1,
+      "timestamp_ms": 20,
+      "event_type": "key_down",
+      "key": "s",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shuru2",
+      "sequence": 2,
+      "timestamp_ms": 40,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shuru3",
+      "sequence": 3,
+      "timestamp_ms": 60,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shuru4",
+      "sequence": 4,
+      "timestamp_ms": 80,
+      "event_type": "key_down",
+      "key": "r",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shuru5",
+      "sequence": 5,
+      "timestamp_ms": 100,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "shuru"
+    },
+    {
+      "event_id": "shuru_digit",
+      "sequence": 6,
+      "timestamp_ms": 120,
+      "event_type": "key_down",
+      "key": "3",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "note": "合法拼音：数字选第 3 项并部分上屏",
+      "composition_after": "ru",
+      "expected_commit": "书"
+    },
+    {
+      "event_id": "shuru_rest",
+      "sequence": 7,
+      "timestamp_ms": 160,
+      "event_type": "key_down",
+      "key": "return",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "",
+      "expected_commit": "ru"
+    },
+    {
+      "event_id": "shuru_zero1",
+      "sequence": 8,
+      "timestamp_ms": 200,
+      "event_type": "key_down",
+      "key": "s",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shuru_zero2",
+      "sequence": 9,
+      "timestamp_ms": 220,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shuru_zero3",
+      "sequence": 10,
+      "timestamp_ms": 240,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shuru_zero4",
+      "sequence": 11,
+      "timestamp_ms": 260,
+      "event_type": "key_down",
+      "key": "r",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shuru_zero5",
+      "sequence": 12,
+      "timestamp_ms": 280,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shuru_zero_digit",
+      "sequence": 13,
+      "timestamp_ms": 300,
+      "event_type": "key_down",
+      "key": "0",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "shuru",
+      "note": "0 不是序号：拼音语境仍吞键",
+      "expected_handled": true
+    },
+    {
+      "event_id": "shuru_zero_esc",
+      "sequence": 14,
+      "timestamp_ms": 340,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "zhong1",
+      "sequence": 15,
+      "timestamp_ms": 400,
+      "event_type": "key_down",
+      "key": "z",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "zhong2",
+      "sequence": 16,
+      "timestamp_ms": 420,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "zhong3",
+      "sequence": 17,
+      "timestamp_ms": 440,
+      "event_type": "key_down",
+      "key": "o",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "zhong4",
+      "sequence": 18,
+      "timestamp_ms": 460,
+      "event_type": "key_down",
+      "key": "n",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "zhong5",
+      "sequence": 19,
+      "timestamp_ms": 480,
+      "event_type": "key_down",
+      "key": "g",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "zhong"
+    },
+    {
+      "event_id": "zhong_digit",
+      "sequence": 20,
+      "timestamp_ms": 500,
+      "event_type": "key_down",
+      "key": "3",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "note": "单音节合法拼音同样按序号选词",
+      "composition_after": "",
+      "expected_commit": "种"
+    },
+    {
+      "event_id": "tiff1",
+      "sequence": 21,
+      "timestamp_ms": 560,
+      "event_type": "key_down",
+      "key": "t",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiff2",
+      "sequence": 22,
+      "timestamp_ms": 580,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiff3",
+      "sequence": 23,
+      "timestamp_ms": 600,
+      "event_type": "key_down",
+      "key": "f",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiff4",
+      "sequence": 24,
+      "timestamp_ms": 620,
+      "event_type": "key_down",
+      "key": "f",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "tiff"
+    },
+    {
+      "event_id": "tiff_digit",
+      "sequence": 25,
+      "timestamp_ms": 640,
+      "event_type": "key_down",
+      "key": "2",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "tiff2",
+      "note": "无纠错提示：数字进组合串",
+      "expected_handled": true
+    },
+    {
+      "event_id": "tiff_ret",
+      "sequence": 26,
+      "timestamp_ms": 680,
+      "event_type": "key_down",
+      "key": "return",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "expected_commit": "tiff2",
+      "composition_after": ""
+    },
+    {
+      "event_id": "tiffa1",
+      "sequence": 27,
+      "timestamp_ms": 740,
+      "event_type": "key_down",
+      "key": "t",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa2",
+      "sequence": 28,
+      "timestamp_ms": 760,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa3",
+      "sequence": 29,
+      "timestamp_ms": 780,
+      "event_type": "key_down",
+      "key": "f",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa4",
+      "sequence": 30,
+      "timestamp_ms": 800,
+      "event_type": "key_down",
+      "key": "f",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa5",
+      "sequence": 31,
+      "timestamp_ms": 820,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "tiffa"
+    },
+    {
+      "event_id": "tiffa_one",
+      "sequence": 32,
+      "timestamp_ms": 840,
+      "event_type": "key_down",
+      "key": "1",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "note": "整串修正词：整词上屏且不留残余",
+      "composition_after": "",
+      "expected_commit": "体罚"
+    },
+    {
+      "event_id": "tiffa2_1",
+      "sequence": 33,
+      "timestamp_ms": 900,
+      "event_type": "key_down",
+      "key": "t",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa2_2",
+      "sequence": 34,
+      "timestamp_ms": 920,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa2_3",
+      "sequence": 35,
+      "timestamp_ms": 940,
+      "event_type": "key_down",
+      "key": "f",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa2_4",
+      "sequence": 36,
+      "timestamp_ms": 960,
+      "event_type": "key_down",
+      "key": "f",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa2_5",
+      "sequence": 37,
+      "timestamp_ms": 980,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa_seven",
+      "sequence": 38,
+      "timestamp_ms": 1000,
+      "event_type": "key_down",
+      "key": "7",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "tiffa7",
+      "note": "第 7 位是前缀回退候选：不占数字序号，数字字面",
+      "expected_handled": true
+    },
+    {
+      "event_id": "tiffa_ret",
+      "sequence": 39,
+      "timestamp_ms": 1040,
+      "event_type": "key_down",
+      "key": "return",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "expected_commit": "tiffa7",
+      "composition_after": ""
+    },
+    {
+      "event_id": "tiffa3_1",
+      "sequence": 40,
+      "timestamp_ms": 1100,
+      "event_type": "key_down",
+      "key": "t",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa3_2",
+      "sequence": 41,
+      "timestamp_ms": 1120,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa3_3",
+      "sequence": 42,
+      "timestamp_ms": 1140,
+      "event_type": "key_down",
+      "key": "f",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa3_4",
+      "sequence": 43,
+      "timestamp_ms": 1160,
+      "event_type": "key_down",
+      "key": "f",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa3_5",
+      "sequence": 44,
+      "timestamp_ms": 1180,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "tiffa_eight",
+      "sequence": 45,
+      "timestamp_ms": 1200,
+      "event_type": "key_down",
+      "key": "8",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "tiffa8",
+      "note": "英文补全位（Tiffany）同样不占数字序号",
+      "expected_handled": true
+    },
+    {
+      "event_id": "tiffa_esc",
+      "sequence": 46,
+      "timestamp_ms": 1240,
+      "event_type": "key_down",
+      "key": "escape",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "v1",
+      "sequence": 47,
+      "timestamp_ms": 1300,
+      "event_type": "key_down",
+      "key": "v",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "v"
+    },
+    {
+      "event_id": "v1_digit",
+      "sequence": 48,
+      "timestamp_ms": 1320,
+      "event_type": "key_down",
+      "key": "3",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "v3",
+      "note": "非合法拼音：数字字面",
+      "expected_handled": true
+    },
+    {
+      "event_id": "v1_ret",
+      "sequence": 49,
+      "timestamp_ms": 1360,
+      "event_type": "key_down",
+      "key": "return",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "expected_commit": "v3",
+      "composition_after": ""
+    },
+    {
+      "event_id": "aif1",
+      "sequence": 50,
+      "timestamp_ms": 1420,
+      "event_type": "key_down",
+      "key": "a",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "aif2",
+      "sequence": 51,
+      "timestamp_ms": 1440,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "aif3",
+      "sequence": 52,
+      "timestamp_ms": 1460,
+      "event_type": "key_down",
+      "key": "f",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "aif"
+    },
+    {
+      "event_id": "aif_digit",
+      "sequence": 53,
+      "timestamp_ms": 1480,
+      "event_type": "key_down",
+      "key": "1",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "aif1",
+      "note": "无纠错提示的简称串：数字不进简称",
+      "expected_handled": true
+    },
+    {
+      "event_id": "aif_ret",
+      "sequence": 54,
+      "timestamp_ms": 1520,
+      "event_type": "key_down",
+      "key": "return",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "expected_commit": "aif1",
+      "composition_after": ""
+    },
+    {
+      "event_id": "huicche1",
+      "sequence": 55,
+      "timestamp_ms": 1580,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "huicche2",
+      "sequence": 56,
+      "timestamp_ms": 1600,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "huicche3",
+      "sequence": 57,
+      "timestamp_ms": 1620,
+      "event_type": "key_down",
+      "key": "i",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "huicche4",
+      "sequence": 58,
+      "timestamp_ms": 1640,
+      "event_type": "key_down",
+      "key": "c",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "huicche5",
+      "sequence": 59,
+      "timestamp_ms": 1660,
+      "event_type": "key_down",
+      "key": "c",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "huicche6",
+      "sequence": 60,
+      "timestamp_ms": 1680,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "huicche7",
+      "sequence": 61,
+      "timestamp_ms": 1700,
+      "event_type": "key_down",
+      "key": "e",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "huicche"
+    },
+    {
+      "event_id": "huicche_digit",
+      "sequence": 62,
+      "timestamp_ms": 1720,
+      "event_type": "key_down",
+      "key": "1",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "expected_commit": "回车",
+      "note": "整串修正数字选词保持绿",
+      "composition_after": ""
+    },
+    {
+      "event_id": "shur1",
+      "sequence": 63,
+      "timestamp_ms": 1780,
+      "event_type": "key_down",
+      "key": "s",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shur2",
+      "sequence": 64,
+      "timestamp_ms": 1800,
+      "event_type": "key_down",
+      "key": "h",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shur3",
+      "sequence": 65,
+      "timestamp_ms": 1820,
+      "event_type": "key_down",
+      "key": "u",
+      "modifiers": [],
+      "input_mode": "chinese"
+    },
+    {
+      "event_id": "shur4",
+      "sequence": 66,
+      "timestamp_ms": 1840,
+      "event_type": "key_down",
+      "key": "r",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "composition_after": "shur"
+    },
+    {
+      "event_id": "shur_digit",
+      "sequence": 67,
+      "timestamp_ms": 1860,
+      "event_type": "key_down",
+      "key": "2",
+      "modifiers": [],
+      "input_mode": "chinese",
+      "note": "整串修正：整词上屏",
+      "composition_after": "",
+      "expected_commit": "束厄"
+    }
+  ]
+}

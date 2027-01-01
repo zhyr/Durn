@@ -180,6 +180,8 @@ public struct ReplayCase: Codable, Equatable {
     public var hostBundle: String?
     /// 可选：宿主焦点是否在终端输入面（编辑器 / 浏览器集成终端需要显式声明）。
     public var hostIsCLI: Bool?
+    /// 可选：浏览器宿主里焦点是否经辅助功能确认在地址栏（生产中由 AX 探测写入）。
+    public var hostIsAddressBar: Bool?
     /// 可选：覆盖每页候选数，用来回放翻页 / 长列表路径（生产由设置下发）。
     public var pageSize: Int?
     /// 可选：覆盖字符宽度；缺省为半角（与出厂默认一致）。
@@ -188,6 +190,8 @@ public struct ReplayCase: Codable, Equatable {
     public var precededByIdentifier: Bool?
     /// 可选：回放会话是否处于五笔编码态（单字母 + 数字选码只在此时生效）。
     public var wubiModeEnabled: Bool?
+    /// 可选：用户自定义数字字面词表（生产由偏好设置下发，整串命中后数字按字面追加）。
+    public var digitLiteralWords: [String]?
     public var events: [ReplayEvent]
 
     public init(
@@ -200,10 +204,12 @@ public struct ReplayCase: Codable, Equatable {
         textAssist: Bool? = nil,
         hostBundle: String? = nil,
         hostIsCLI: Bool? = nil,
+        hostIsAddressBar: Bool? = nil,
         pageSize: Int? = nil,
         punctuationWidth: DurnPunctuationWidth? = nil,
         precededByIdentifier: Bool? = nil,
         wubiModeEnabled: Bool? = nil,
+        digitLiteralWords: [String]? = nil,
         events: [ReplayEvent]
     ) {
         self.caseID = caseID
@@ -215,10 +221,12 @@ public struct ReplayCase: Codable, Equatable {
         self.textAssist = textAssist
         self.hostBundle = hostBundle
         self.hostIsCLI = hostIsCLI
+        self.hostIsAddressBar = hostIsAddressBar
         self.pageSize = pageSize
         self.punctuationWidth = punctuationWidth
         self.precededByIdentifier = precededByIdentifier
         self.wubiModeEnabled = wubiModeEnabled
+        self.digitLiteralWords = digitLiteralWords
         self.events = events
     }
 
@@ -229,10 +237,12 @@ public struct ReplayCase: Codable, Equatable {
         case textAssist = "text_assist"
         case hostBundle = "host_bundle"
         case hostIsCLI = "host_is_cli"
+        case hostIsAddressBar = "host_is_address_bar"
         case pageSize = "page_size"
         case punctuationWidth = "punctuation_width"
         case precededByIdentifier = "preceded_by_identifier"
         case wubiModeEnabled = "wubi_mode"
+        case digitLiteralWords = "digit_literal_words"
     }
 }
 

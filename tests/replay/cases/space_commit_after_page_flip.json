@@ -1,0 +1,16 @@
+{
+  "case_id": "space_commit_after_page_flip",
+  "description": "空格提交高亮（翻页分支）：shi 多候选里 ↓ 移动高亮后翻到第 2 页，高亮回到页首，空格提交第 2 页首项而不是沿用上一页的高亮位置",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "page_size": 3,
+  "events": [
+    {"event_id": "s1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "s", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "s2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "h", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "s3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "i", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "expected_candidates": ["是", "世界", "四"]},
+    {"event_id": "s4", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "down", "modifiers": [], "input_mode": "chinese", "composition_after": "shi"},
+    {"event_id": "s5", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "pagedown", "modifiers": [], "input_mode": "chinese", "composition_after": "shi", "expected_candidates": ["时", "事", "使"]},
+    {"event_id": "s6", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "space", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "时"}
+  ]
+}

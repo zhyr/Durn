@@ -1,0 +1,23 @@
+{
+  "case_id": "digit_literal_host_terminal",
+  "description": "口径一（宿主语境）：终端里 make2 / data1 的数字属于命令或标识符本身，即使 make = ma + ke、data = da + ta 都是合法拼音；回车整串上屏",
+  "mode": "chinese",
+  "text_assist": false,
+  "enabled_providers": [],
+  "host_bundle": "com.apple.Terminal",
+  "host_is_cli": true,
+  "events": [
+    {"event_id": "m1", "sequence": 1, "timestamp_ms": 20, "event_type": "key_down", "key": "m", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "m2", "sequence": 2, "timestamp_ms": 40, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "m3", "sequence": 3, "timestamp_ms": 60, "event_type": "key_down", "key": "k", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "m4", "sequence": 4, "timestamp_ms": 80, "event_type": "key_down", "key": "e", "modifiers": [], "input_mode": "chinese", "composition_after": "make", "expected_candidates": ["马克"]},
+    {"event_id": "m5", "sequence": 5, "timestamp_ms": 100, "event_type": "key_down", "key": "2", "modifiers": [], "input_mode": "chinese", "composition_after": "make2", "expected_commit": ""},
+    {"event_id": "m6", "sequence": 6, "timestamp_ms": 120, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "make2"},
+    {"event_id": "d1", "sequence": 7, "timestamp_ms": 200, "event_type": "key_down", "key": "d", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d2", "sequence": 8, "timestamp_ms": 220, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d3", "sequence": 9, "timestamp_ms": 240, "event_type": "key_down", "key": "t", "modifiers": [], "input_mode": "chinese"},
+    {"event_id": "d4", "sequence": 10, "timestamp_ms": 260, "event_type": "key_down", "key": "a", "modifiers": [], "input_mode": "chinese", "composition_after": "data", "expected_candidates": ["打他"]},
+    {"event_id": "d5", "sequence": 11, "timestamp_ms": 280, "event_type": "key_down", "key": "1", "modifiers": [], "input_mode": "chinese", "composition_after": "data1", "expected_commit": ""},
+    {"event_id": "d6", "sequence": 12, "timestamp_ms": 300, "event_type": "key_down", "key": "return", "modifiers": [], "input_mode": "chinese", "composition_after": "", "expected_commit": "data1"}
+  ]
+}
