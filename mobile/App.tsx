@@ -37,6 +37,7 @@ type ScreenId =
   | 'devices'
   | 'corpus'
   | 'keyboard'
+  | 'policy'
   | 'voice'
   | 'recorder'
   | 'airdrop'
@@ -111,6 +112,12 @@ interface InputPrefs {
   chinesePunctuation: boolean;
 }
 
+/** 「策略」页：近键纠错 / 主动纠错（与 IME 共用 durn_ime 偏好）。 */
+interface CorrectionPrefs {
+  nearKeyCorrection: boolean;
+  proactiveCorrection: boolean;
+}
+
 interface AppInfo {
   versionName: string;
   versionCode: number;
@@ -123,6 +130,9 @@ const DurnIme = NativeModules.DurnIme as {
   setKeyHaptic(enabled: boolean): void;
   getInputPrefs(): Promise<InputPrefs>;
   setChinesePunctuation(enabled: boolean): void;
+  getCorrectionPrefs(): Promise<CorrectionPrefs>;
+  setNearKeyCorrection(enabled: boolean): void;
+  setProactiveCorrection(enabled: boolean): void;
   getAppearance(): Promise<{ mode: string }>;
   setAppearance(mode: string): void;
   getAppInfo(): Promise<AppInfo>;
@@ -290,6 +300,7 @@ const PAGES: { id: ScreenId; title: string; desc: string }[] = [
   { id: 'devices', title: '设备与配对', desc: 'Bonjour 发现 · 绑定 · 在线状态' },
   { id: 'corpus', title: '语料同步', desc: '词典 · 短语 · 个性化数据' },
   { id: 'keyboard', title: '键盘设置', desc: '拼音 · 短语 · 中英切换' },
+  { id: 'policy', title: '策略', desc: '近键纠错 · 主动纠错' },
   { id: 'voice', title: '语音输入', desc: '本地 ASR · 模型管理' },
   { id: 'recorder', title: 'AI 录音笔', desc: '录音转写 · 跨端同步' },
   { id: 'airdrop', title: '隔空传送', desc: '文件 / 文本 · 临时连接码' },
@@ -362,7 +373,10 @@ export default function App() {
             appearanceMode={appearanceMode}
             onChangeAppearance={changeAppearance}
             onBack={goBack}
+            onNavigate={navigate}
           />
+        ) : current === 'policy' ? (
+          <PolicyScreen theme={theme} onBack={goBack} />
         ) : current === 'voice' ? (
           <VoiceScreen theme={theme} onBack={goBack} />
         ) : current === 'recorder' ? (
@@ -1991,11 +2005,13 @@ function KeyboardScreen({
   appearanceMode,
   onChangeAppearance,
   onBack,
+  onNavigate,
 }: {
   theme: DurnTheme;
   appearanceMode: AppearanceMode;
   onChangeAppearance: (mode: AppearanceMode) => void;
   onBack: () => void;
+  onNavigate: (s: ScreenId) => void;
 }) {
   const [status, setStatus] = useState<ImeStatus | null>(null);
   const [prefs, setPrefs] = useState<KeyFeedbackPrefs>({ keySound: true, keyHaptic: true });
@@ -2108,6 +2124,16 @@ function KeyboardScreen({
           </Text>
         </View>
 
+        <Text style={[styles.sectionTitle, { color: theme.subtext }]}>纠错策略</Text>
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <TouchableOpacity onPress={() => onNavigate('policy')} style={styles.communityRow}>
+            <Text style={[styles.communityText, { color: theme.primary }]}>近键纠错 / 主动纠错 ›</Text>
+            <Text style={[styles.hint, { color: theme.subtext }]}>
+              按键误击恢复 · 空格默认上屏
+            </Text>
+          </TouchableOpacity>
+        </View>
+
         <Text style={[styles.sectionTitle, { color: theme.subtext }]}>输入</Text>
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <View style={styles.switchRow}>
@@ -2195,6 +2221,89 @@ function KeyboardScreen({
           {notice ? (
             <Text style={[styles.hint, { color: theme.warning }]}>{notice}</Text>
           ) : null}
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
+/**
+ * 策略页：近键纠错与主动纠错。
+ *
+ * 两项都直接写 durn_ime 偏好，键盘侧监听并即时重建候选，不存在「只改文案不生效」：
+ *  - 近键纠错：同排左右邻键的单个按键误击，按静态词频给出整串纠错候选；
+ *  - 主动纠错：非法整串时纠错词占默认首位，空格 / 回车直接上屏。
+ */
+function PolicyScreen({ theme, onBack }: { theme: DurnTheme; onBack: () => void }) {
+  const [prefs, setPrefs] = useState<CorrectionPrefs>({
+    nearKeyCorrection: true,
+    proactiveCorrection: true,
+  });
+
+  const refresh = useCallback(() => {
+    DurnIme.getCorrectionPrefs().then(setPrefs).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') refresh();
+    });
+    return () => sub.remove();
+  }, [refresh]);
+
+  const updateNearKey = (enabled: boolean) => {
+    setPrefs(p => ({ ...p, nearKeyCorrection: enabled }));
+    DurnIme.setNearKeyCorrection(enabled);
+  };
+
+  const updateProactive = (enabled: boolean) => {
+    setPrefs(p => ({ ...p, proactiveCorrection: enabled }));
+    DurnIme.setProactiveCorrection(enabled);
+  };
+
+  return (
+    <View style={styles.flex}>
+      <Header theme={theme} title="策略" onBack={onBack} />
+      <ScrollView style={styles.flex} contentContainerStyle={styles.content}>
+        <Text style={[styles.sectionTitle, { color: theme.subtext }]}>按键纠错</Text>
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <View style={styles.switchRow}>
+            <Text style={[styles.statLabel, { color: theme.subtext }]}>近键纠错</Text>
+            <Switch
+              value={prefs.nearKeyCorrection}
+              onValueChange={updateNearKey}
+              trackColor={{ true: theme.primary, false: theme.border }}
+              thumbColor={theme.onPrimary}
+            />
+          </View>
+          <Text style={[styles.hint, { color: theme.subtext }]}>
+            同排左右邻键的单个按键误击（zhonggup → 中国）给出整串纠错候选，
+            按词典静态词频稳定排序。合法拼音、个人词库与快捷码优先级不受影响。
+          </Text>
+          <View style={[styles.switchRow, { marginTop: 8 }]}>
+            <Text style={[styles.statLabel, { color: theme.subtext }]}>主动纠错</Text>
+            <Switch
+              value={prefs.proactiveCorrection}
+              onValueChange={updateProactive}
+              trackColor={{ true: theme.primary, false: theme.border }}
+              thumbColor={theme.onPrimary}
+            />
+          </View>
+          <Text style={[styles.hint, { color: theme.subtext }]}>
+            输入串明确非法时，纠错词作为默认首位，空格 / 回车直接上屏；
+            关闭后纠错只作候选，需点击上屏，空格保持原文。依赖「近键纠错」开启。
+          </Text>
+        </View>
+
+        <Text style={[styles.sectionTitle, { color: theme.subtext }]}>边界</Text>
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Text style={[styles.hint, { color: theme.text, lineHeight: 22 }]}>
+            · 合法拼音（nihao / zhonggu）永不自动纠正。{'\n'}
+            · 英文模式、数字符号页与九宫格不做近键纠错。{'\n'}
+            · 个人词库、个人短语与显式快捷码始终排在纠错之前。{'\n'}
+            · 纠错上屏不写入学习词频，避免误按被反复强化。
+          </Text>
         </View>
       </ScrollView>
     </View>

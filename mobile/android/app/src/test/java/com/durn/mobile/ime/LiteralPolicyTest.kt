@@ -83,7 +83,7 @@ class LiteralPolicyTest {
     @Test
     fun `辅助候选不抢空格与默认首位`() {
         assertTrue(
-            "近键纠错候选不能空格上屏",
+            "简称展开候选不能空格上屏",
             LiteralPolicy.shouldCommitLiterallyOnSpace("zhongg", english = false, auxiliaryCandidate),
         )
         assertTrue(
@@ -92,6 +92,38 @@ class LiteralPolicyTest {
                 "nihao",
                 english = false,
                 chineseCandidate.copy(text = "nihao", commitText = "nihao"),
+            ),
+        )
+    }
+
+    @Test
+    fun `主动纠错开启时近键纠错候选可以由空格上屏`() {
+        val corrected = chineseCandidate.copy(
+            text = "中国",
+            commitText = "中国",
+            reading = "zhongguo",
+            corrected = true,
+        )
+        // 主动纠错关闭（默认参数）：纠错只是候选，空格保持原文。
+        assertTrue(
+            LiteralPolicy.shouldCommitLiterallyOnSpace("zhonggup", english = false, corrected),
+        )
+        // 主动纠错开启：非法整串下纠错词占默认位，空格直接上屏纠错词。
+        assertFalse(
+            LiteralPolicy.shouldCommitLiterallyOnSpace(
+                "zhonggup",
+                english = false,
+                corrected,
+                proactiveCorrection = true,
+            ),
+        )
+        // 英文模式仍然是字面，不受主动纠错影响。
+        assertTrue(
+            LiteralPolicy.shouldCommitLiterallyOnSpace(
+                "zhonggup",
+                english = true,
+                corrected,
+                proactiveCorrection = true,
             ),
         )
     }

@@ -26,6 +26,7 @@ object ImeLexicon {
     // 与 Sources/DurnEngineC/include/DurnEngineC.h 的 DURN_STRATEGY_* 对齐。
     private const val STRATEGY_ABBREVIATION = 2
     private const val STRATEGY_FUZZY = 3
+    private const val STRATEGY_COMPOSITION = 4
 
     @Volatile
     private var handle: Long = 0L
@@ -52,58 +53,117 @@ object ImeLexicon {
     /** 原生引擎是否已加载完成（用于区分「加载中」与真正的「无匹配」）。 */
     val isReady: Boolean get() = handle != 0L
 
-    fun candidates(context: Context, input: String, limit: Int = 40): List<ImeCandidate> {
+    fun candidates(
+        context: Context,
+        input: String,
+        limit: Int = 40,
+        nearKey: Boolean = true,
+    ): List<ImeCandidate> {
+        val query = PinyinEngine.normalize(input)
+        val direct = directCandidates(context, query, limit)
+        return if (nearKey) withNearKey(context, query, direct, limit) else direct
+    }
+
+    private fun directCandidates(context: Context, query: String, limit: Int): List<ImeCandidate> {
         val engine = ensureEngine(context)
         if (engine != 0L) {
             val mapped = synchronized(this) {
                 refreshUserEntries(context, engine)
-                runCatching { queryWithPrefixFallback(engine, input) }.getOrNull()
+                runCatching { queryWithPrefixFallback(engine, query) }.getOrNull()
             }
             if (!mapped.isNullOrEmpty()) return mapped.take(limit)
         }
-        return kotlinFallback(context, input, limit)
+        return kotlinFallback(context, query, limit)
     }
 
     /**
-     * 近键纠错召回：只在「直接候选为空且原串明确非法」时由调用方触发。
+     * 近键纠错并入直接候选：
+     *  - 只在「26 键中文 + 纯小写 + 非法整串」时执行，合法拼音零影响；
+     *  - 直接候选里已有可信完整原词（个人词条 / 显式简称 / 英文整词）时不插入；
+     *  - 插入位置在 exact 层之后、前缀回退与 DP 组句之前；
+     *  - 近键词与已有候选按文本去重，绝不覆盖个人词库 / 快捷码。
+     */
+    private fun withNearKey(
+        context: Context,
+        query: String,
+        direct: List<ImeCandidate>,
+        limit: Int,
+    ): List<ImeCandidate> {
+        if (!NearKeyCorrection.isEligible(query)) return direct
+        if (NearKeyCorrection.blocksRecall(query, direct)) return direct
+        val corrected = runCatching { correctedCandidates(context, query) }
+            .getOrElse { emptyList() }
+        if (corrected.isEmpty()) return direct
+        val existing = direct.mapTo(HashSet()) { it.commitText }
+        val added = corrected.filter { existing.add(it.commitText) }
+        if (added.isEmpty()) return direct
+        val index = NearKeyCorrection.insertionIndex(query, direct)
+        return ArrayList<ImeCandidate>(direct.size + added.size).apply {
+            addAll(direct.subList(0, index))
+            addAll(added)
+            addAll(direct.subList(index, direct.size))
+        }.take(limit)
+    }
+
+    /**
+     * 近键纠错召回：只在「26 键中文 + 非法整串」时由 [withNearKey] 触发。
      *
      * 只接受**整串完全匹配**的变体（reading == 变体），保证点选纠错候选后
-     * 整段输入一次上屏、不残留半截拼音；不做前缀回退、不做全表扫描。
+     * 整段输入一次上屏、不残留半截拼音；DP 拼接组句（策略 4）不是词典真词，
+     * 不作为纠错结果。结果按「静态词频 → 变体顺序 → 引擎次序」稳定排序，
+     * 与桌面端近键层同口径。
      * 引擎未就绪时直接返回空（不走 Kotlin 兜底扫描），避免冷启动放大延迟。
      */
     fun correctedCandidates(context: Context, input: String, limit: Int = 6): List<ImeCandidate> {
         val query = PinyinEngine.normalize(input)
-        if (!NearKeyCorrection.shouldCorrect(query, directCandidatesEmpty = true)) return emptyList()
+        if (!NearKeyCorrection.isEligible(query)) return emptyList()
         val variants = NearKeyCorrection.variants(query)
         if (variants.isEmpty()) return emptyList()
-        // 先做纯 Kotlin 的合法性过滤：未打完的合法前缀（zhongg / jintiantianq）
-        // 替换后几乎都仍非法，因此这里通常 0 次 native 查询，不构成逐键负担。
-        val legal = variants.filter { PinyinOrthography.isLegal(it) }
-        if (legal.isEmpty()) return emptyList()
         val engine = handle
         if (engine == 0L) return emptyList()
 
-        val found = LinkedHashMap<String, ImeCandidate>()
+        val hits = LinkedHashMap<String, NearKeyHit>()
         synchronized(this) {
             refreshUserEntries(context, engine)
-            for (variant in legal) {
+            variants.forEachIndexed { order, variant ->
                 val rows = runCatching { DurnEngineBridge.nativeQuery(engine, variant, 8) }
                     .getOrNull()
                     .orEmpty()
-                for (row in rows) {
-                    val candidate = toCandidate(row) ?: continue
+                rows.forEachIndexed { rank, row ->
+                    val candidate = toCandidate(row) ?: return@forEachIndexed
                     // 只收整串命中，避免把「变体前缀」的短词当成纠错结果上屏。
-                    if (candidate.reading != variant) continue
-                    found.putIfAbsent(
+                    if (candidate.reading != variant) return@forEachIndexed
+                    // DP 拼接产物（读音被强行写成变体）不是词典真词，不参与纠错。
+                    if (candidate.strategy == STRATEGY_COMPOSITION) return@forEachIndexed
+                    // 引擎回显的纯字母占位（commitText == 变体本身）不是纠错结果，过滤掉。
+                    if (candidate.commitText.equals(variant, ignoreCase = true)) return@forEachIndexed
+                    hits.putIfAbsent(
                         candidate.commitText,
-                        candidate.copy(corrected = true, auxiliary = true),
+                        NearKeyHit(
+                            text = candidate.commitText,
+                            reading = candidate.reading,
+                            frequency = candidate.frequency,
+                            score = candidate.score / 1000.0,
+                            variantOrder = order,
+                            engineRank = rank,
+                        ),
                     )
                 }
             }
         }
-        return found.values
-            .sortedByDescending { it.score }
-            .take(limit)
+        return rankNearKeyHits(hits.values.toList()).take(limit).map { hit ->
+            ImeCandidate(
+                text = hit.text,
+                commitText = hit.text,
+                hint = "纠错",
+                isPhrase = false,
+                score = (hit.score * 1000).toInt(),
+                reading = hit.reading,
+                frequency = hit.frequency,
+                strategy = 0,
+                corrected = true,
+            )
+        }
     }
 
     /** 九宫格（T9）：输入为数字序列，仍走本地词库的数字串匹配。 */
@@ -164,8 +224,11 @@ object ImeLexicon {
         val full = runCatching { DurnEngineBridge.nativeQuery(engine, query, 48) }
             .getOrNull()?.mapNotNull(::toCandidate).orEmpty()
         // 1. 整串完全匹配的高频候选最前（默认选中即可上屏）。
-        for (c in full.filter { it.reading == query }) ordered.putIfAbsent(c.commitText, c)
-        val rest = full.filter { it.reading != query }
+        //    DP 拼接组句的读音也被引擎写成整串，但它不是词典真词，不占 exact 层。
+        for (c in full.filter { it.reading == query && it.strategy != STRATEGY_COMPOSITION }) {
+            ordered.putIfAbsent(c.commitText, c)
+        }
+        val rest = full.filter { it.reading != query || it.strategy == STRATEGY_COMPOSITION }
 
         // 2. 音节前缀逐级回退：zhulianbang → zhulian → zhu。
         //    整串召回里属于某级前缀完全匹配的候选归到对应级（而非整串段），
@@ -210,6 +273,7 @@ object ImeLexicon {
         val type = row[2].toIntOrNull() ?: 0
         val strategy = row[3].toIntOrNull() ?: 0
         val score = row[4].toDoubleOrNull() ?: 0.0
+        val frequency = row[5].toIntOrNull() ?: 0
         return ImeCandidate(
             text = word,
             commitText = word,
@@ -217,6 +281,8 @@ object ImeLexicon {
             isPhrase = type == TYPE_PHRASE,
             score = (score * 1000).toInt(),
             reading = row[1],
+            frequency = frequency,
+            strategy = strategy,
             // 简称展开（2）/ 模糊召回（3）只能点击，不占默认首位、不抢空格。
             auxiliary = strategy == STRATEGY_ABBREVIATION || strategy == STRATEGY_FUZZY,
         )

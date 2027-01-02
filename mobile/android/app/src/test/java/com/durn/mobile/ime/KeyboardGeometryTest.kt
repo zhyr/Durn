@@ -152,25 +152,40 @@ class KeyboardGeometryTest {
 
     @Test
     fun bottom_row_fills_width_and_space_is_the_widest_key() {
-        // 两种底行（窄屏中文带 9键 切换 / 其它不带）：回车在右侧列，不占底行权重。
+        // 字母态底行：语言 / 123 /（窄屏 9键）/ 空格 / 语音 / 粘贴 / 撤销。
         for (hasT9 in listOf(true, false)) {
             val space = KeyboardGeometry.bottomSpaceWeight(hasT9)
             val total = space + KeyboardGeometry.BOTTOM_MODE + KeyboardGeometry.BOTTOM_LAYOUT +
-                KeyboardGeometry.BOTTOM_MIC +
+                KeyboardGeometry.BOTTOM_MIC + KeyboardGeometry.BOTTOM_PASTE +
+                KeyboardGeometry.BOTTOM_UNDO +
                 (if (hasT9) KeyboardGeometry.BOTTOM_T9 else 0f)
-            assertEquals(
-                "底部行（hasT9=$hasT9）应与字母行等宽",
-                KeyboardGeometry.FULL_TOTAL,
-                total,
-                eps,
-            )
-            assertTrue("空格不能小于最小权重", space >= KeyboardGeometry.SPACE_MIN)
-            val ratio = space / KeyboardGeometry.FULL_TOTAL
+            if (hasT9) {
+                // 窄屏多一个「9键」切换键：空格已到下限，整行按权重归一，不塌缩。
+                assertTrue("空格不能小于最小权重", space >= KeyboardGeometry.SPACE_MIN)
+                assertTrue("带 9键 切换时整行不应窄于字母行", total >= KeyboardGeometry.FULL_TOTAL - eps)
+            } else {
+                assertEquals("底部行应与字母行等宽", KeyboardGeometry.FULL_TOTAL, total, eps)
+            }
+            val ratio = space / total
             assertTrue(
                 "空格占比 $ratio 应落在主流区间 0.36–0.68",
                 ratio in 0.36f..0.68f,
             )
+            assertTrue(
+                "空格必须是最宽的键",
+                space > KeyboardGeometry.BOTTOM_MIC && space > KeyboardGeometry.BOTTOM_MODE,
+            )
         }
+        // 数字符号页底行：ABC / #+= / 空格 / Del / 完成 / 语音，空格同样明显更宽。
+        val symbolTotal = KeyboardGeometry.SYMBOL_SPACE + KeyboardGeometry.BOTTOM_MODE +
+            KeyboardGeometry.BOTTOM_MORE + KeyboardGeometry.BOTTOM_DEL +
+            KeyboardGeometry.BOTTOM_DONE + KeyboardGeometry.BOTTOM_MIC
+        val symbolRatio = KeyboardGeometry.SYMBOL_SPACE / symbolTotal
+        assertTrue("符号页空格占比 $symbolRatio 应落在 0.28–0.55", symbolRatio in 0.28f..0.55f)
+        assertTrue(
+            "符号页空格必须是最宽的键",
+            KeyboardGeometry.SYMBOL_SPACE > KeyboardGeometry.BOTTOM_DONE,
+        )
     }
 
     // —— 单手右手拇指：整列向左偏移 ——

@@ -82,6 +82,28 @@ class DurnImeModule(reactContext: ReactApplicationContext) :
     }
 
     /**
+     * 「策略」页的纠错开关：近键纠错（召回 + 排序）与主动纠错（纠错词抢空格默认位）。
+     * 与键盘共用 durn_ime 偏好，键盘侧监听这两个键即时重建候选，改动立即生效。
+     */
+    @ReactMethod
+    fun getCorrectionPrefs(promise: Promise) {
+        promise.resolve(Arguments.createMap().apply {
+            putBoolean("nearKeyCorrection", prefs.getBoolean("near_key_correction", true))
+            putBoolean("proactiveCorrection", prefs.getBoolean("proactive_correction", true))
+        })
+    }
+
+    @ReactMethod
+    fun setNearKeyCorrection(enabled: Boolean) {
+        prefs.edit().putBoolean("near_key_correction", enabled).apply()
+    }
+
+    @ReactMethod
+    fun setProactiveCorrection(enabled: Boolean) {
+        prefs.edit().putBoolean("proactive_correction", enabled).apply()
+    }
+
+    /**
      * 外观三态（system / light / dark）：App 与键盘共用同一个值。
      * 键盘侧由 DurnImeService 监听该键即时重建输入视图，不会出现「App 浅色、键盘深色」。
      */

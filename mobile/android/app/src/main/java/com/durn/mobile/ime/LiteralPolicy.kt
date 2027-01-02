@@ -54,7 +54,9 @@ object LiteralPolicy {
     /**
      * 空格 / 回车是否必须按整串字面上屏：
      *  - 英文模式或空串：不涉及候选；
-     *  - 候选来自近键纠错 / 简称展开等辅助能力：只能点击，不能抢空格；
+     *  - 简称展开 / 模糊召回等辅助候选：只能点击，不能抢空格；
+     *  - 近键纠错候选：仅在「主动纠错」开启时允许占默认位、由空格上屏；
+     *    关闭时退回辅助候选（点击上屏，空格保持原文）；
      *  - 首候选仍是 ASCII（引擎没找到中文）：保持字面；
      *  - 组合串不是合法拼音前缀：标识串、口令、版本号整串原样。
      */
@@ -62,10 +64,12 @@ object LiteralPolicy {
         composing: String,
         english: Boolean,
         first: ImeCandidate?,
+        proactiveCorrection: Boolean = false,
     ): Boolean {
         if (english || composing.isEmpty()) return true
         if (first == null) return true
-        if (first.auxiliary || first.corrected) return true
+        if (first.auxiliary) return true
+        if (first.corrected) return !proactiveCorrection
         if (!isChineseText(first.commitText)) return true
         return !isPinyinInputContext(composing, english)
     }

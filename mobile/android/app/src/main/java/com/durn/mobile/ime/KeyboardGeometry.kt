@@ -69,19 +69,27 @@ object KeyboardGeometry {
 
     // —— 底部功能行（与整幅等宽，空格弹性填充）——
     const val BOTTOM_MODE = 1.3f    // 中 / EN
-    const val BOTTOM_LAYOUT = 1.3f  // 123 / ABC
+    const val BOTTOM_LAYOUT = 1.3f  // 123
     const val BOTTOM_T9 = 1.1f      // 9键 / 26键（仅窄屏中文）
     const val BOTTOM_MIC = 1.5f     // 语音
+    const val BOTTOM_PASTE = 1.1f   // 粘贴
+    const val BOTTOM_UNDO = 1.1f    // 撤销
+    const val BOTTOM_MORE = 1.2f    // #+=（符号第二页）
+    const val BOTTOM_DEL = 1.2f     // Del（符号页底行）
+    const val BOTTOM_DONE = 1.4f    // 完成（符号页返回字母）
+    /** 符号页底行空格权重：与字母页同一比例口径。 */
+    const val SYMBOL_SPACE = 4.0f
     /** 空格最小权重：低于此值拇指落点会明显变差（主流约 4–5 格）。 */
     const val SPACE_MIN = 4.2f
 
     /**
      * 底部行空格权重 = 总宽 - 其它功能键；保证整行与字母行等宽对齐、
      * 空格始终是最宽的键（主流比例），且不会因为少了某个切换键而塌缩。
-     * 回车在右侧二、三行，底行不再为它留位。
+     * 字母态底行固定为「语言 / 123 / 空格 / 语音 / 粘贴 / 撤销」。
      */
     fun bottomSpaceWeight(hasT9Toggle: Boolean): Float =
         (FULL_TOTAL - BOTTOM_MODE - BOTTOM_LAYOUT - BOTTOM_MIC -
+            BOTTOM_PASTE - BOTTOM_UNDO -
             (if (hasT9Toggle) BOTTOM_T9 else 0f)).coerceAtLeast(SPACE_MIN)
 
     // —— 九宫格（折叠外屏 / 窄屏中文）——

@@ -24,6 +24,10 @@ data class ImeCandidate(
     val isPhrase: Boolean,
     val score: Int,
     val reading: String = "",
+    /** 词典静态词频（引擎原始值）；近键层排序只用它，不掺学习 / 点击权重。 */
+    val frequency: Int = 0,
+    /** 引擎召回策略（0 exact / 1 prefix / 2 abbreviation / 3 fuzzy / 4 composition）。 */
+    val strategy: Int = 0,
     /** 近键纠错召回的结果：不写入学习库，避免纠错自我强化。 */
     val corrected: Boolean = false,
     /**
