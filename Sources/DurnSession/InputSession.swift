@@ -358,6 +358,9 @@ public final class InputSession {
     /// 组合串起点前一个字符是否是 ASCII 标识符延续。
     /// 由控制器 / 回放在组合串为空时注入；用于「标识符前文不展开简称」。
     private var compositionPrecededByIdentifier = false
+    /// 同一组合串的拼音合法性缓存：纠错召回与候选分层都要用，
+    /// 每次按键只切分一次，避免长串重复跑 DP。
+    private var illegalPinyinCache: (input: String, illegal: Bool)?
     /// 字面锁：按键直通旁路，不是输入法状态。上锁期间单字符按键按真实字符直通上屏，
     /// 不取词 / 不翻页 / 不纠错 / 不做全角转换；解锁后回到上锁前的模式与宽度。
     public private(set) var isLiteralLockActive = false
@@ -758,17 +761,21 @@ public final class InputSession {
                 && CandidatePolicy.isPromotionEligible(
                     $0, bestExactFrequency: bestExactFrequency)
         }.map(\.candidateID)) : []
+        let illegalComposition: Bool? = candidates.contains {
+            $0.match.strategy == .abbreviation
+        } ? isIllegalPinyin(composition) : nil
         func tierOf(_ candidate: Candidate) -> CandidateTier {
             CandidatePolicy.tier(
                 for: candidate, input: composition,
                 selectionBoost: boosts[candidate.candidateID] ?? 0,
                 promoted: !promotedIDs.isEmpty
-                    && promotedIDs.contains(candidate.candidateID)
+                    && promotedIDs.contains(candidate.candidateID),
+                illegalInput: illegalComposition
             )
         }
         let ordered = CandidatePolicy.order(
             candidates, input: composition, boosts: boosts, recencies: recencies,
-            promotedIDs: promotedIDs
+            promotedIDs: promotedIDs, illegalInput: illegalComposition
         )
         DurnInputLatencyTrace.mark("policy.order")
         guard ordered.count > 1 else { return ordered }
@@ -2575,6 +2582,15 @@ public final class InputSession {
 
     // MARK: - 拼音习惯纠错 / 离线习惯候选
 
+    private func isIllegalPinyin(_ input: String) -> Bool {
+        if let cached = illegalPinyinCache, cached.input == input {
+            return cached.illegal
+        }
+        let illegal = PinyinSyllables.segmentation(input) == nil
+        illegalPinyinCache = (input, illegal)
+        return illegal
+    }
+
     /// 用汉语拼音错误习惯生成修正读音，再查一次引擎。只有「原串没有高置信度精确
     /// 词条」时才触发，避免 `ni hao` 这类正常前缀每键都多跑几次查询。
     private func correctionCandidates(
@@ -2590,24 +2606,46 @@ public final class InputSession {
               input.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }) else {
             return ([], nil)
         }
+        // 拼音合法性门控：只有整串不可切分时才做邻键/漏字/换位/多打元音
+        // 这类「猜测式纠错」。合法串（nihai / zhonggu / wome）保持原有的
+        // 完整词保护、正字法等价与模糊音行为不变。
+        let illegalPinyin = isIllegalPinyin(input)
         // 原串已有完整词或精确缩写时，只允许严格正字法等价继续召回。
         // liou 可组成「力偶」，但不能因此阻断 liu→「流」；相反，nengguanxitong
         // 已完整命中「能管系统」时，不应再生成 nengguangxitong 的猜测式纠错。
         let hasCompleteOriginal = existing.contains { candidate in
-            if candidate.match.strategy == .abbreviation { return true }
+            // DP 组合句是拼接产物，不是词典里的完整原词；它不能阻断近键修正。
+            // 合法拼音保持旧口径，避免影响正常组词。
+            if CandidatePolicy.isComposition(candidate) { return !illegalPinyin }
+            // 英文完整词必须保护：不能把 node / gauge / lending 改成中文。
+            if candidate.metadata.source == "english.offline",
+               candidate.match.strategy == .exact { return true }
+            if candidate.match.strategy == .abbreviation {
+                // 只有用户显式维护的简称 / 快捷码才算完整编码；引擎自动生成
+                // 的普通简拼（hsha → 忽闪忽暗）不能把近键修正挡掉。
+                // 合法拼音仍按旧口径：任意精确缩写都算完整原词。
+                return CandidatePolicy.isExplicitShorthand(candidate) || !illegalPinyin
+            }
             guard candidate.match.score >= 0.50,
                   candidate.match.strategy == .exact || candidate.match.strategy == .engine,
                   !CandidatePolicy.isRawFallback(candidate, input: input),
                   let reading = candidate.content.secondary?.lowercased() else { return false }
             return reading == input.lowercased()
         }
+        // 近键修正（末位优先、同排左右、整串命中）：严格限定在非法整串，
+        // 且没有完整原词 / 精确缩写、不是大写混输、前文不是代码标识符。
+        var nearKey: [Candidate] = []
+        if illegalPinyin, !hasCompleteOriginal,
+           !MixedInputDetector.containsUppercase(raw),
+           !compositionPrecededByIdentifier {
+            nearKey = nearKeyCorrectionCandidates(for: input)
+        }
         let active = FuzzyPinyinRules.resolved(configuration.enabledFuzzyPinyinRules)
-        // 拼音合法性门控：只有整串不可切分时才做邻键/漏字/换位/多打元音
-        // 这类「猜测式纠错」。合法串（nihai / zhonggu / wome）保持原有的
-        // 完整词保护、正字法等价与模糊音行为不变。
-        let isIllegalPinyin = PinyinSyllables.segmentation(input) == nil
         let corrections: [PinyinCorrection]
-        if hasCompleteOriginal || input.count < 3 {
+        // 近键已有整串命中时，只保留严格正字法等价（celue≡celve 这类），
+        // 不再跑漏字 / 换位 / 多打元音的猜测式纠错：后者的查询量是近键的
+        // 数倍，且会与近键结果争抢层级；没有近键时保持原行为。
+        if !nearKey.isEmpty || hasCompleteOriginal || input.count < 3 {
             corrections = PinyinOrthography.variants(for: input, enabled: active).map {
                 PinyinCorrection(input: $0.standard, rule: $0.rule,
                                  confidence: $0.confidence, note: $0.note)
@@ -2616,15 +2654,8 @@ public final class InputSession {
             corrections = PinyinHabitCorrector.corrections(
                 for: input, limit: 4, habitCounts: PinyinHabitStore.snapshot(),
                 enabled: configuration.enabledFuzzyPinyinRules,
-                guessRulesEnabled: isIllegalPinyin
+                guessRulesEnabled: illegalPinyin
             )
-        }
-        // 近键修正（末位优先、同排左右、整串命中）：严格限定在非法整串，
-        // 且没有完整原词 / 精确缩写、不是大写混输。只查原生引擎。
-        var nearKey: [Candidate] = []
-        if isIllegalPinyin, !hasCompleteOriginal,
-           !MixedInputDetector.containsUppercase(raw) {
-            nearKey = nearKeyCorrectionCandidates(for: input)
         }
         if corrections.isEmpty {
             return (nearKey, nearKeyHint(input: input, candidates: nearKey))
@@ -2699,11 +2730,12 @@ public final class InputSession {
     private func nearKeyCorrectionCandidates(for input: String) -> [Candidate] {
         var mapped: [Candidate] = []
         var seenWords = Set<String>()
-        for variant in PinyinHabitCorrector.nearKeyVariants(for: input, max: 8) {
+        for (variantIndex, variant) in PinyinHabitCorrector
+            .nearKeyVariants(for: input, max: 8).enumerated() {
             let request = MatchRequest(sessionID: configuration.sessionID,
                                        input: variant, mode: configuration.mode,
                                        outputScript: configuration.outputScript)
-            for hit in cachedEngineCandidates(for: request, limit: 4) {
+            for (hitIndex, hit) in cachedEngineCandidates(for: request, limit: 4).enumerated() {
                 guard hit.content.secondary?.lowercased() == variant,
                       hit.content.primary.containsChineseCharacter,
                       !CandidatePolicy.isRawFallback(hit, input: variant),
@@ -2722,10 +2754,24 @@ public final class InputSession {
                     score: min(0.84, hit.match.score),
                     confidence: "medium", matchedTerms: [variant]
                 )
+                // 保留引擎静态词频与引擎次序；近键层排序由 CandidatePolicy
+                // 的 .nearKey 分支单独处理，不能把词频截断成统一分数。
                 candidate.ranking = CandidateRanking(
-                    priority: 76, personalWeight: 0.10, usageWeight: 0)
+                    priority: 76, personalWeight: 0.10, usageWeight: 0,
+                    staticFrequency: hit.ranking.staticFrequency,
+                    engineRank: hit.ranking.engineRank,
+                    nearKeyOrder: variantIndex * 1000 + hitIndex)
                 mapped.append(candidate)
             }
+        }
+        // 先按词频稳定排序一次，保证 hint / 首候选与最终策略一致；
+        // 真正的最终顺序仍由 CandidatePolicy 的 .nearKey 分支决定。
+        mapped.sort {
+            let left = $0.ranking.staticFrequency ?? 0
+            let right = $1.ranking.staticFrequency ?? 0
+            if left != right { return left > right }
+            return ($0.ranking.nearKeyOrder ?? Int.max)
+                < ($1.ranking.nearKeyOrder ?? Int.max)
         }
         return mapped
     }

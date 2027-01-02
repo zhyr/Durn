@@ -169,6 +169,23 @@ public enum CandidatePolicy {
         candidate.metadata.tags.contains("near-key-correction")
     }
 
+    /// 用户显式维护的简称 / 快捷码。它们代表用户已经确认过的完整编码，
+    /// 近键通道不得越过；引擎自动生成的普通简拼（score 0.80）不算。
+    public static func isExplicitShorthand(_ candidate: Candidate) -> Bool {
+        if candidate.metadata.tags.contains("user-supplied") { return true }
+        switch candidate.metadata.source {
+        case "personal_dictionary", "personal_prompt_library", "phrase_library":
+            return true
+        default:
+            break
+        }
+        // 内核给 Durn 自有自定义缩写 / Prompt 快捷码的分数是 0.90，
+        // 普通简拼是 0.80；普通简拼叠加学习加成最高约 0.86，
+        // 阈值取 0.88 既保护内置快捷码，也不把 hsha 这类自动简拼当显式编码。
+        return candidate.match.strategy == .abbreviation
+            && candidate.match.score >= 0.88
+    }
+
     /// 原样上屏位：混输兜底、回退链里的纯字母占位、原生引擎的拼音原样位。
     public static func isRawFallback(_ candidate: Candidate, input: String) -> Bool {
         if candidate.metadata.tags.contains("raw-fallback") { return true }
@@ -192,7 +209,7 @@ public enum CandidatePolicy {
 
     public static func tier(
         for candidate: Candidate, input: String, selectionBoost: Double = 0,
-        promoted: Bool = false
+        promoted: Bool = false, illegalInput: Bool? = nil
     ) -> CandidateTier {
         let text = input.lowercased()
         // AI 生成候选固定落在扩展层：即便读音恰好等于当前输入，也不得借「完全匹配」
@@ -232,8 +249,16 @@ public enum CandidatePolicy {
         // 正字法等价读音与精确缩写都不是「猜测式纠错」，与完全匹配同层。
         // 但「输入只是缩写的前缀」属于扩展匹配，不能拿 exact 待遇。
         if candidate.metadata.tags.contains("abbreviation-prefix") { return .extended }
-        if candidate.metadata.tags.contains("pinyin-equivalent")
-            || candidate.match.strategy == .abbreviation { return .exact }
+        if candidate.metadata.tags.contains("pinyin-equivalent") { return .exact }
+        if candidate.match.strategy == .abbreviation {
+            // 用户显式简称 / 快捷码继续占完全匹配层，近键不得越过。
+            if isExplicitShorthand(candidate) { return .exact }
+            // 引擎自动生成的普通简拼只是「首字母碰巧命中」：合法拼音仍按
+            // exact 处理；非法整串下让它与近键修正同层，由静态词频决定，
+            // 避免 hsha → 忽闪忽暗 这类低质简称把 haha → 哈哈 整串挡掉。
+            let illegal = illegalInput ?? (PinyinSyllables.segmentation(input) == nil)
+            return illegal ? .nearKey : .exact
+        }
         // 非法整串下「整串命中」的近键修正：排在 exact / abbreviation 之后，
         // 但必须早于 substring（前导音节词 / 部分上屏）与模糊纠错。
         if isNearKeyCorrection(candidate) { return .nearKey }
@@ -271,12 +296,14 @@ public enum CandidatePolicy {
         input: String,
         boosts: [String: Double] = [:],
         recencies: [String: TimeInterval] = [:],
-        promotedIDs: Set<String> = []
+        promotedIDs: Set<String> = [],
+        illegalInput: Bool? = nil
     ) -> [Candidate] {
         var diagnostics = TieBreakDiagnostics()
         return order(
             candidates, input: input, boosts: boosts, recencies: recencies,
-            promotedIDs: promotedIDs, diagnostics: &diagnostics
+            promotedIDs: promotedIDs, illegalInput: illegalInput,
+            diagnostics: &diagnostics
         )
     }
 
@@ -287,11 +314,17 @@ public enum CandidatePolicy {
         boosts: [String: Double] = [:],
         recencies: [String: TimeInterval] = [:],
         promotedIDs: Set<String> = [],
+        illegalInput: Bool? = nil,
         diagnostics: inout TieBreakDiagnostics
     ) -> [Candidate] {
         guard candidates.count > 1 else { return candidates }
         let ranking = RankingEngine()
         let text = input.lowercased()
+        // 缩写候选的合法性门控只算一次：非法串下普通简拼要与近键层竞争，
+        // 合法串下保持 exact。避免每个缩写候选重复切分同一输入。
+        let resolvedIllegalInput: Bool? = illegalInput
+            ?? (candidates.contains { $0.match.strategy == .abbreviation }
+                ? (PinyinSyllables.segmentation(input) == nil) : nil)
         let details = candidates.map { candidate -> (
             tier: Int, boost: Double, recency: TimeInterval, coverage: Int,
             score: Double, usage: Double
@@ -300,7 +333,8 @@ public enum CandidatePolicy {
             let tier = tier(
                 for: candidate, input: input, selectionBoost: boost,
                 promoted: !promotedIDs.isEmpty
-                    && promotedIDs.contains(candidate.candidateID)
+                    && promotedIDs.contains(candidate.candidateID),
+                illegalInput: resolvedIllegalInput
             )
             let coverage = substringCoverage(candidate, input: text)
             let recency = recencies.isEmpty ? 0 : (recencies[candidate.candidateID] ?? 0)
@@ -340,6 +374,24 @@ public enum CandidatePolicy {
             // 稳定 key 只用于真正无法区分先后时的最后兜底。
             if a.tier == CandidateTier.rawFallback.rawValue, a.coverage != b.coverage {
                 return a.coverage > b.coverage
+            }
+            // 近键层单独排序：先静态词频（跨变体也按同一个词频比较），
+            // 再按变体生成顺序 / 引擎原始次序。不能落到通用 score + 稳定 key，
+            // 否则同分后 Unicode 会把人名、短语排到高频词前面。
+            if a.tier == CandidateTier.nearKey.rawValue {
+                let left = candidates[lhs.offset]
+                let right = candidates[rhs.offset]
+                let leftFrequency = staticFrequency(of: left) ?? 0
+                let rightFrequency = staticFrequency(of: right) ?? 0
+                if leftFrequency != rightFrequency {
+                    return leftFrequency > rightFrequency
+                }
+                let leftOrder = left.ranking.nearKeyOrder ?? Int.max
+                let rightOrder = right.ranking.nearKeyOrder ?? Int.max
+                if leftOrder != rightOrder { return leftOrder < rightOrder }
+                let leftEngine = left.ranking.engineRank ?? Int.max
+                let rightEngine = right.ranking.engineRank ?? Int.max
+                if leftEngine != rightEngine { return leftEngine < rightEngine }
             }
             if a.score != b.score { return a.score > b.score }
             if a.recency != b.recency {

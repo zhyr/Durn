@@ -397,6 +397,10 @@ public final class DurnNativeEngine: InputEngine {
         // Rime 词典里没有真实词频的冷僻/异体词：保留召回，但不参与完全匹配层，
         // 由 CandidatePolicy 降到扩展层，排在真实常用词之后。
         if lowConfidence { tags.append("low-confidence") }
+        // 运行期注入的用户词条 / 显式快捷码：近键通道不得越过。
+        if raw.flags & UInt32(DURN_CANDIDATE_FLAG_USER_SUPPLIED) != 0 {
+            tags.append("user-supplied")
+        }
         if raw.flags & UInt32(DURN_CANDIDATE_FLAG_SCRIPT_TRADITIONAL) != 0 {
             tags.append("script-traditional")
         } else if raw.flags & UInt32(DURN_CANDIDATE_FLAG_SCRIPT_MIXED) != 0 {

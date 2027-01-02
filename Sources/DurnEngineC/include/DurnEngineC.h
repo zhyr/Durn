@@ -66,6 +66,8 @@ enum {
 /* DP 组句里至少一个词段来自运行期注入的个人词条：整串组合代表用户自己的
  * 术语切分，会话层允许它排在只覆盖前缀的单字 / 前导词之前。 */
 #define DURN_CANDIDATE_FLAG_PERSONAL_COMPOSITION 0x10u
+/* 运行期注入的用户词条（个人词典 / 显式快捷码）：近键纠错不得越过。 */
+#define DURN_CANDIDATE_FLAG_USER_SUPPLIED 0x20u
 
 /* DDB 词条简繁属性（record flags bit4-5）。运行期按当前输出模式给
  * 相反属性的词典词条降权；tier0 自定义词与用户注入词不受影响。 */

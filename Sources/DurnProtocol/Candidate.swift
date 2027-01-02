@@ -251,19 +251,25 @@ public struct CandidateRanking: Codable, Equatable {
     /// 屈折 / 纠错」排好语义顺序，会话层必须按该次序稳定输出，否则 apply 会被
     /// reply、marry 会被 early 顶掉。nil 表示该候选没有引擎次序（其他来源）。
     public var engineRank: Int?
+    /// 近键修正层内的稳定次序（越小越靠前）。由变体生成顺序（末位优先）
+    /// 与变体内部的引擎次序合成，只在 `.nearKey` 层参与比较；其他候选为 nil，
+    /// 不改变正常拼音、个人词典与快捷码的排序。
+    public var nearKeyOrder: Int?
 
     public init(
         priority: Int = 50,
         personalWeight: Double = 0.5,
         usageWeight: Double = 0.0,
         staticFrequency: UInt32? = nil,
-        engineRank: Int? = nil
+        engineRank: Int? = nil,
+        nearKeyOrder: Int? = nil
     ) {
         self.priority = priority
         self.personalWeight = personalWeight
         self.usageWeight = usageWeight
         self.staticFrequency = staticFrequency
         self.engineRank = engineRank
+        self.nearKeyOrder = nearKeyOrder
     }
 
     enum CodingKeys: String, CodingKey {
@@ -272,5 +278,6 @@ public struct CandidateRanking: Codable, Equatable {
         case usageWeight = "usage_weight"
         case staticFrequency = "static_frequency"
         case engineRank = "engine_rank"
+        case nearKeyOrder = "near_key_order"
     }
 }

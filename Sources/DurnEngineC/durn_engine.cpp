@@ -573,6 +573,8 @@ struct Scored {
     bool lowConfidence = false;
     /// 组合句里用到了运行期注入的个人词条：整串组合按个人术语切分。
     bool personalWord = false;
+    /// 候选本身来自运行期注入的用户词条（个人词典 / 显式快捷码）。
+    bool userSupplied = false;
     uint8_t script = DURN_SCRIPT_NEUTRAL;
 };
 
@@ -1132,6 +1134,7 @@ void appendCandidate(std::vector<Scored> &out,
     scored.type = entry.type;
     scored.strategy = strategy;
     scored.lowConfidence = entry.lowConfidence;
+    scored.userSupplied = entry.userSupplied;
     scored.script = entry.script;
     scored.personalBonus = std::min(0.10, userCount * 0.025);
     // 先算不含学习加成的静态分：静态词频主导校验只能撤销学习加成，
@@ -1770,6 +1773,7 @@ int queryCandidates(durn_engine *engine,
         target->strategy = item.strategy;
         if (item.lowConfidence) target->flags |= DURN_CANDIDATE_FLAG_LOW_CONFIDENCE;
         if (item.personalWord) target->flags |= DURN_CANDIDATE_FLAG_PERSONAL_COMPOSITION;
+        if (item.userSupplied) target->flags |= DURN_CANDIDATE_FLAG_USER_SUPPLIED;
         if (item.script == DURN_SCRIPT_SIMPLIFIED) {
             target->flags |= DURN_CANDIDATE_FLAG_SCRIPT_SIMPLIFIED;
         } else if (item.script == DURN_SCRIPT_TRADITIONAL) {
